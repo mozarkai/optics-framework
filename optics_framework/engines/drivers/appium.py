@@ -602,7 +602,9 @@ class Appium(DriverInterface):
         driver = self._require_driver()
         if activity:
             # In front before launch_app checks it, so the check never reopens the package's default activity.
-            driver.execute_script("mobile: startActivity", {"intent": f"{package}/{activity}", "wait": wait})
+            # The device's shell reads the intent, and would take "$Inner" in a class name for a variable.
+            intent = f"{package}/{activity}".replace("$", "\\$")
+            driver.execute_script("mobile: startActivity", {"intent": intent, "wait": wait})
             if not wait:
                 self._settled_front(driver, package)
         else:
