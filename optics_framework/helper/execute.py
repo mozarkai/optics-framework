@@ -7,6 +7,7 @@ import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
+from contextlib import contextmanager
 from typing import Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
@@ -687,6 +688,21 @@ def _first_start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem
     return None
 
 
+def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
+    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
+    with _stops_raise():
+        try:
+            runner.manager.sessions[runner.session_id].connect()
+        except OpticsError as error:
+            return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
+                                code=error.code.value)
+        except BaseException:
+            # Inside the block, where a second stop is ignored: the cleanup ends the sessions that did start.
+            runner.cleanup()
+            raise
+    return None
+
+
 def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProblem | None:
     """Probe the Appium server and, for Android, adb + an attached device."""
     url = details.url or _APPIUM_DEFAULT_URL
@@ -1105,7 +1121,7 @@ def run_project(
         output=output, include=include, exclude=exclude,
     )
     runner_instance = ExecuteRunner(args)
-    problem = _first_start_problem(runner_instance, folder_path)
+    problem = _first_start_problem(runner_instance, folder_path) or _connect_problem(runner_instance)
     if problem is not None:
         show_start_panel(problem.lines, problem.code)
         runner_instance.report_start_failure(problem)
@@ -1118,16 +1134,24 @@ def run_project(
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
-def _run_until_stopped(coroutine):
-    """Run ``coroutine``; Ctrl-C and SIGTERM stop it at once, through the session cleanup that writes the JUnit report."""
+@contextmanager
+def _stops_raise():
+    """Ctrl-C and SIGTERM raise in the main thread, so the cleanup that writes the JUnit report and ends the sessions runs."""
     if threading.current_thread() is not threading.main_thread():
-        return asyncio.run(coroutine)
+        yield
+        return
     previous = {stop: signal.signal(stop, _stop_run) for stop in _STOP_SIGNALS}
     try:
-        return asyncio.run(coroutine)
+        yield
     finally:
         for stop, handler in previous.items():
             signal.signal(stop, handler)
+
+
+def _run_until_stopped(coroutine):
+    """Run ``coroutine``; Ctrl-C and SIGTERM stop it at once."""
+    with _stops_raise():
+        return asyncio.run(coroutine)
 
 
 def _stop_run(signum: int, _frame) -> NoReturn:

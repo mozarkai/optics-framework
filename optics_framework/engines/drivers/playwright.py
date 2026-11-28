@@ -221,6 +221,9 @@ class Playwright(DriverInterface):
     # APP / SESSION
     # =====================================================
 
+    def connect(self) -> None:
+        self.launch_app()
+
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
         """Open the browser, or navigate the one already open."""
         return self.run(
