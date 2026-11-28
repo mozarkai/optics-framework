@@ -32,6 +32,7 @@ from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.models import (
     CaseKind,
+    DeviceStep,
     TestCaseNode,
     ModuleNode,
     KeywordNode,
@@ -464,16 +465,14 @@ _SHOWN_PROBLEMS = 10
 
 
 def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) -> List[str]:
-    """One line for each step that names a device config.yaml does not have, or none when it has devices."""
-    has = f"has {', '.join(devices)}" if devices else "has no devices block"
+    """One line for each step that names no device of the ``devices`` block of config.yaml."""
     problems = []
     for case, steps in test_cases.items():
         for step in steps:
             device = getattr(step, "device", None)
-            if device in devices or not (device or devices):
-                continue
-            names = f"names device {device}" if device else "names no device"
-            problems.append(f"{case}: step '{step}' {names}, and config.yaml {has}.")
+            if device not in devices:
+                names = f"names device {device}" if device else "names no device"
+                problems.append(f"{case}: step '{step}' {names}, and config.yaml has {', '.join(devices)}.")
     return problems
 
 
@@ -824,6 +823,7 @@ class BaseRunner:
         # Ensure logging is configured before any test execution
         initialize_handlers(self.config)
 
+        self._ignore_devices_without_a_block()
         self._filter_and_build_execution_queue()
         self._exit_wrong_devices()
         self._setup_session()
@@ -922,7 +922,19 @@ class BaseRunner:
             self.filtered_test_cases, self.modules_data
         )
 
+    def _ignore_devices_without_a_block(self) -> None:
+        """A project with no devices block runs on its one device, as before: there a device column means nothing."""
+        named = {step.device for steps in self.test_cases_data.values() for step in steps if isinstance(step, DeviceStep)}
+        if self.config.devices or not named:
+            return
+        internal_logger.warning(
+            "config.yaml has no devices block, so the device of a step (%s) is ignored and every step runs on the one device.",
+            ", ".join(sorted(named)))
+        self.test_cases_data = {case: [str(step) for step in steps] for case, steps in self.test_cases_data.items()}
+
     def _exit_wrong_devices(self) -> None:
+        if not self.config.devices:
+            return
         problems = device_problems(self.filtered_test_cases, self.config.devices)
         if len(problems) > _SHOWN_PROBLEMS:
             problems[_SHOWN_PROBLEMS:] = [f"and {len(problems) - _SHOWN_PROBLEMS} more steps."]
