@@ -57,6 +57,8 @@ def dry_run(cli):
     pytest.param(SHARED + "devices:\n  'PH 1':" + BROWSER, "'PH 1' is not a device identifier", id="a space in an identifier"),
     pytest.param(SHARED + "devices:\n  PH1:" + BROWSER + "  ph1:" + BROWSER,
                  "'PH1' and 'ph1' differ only by case", id="two identifiers that differ by case"),
+    pytest.param(SHARED + "devices:\n  PH1:" + BROWSER + "  PH-1:" + BROWSER,
+                 "'PH1' and 'PH-1' differ only by '-'", id="two identifiers that give one file name"),
     pytest.param(SHARED + "devices:\n  PH1:" + BROWSER + "    values: {pin: 0123}",
                  "devices.PH1.values.pin: put the value in quotes", id="a device value that YAML does not read as text"),
     pytest.param("devices:\n  PH1:" + _phone("R1") + "  PH2:" + _phone("R1"),
