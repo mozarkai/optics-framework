@@ -293,16 +293,20 @@ def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, D
     taken: Dict[tuple, str] = {}
     for identifier, details in users.items():
         key = next((key for key in keys if details.capabilities.get(key) is not None), None)
+        if key is None and kind == "appium":
+            # An Appium server or a device farm picks the phone; the connect step refuses one phone for two devices.
+            continue
         if key is None:
             other = next(user for user in users if user != identifier)
             raise ValueError(
                 f"devices: {identifier} sets no {keys[0]} for {kind}, and {other} uses {kind} too, so both can take the same one;"
                 f" set {keys[0]} in the own entry of each device")
-        thing = (details.url, key, details.capabilities[key])
+        name = key.removeprefix("appium:")
+        thing = (details.url, name, details.capabilities[key])
         if thing in taken:
             raise ValueError(
-                f"devices: {taken[thing]} and {identifier} both name {key} {thing[2]} for {kind};"
-                f" set a different {key} in the own entry of each device")
+                f"devices: {taken[thing]} and {identifier} both name {name} {thing[2]} for {kind};"
+                f" set a different {name} in the own entry of each device")
         taken[thing] = identifier
 
 

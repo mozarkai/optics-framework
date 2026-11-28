@@ -675,12 +675,15 @@ class Appium(DriverInterface):
     def is_dead_session_error(exc: BaseException) -> bool:
         return isinstance(exc, InvalidSessionIdException) or is_webdriver_server_unreachable(exc)
 
-    def connect(self) -> None:
+    def connect(self) -> Optional[tuple[str, str]]:
         caps = self.capabilities or {}
         session_id = self.start_session()
         # The start of a session that Optics attaches to, or that opens in a web page, leaves the app as it runs.
         self._connect_kept_app = session_id == session_to_attach(caps) or _starts_in_web(caps)
         self._launch_starts_app = True
+        platform = self._active_platform()
+        phone = self._get_android_device_serial() if platform == ANDROID else self._get_ios_device_udid()
+        return (self.appium_server_url, str(phone)) if phone and platform in MOBILE else None
 
     def keep_alive(self) -> None:
         if self.driver is not None:
