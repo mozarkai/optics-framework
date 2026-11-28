@@ -705,12 +705,13 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
     with _stops(hold):
         try:
             runner.manager.sessions[runner.session_id].connect(stop_if_asked)
-        except OpticsError as error:
-            return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
-                                code=error.code.value)
-        except BaseException:
+        except BaseException as error:
+            if isinstance(error, OpticsError) and not asked:
+                return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
+                                    code=error.code.value)
             # Inside the block, where a second stop is ignored: the cleanup ends the sessions that did start.
             runner.cleanup()
+            stop_if_asked()
             raise
     return None
 
