@@ -342,6 +342,9 @@ class DriverInterface(ABC):
             message=f"'{capability}' is not supported by the {type(self).__name__} driver.",
         )
 
+    def keep_alive(self) -> None:
+        """Send the session's server one cheap command, so it does not end a session that waits for its turn."""
+
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         """Hands the driver a reader of the session's screen rows, or None when nothing reads the screen."""
 

@@ -830,6 +830,7 @@ class TestRunner(Runner):
         if identifier is not None:
             self.screen, self.keyword_map = self._devices[identifier]
             self.elements = self.screen.elements
+            self.session.idle.use(identifier)
 
     async def _process_module(
         self,
