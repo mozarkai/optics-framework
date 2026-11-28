@@ -28,6 +28,12 @@ def _popup_fields(event: Event) -> dict:
     return event.args if event.entity_type == EntityType.POPUP and isinstance(event.args, dict) else {}
 
 
+def _on_device(event: Event) -> str:
+    """The device of a step's event; a test case runs on several devices, so its line names none."""
+    device = event.extra.get("device")
+    return f" on {device}" if device and event.entity_type != EntityType.TEST_CASE else ""
+
+
 class OutputMode(str, Enum):
     """How ``optics execute`` and ``optics dry_run`` show a run's progress."""
     AUTO = "auto"
@@ -94,7 +100,7 @@ class EventStreamPrinter(EventSubscriber):
         status = _HEALED if healed else event.status.value
         popup = _popup_fields(event)
         subject = (popup.get("rule") or "no rule") if event.entity_type == EntityType.POPUP else event.name
-        line = f'{clock} {status:<{_STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"'
+        line = f'{clock} {status:<{_STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"{_on_device(event)}'
         if event.entity_type == EntityType.POPUP:
             line += f" {popup.get('verdict')}"
         if event.elapsed is not None and event.status is not EventStatus.RUNNING:
