@@ -565,6 +565,13 @@ def _session_apis(config: SessionConfig) -> Optional[ApiData]:
         raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
 
 
+async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
+    """End the session when its launch is over: a launch that a cancelled request left running opens the driver late."""
+    if launch:
+        await asyncio.gather(launch, return_exceptions=True)
+    await asyncio.to_thread(session_manager.terminate_session, session_id)
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
@@ -620,19 +627,26 @@ async def create_session(config: SessionConfig):
             apis=apis,
             templates=templates,
         )
-        reconfigure_logging(session_config)
-        internal_logger.info(
-            "Created session %s with sources: %s",
-            session_id,
-            _loggable(normalized)
-        )
+        launch: Optional[asyncio.Future] = None
+        try:
+            reconfigure_logging(session_config)
+            internal_logger.info(
+                "Created session %s with sources: %s",
+                session_id,
+                _loggable(normalized)
+            )
 
-        launch_request = ExecuteRequest(
-            mode=MODE_KEYWORD,
-            keyword=KEYWORD_LAUNCH_APP,
-            params=[]
-        )
-        driver_session = await execute_keyword(session_id, launch_request)
+            launch_request = ExecuteRequest(
+                mode=MODE_KEYWORD,
+                keyword=KEYWORD_LAUNCH_APP,
+                params=[]
+            )
+            launch = asyncio.ensure_future(execute_keyword(session_id, launch_request))
+            driver_session = await asyncio.shield(launch)
+        except BaseException:
+            # The caller never gets this id, so nothing else can end the session.
+            await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
+            raise
         return SessionResponse(
             session_id=session_id,
             driver_id=(driver_session.data or {}).get(KEY_RESULT)
