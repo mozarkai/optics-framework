@@ -63,25 +63,31 @@ def test_a_step_with_a_wrong_device_stops_the_run_before_it_starts(project, cli,
 
 
 STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
-SIGN_IN = "{who} Signs In,Enter Text,Email,{who}@example.com\n{who} Signs In,Enter Text,#password,secret\n{who} Signs In,Press Element,Sign in\n"
+RIDERS = SOURCES + "devices:\n" + "".join(
+    f"  {device}:\n{BROWSER}    values: {{email: {email}@example.com, other: {other}@example.com}}\n"
+    for device, email, other in [("PH1", "rider", "driver"), ("PH2", "driver", "rider")])
 RIDE_MODULES = (
     "module_name,module_step,param_1,param_2,param_3\n"
-    f"Open Store,Launch App,{STORE}\n" + SIGN_IN.format(who="rider") + SIGN_IN.format(who="driver")
-    + "Rider Is Alone,Assert Presence,rider@example.com,5\nRider Is Alone,Is Element,driver@example.com,invisible,1\n"
-    "Driver Is Alone,Assert Presence,driver@example.com,5\nDriver Is Alone,Is Element,rider@example.com,invisible,1\n"
+    f"Open Store,Launch App,{STORE}\n"
+    "Sign In,Enter Text,Email,${email}\nSign In,Enter Text,#password,${password}\nSign In,Press Element,Sign in\n"
+    "Remember,Evaluate,${first_rider},'${email}'\n"
+    "Is Alone,Assert Presence,${email},5\nIs Alone,Is Element,${other},invisible,1\n"
+    "Recall,Assert Equality,${first_rider},rider@example.com\n"
+    "Rename,Evaluate,${email},'someone'\n"
     "Leave,Close And Terminate App\n"
 )
 RIDE = [
     ("Suite Setup", "Open Store", "PH1"), ("Suite Setup", "Open Store", "PH2"),
-    ("Ride", "rider Signs In", "PH1"), ("Ride", "driver Signs In", "PH2"),
-    ("Ride", "Rider Is Alone", "PH1"), ("Ride", "Driver Is Alone", "PH2"),
+    ("Ride", "Sign In", "PH1"), ("Ride", "Sign In", "PH2"), ("Ride", "Remember", "PH1"),
+    ("Ride", "Is Alone", "PH1"), ("Ride", "Is Alone", "PH2"), ("Ride", "Recall", "PH2"),
     ("Suite Teardown", "Leave", "PH1"), ("Suite Teardown", "Leave", "PH2"),
 ]
 
 
-def _ride(folder, rows=RIDE, modules=RIDE_MODULES, config=DEVICES):
+def _ride(folder, rows=RIDE, config=RIDERS):
     (folder / "config.yaml").write_text(config)
-    (folder / "modules.csv").write_text(modules)
+    (folder / "modules.csv").write_text(RIDE_MODULES)
+    (folder / "elements.csv").write_text("Element_Name,Element_ID\npassword,secret\n")
     (folder / "test_cases.csv").write_text("test_case,test_step,device\n" + "".join(",".join(row) + "\n" for row in rows))
     return folder
 
@@ -93,7 +99,7 @@ def _modules(folder):
             for case in report.iter("testcase") for module in case.findall("kw")]
 
 
-def test_two_browsers_take_turns_and_each_acts_on_its_own_screen(tmp_path, chromium):
+def test_two_browsers_take_turns_and_each_acts_on_its_own_screen_with_its_own_values(tmp_path, chromium):
     folder = _ride(tmp_path)
     assert run_project(str(folder), use_printer=False) is True
     assert _modules(folder) == [(case, module, "PASS") for case, module, _ in RIDE]
@@ -101,17 +107,35 @@ def test_two_browsers_take_turns_and_each_acts_on_its_own_screen(tmp_path, chrom
 
 
 def test_a_failed_step_fails_its_test_case_and_the_teardown_still_runs_on_each_device(tmp_path, chromium):
-    both_on_one_browser = [(case, module, "PH1" if module == "driver Signs In" else device) for case, module, device in RIDE]
-    folder = _ride(tmp_path, rows=both_on_one_browser)
+    folder = _ride(tmp_path, rows=[row for row in RIDE if row != ("Ride", "Sign In", "PH2")])
     assert run_project(str(folder), use_printer=False) is False
     assert _modules(folder)[4:] == [
-        ("Ride", "Rider Is Alone", "FAIL"), ("Ride", "Driver Is Alone", "NOT_RUN"),
+        ("Ride", "Is Alone", "PASS"), ("Ride", "Is Alone", "FAIL"), ("Ride", "Recall", "NOT_RUN"),
         ("Suite Teardown", "Leave", "PASS"), ("Suite Teardown", "Leave", "PASS"),
     ]
 
 
+@pytest.mark.parametrize(("config", "passes"), [(RIDERS, True), (RIDERS.replace(", other: rider@example.com", ""), False)],
+                         ids=["each device has the values", "one device lacks a value"])
+def test_a_dry_run_reads_the_values_of_the_device_of_each_step(tmp_path, cli, config, passes):
+    result = cli("dry_run", str(_ride(tmp_path, config=config)), "--output", "plain")
+    lacks = re.findall(r'FAIL +module "(.+?)"', result.stdout)
+    assert (result.returncode == 0, lacks) == (passes, [] if passes else ["Is Alone"])
+
+
+@pytest.mark.parametrize("command", ["execute", "dry_run"])
+@pytest.mark.parametrize(("step", "refusal"), [
+    (("Ride", "Rename", "PH1"), "'email' is a value of device PH1"),
+    (("Ride", "Remember", "PH1"), "'first_rider' is a value of device PH2"),
+], ids=["a value of the step's device", "a value of another device"])
+def test_a_step_cannot_store_a_name_that_a_device_value_holds(tmp_path, cli, command, step, refusal):
+    config = RIDERS.replace("other: rider@example.com", "other: rider@example.com, first_rider: nobody")
+    result = cli(command, str(_ride(tmp_path, rows=[step], config=config)), "--output", "plain")
+    assert (result.returncode != 0, refusal in result.stdout) == (True, True)
+
+
 def test_a_device_that_cannot_start_stops_the_run_and_is_named(tmp_path, cli):
-    folder = _ride(tmp_path, config=DEVICES + "  PH3:\n    driver_sources:\n      - playwrite: {enabled: true}\n",
+    folder = _ride(tmp_path, config=RIDERS + "  PH3:\n    driver_sources:\n      - playwrite: {enabled: true}\n",
                    rows=[*RIDE, ("Ride", "Leave", "PH3")])
     result = cli("execute", str(folder), "--output", "plain")
     assert (result.returncode != 0, "Device PH3 did not start" in _shown(result), result.stdout) == (True, True, "")
