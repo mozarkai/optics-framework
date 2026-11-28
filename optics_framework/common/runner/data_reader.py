@@ -5,7 +5,7 @@ import re
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
-from typing import Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
+from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -376,6 +376,12 @@ def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
     ]
 
 
+def yaml_items(written: object) -> list:
+    """What a YAML test case or module holds, written as a list or as one string."""
+    items = [written] if isinstance(written, str) else written
+    return [item for item in items if item is not None] if isinstance(items, list) else []
+
+
 def yaml_steps(written: object) -> list[str]:
     """A YAML test case's or module's steps, written as a list or as one string; empty items are dropped."""
     items = [written] if isinstance(written, str) else written
@@ -580,7 +586,9 @@ class YAMLDataReader(DataReader):
         """
         test_cases = {}
         for name, written in yaml_section(self.read_file(file_path), "test_cases"):
-            name, steps = str(name).strip(), yaml_steps(written)
+            name = str(name).strip()
+            named = (_test_case_step(step, f"{file_path}: test case '{name}'") for step in yaml_items(written))
+            steps = [step for step in named if step]
             if name and steps:
                 test_cases[name] = steps
         return test_cases

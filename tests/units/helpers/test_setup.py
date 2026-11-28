@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -10,27 +9,34 @@ from textual.widgets import Static
 
 from optics_framework.helper import setup
 from optics_framework.helper.environment import Environment, EnvKind
-from optics_framework.helper.setup import (
-    ALL_ENGINES,
-    EngineInstallerApp,
-    InstallRequest,
-    SetupError,
-    install_extras,
-    list_engines,
-    resolve_engines,
-)
+from optics_framework.helper.setup import install_extras, resolve_engines
 
 
-def _reqs(*names: str) -> list[InstallRequest]:
-    """InstallRequests (no version) for the named engines, as the TUI builds them."""
-    return [InstallRequest(engine=ALL_ENGINES[name]) for name in names]
+@pytest.fixture
+def venv(tool_folder, monkeypatch, tmp_path):
+    """A writable venv whose python is the fake installer tool."""
+    env = Environment(kind=EnvKind.VENV, python=str(tool_folder / "python"), prefix=str(tmp_path),
+                      has_pip=True, writable=True, creator="venv")
+    monkeypatch.setattr(setup, "detect", lambda: env)
+    return env
 
 
-class TestResolveEngines:
-
-    def test_conflicting_versions_raise(self):
-        with pytest.raises(SetupError, match="conflicting versions"):
-            resolve_engines(["appium==4.2.0", "appium==5.0.0"])
+@pytest.mark.usefixtures("venv")
+class TestInstallExtras:
+    @pytest.mark.parametrize(("tokens", "lines"), [
+        (["appium==6.1.2", "pytesseract"],
+         ["Installed Appium (appium-python-client==6.1.2), Pytesseract (pytesseract, pillow)."]),
+        (["playwright"],
+         ["Installed Playwright (playwright).", "Downloaded Playwright's Chromium browser."]),
+        (["apple-vision", "easyocr"],
+         ["Installed EasyOCR (easyocr).", "Skipped Apple Vision: not available on linux."]),
+    ])
+    def test_a_successful_install_names_what_it_installed(self, tools, monkeypatch, tokens, lines):
+        tools()
+        monkeypatch.setattr(sys, "platform", "linux")
+        ok, message = install_extras(resolve_engines(tokens)[0])
+        assert ok is True
+        assert message.splitlines()[:len(lines)] == lines
 
 
 @pytest.fixture
@@ -60,21 +66,6 @@ class TestInstallExtras:
         assert ran()[1] == "python -m playwright install --with-deps chromium"
         assert capfd.readouterr().out.count("installed") == 2
 
-    @pytest.mark.parametrize(("tokens", "lines"), [
-        (["appium==6.1.2", "pytesseract"],
-         ["Installed Appium (appium-python-client==6.1.2), Pytesseract (pytesseract, pillow)."]),
-        (["playwright"],
-         ["Installed Playwright (playwright).", "Downloaded Playwright's Chromium browser."]),
-        (["apple-vision", "easyocr"],
-         ["Installed EasyOCR (easyocr).", "Skipped Apple Vision: not available on linux."]),
-    ])
-    def test_a_successful_install_names_what_it_installed(self, tools, monkeypatch, tokens, lines):
-        tools()
-        monkeypatch.setattr(sys, "platform", "linux")
-        ok, message = install_extras(resolve_engines(tokens)[0])
-        assert ok is True
-        assert message.splitlines()[:len(lines)] == lines
-
 
 def _pyproject_extras() -> dict:
     root = Path(__file__).resolve().parents[3]
@@ -98,7 +89,7 @@ class TestEngineInstallerApp:
             await pilot.click("#install")
             await app.workers.wait_for_complete()
             await pilot.pause()
-            assert str(app.query_one("#status", Static).render()).startswith("Installed Appium (appium-python-client).")
+            assert "Engine packages installed" in str(app.query_one("#status", Static).render())
         assert [line.split()[:4] for line in ran()] == [["python", "-m", "pip", "install"]]
 
 

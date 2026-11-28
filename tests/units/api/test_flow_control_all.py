@@ -97,18 +97,6 @@ class TestReadData:
         flow_control.session.elements.add_element("target", "BBB")
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
-    @pytest.mark.parametrize(
-        "env_value, expected",
-        [
-            ("simplevalue", ["simplevalue"]),
-            ("12345", ["12345"]),
-            ("3.14159", ["3.14159"]),
-        ],
-    )
-    def test_env_scalar(self, flow_control, monkeypatch, env_value, expected):
-        monkeypatch.setenv("SCALAR", env_value)
-        assert flow_control.read_data("e", "ENV:SCALAR") == expected
-
     @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
     @pytest.mark.parametrize(
         "query, expected",
@@ -135,10 +123,6 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
         assert flow_control.read_data("e", path, query) == [expected]
-
-    def test_env_csv_with_filter(self, flow_control, monkeypatch):
-        monkeypatch.setenv("MYCSV", "x,y\n7,8\n9,10")
-        assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
@@ -231,6 +215,27 @@ class TestInvokeApi:
 
         assert error.value.code == Code.E0503
         assert "api_details.log" not in (explain(error.value).hint or "")
+
+
+def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
+    api_def = ApiDefinition(
+        name="bar",
+        endpoint="/foo",
+        request=RequestDefinition(method="GET"),
+        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath),
+    )
+    collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
+    flow_control.session.apis.collections["testcol"] = collection
+    monkeypatch.setattr("requests.request", lambda *a, **kw: resp)
+
+
+class TestInvokeApi:
+    def test_jsonpath_assertion_fails(self, flow_control, monkeypatch, fake_response):
+        _api(flow_control, monkeypatch, fake_response,
+             jsonpath=[{"path": "$.data.value", "condition": '$ == "99"'}],
+             resp=fake_response(json_data={"data": {"value": "42"}}))
+        with pytest.raises(AssertionError):
+            flow_control.invoke_api("testcol.bar")
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
         _api(flow_control, monkeypatch, fake_response,

@@ -1578,6 +1578,41 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     return depth, quote
 
 
+def env_number(name: str, default: float) -> float:
+    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
+    try:
+        return max(float(os.environ.get(name, "") or default), 0.0)
+    except ValueError:
+        return default
+
+
+def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
+    """The capabilities as the Appium server reads them: each key in appium:options moves up with the appium: prefix."""
+    options = caps.get("appium:options")
+    if not isinstance(options, dict):
+        return caps
+    rest = {k: v for k, v in caps.items() if k != "appium:options"}
+    return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
+
+
+def server_address(server_url: str) -> str:
+    """The server's address in one form: this machine under one name, the port always given, no credentials."""
+    parts = urlsplit(server_url)
+    host = parts.hostname or ""
+    try:
+        address = ipaddress.ip_address(host)
+        local = address.is_loopback or address.is_unspecified
+    except ValueError:
+        local = host == "localhost"
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, "")
+    return urlunsplit(parts._replace(netloc=f"{'localhost' if local else host}:{port}", path=parts.path.rstrip("/")))
+
+
+def is_password_field(attrs: Any) -> bool:
+    """A web input's attributes name a password: its type, or the autocomplete a "show password" toggle keeps."""
+    return str(attrs.get("type") or "").lower() == "password" or "password" in str(attrs.get("autocomplete") or "").lower()
+
+
 def appium_page_source(driver: Any) -> str:
     """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
     return driver.page_source() if hasattr(driver, "driver") else driver.page_source

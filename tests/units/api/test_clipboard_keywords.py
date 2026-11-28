@@ -7,9 +7,9 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.models import ElementData
-from optics_framework.common.logging_config import SENSITIVE_PREFIX, use_secrets
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
 from optics_framework.optics import Optics
-from tests.units.fakes import Node, Phone, phone_keywords
+from tests.units.fakes import Node, Phone, optics_over, phone_keywords
 
 pytestmark = pytest.mark.white_box
 
@@ -26,9 +26,7 @@ def optics(tmp_path, fake_time):
     """The Optics facade over a session on the fake phone, so each call goes through its wrapper."""
     def build(phone=None, **options):
         phone = phone or Phone([Node("Home", (10, 10))])
-        facade = Optics()
-        facade.action_keyword = phone_keywords(phone, tmp_path, **options).action_keyword
-        return phone, facade
+        return phone, optics_over(action_keyword=phone_keywords(phone, tmp_path, **options).action_keyword)
 
     return build
 
@@ -42,13 +40,11 @@ def test_get_and_set_clipboard_text_round_trip(optics):
 
 def test_set_clipboard_text_strips_secret_prefix(optics):
     phone, facade = optics()
-    secrets: set[str] = set()
-    use_secrets(secrets)
 
     facade.set_clipboard_text(f"{SENSITIVE_PREFIX}invite-token")
 
     assert phone.clipboard == "invite-token"
-    assert "invite-token" in secrets
+    assert mask_secrets("copied invite-token") == "copied ****"
 
 
 def test_get_clipboard_text_store_as_registers_secret_named_values(optics):

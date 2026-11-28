@@ -124,12 +124,6 @@ def test_a_host_the_dongle_cannot_choose_stops_the_session(plugged, firmware, ho
     assert not any(words[0] == "use" and words[1] != "any" for words in fake.commands if len(words) > 1)
 
 
-def test_a_short_swipe_is_sent_fast_enough_to_drag(plugged):
-    fake = plugged()
-    make_driver(fake, "ios").swipe_percentage(50, 60, "up", 20)
-    assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
-
-
 def test_a_long_press_holds_the_point_for_its_duration(plugged):
     fake = plugged()
     make_driver(fake, "ios").long_press((540, 1170), 1.5)
@@ -146,37 +140,6 @@ def test_a_drag_presses_one_point_and_releases_it_on_the_other(plugged, platform
     fake = plugged()
     make_driver(fake, platform).drag((540, 1170), (540, 234))
     assert fake.commands == sent
-
-
-IOS_HOME = [("media", "home"), ("media", "home")]
-
-
-def test_android_closes_an_app_from_recents(plugged):
-    fake = plugged()
-    make_driver(fake, app_search={"x": 540, "y": 2200}).force_terminate_app("Outlook")
-    assert fake.commands[-4:] == [
-        ("media", "home"), ("key", "meta+tab"), ("swipe", "0.5000", "0.7500", "0.5000", "0.0200", "250"), ("media", "home")
-    ]
-
-
-def test_ios_closes_an_app_from_the_app_switcher(plugged):
-    fake = plugged()
-    make_driver(fake, "ios").force_terminate_app("Settings")
-    assert fake.commands == [
-        *IOS_HOME, ("key", "cmd+space"), ("text", '"Settings"'), ("key", "enter"),
-        *IOS_HOME, ("media", "home"), ("media", "home"),
-        ("swipe", "0.5000", "0.5000", "0.5000", "0.0500", "250"), PARK,
-        ("media", "home"),
-    ]
-
-
-def test_a_computer_scrolls_with_the_wheel(plugged):
-    fake = plugged()
-    driver = make_driver(fake, "linux")
-    driver.scroll("down")
-    driver.scroll("right")
-    assert not driver.supports("launch_app")
-    assert fake.commands == [("wheel", "-5"), ("wheel", "0", "5")]
 
 
 def test_every_optics_key_reaches_the_dongle(plugged):

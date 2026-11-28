@@ -72,9 +72,9 @@ def load_modules(module_files: List[str]) -> ModuleData:
     # from a keyword call by name, and the module it names may be defined in another file.
     module_names: Set[str] = set()
     for file_path in module_files:
-        module_names |= _read_module_names(readers[file_path.lower().endswith(".csv")], file_path)
+        module_names |= _read_module_names(readers[file_path.endswith(".csv")], file_path)
     for file_path in module_files:
-        reader = readers[file_path.lower().endswith(".csv")]
+        reader = readers[file_path.endswith(".csv")]
         modules = (
             reader.read_modules(file_path, module_names)
             if _reader_accepts_module_names(reader)
@@ -296,7 +296,7 @@ def identify_file_content(file_path: str) -> Set[str]:
     :param file_path: Path to the file.
     :return: Set of content types ('test_cases', 'modules', 'elements').
     """
-    if file_path.lower().endswith(".csv"):
+    if file_path.endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
         return _identify_yaml_content(load_project_yaml(file_path) or {})
@@ -726,6 +726,8 @@ class RunnerArgs(BaseModel):
 class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
+    opens_devices = True
+
     def __init__(self, args: RunnerArgs):
         self.folder_path = args.folder_path
         self.runner = args.runner
@@ -780,7 +782,7 @@ class BaseRunner:
     def _load_test_cases(self, test_case_files):
         self.test_cases_data: Dict[str, Any] = {}
         for file_path in test_case_files:
-            reader = self.csv_reader if file_path.lower().endswith(".csv") else self.yaml_reader
+            reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
             test_cases = reader.read_test_cases(file_path)
             self.test_cases_data = merge_dicts(
                 self.test_cases_data, test_cases, "test_cases"
@@ -799,7 +801,7 @@ class BaseRunner:
         """
         self.elements_data: ElementData = ElementData()
         for file_path in element_files:
-            reader = self.csv_reader if file_path.lower().endswith(".csv") else self.yaml_reader
+            reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
             elements = reader.read_elements(file_path)
             for name, values in elements.items():
                 self._add_or_merge_element(name, values)
@@ -909,6 +911,7 @@ class BaseRunner:
                 self.api_data,
                 self.templates_data,
                 self.error_definitions_data,
+                open_devices=self.opens_devices,
             )
         except OpticsError as error:
             abort_with_panel([
@@ -988,6 +991,8 @@ class ExecuteRunner(BaseRunner):
 
 
 class DryRunRunner(BaseRunner):
+    opens_devices = False
+
     async def execute(self):
         """Perform dry run of test cases."""
         return await self.run("dry_run")

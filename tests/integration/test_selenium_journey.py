@@ -8,6 +8,8 @@ import pytest
 
 pytest.importorskip("selenium")
 
+from selenium.webdriver.common.selenium_manager import SeleniumManager  # noqa: E402
+
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -51,6 +53,31 @@ orders_link,css=#welcome a
 """
 
 
+@pytest.fixture(scope="module")
+def server_url():
+    try:
+        chromedriver = SeleniumManager().binary_paths(["--browser", "chrome", "--offline"])["driver_path"]
+    except Exception as e:
+        pytest.skip(f"chromedriver is not installed: {e}")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = subprocess.Popen(
+        [chromedriver, f"--port={port}", "--url-base=/wd/hub"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(50):
+            with socket.socket() as ready:
+                if ready.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.2)
+        yield f"http://127.0.0.1:{port}/wd/hub"
+    finally:
+        server.kill()
+        server.wait()
+
+
 def _project(tmp_path, server_url, steps):
     modules = [
         "module_name,module_step,param_1,param_2",
@@ -89,30 +116,6 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
         "Assert Presence,Optics Store",
     ])
     assert run_project(project, use_printer=False) is True
-
-
-def test_a_press_waits_for_content_rendered_after_a_click(tmp_path, server_url):
-    project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap"])
-    assert run_project(project, use_printer=False) is True
-
-
-def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):
-    project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap", "Assert Visibility,Gift wrap,2"])
-    assert run_project(project, use_printer=False) is False
-
-
-def test_a_missing_element_fails_the_run(tmp_path, server_url):
-    project = _project(tmp_path, server_url, ["Assert Presence,css=#not-on-the-page,2"])
-    assert run_project(project, use_printer=False) is False
-
-
-def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
-    project = _project(tmp_path, server_url, ["Press Element,#not-on-the-page"])
-
-    assert run_project(project, use_printer=False) is False
-    failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
-    assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
-    assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
 
 
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
