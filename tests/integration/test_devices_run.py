@@ -1,7 +1,11 @@
 """A test case whose steps name their devices: the steps are read from CSV and YAML, checked and run."""
+import pathlib
 import re
+from xml.etree import ElementTree
 
 import pytest
+
+from optics_framework.helper.execute import run_project
 
 pytestmark = pytest.mark.black_box
 
@@ -58,8 +62,63 @@ def test_a_step_with_a_wrong_device_stops_the_run_before_it_starts(project, cli,
     assert (result.returncode != 0, problem in _shown(result)) == (True, True)
 
 
-def test_execute_does_not_run_a_devices_block_yet(project, cli):
-    result = cli("execute", str(project([("Greet", "PH1"), ("Wave", "PH2")])))
+STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
+SIGN_IN = "{who} Signs In,Enter Text,Email,{who}@example.com\n{who} Signs In,Enter Text,#password,secret\n{who} Signs In,Press Element,Sign in\n"
+RIDE_MODULES = (
+    "module_name,module_step,param_1,param_2,param_3\n"
+    f"Open Store,Launch App,{STORE}\n" + SIGN_IN.format(who="rider") + SIGN_IN.format(who="driver")
+    + "Rider Is Alone,Assert Presence,rider@example.com,5\nRider Is Alone,Is Element,driver@example.com,invisible,1\n"
+    "Driver Is Alone,Assert Presence,driver@example.com,5\nDriver Is Alone,Is Element,rider@example.com,invisible,1\n"
+    "Leave,Close And Terminate App\n"
+)
+RIDE = [
+    ("Suite Setup", "Open Store", "PH1"), ("Suite Setup", "Open Store", "PH2"),
+    ("Ride", "rider Signs In", "PH1"), ("Ride", "driver Signs In", "PH2"),
+    ("Ride", "Rider Is Alone", "PH1"), ("Ride", "Driver Is Alone", "PH2"),
+    ("Suite Teardown", "Leave", "PH1"), ("Suite Teardown", "Leave", "PH2"),
+]
+
+
+def _ride(folder, rows=RIDE, modules=RIDE_MODULES, config=DEVICES):
+    (folder / "config.yaml").write_text(config)
+    (folder / "modules.csv").write_text(modules)
+    (folder / "test_cases.csv").write_text("test_case,test_step,device\n" + "".join(",".join(row) + "\n" for row in rows))
+    return folder
+
+
+def _modules(folder):
+    """Each module of the one report, with its test case and its status."""
+    report = ElementTree.parse(folder / "execution_output" / "junit_output.xml")
+    return [(case.get("name"), module.get("name"), module.get("status"))
+            for case in report.iter("testcase") for module in case.findall("kw")]
+
+
+def test_two_browsers_take_turns_and_each_acts_on_its_own_screen(tmp_path, chromium):
+    folder = _ride(tmp_path)
+    assert run_project(str(folder), use_printer=False) is True
+    assert _modules(folder) == [(case, module, "PASS") for case, module, _ in RIDE]
+    assert [path.name for path in (folder / "execution_output").glob("junit_output*")] == ["junit_output.xml"]
+
+
+def test_a_failed_step_fails_its_test_case_and_the_teardown_still_runs_on_each_device(tmp_path, chromium):
+    both_on_one_browser = [(case, module, "PH1" if module == "driver Signs In" else device) for case, module, device in RIDE]
+    folder = _ride(tmp_path, rows=both_on_one_browser)
+    assert run_project(str(folder), use_printer=False) is False
+    assert _modules(folder)[4:] == [
+        ("Ride", "Rider Is Alone", "FAIL"), ("Ride", "Driver Is Alone", "NOT_RUN"),
+        ("Suite Teardown", "Leave", "PASS"), ("Suite Teardown", "Leave", "PASS"),
+    ]
+
+
+def test_a_device_that_cannot_start_stops_the_run_and_is_named(tmp_path, cli):
+    folder = _ride(tmp_path, config=DEVICES + "  PH3:\n    driver_sources:\n      - playwrite: {enabled: true}\n",
+                   rows=[*RIDE, ("Ride", "Leave", "PH3")])
+    result = cli("execute", str(folder), "--output", "plain")
+    assert (result.returncode != 0, "Device PH3 did not start" in _shown(result), result.stdout) == (True, True, "")
+
+
+def test_the_pytest_runner_does_not_run_a_devices_block_yet(project, cli):
+    result = cli("execute", str(project([("Greet", "PH1"), ("Wave", "PH2")])), "--runner", "pytest")
     assert (result.returncode != 0, "cannot run a devices block yet" in _shown(result)) == (True, True)
 
 

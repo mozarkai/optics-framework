@@ -241,8 +241,11 @@ class TestRunner(Runner):
         keyword_map: Dict[str, Callable[..., Any]],
         result_printer: IResultPrinter,
         event_manager,
+        devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]] | None = None,
     ) -> None:
         self.session = session
+        self.screen = session
+        self._devices = devices or {}
         self.session_id = session.session_id
         self.test_cases = self.session.test_cases
         self.modules = self.session.modules
@@ -699,7 +702,7 @@ class TestRunner(Runner):
         return output_dir
 
     def _screen_readable(self) -> bool:
-        return self._end_of_run_driver_open() and bool(self.session.optics.get_element_source().instances)
+        return self._end_of_run_driver_open() and bool(self.screen.optics.get_element_source().instances)
 
     def _end_of_run_driver_open(self) -> bool:
         """Best-effort check that the driver session is still alive.
@@ -711,7 +714,7 @@ class TestRunner(Runner):
         routes attribute access through ``__getattr__``, which hides the real
         value behind a generated callable.
         """
-        driver_fallback = getattr(self.session, "driver", None)
+        driver_fallback = getattr(self.screen, "driver", None)
         if driver_fallback is None:
             return False
         active_driver = getattr(driver_fallback, "active_instance", None)
@@ -740,9 +743,9 @@ class TestRunner(Runner):
 
     def _strategy_manager(self) -> StrategyManager:
         return StrategyManager(
-            self.session.optics.get_element_source(),
-            self.session.optics.get_text_detection(),
-            self.session.optics.get_image_detection(),
+            self.screen.optics.get_element_source(),
+            self.screen.optics.get_text_detection(),
+            self.screen.optics.get_image_detection(),
         )
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
@@ -819,6 +822,11 @@ class TestRunner(Runner):
         except Exception as e:
             internal_logger.warning("Error detection scan failed: %s", e)
 
+    def _use_device(self, identifier: Optional[str]) -> None:
+        """Point the keywords and the screen captures at a step's device; a step with no device changes nothing."""
+        if identifier is not None:
+            self.screen, self.keyword_map = self._devices[identifier]
+
     async def _process_module(
         self,
         module_node: ModuleNode,
@@ -826,6 +834,7 @@ class TestRunner(Runner):
         extra: Dict[str, str],
         dry_run: bool,
     ) -> bool:
+        self._use_device(module_node.device)
         module_result = self._find_result(test_case_result.name, module_node)
         start_time = time.time()
         module_node.state = State.RUNNING
