@@ -352,10 +352,11 @@ class Config(BaseModel):
         for identifier in devices:
             if not _DEVICE_IDENTIFIER.fullmatch(identifier):
                 raise ValueError(f"'{identifier}' is not a device identifier; use letters, digits, '-' and '_'")
-            twin = seen.setdefault(identifier.casefold(), identifier)
+            twin = seen.setdefault(identifier.casefold().replace("-", ""), identifier)
             if twin != identifier:
-                # Report and failure files carry the identifier, and some file systems ignore case.
-                raise ValueError(f"'{twin}' and '{identifier}' differ only by case")
+                # Failure files carry the identifier: some file systems ignore case, and a file name drops the '-'.
+                how = "case" if twin.casefold() == identifier.casefold() else "'-'"
+                raise ValueError(f"'{twin}' and '{identifier}' differ only by {how}")
         return devices
 
     @model_validator(mode="after")
