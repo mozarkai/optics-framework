@@ -197,3 +197,13 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_launch_app_opens_the_url_it_names_in_an_open_browser(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch App,{(FIXTURE / 'orders.html').as_uri()}",
+        "Assert Presence,Your orders,2",
+        "Launch App",
+        "Assert Presence,Optics Store,2",
+    ])
+    assert run_project(project, use_printer=False) is True
