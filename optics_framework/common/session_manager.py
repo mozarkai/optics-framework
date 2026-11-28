@@ -161,6 +161,16 @@ class Session:
             _release(session_id, self._session_dir)
             raise
 
+    def connect(self) -> None:
+        """Start the session of each device of the run, one after the other; the first that cannot start stops the rest."""
+        for identifier, device in self.devices.items():
+            self.idle.use(identifier)
+            try:
+                for driver in device.driver.instances if device.driver else ():
+                    driver.connect()
+            except OpticsError as error:
+                raise OpticsError(error.code, message=f"Device {identifier} did not connect", cause=error) from error
+
     def _open(self, config: Config,
               test_cases: Optional[TestCaseNode],
               modules: Optional[ModuleData],
