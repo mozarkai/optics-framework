@@ -142,11 +142,11 @@ def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch, test
     assert f"more than one {kind}" in err
 
 
-def _execute(tmp_path, *args: str) -> subprocess.Popen:
+def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL) -> subprocess.Popen:
     env = {k: v for k, v in os.environ.items() if k != "OPTICS_SKIP_PREFLIGHT"}
     return subprocess.Popen(  # nosec B603
         [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(tmp_path), *args],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        stdout=stdout, stderr=subprocess.DEVNULL, env=env, text=True,
     )
 
 
@@ -159,34 +159,61 @@ class _Hang(BaseHTTPRequestHandler):
         pass
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGINT to send to a child process")
-@pytest.mark.parametrize("sig, exit_code", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
-def test_a_stopped_run_gives_the_running_test_case_e0706(tmp_path, sig, exit_code):
+@pytest.fixture
+def slow_api(tmp_path):
+    """A project whose test case TC Hang calls an API that answers only when the test releases it."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Hang)
     server.called, server.release = threading.Event(), threading.Event()
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    try:
-        (tmp_path / "apis.yaml").write_text(
-            "api:\n  collections:\n    slow:\n      name: Slow\n"
-            f"      base_url: http://127.0.0.1:{server.server_port}\n"
-            "      apis:\n        hang:\n          name: Hang\n          endpoint: /hang\n"
-            "          request:\n            method: GET\n"
-        )
-        _project(tmp_path, "TC Hang,Call Slow API\nSuite Teardown,Pass\n",
-                 modules=_MODULES + "Call Slow API,Invoke API,slow.hang,\n")
-        run = _execute(tmp_path)
-        assert server.called.wait(60), "the run never reached Invoke API"
-        run.send_signal(sig)
-        assert run.wait(60) == exit_code
-    finally:
-        server.release.set()
-        server.shutdown()
+    (tmp_path / "apis.yaml").write_text(
+        "api:\n  collections:\n    slow:\n      name: Slow\n"
+        f"      base_url: http://127.0.0.1:{server.server_port}\n"
+        "      apis:\n        hang:\n          name: Hang\n          endpoint: /hang\n"
+        "          request:\n            method: GET\n"
+    )
+    _project(tmp_path, "TC Hang,Call Slow API\nSuite Teardown,Pass\n",
+             modules=_MODULES + "Call Slow API,Invoke API,slow.hang,\n")
+    yield server
+    server.release.set()
+    server.shutdown()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGINT to send to a child process")
+@pytest.mark.parametrize("sig, exit_code", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_a_stopped_run_gives_the_running_test_case_e0706(tmp_path, slow_api, sig, exit_code):
+    run = _execute(tmp_path)
+    assert slow_api.called.wait(60), "the run never reached Invoke API"
+    run.send_signal(sig)
+    assert run.wait(60) == exit_code
     cases, _ = _report(tmp_path)
     hang = cases["TC Hang"]
     assert hang.get("status") == "ERROR"
     assert hang.find("error").get("code") == "E0706"
     assert hang.find("kw/kw").get("code") == "E0706"
     assert cases["Suite Teardown"].get("status") == "NOT_RUN"
+
+
+@_RUNNERS
+@pytest.mark.parametrize("output", ["plain", "jsonl"])
+def test_a_piped_run_prints_a_step_while_the_step_runs(tmp_path, slow_api, runner, output):
+    run = _execute(tmp_path, "--runner", runner, "--output", output, stdout=subprocess.PIPE)
+    printed = threading.Event()
+
+    def read() -> None:
+        for line in run.stdout:
+            if "Invoke API" in line:
+                printed.set()
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        assert slow_api.called.wait(60), "the run never reached Invoke API"
+        # The API holds its answer for 30 s, so a line that comes in 10 s was printed while the step ran.
+        assert printed.wait(10)
+    finally:
+        slow_api.release.set()
+        try:
+            run.wait(60)
+        finally:
+            run.kill()
 
 
 def _unreachable_appium(tmp_path) -> None:

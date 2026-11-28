@@ -143,6 +143,8 @@ class EventManager:
         event = redact_event(event)
         internal_logger.debug(f"Publishing event: {event.model_dump()}")
         await self.event_queue.put(event)
+        # The put never suspends, and a runner calls its keywords inside the loop: the subscribers get the event now.
+        await asyncio.sleep(0)
 
     async def publish_command(self, command: CommandType, entity_id: str, params: Optional[List[str]] = None, parent_id: Optional[str] = None):
         """Publish a command to the queue."""
