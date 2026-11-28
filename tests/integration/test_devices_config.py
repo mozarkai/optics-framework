@@ -55,8 +55,8 @@ def dry_run(cli):
                  "devices.PH1.values.pin: put the value in quotes", id="a device value that YAML does not read as text"),
     pytest.param("devices:\n  PH1:" + _phone("R1") + "  PH2:" + _phone("R1"),
                  "PH1 and PH2 both name udid R1 for appium", id="two phones with one udid"),
-    pytest.param("devices:\n  PH1:" + _phone("R1") + "  PH2:" + _phone(),
-                 "PH2 sets no udid for appium, and PH1 uses appium too", id="a second phone with no udid"),
+    pytest.param("devices:\n  PH1:" + _phone("R1") + "  PH2:" + _phone("R1").replace("udid", "'appium:udid'"),
+                 "PH1 and PH2 both name udid R1 for appium", id="one udid, written with and without its prefix"),
     pytest.param("devices:\n  PH1:" + _dongle("A1") + "  PH2:" + _dongle(),
                  "PH2 sets no serial for ble, and PH1 uses ble too", id="a second dongle with no serial"),
     pytest.param(CAMERA + "devices:\n  PH1:" + _dongle("A1") + "  PH2:" + _dongle("A2"),
@@ -71,11 +71,12 @@ def test_a_wrong_devices_block_stops_the_run_and_names_the_field(project, dry_ru
 
 @pytest.mark.parametrize("devices", [
     "  PH1:" + _phone() + "  PH2:" + BROWSER,
+    "  PH1:" + _phone("R1") + "  PH2:" + _phone() + "  PH3:" + _phone(),
     "  PH1:" + _phone("emulator-5554") + "  PH2:" + _phone("emulator-5554", url="http://other:4723"),
     "  PH1:" + _phone(platform="Mac") + "  PH2:" + _phone(platform="Mac", url="http://other:4723"),
     "  PH1:" + _dongle("A1") + "    elements_sources:\n      - camera_screenshot: {enabled: true, capabilities: {camera_index: 0}}\n"
     + "  PH2:" + _dongle("A2") + "    elements_sources:\n      - camera_screenshot: {enabled: true, capabilities: {camera_index: 1}}\n",
-], ids=["one phone and a browser", "one udid on two servers", "two desktops", "a dongle and a camera for each device"])
+], ids=["one phone and a browser", "phones that their server picks", "one udid on two servers", "two desktops", "a dongle and a camera for each device"])
 def test_devices_that_each_have_their_own_hardware_are_accepted(project, dry_run, devices):
     (project / "test_cases.csv").write_text("test_case,test_step,device\nGreet,Wait,PH1\n")
     (project / "config.yaml").write_text(SHARED + "devices:\n" + devices)
