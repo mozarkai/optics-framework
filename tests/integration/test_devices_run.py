@@ -1,4 +1,5 @@
-"""A test case whose steps name their devices: the steps are read from CSV and YAML, checked and run."""
+"""A test case whose steps name their devices: the steps are read from CSV and YAML, checked, run and reported."""
+import json
 import pathlib
 import re
 from xml.etree import ElementTree
@@ -42,10 +43,14 @@ def _shown(result):
     return " ".join((result.stdout + result.stderr).replace("│", " ").split())
 
 
-def test_a_dry_run_runs_a_module_once_for_each_step_that_names_it(project, cli):
-    result = cli("dry_run", str(project([("Greet", "PH1"), ("Greet", "PH2"), ("Wave", "PH1")])), "--output", "plain")
-    modules = re.findall(r'PASS +module "(\w+)"', result.stdout)
-    assert (result.returncode, modules) == (0, ["Greet", "Greet", "Wave"])
+RUNNERS = pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+
+
+@RUNNERS
+def test_a_dry_run_runs_a_module_once_for_each_step_that_names_it_and_names_the_device(project, cli, runner):
+    steps = [("Greet", "PH1"), ("Greet", "PH2"), ("Wave", "PH1")]
+    result = cli("dry_run", str(project(steps)), "--runner", runner, "--output", "plain")
+    assert (result.returncode, re.findall(r'PASS +module "(\w+)" on (\w+)', result.stdout)) == (0, steps)
 
 
 @pytest.mark.parametrize(("config", "steps", "problem"), [
@@ -67,7 +72,7 @@ def test_a_project_with_no_devices_block_runs_each_step_on_its_one_device_and_sa
     modules = re.findall(r'PASS +module "(\w+)"', result.stdout)
     log = " ".join(re.sub(r"\w+\.py:\d+", " ", result.stdout + result.stderr).split())
     said = "config.yaml has no devices block, so the device of a step (phone, tablet) is ignored" in log
-    assert (result.returncode, modules, said) == (0, ["Greet", "Wave"], True)
+    assert (result.returncode, modules, said, '" on ' in result.stdout) == (0, ["Greet", "Wave"], True, False)
 
 
 STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
@@ -100,27 +105,61 @@ def _ride(folder, rows=RIDE, config=RIDERS):
     return folder
 
 
+def _report(folder):
+    return ElementTree.parse(folder / "execution_output" / "junit_output.xml")
+
+
 def _modules(folder):
-    """Each module of the one report, with its test case and its status."""
-    report = ElementTree.parse(folder / "execution_output" / "junit_output.xml")
-    return [(case.get("name"), module.get("name"), module.get("status"))
-            for case in report.iter("testcase") for module in case.findall("kw")]
+    """Each module of the one report, with its test case, its device and its status; a step has the device of its module."""
+    return [(case.get("name"), module.get("name"), "+".join({module.get("device"), *(step.get("device") for step in module)}), module.get("status"))
+            for case in _report(folder).iter("testcase") for module in case.findall("kw")]
 
 
-def test_two_browsers_take_turns_and_each_acts_on_its_own_screen_with_its_own_values(tmp_path, chromium):
+def _saved(folder, capture):
+    """The files of one capture, without the time that each name starts with."""
+    return sorted(path.name.split("-")[-1] for path in (folder / "execution_output").glob(f"*-{capture}_*"))
+
+
+@RUNNERS
+def test_two_browsers_take_turns_and_each_acts_on_its_own_screen_with_its_own_values(tmp_path, chromium, runner):
     folder = _ride(tmp_path)
-    assert run_project(str(folder), use_printer=False) is True
-    assert _modules(folder) == [(case, module, "PASS") for case, module, _ in RIDE]
+    assert run_project(str(folder), runner=runner, use_printer=False) is True
+    assert _modules(folder) == [(*row, "PASS") for row in RIDE]
     assert [path.name for path in (folder / "execution_output").glob("junit_output*")] == ["junit_output.xml"]
 
 
-def test_a_failed_step_fails_its_test_case_and_the_teardown_still_runs_on_each_device(tmp_path, chromium):
-    folder = _ride(tmp_path, rows=[row for row in RIDE if row != ("Ride", "Sign In", "PH2")])
-    assert run_project(str(folder), use_printer=False) is False
+ONE_SIGNS_IN = [row for row in RIDE if row != ("Ride", "Sign In", "PH2")]
+SEEN = RIDERS.replace(SOURCES, SOURCES + "  - playwright_page_source: {enabled: true}\n  - playwright_screenshot: {enabled: true}\n")
+NO_SCREENSHOT = SEEN.replace("  - playwright_screenshot: {enabled: true}\n", "")
+
+
+@RUNNERS
+@pytest.mark.parametrize(("config", "kinds"), [(SEEN, ("html", "jpg")), (NO_SCREENSHOT, ("html",))],
+                         ids=["screenshot and page source", "no source takes a screenshot"])
+def test_a_failed_step_names_its_device_keeps_what_each_device_shows_and_the_teardown_runs_on_each(tmp_path, cli, chromium, runner, config, kinds):
+    folder = _ride(tmp_path, rows=ONE_SIGNS_IN, config=config)
+    result = cli("execute", str(folder), "--runner", runner, "--output", "plain")
+    failure = _report(folder).find(".//testcase[@name='Ride']/failure")
+    failed = re.findall(r'FAIL +(module|keyword) "(.+?)" on (\w+)', result.stdout)
+    assert (result.returncode != 0, failed, failure.get("device"), failure.text.splitlines()[-1]) == (
+        True, [("keyword", "Assert Presence", "PH2"), ("module", "Is Alone", "PH2")], "PH2", "Device: PH2")
     assert _modules(folder)[4:] == [
-        ("Ride", "Is Alone", "PASS"), ("Ride", "Is Alone", "FAIL"), ("Ride", "Recall", "NOT_RUN"),
-        ("Suite Teardown", "Leave", "PASS"), ("Suite Teardown", "Leave", "PASS"),
+        ("Ride", "Is Alone", "PH1", "PASS"), ("Ride", "Is Alone", "PH2", "FAIL"), ("Ride", "Recall", "PH2", "NOT_RUN"),
+        ("Suite Teardown", "Leave", "PH1", "PASS"), ("Suite Teardown", "Leave", "PH2", "PASS"),
     ]
+    assert _saved(folder, "failure") == [f"failure_Ride_{device}.{kind}" for device in ("PH1", "PH2") for kind in kinds]
+
+
+def test_the_end_of_a_run_leaves_what_each_device_shows_and_names_the_device_of_an_error_screen(tmp_path, chromium):
+    folder = _ride(tmp_path, rows=ONE_SIGNS_IN, config=SEEN)
+    (folder / "error_definitions.csv").write_text("error_code,match_string,description,severity\nE900,rider@example.com,Signed in,low\n")
+    assert run_project(str(folder), use_printer=False) is False
+    output = folder / "execution_output"
+    [step] = json.loads((output / "failed_steps_elements.json").read_text())
+    shown = _report(folder).find(".//testcase[@name='on-screen-error-detection']/failure")
+    assert (_saved(folder, "end_of_run"), step["device"], shown.get("device"), shown.get("message")) == (
+        [f"end_of_run_{device}.{kind}" for device in ("PH1", "PH2") for kind in ("html", "jpg")],
+        "PH2", "PH1", "PH1 | E900 | low | rider@example.com | Signed in")
 
 
 @pytest.mark.parametrize(("config", "passes"), [(RIDERS, True), (RIDERS.replace(", other: rider@example.com", ""), False)],
@@ -162,11 +201,6 @@ def test_a_device_whose_server_does_not_answer_stops_the_run_before_any_step(tmp
     result = cli("execute", str(folder), "--output", "plain")
     shown = (result.returncode != 0, "Device PH3: No Appium server reachable at http://127.0.0.1:9." in _shown(result), result.stdout)
     assert shown == (True, True, "")
-
-
-def test_the_pytest_runner_does_not_run_a_devices_block_yet(project, cli):
-    result = cli("execute", str(project([("Greet", "PH1"), ("Wave", "PH2")])), "--runner", "pytest")
-    assert (result.returncode != 0, "cannot run a devices block yet" in _shown(result)) == (True, True)
 
 
 @pytest.mark.parametrize("step", ["{Greet: PH1, Wave: PH2}", "{Greet: [PH1, PH2]}", "{Greet: }"],

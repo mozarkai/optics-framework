@@ -241,19 +241,19 @@ class RunnerFactory:
         else:
             keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
 
+        devices = {
+            identifier: (device, keyword_map if dry_run else build_keywords(device, device=device.driver is not None).keyword_map)
+            for identifier, device in session.devices.items()
+        }
         if runner_type == "test_runner":
             result_printer = TreeResultPrinter.get_instance(
                 TerminalWidthProvider()) if use_printer else NullResultPrinter()
-            devices = {
-                identifier: (device, keyword_map if dry_run else build_keywords(device, device=device.driver is not None).keyword_map)
-                for identifier, device in session.devices.items()
-            }
             runner = TestRunner(
                 session, keyword_map, result_printer, event_manager=event_manager, devices=devices,
             )
         elif runner_type == "pytest":
             runner = PytestRunner(
-                session, keyword_map, event_manager=event_manager
+                session, keyword_map, event_manager=event_manager, devices=devices,
             )
         elif runner_type == "keyword_runner":
             runner = KeywordRunner(keyword_map)
