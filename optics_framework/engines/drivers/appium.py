@@ -1192,6 +1192,7 @@ class Appium(DriverInterface):
         activity = app_activity or self._own_activity(app, caps)
         if activity and android:
             self._start_held_app(app, activity, caps.get("appWaitForLaunch", caps.get("appium:appWaitForLaunch", True)))
+            self._show_started_app(app)
         else:
             self._bring_to_front(app)
 
