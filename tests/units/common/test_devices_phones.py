@@ -1,18 +1,24 @@
 """A devices project of two phones, run on Appium servers that the test owns."""
 import threading
+from xml.etree import ElementTree
 
 import pytest
 from appium import webdriver as appium_webdriver
-from selenium.common.exceptions import InvalidSessionIdException
+from selenium.common.exceptions import InvalidSessionIdException, WebDriverException
 
+from optics_framework.common.eventSDK import EventSDK
 from optics_framework.helper.execute import run_project
 from tests.units.fake_appium import AppiumServer
 
 pytestmark = pytest.mark.black_box
 
 PHONE = ("  {name}:\n    driver_sources:\n      - appium: {{enabled: true, url: 'http://appium.test:4723', capabilities: "
-         "{{platformName: Android, udid: {name}, appPackage: com.example.ride, appActivity: .Main}}}}\n")
-MODULES = "module_name,module_step,param_1\nOpen,Launch App\nWait,Sleep,3\n"
+         "{{platformName: Android, udid: {name}, appPackage: com.example.ride, appActivity: .Main{more}}}}}\n")
+MODULES = ("module_name,module_step,param_1,param_2,param_3\nOpen,Launch App\nWait,Sleep,3\n"
+           "Open Pay,Launch App,com.example.pay,.Pay,pay_opened\nOpen Twice,Launch App\nOpen Twice,Launch App\n"
+           "Open After Pay,Launch Other App,com.example.pay\nOpen After Pay,Launch App\n")
+ONE_PHONE = ("driver_sources:\n  - appium: {enabled: true, url: 'http://appium.test:4723', capabilities: "
+             "{platformName: Android, udid: PH1, appPackage: com.example.ride, appActivity: .Main}}\n")
 
 
 @pytest.fixture
@@ -24,11 +30,11 @@ def phones(tmp_path, monkeypatch):
         return servers[options.to_capabilities()["appium:udid"]].remote(server_url, options=options, **rest)
     monkeypatch.setattr(appium_webdriver, "Remote", remote)
     monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
-    (tmp_path / "config.yaml").write_text(
-        "elements_sources:\n  - appium_find_element: {enabled: true}\ndevices:\n" + "".join(PHONE.format(name=name) for name in servers))
     (tmp_path / "modules.csv").write_text(MODULES)
 
-    def run(rows):
+    def run(rows, ph1=""):
+        (tmp_path / "config.yaml").write_text("elements_sources:\n  - appium_find_element: {enabled: true}\ndevices:\n" + "".join(
+            PHONE.format(name=name, more=ph1 if name == "PH1" else "") for name in servers))
         (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\n" + "".join(",".join(row) + "\n" for row in rows))
         return run_project(str(tmp_path), use_printer=False)
     return servers, run
@@ -64,3 +70,87 @@ def test_a_waiting_phone_whose_session_is_gone_gets_one_command_and_the_run_goes
         raise InvalidSessionIdException("the session is gone")
     threads = _window_reads(servers, monkeypatch, answer=gone)
     assert (run(WAIT_ON_PH1), threads["PH2"].count("optics-idle-devices")) == (True, 1)
+
+
+def _commands(servers, monkeypatch):
+    """Each command that a phone gets, in the order of the run, and the events that the run captures."""
+    order, events = [], []
+    for name, server in servers.items():
+        def received(command, *args, name=name, answer=server.received):
+            order.append((name, command))
+            return answer(command, *args)
+        server.received = received
+    monkeypatch.setattr(EventSDK, "capture_event", lambda self, event, **_: events.append(event))
+    return order, events
+
+
+def _opens(server):
+    """How the phone was told to open an app: the commands, without their arguments' wait flag."""
+    return [(command, args[0]["intent"] if isinstance(args[0], dict) else args[0])
+            for command, *args in server.commands("terminate_app", "mobile: startActivity", "activate_app")]
+
+
+def test_every_phone_of_the_run_has_its_session_before_the_first_step(phones, monkeypatch):
+    servers, run = phones
+    order, _ = _commands(servers, monkeypatch)
+    assert run([("Ride", "Wait", "PH1"), ("Ride", "Open", "PH2")]) is True
+    assert order[:2] == [("PH1", "new_session"), ("PH2", "new_session")]
+
+
+RESTART = [("terminate_app", "com.example.ride"), ("mobile: startActivity", "com.example.ride/.Main")]
+
+
+@pytest.mark.parametrize(("module", "ph1", "opens", "events"), [
+    ("Open", "", RESTART, []),
+    ("Open Pay", "", [("terminate_app", "com.example.pay"), ("mobile: startActivity", "com.example.pay/.Pay")], ["pay_opened"]),
+    ("Open Twice", "", [*RESTART, ("activate_app", "com.example.ride")], []),
+    ("Open After Pay", "", [("activate_app", "com.example.pay"), ("activate_app", "com.example.ride")], []),
+    ("Open", ", autoWebview: true", [], []),
+], ids=["the app of the config", "another app, with its activity and its event", "a second launch only brings the app to the front",
+        "after Launch Other App the app only comes to the front", "a session that starts in a web page keeps its app running"])
+def test_the_first_launch_on_a_connected_phone_does_what_a_session_start_does(phones, monkeypatch, module, ph1, opens, events):
+    servers, run = phones
+    _, captured = _commands(servers, monkeypatch)
+    assert run([("Ride", module, "PH1"), ("Ride", "Wait", "PH2")], ph1=ph1) is True
+    assert (_opens(servers["PH1"]), captured) == (opens, events)
+
+
+def test_the_first_launch_on_a_session_that_optics_attached_to_keeps_its_app_running(phones, monkeypatch):
+    servers, run = phones
+    # The driver attaches with a subclass of the client, so the client is the class of PH1's server.
+    monkeypatch.setattr(appium_webdriver, "Remote", servers["PH1"].remote)
+    _, captured = _commands(servers, monkeypatch)
+    assert run([("Ride", "Open Pay", "PH1")], ph1=", 'appium:sessionId': running") is True
+    assert (_opens(servers["PH1"]), captured) == ([("activate_app", "com.example.pay")], ["pay_opened"])
+
+
+@pytest.mark.parametrize(("steps", "app", "opens", "events"), [
+    (["Wait", "Open Pay", "Open Pay"], ("com.example.pay", ".Pay"), [("activate_app", "com.example.pay")], ["pay_opened"]),
+    (["Open After Pay"], ("com.example.ride", ".Main"), [("activate_app", "com.example.pay"), ("activate_app", "com.example.ride")], []),
+], ids=["at its first Launch App, for the app of that step", "at a Launch Other App, and then Launch App only brings the app to the front"])
+def test_a_project_with_no_devices_block_starts_its_session_as_before(phones, tmp_path, monkeypatch, steps, app, opens, events):
+    servers, _ = phones
+    (tmp_path / "config.yaml").write_text("elements_sources:\n  - appium_find_element: {enabled: true}\n" + ONE_PHONE)
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\n" + "".join(f"Ride,{step}\n" for step in steps))
+    _, captured = _commands(servers, monkeypatch)
+    assert run_project(str(tmp_path), use_printer=False) is True
+    session = servers["PH1"].commands("new_session")[0][1]
+    assert ((session["appium:appPackage"], session["appium:appActivity"]), _opens(servers["PH1"]), captured) == (app, opens, events)
+
+
+def test_a_phone_that_cannot_connect_stops_the_run_and_ends_the_session_of_the_other(phones, tmp_path, monkeypatch):
+    servers, run = phones
+    servers["PH2"].answers["new_session"] = WebDriverException("the device is not there")
+    order, _ = _commands(servers, monkeypatch)
+    assert run([("Ride", "Open", "PH1"), ("Ride", "Open", "PH2")]) is False
+    error = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase/error")
+    assert ([command for name, command in order if name == "PH1"], "Device PH2 did not connect" in error.get("message")) == (
+        ["new_session", "quit"], True)
+
+
+def test_a_stop_while_a_phone_connects_ends_the_session_of_the_other(phones):
+    servers, run = phones
+    servers["PH2"].answers["new_session"] = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        run([("Ride", "Open", "PH1"), ("Ride", "Open", "PH2")])
+    assert servers["PH1"].commands("new_session", "quit")[1:] == [("quit",)]
