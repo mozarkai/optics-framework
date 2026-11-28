@@ -148,6 +148,14 @@ def test_a_device_that_cannot_start_stops_the_run_and_is_named(tmp_path, cli):
     assert (result.returncode != 0, "Device PH3 did not start" in _shown(result), result.stdout) == (True, True, "")
 
 
+def test_a_device_whose_server_does_not_answer_stops_the_run_before_any_step(tmp_path, cli):
+    phone = "  PH3:\n    driver_sources:\n      - appium: {enabled: true, url: 'http://127.0.0.1:9', capabilities: {platformName: iOS}}\n"
+    folder = _ride(tmp_path, config=RIDERS + phone, rows=[*RIDE, ("Ride", "Leave", "PH3")])
+    result = cli("execute", str(folder), "--output", "plain")
+    shown = (result.returncode != 0, "Device PH3: No Appium server reachable at http://127.0.0.1:9." in _shown(result), result.stdout)
+    assert shown == (True, True, "")
+
+
 def test_the_pytest_runner_does_not_run_a_devices_block_yet(project, cli):
     result = cli("execute", str(project([("Greet", "PH1"), ("Wave", "PH2")])), "--runner", "pytest")
     assert (result.returncode != 0, "cannot run a devices block yet" in _shown(result)) == (True, True)

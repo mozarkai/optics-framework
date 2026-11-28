@@ -675,6 +675,18 @@ def _is_local_server(url: str) -> bool:
     return urlparse(url).hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # nosec B104 - a host name compared, not bound
 
 
+def _first_start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem | None:
+    """What ``_preflight`` finds for the project, or for the first device of the run that cannot start, named."""
+    config = getattr(runner, "config", None)
+    if not (config and config.devices):
+        return _preflight(config, folder_path)
+    for identifier in runner.named_devices():
+        problem = _preflight(config.for_device(identifier), folder_path)
+        if problem is not None:
+            return StartProblem(lines=[f"Device {identifier}: {problem.lines[0]}", *problem.lines[1:]], code=problem.code)
+    return None
+
+
 def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProblem | None:
     """Probe the Appium server and, for Android, adb + an attached device."""
     url = details.url or _APPIUM_DEFAULT_URL
@@ -952,7 +964,7 @@ class BaseRunner:
                 self.templates_data,
                 self.error_definitions_data,
                 open_devices=self.opens_devices,
-                devices=self._named_devices(),
+                devices=self.named_devices(),
             )
         except OpticsError as error:
             abort_with_panel([
@@ -962,7 +974,7 @@ class BaseRunner:
             ], error.code.value)
         self.engine: ExecutionEngine = ExecutionEngine(self.manager)
 
-    def _named_devices(self) -> List[str]:
+    def named_devices(self) -> List[str]:
         """The devices that the selected test cases name, in the order of config.yaml."""
         named = {getattr(step, "device", None) for steps in self.filtered_test_cases.values() for step in steps}
         return [identifier for identifier in self.config.devices if identifier in named]
@@ -1093,7 +1105,7 @@ def run_project(
         output=output, include=include, exclude=exclude,
     )
     runner_instance = ExecuteRunner(args)
-    problem = _preflight(getattr(runner_instance, "config", None), folder_path)
+    problem = _first_start_problem(runner_instance, folder_path)
     if problem is not None:
         show_start_panel(problem.lines, problem.code)
         runner_instance.report_start_failure(problem)
