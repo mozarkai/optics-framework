@@ -307,11 +307,38 @@ class DataReader(ABC):
         pass
 
 
+def _overflow_names(header: list[str], count: int) -> list[str]:
+    """Names for ``count`` cells past the header: ``param_2`` continues as ``param_3``, a column with no number as ``name#1``."""
+    last = header[-1] if header else ""
+    stem = last.rstrip("0123456789")
+    digits = last[len(stem):]
+    names: list[str] = []
+    n = 0
+    while len(names) < count:
+        n += 1
+        name = f"{stem}{int(digits) + n}" if digits else f"{last}#{n}"
+        if name not in header:
+            names.append(name)
+    return names
+
+
 def csv_rows(lines: Iterable[str]) -> list:
-    """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty."""
-    reader = csv.DictReader(lines, restval="")
-    reader.fieldnames = [h.strip().lower() for h in reader.fieldnames or []]
-    return list(reader)
+    """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column."""
+    reader = csv.reader(lines)
+    header = [h.strip().lower() for h in next(reader, [])]
+    rows = []
+    for cells in reader:
+        if not cells:
+            continue
+        names = header + _overflow_names(header, len(cells) - len(header))
+        rows.append({name: cells[i] if i < len(cells) else "" for i, name in enumerate(names)})
+    return rows
+
+
+def test_steps(row: dict) -> list[str]:
+    """The non-empty steps of a test_cases row: test_step, then any cells past the header."""
+    names = ["test_step", *(f"test_step#{n}" for n in range(1, len(row)))]
+    return [step for name in names if (step := row.get(name, "").strip())]
 
 
 def modules_from_rows(rows: list) -> dict:
@@ -364,16 +391,12 @@ class CSVDataReader(DataReader):
         :return: A dictionary where keys are test case names and values are lists of test steps.
         :rtype: dict
         """
-        rows = self.read_file(file_path)
-        test_cases = {}
-        for row in rows:
+        test_cases: dict = {}
+        for row in self.read_file(file_path):
             test_case = row.get("test_case", "").strip()
-            test_step = row.get("test_step", "").strip()
-            if not test_case or not test_step:
-                continue
-            if test_case not in test_cases:
-                test_cases[test_case] = []
-            test_cases[test_case].append(test_step)
+            steps = test_steps(row)
+            if test_case and steps:
+                test_cases.setdefault(test_case, []).extend(steps)
         return test_cases
 
     def read_modules(
