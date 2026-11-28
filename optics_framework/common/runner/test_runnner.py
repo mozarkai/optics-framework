@@ -1174,8 +1174,11 @@ class PytestRunner(Runner):
         session: Session,
         keyword_map: Dict,
         event_manager,
+        devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]],
     ):
         self.session = session
+        self.screen = session
+        self._devices = devices
         self.test_cases = self.session.test_cases if self.session and hasattr(self.session, "test_cases") else None
         self.modules = self.session.modules if self.session and hasattr(self.session, "modules") else {}
         self.elements = (
@@ -1323,6 +1326,7 @@ class PytestRunner(Runner):
         if not isinstance(self.modules, ModuleData):
             raise TypeError("self.modules must be a ModuleData instance.")
 
+        self._use_device(device)
         module_id = str(uuid.uuid4())
         queue_event_sync(
             Event(
@@ -1426,6 +1430,9 @@ class PytestRunner(Runner):
     def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time):
         if not dry_run:
             self._guard.record(kind, passed, self._last_failure_reason)
+        # A project with no devices block keeps the files that this runner gave it: none.
+        if self._devices and not (passed or dry_run):
+            self._capture_failure_artifacts(test_case)
         status = EventStatus.PASS if passed else EventStatus.FAIL
         self._queue_test_case_event(
             testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code
@@ -1441,7 +1448,7 @@ class PytestRunner(Runner):
             return False
         module = node.modules_head
         while module:
-            if not self._process_module(module_name=module.name, dry_run=dry_run, testcase_id=testcase_id):
+            if not self._process_module(module_name=module.name, dry_run=dry_run, testcase_id=testcase_id, device=module.device):
                 return False
             module = module.next
         return True

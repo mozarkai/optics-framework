@@ -986,11 +986,6 @@ class BaseRunner:
 
     def _setup_session(self):
         config_path = os.path.join(self.folder_path, "config.yaml")
-        if self.config.devices and self.runner == "pytest":
-            abort_with_panel([
-                f"{config_path} has a devices block ({', '.join(self.config.devices)}).",
-                "The pytest runner runs one device and cannot run a devices block yet. Use the default runner.",
-            ], Code.E0501.value)
         if not (self.config.devices or self._has_enabled_driver()) and self._needs_driver():
             abort_with_panel([
                 f"No driver enabled in {config_path}.",
