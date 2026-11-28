@@ -823,9 +823,10 @@ class TestRunner(Runner):
             internal_logger.warning("Error detection scan failed: %s", e)
 
     def _use_device(self, identifier: Optional[str]) -> None:
-        """Point the keywords and the screen captures at a step's device; a step with no device changes nothing."""
+        """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
         if identifier is not None:
             self.screen, self.keyword_map = self._devices[identifier]
+            self.elements = self.screen.elements
 
     async def _process_module(
         self,
