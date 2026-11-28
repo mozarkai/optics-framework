@@ -7,7 +7,7 @@ import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
-from typing import Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, field_validator
@@ -459,6 +459,23 @@ def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[T
     return test_suite.test_cases_head
 
 
+_SHOWN_PROBLEMS = 10
+
+
+def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) -> List[str]:
+    """One line for each step that names a device config.yaml does not have, or none when it has devices."""
+    has = f"has {', '.join(devices)}" if devices else "has no devices block"
+    problems = []
+    for case, steps in test_cases.items():
+        for step in steps:
+            device = getattr(step, "device", None)
+            if device in devices or not (device or devices):
+                continue
+            names = f"names device {device}" if device else "names no device"
+            problems.append(f"{case}: step '{step}' {names}, and config.yaml {has}.")
+    return problems
+
+
 def populate_module_nodes(
     tc_node: TestCaseNode, modules: List[Any], modules_data: ModuleData
 ) -> None:
@@ -470,7 +487,7 @@ def populate_module_nodes(
     :param modules_data: ModuleData object containing module definitions.
     """
     for module_name in modules:
-        module_node = ModuleNode(name=module_name)
+        module_node = ModuleNode(name=module_name, device=getattr(module_name, "device", None))
         tc_node.add_module(module_node)
 
         # Get the module definition (list of keywords) from ModuleData
@@ -780,6 +797,7 @@ class BaseRunner:
         initialize_handlers(self.config)
 
         self._filter_and_build_execution_queue()
+        self._exit_wrong_devices()
         self._setup_session()
 
     def _init_data_readers(self):
@@ -790,7 +808,10 @@ class BaseRunner:
         self.test_cases_data: Dict[str, Any] = {}
         for file_path in test_case_files:
             reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
-            test_cases = reader.read_test_cases(file_path)
+            try:
+                test_cases = reader.read_test_cases(file_path)
+            except OpticsError as e:
+                abort_with_panel([e.message], e.code.value)
             self.test_cases_data = merge_dicts(
                 self.test_cases_data, test_cases, "test_cases"
             )
@@ -873,6 +894,13 @@ class BaseRunner:
             self.filtered_test_cases, self.modules_data
         )
 
+    def _exit_wrong_devices(self) -> None:
+        problems = device_problems(self.filtered_test_cases, self.config.devices)
+        if len(problems) > _SHOWN_PROBLEMS:
+            problems[_SHOWN_PROBLEMS:] = [f"and {len(problems) - _SHOWN_PROBLEMS} more steps."]
+        if problems:
+            abort_with_panel(problems, Code.E0503.value)
+
     def _exit_no_test_cases(self) -> None:
         """Exit with actionable guidance when the project has no test cases."""
         message = (
@@ -903,12 +931,12 @@ class BaseRunner:
 
     def _setup_session(self):
         config_path = os.path.join(self.folder_path, "config.yaml")
-        if self.config.devices:
+        if self.config.devices and self.opens_devices:
             abort_with_panel([
                 f"{config_path} has a devices block ({', '.join(self.config.devices)}).",
-                "optics execute and optics dry_run run one device and cannot run a devices block yet.",
+                "optics execute runs one device and cannot run a devices block yet.",
             ], Code.E0501.value)
-        if not self._has_enabled_driver() and self._needs_driver():
+        if not (self.config.devices or self._has_enabled_driver()) and self._needs_driver():
             abort_with_panel([
                 f"No driver enabled in {config_path}.",
                 f"Run `optics configure {self.folder_path}`, then re-run.",
@@ -916,7 +944,7 @@ class BaseRunner:
         self.manager: SessionManager = SessionManager()
         try:
             self.session_id: str = self.manager.create_session(
-                self.config,
+                self.config.model_copy(update={"devices": {}}) if self.config.devices else self.config,
                 self.execution_queue,
                 self.modules_data,
                 self.elements_data,
