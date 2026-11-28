@@ -51,15 +51,23 @@ def test_a_dry_run_runs_a_module_once_for_each_step_that_names_it(project, cli):
 @pytest.mark.parametrize(("config", "steps", "problem"), [
     (DEVICES, [("Greet", "PH1"), ("Wave", "PH3")], "Ride: step 'Wave' names device PH3, and config.yaml has PH1, PH2."),
     (DEVICES, [("Greet", "PH1"), ("Wave", "")], "Ride: step 'Wave' names no device, and config.yaml has PH1, PH2."),
-    (ONE_BROWSER, [("Greet", "PH1")], "Ride: step 'Greet' names device PH1, and config.yaml has no devices block."),
     (DEVICES, [("Greet", "PH3")] * 12, "config.yaml has PH1, PH2. and 2 more steps."),
-], ids=["a device that config.yaml does not have", "a step with no device", "a device in a project with no devices block",
-        "more wrong steps than the panel shows"])
+], ids=["a device that config.yaml does not have", "a step with no device", "more wrong steps than the panel shows"])
 def test_a_step_with_a_wrong_device_stops_the_run_before_it_starts(project, cli, config, steps, problem):
     folder = project(steps)
     (folder / "config.yaml").write_text(config)
     result = cli("dry_run", str(folder))
     assert (result.returncode != 0, problem in _shown(result)) == (True, True)
+
+
+def test_a_project_with_no_devices_block_runs_each_step_on_its_one_device_and_says_so(project, cli):
+    folder = project([("Greet", "phone"), ("Wave", "tablet")])
+    (folder / "config.yaml").write_text(ONE_BROWSER)
+    result = cli("dry_run", str(folder), "--output", "plain")
+    modules = re.findall(r'PASS +module "(\w+)"', result.stdout)
+    log = " ".join(re.sub(r"\w+\.py:\d+", " ", result.stdout + result.stderr).split())
+    said = "config.yaml has no devices block, so the device of a step (phone, tablet) is ignored" in log
+    assert (result.returncode, modules, said) == (0, ["Greet", "Wave"], True)
 
 
 STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
