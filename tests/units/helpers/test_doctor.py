@@ -62,13 +62,13 @@ devices:
       - appium:
           enabled: true
           url: 'http://hub-a.test:4444'
-          capabilities: {platformName: Android, deviceName: pixel, appPackage: com.example.app, appActivity: .Main}
+          capabilities: {platformName: Android, deviceName: pixel, udid: PIXEL1, appPackage: com.example.app, appActivity: .Main}
   TAB:
     driver_sources:
       - appium:
           enabled: true
           url: 'http://hub-b.test:4723'
-          capabilities: {platformName: iOS, deviceName: ipad}
+          capabilities: {platformName: iOS, deviceName: ipad, udid: IPAD1}
   WEB:
     driver_sources:
       - playwright: {enabled: true, capabilities: {browser: chromium}}
@@ -242,7 +242,7 @@ class TestRunDoctor:
         assert XA11Y_INSTALL not in closing
 
     def test_a_devices_project_needs_what_each_of_its_devices_needs(self, tmp_path, monkeypatch):
-        runnable = DEVICES_CONFIG.replace("deviceName: ipad", "deviceName: ipad, bundleId: com.example.app")
+        runnable = DEVICES_CONFIG.replace("udid: IPAD1", "udid: IPAD1, bundleId: com.example.app")
         _, out = _render(monkeypatch, doctor.run_doctor, _write_config(tmp_path, raw=runnable))
         report, closing = out.split("Before your first real run:")
         assert ["not reachable at hub-a.test:4444" in report, "not reachable at hub-b.test:4723" in report] == [True, True]
