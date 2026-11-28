@@ -4,7 +4,7 @@ import tempfile
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Dict, Optional, Sequence
+from typing import Callable, Dict, Optional, Sequence
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
@@ -161,8 +161,10 @@ class Session:
             _release(session_id, self._session_dir)
             raise
 
-    def connect(self) -> None:
-        """Start the session of each device of the run, one after the other; the first that cannot start stops the rest."""
+    def connect(self, connected: Callable[[], None] = lambda: None) -> None:
+        """Start the session of each device of the run, one after the other; the first that cannot start stops the rest.
+
+        ``connected`` is called after each device, when no session is in the middle of its start."""
         for identifier, device in self.devices.items():
             self.idle.use(identifier)
             try:
@@ -170,6 +172,7 @@ class Session:
                     driver.connect()
             except OpticsError as error:
                 raise OpticsError(error.code, message=f"Device {identifier} did not connect", cause=error) from error
+            connected()
 
     def _open(self, config: Config,
               test_cases: Optional[TestCaseNode],
