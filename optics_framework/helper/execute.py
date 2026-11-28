@@ -931,10 +931,10 @@ class BaseRunner:
 
     def _setup_session(self):
         config_path = os.path.join(self.folder_path, "config.yaml")
-        if self.config.devices and self.opens_devices:
+        if self.config.devices and self.runner == "pytest":
             abort_with_panel([
                 f"{config_path} has a devices block ({', '.join(self.config.devices)}).",
-                "optics execute runs one device and cannot run a devices block yet.",
+                "The pytest runner runs one device and cannot run a devices block yet. Use the default runner.",
             ], Code.E0501.value)
         if not (self.config.devices or self._has_enabled_driver()) and self._needs_driver():
             abort_with_panel([
@@ -944,7 +944,7 @@ class BaseRunner:
         self.manager: SessionManager = SessionManager()
         try:
             self.session_id: str = self.manager.create_session(
-                self.config.model_copy(update={"devices": {}}) if self.config.devices else self.config,
+                self.config,
                 self.execution_queue,
                 self.modules_data,
                 self.elements_data,
@@ -952,6 +952,7 @@ class BaseRunner:
                 self.templates_data,
                 self.error_definitions_data,
                 open_devices=self.opens_devices,
+                devices=self._named_devices(),
             )
         except OpticsError as error:
             abort_with_panel([
@@ -960,6 +961,11 @@ class BaseRunner:
                 f"Check the setup with:  optics doctor {self.folder_path}",
             ], error.code.value)
         self.engine: ExecutionEngine = ExecutionEngine(self.manager)
+
+    def _named_devices(self) -> List[str]:
+        """The devices that the selected test cases name, in the order of config.yaml."""
+        named = {getattr(step, "device", None) for steps in self.filtered_test_cases.values() for step in steps}
+        return [identifier for identifier in self.config.devices if identifier in named]
 
     def _has_enabled_driver(self) -> bool:
         return any(
