@@ -180,13 +180,20 @@ def test_two_devices_that_get_one_phone_from_the_server_stop_the_run_before_any_
         ["new_session", "new_session", "quit", "quit"], True)
 
 
-def test_a_stop_while_a_session_starts_waits_for_that_session_and_then_ends_it(phones, monkeypatch):
+@pytest.mark.parametrize(("starts", "ended"), [(True, [("PH1", "quit")]), (False, [])],
+                         ids=["and then ends it", "and stops the run when it does not start"])
+def test_a_stop_while_a_session_starts_waits_for_that_session(phones, monkeypatch, starts, ended):
     servers, run = phones
-    servers["PH1"].answers["new_session"] = lambda _capabilities: signal.raise_signal(signal.SIGINT)
+
+    def new_session(_capabilities):
+        signal.raise_signal(signal.SIGINT)
+        if not starts:
+            raise WebDriverException("the device is not there")
+    servers["PH1"].answers["new_session"] = new_session
     order, _ = _commands(servers, monkeypatch)
     with pytest.raises(KeyboardInterrupt):
         run([("Ride", "Open", "PH1"), ("Ride", "Open", "PH2")])
-    assert order == [("PH1", "new_session"), ("PH1", "quit")]
+    assert order == [("PH1", "new_session"), *ended]
 
 
 def test_a_stop_while_a_phone_connects_ends_the_session_of_the_other(phones):
