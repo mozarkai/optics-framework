@@ -26,6 +26,12 @@ def _dongle(serial=""):
 CAMERA = "elements_sources:\n  - camera_screenshot: {enabled: true, capabilities: {camera_index: 0}}\n"
 
 
+def _cameras(*indexes, url=""):
+    named = f", url: '{url}'" if url else ""
+    return "    elements_sources:\n" + "".join(
+        f"      - camera_screenshot: {{enabled: true{named}, capabilities: {{camera_index: {index}}}}}\n" for index in indexes)
+
+
 @pytest.fixture
 def project(tmp_path):
     (tmp_path / "test_cases.csv").write_text("test_case,test_step\nGreet,Wait\n")
@@ -61,6 +67,10 @@ def dry_run(cli):
                  "PH2 sets no serial for ble, and PH1 uses ble too", id="a second dongle with no serial"),
     pytest.param(CAMERA + "devices:\n  PH1:" + _dongle("A1") + "  PH2:" + _dongle("A2"),
                  "PH1 and PH2 both name camera_index 0 for camera_screenshot", id="one camera for two devices"),
+    pytest.param("devices:\n  PH1:" + _dongle("A1") + _cameras(0, 1) + "  PH2:" + _dongle("A2") + _cameras("'1'"),
+                 "PH1 and PH2 both name camera_index 1 for camera_screenshot", id="the second camera of a device, as text"),
+    pytest.param("devices:\n  PH1:" + _dongle("A1") + _cameras(0, url="http://one") + "  PH2:" + _dongle("A2") + _cameras(0, url="http://two"),
+                 "PH1 and PH2 both name camera_index 0 for camera_screenshot", id="one camera under two urls"),
 ])
 def test_a_wrong_devices_block_stops_the_run_and_names_the_field(project, dry_run, config, problem):
     (project / "config.yaml").write_text(config)
@@ -74,8 +84,7 @@ def test_a_wrong_devices_block_stops_the_run_and_names_the_field(project, dry_ru
     "  PH1:" + _phone("R1") + "  PH2:" + _phone() + "  PH3:" + _phone(),
     "  PH1:" + _phone("emulator-5554") + "  PH2:" + _phone("emulator-5554", url="http://other:4723"),
     "  PH1:" + _phone(platform="Mac") + "  PH2:" + _phone(platform="Mac", url="http://other:4723"),
-    "  PH1:" + _dongle("A1") + "    elements_sources:\n      - camera_screenshot: {enabled: true, capabilities: {camera_index: 0}}\n"
-    + "  PH2:" + _dongle("A2") + "    elements_sources:\n      - camera_screenshot: {enabled: true, capabilities: {camera_index: 1}}\n",
+    "  PH1:" + _dongle("A1") + _cameras(0) + "  PH2:" + _dongle("A2") + _cameras(1),
 ], ids=["one phone and a browser", "phones that their server picks", "one udid on two servers", "two desktops", "a dongle and a camera for each device"])
 def test_devices_that_each_have_their_own_hardware_are_accepted(project, dry_run, devices):
     (project / "test_cases.csv").write_text("test_case,test_step,device\nGreet,Wait,PH1\n")
@@ -104,7 +113,7 @@ def test_a_devices_key_that_is_not_a_devices_block_keeps_its_old_meaning(project
 def test_a_device_config_is_its_entry_over_the_shared_settings_and_shares_nothing():
     def source(*names):
         return [{name: {"enabled": True}} for name in names]
-    shared = source("playwright_find_element", "screen_reader")
+    shared = [{"playwright_find_element": {"enabled": True}, "screen_reader": {"enabled": True}}]
     config = config_from({"elements_sources": shared, "text_detection": source("easyocr"), "devices": {
         "PH1": {"driver_sources": source("playwright"), "text_detection": source("rapidocr"), "values": {"pin": "0123"}},
         "PH2": {"driver_sources": source("playwright")},
