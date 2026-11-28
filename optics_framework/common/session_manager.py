@@ -1,10 +1,7 @@
 import shutil
 import os
 import tempfile
-import threading
 import uuid
-import asyncio
-from collections.abc import Callable
 from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
@@ -66,6 +63,42 @@ def _release(session_id: str, session_dir: Optional[str]) -> None:
     get_event_manager_registry().remove_session(session_id)
 
 
+def _device_session(session_id: str, identifier: str, config: Config, shared: tuple) -> "Session":
+    """The session of one device of a run: it reads the run's store through its own values and sends no report."""
+    modules, store, *rest = shared
+    own = store.for_device(identifier, {device: entry.values for device, entry in config.devices.items()})
+    try:
+        return Session(f"{session_id}-{identifier}", config.for_device(identifier), None, modules, own, *rest, reports=False)
+    except OpticsError as error:
+        raise OpticsError(error.code, message=f"Device {identifier} did not start", cause=error) from error
+
+
+def _end(session: "Session") -> None:
+    """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+    # Every fallback driver, not just the first that answers: a later one may have a browser open.
+    for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+        try:
+            driver.terminate()
+        except Exception as e:
+            internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+    try:
+        session.optics.close_element_sources()
+    except Exception as e:
+        internal_logger.warning("Failed to close the element sources: %s", e)
+    try:
+        session.event_sdk.send_all_events()
+    except Exception as e:
+        internal_logger.warning("Failed to flush session events: %s", e)
+    session.inline_templates.clear()
+    _release(session.session_id, session._session_dir)
+
+
+def _end_group(group: "Session") -> None:
+    group.idle.stop()
+    for part in [*group.devices.values(), group]:
+        _end(part)
+
+
 class SessionHandler(ABC):
     """Abstract interface for session management."""
     @abstractmethod
@@ -75,7 +108,8 @@ class SessionHandler(ABC):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       open_devices: bool = True) -> str:
         pass
 
     @abstractmethod
@@ -121,14 +155,32 @@ class Session:
                  elements: Optional[ElementData],
                  apis: Optional[ApiData],
                  templates: Optional[TemplateData] = None,
-                 error_definitions: Optional[ErrorDefinitions] = None):
+                 error_definitions: Optional[ErrorDefinitions] = None,
+                 open_devices: bool = True):
         self.session_id = session_id
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
-            self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
+            self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices)
         except BaseException:
             _release(session_id, self._session_dir)
             raise
+
+    def connect(self, connected: Callable[[], None] = lambda: None) -> None:
+        """Start the session of each device of the run, one after the other; the first that cannot start stops the rest.
+
+        ``connected`` is called after each device, when no session is in the middle of its start."""
+        got: Dict[tuple[str, str], str] = {}
+        for identifier, device in self.devices.items():
+            try:
+                # As a step does: the first driver of the device that connects is the one in use.
+                with self.idle.busy(identifier):
+                    thing = device.driver.connect() if device.driver else None
+                if thing is not None and got.setdefault(thing, identifier) != identifier:
+                    raise OpticsError(Code.E0501, message=(
+                        f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
+            except OpticsError as error:
+                raise OpticsError(error.code, message=f"Device {identifier} did not connect", cause=error) from error
+            connected()
 
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
         output_dir = self.config.execution_output_path
@@ -156,7 +208,8 @@ class Session:
               elements: Optional[ElementData],
               apis: Optional[ApiData],
               templates: Optional[TemplateData],
-              error_definitions: Optional[ErrorDefinitions]) -> None:
+              error_definitions: Optional[ErrorDefinitions],
+              open_devices: bool) -> None:
         if config.remote_caller:
             # A remote caller must not choose where the server writes, so its outputs die with the session.
             config.execution_output_path = os.path.join(self._session_dir, "output")
@@ -190,7 +243,7 @@ class Session:
         self.optics.add_llm(enabled_llm_configs)
         _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
-        self.driver = self.optics.get_driver() if enabled_driver_configs else None
+        self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
 
@@ -208,6 +261,7 @@ class SessionManager(SessionHandler):
 
     def __init__(self, limit: int = 0):
         self.sessions: Dict[str, Session] = {}
+        self._leaving = threading.Lock()
         self.limit = limit  # 0 is no limit
         self._opening = 0
         self._ended = 0  # terminate_all calls, so a session that opened across one is ended too
@@ -219,8 +273,14 @@ class SessionManager(SessionHandler):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
-        """Creates a new session with a unique ID; raises ``SessionLimitReached`` when ``limit`` sessions are open."""
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       open_devices: bool = True,
+                       devices: Sequence[str] = (),
+                       left_after_s: float = 0) -> str:
+        """Creates a session with a unique ID; with ``devices``, it holds one session for each of those identifiers.
+
+        With ``left_after_s``, a device that waits is not kept open while the caller sent no call for that long.
+        Raises ``SessionLimitReached`` when ``limit`` sessions are open."""
         with self._count_lock:
             # sessions still opening hold their place, since building one takes seconds and starts run in threads
             if self.limit and len(self.sessions) + self._opening >= self.limit:
@@ -228,14 +288,25 @@ class SessionManager(SessionHandler):
             self._opening += 1
             ended = self._ended
         session_id = str(uuid.uuid4())
+        store = ElementData() if devices and elements is None else elements
+        shared = (modules, store, apis, templates, error_definitions, open_devices)
+        own_config = config.model_copy(update={"devices": {}}) if devices else config
+        session: Optional[Session] = None
         try:
-            session = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+            session = Session(session_id, own_config, test_cases, *shared)
+            for identifier in devices:
+                session.devices[identifier] = _device_session(session_id, identifier, config, shared)
+            session.idle.watch({
+                identifier: device.driver.instances if device.driver else () for identifier, device in session.devices.items()})
         except BaseException:
             with self._count_lock:
                 self._opening -= 1
+            if session is not None:
+                _end_group(session)
             raise
-        # publish and release in one step, so a concurrent start never counts this session twice
-        with self._count_lock:
+        # publish and release in one step, so a concurrent start never counts this session twice; only a whole
+        # session is published, so terminate_all never ends half of one that is still being built
+        with self._leaving, self._count_lock:
             self.sessions[session_id] = session
             self._opening -= 1
             outlived_shutdown = self._ended != ended
@@ -268,10 +339,6 @@ class SessionManager(SessionHandler):
                 session.optics.close_element_sources()
             except Exception as e:
                 internal_logger.warning("Failed to close the element sources: %s", e)
-            try:
-                session.event_sdk.send_all_events()
-            except Exception as e:
-                internal_logger.warning("Failed to flush session events: %s", e)
             session.inline_templates.clear()
         _release(session_id, getattr(session, "_session_dir", None))
 

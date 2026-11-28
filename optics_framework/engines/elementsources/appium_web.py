@@ -9,7 +9,9 @@ from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.strategies import drop_held_frames, view_held
-from optics_framework.engines.elementsources.playwright_page_source import BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector
+from optics_framework.engines.elementsources.playwright_page_source import (
+    BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector, masked_page,
+)
 
 _SCROLL_INTO_VIEW_JS = "arguments[0].scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
 # Whether the scroll moved the element, and so everything a screen held before it shows.

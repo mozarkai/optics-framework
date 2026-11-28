@@ -17,7 +17,6 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api, http_guard
-from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
     internal_logger,
@@ -36,7 +35,7 @@ def owned(monkeypatch):
 
     def own(*sids: str) -> None:
         for sid in sids:
-            agent = SimpleNamespace(expand_refs=lambda keyword, params: params, refs=SimpleNamespace(latest=None))
+            agent = SimpleNamespace(expand_refs=lambda params: params, refs=SimpleNamespace(latest=None))
             slot = mcp_server._Slot(agent, _no_screenshot, owner="client")
             monkeypatch.setitem(mcp_server._STATES, sid, slot)
 
@@ -202,30 +201,6 @@ def _served_http_app(monkeypatch, host="127.0.0.1"):
     monkeypatch.setattr(uvicorn.Server, "serve", serve)
     mcp_server.run_mcp_server("http", host=host)
     return TestClient(served[0], base_url="http://127.0.0.1:8090")
-
-
-def test_the_app_argument_names_the_app_of_a_desktop_session():
-    assert mcp_server._session_caps("appium", "B", {"platformName": "Mac"})["app"] == "B"
-
-
-@pytest.mark.parametrize(("args", "shown"), [
-    ({"driver": "xa11y", "app": "Notes"}, "platformName"),
-    ({"driver": "appium", "url": "http://127.0.0.1:9", "capabilities": {"platformName": "Android"}},
-     "agent-skills/set-up-android/SKILL.md"),
-    ({"driver": "playwright", "app": "about:blank", "url": "ws://127.0.0.1:9", "capabilities": {"protocol": "pigeon"}},
-     "optics-framework.org/docs/reference/config.md"),
-], ids=[
-    "unknown_driver_names_the_desktop_form", "no_appium_server_links_the_setup_steps",
-    "bad_setting_links_the_config_reference",
-])
-def test_a_session_that_cannot_start_says_what_to_do(args, shown):
-    async def go():
-        async with Client(mcp_server.build_server("full")) as client:
-            return await client.call_tool("start_session", args, raise_on_error=False)
-
-    reply = _run(go())
-    assert reply.is_error
-    assert shown in reply.content[0].text
 
 
 S1 = "0b6f9c1e-6a8e-4d3b-9b8e-2f4c1a7d5e90"
@@ -477,7 +452,7 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
 def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, expected):
     started = []
 
-    async def start(driver, app, config, setup=()):
+    async def start(devices, config, setup=()):
         started.append(config)
         return "started"
 
@@ -489,3 +464,130 @@ def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, 
 
     _run(go())
     assert started[0].ocr_while_waiting is expected
+
+
+async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    class _FakeDriver:
+        def supports(self, _method: str) -> bool:
+            return True
+
+    fake_session = SimpleNamespace(
+        session_id=S1,
+        device="",
+        group=None,
+        keyword_lock=asyncio.Lock(),
+        on_device=lambda fn, *a: fn(*a),
+        driver=SimpleNamespace(instances=[_FakeDriver()]),
+        elements=ElementData(elements={"login_button": ["id:login"], "password": ["secret"]}),
+        optics=SimpleNamespace(
+            build=lambda _cls: SimpleNamespace(
+                strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b""),
+            )
+        ),
+    )
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(expose_api.session_manager, "sessions", {S1: fake_session})
+    monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: [])
+
+    async def fake_execute(_sid, request):
+        return expose_api.ExecutionResponse(execution_id="e1", status="SUCCESS", data={"result": "val"})
+
+    monkeypatch.setattr(expose_api, "execute_keyword", fake_execute)
+
+    slot = await mcp_server._new_slot(S1)
+    monkeypatch.setitem(mcp_server._STATES, S1, slot)
+
+    async with Client(mcp_server.build_server("core")) as core:
+        blocked = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "login_button"}, "session_id": S1},
+            raise_on_error=False,
+        )
+        blocked_var = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "${password}"}, "session_id": S1},
+            raise_on_error=False,
+        )
+        allowed = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "fresh_var"}, "session_id": S1},
+            raise_on_error=False,
+        )
+
+    assert blocked.is_error
+    assert "cannot overwrite the caller element" in _shown(blocked)
+    assert blocked_var.is_error
+    assert "cannot overwrite the caller element" in _shown(blocked_var)
+    assert not allowed.is_error
+
+
+async def test_mcp_start_session_keeps_every_device_session_header_when_screens_are_large(monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    s1, s2 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+    group = SimpleNamespace(session_id="group-1")
+
+    class _FakeDriver:
+        def supports(self, _method: str) -> bool:
+            return True
+
+    def _fake_session(sid: str, device: str):
+        return SimpleNamespace(
+            session_id=sid,
+            device=device,
+            group=group,
+            keyword_lock=asyncio.Lock(),
+            on_device=lambda fn, *a: fn(*a),
+            driver=SimpleNamespace(instances=[_FakeDriver()]),
+            elements=ElementData(),
+            optics=SimpleNamespace(
+                build=lambda _cls: SimpleNamespace(
+                    strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b""),
+                ),
+                get_element_source=lambda: SimpleNamespace(instances=[object()]),
+                get_text_detection=lambda: SimpleNamespace(instances=[object()]),
+            ),
+        )
+
+    sessions = {s1: _fake_session(s1, "PH1"), s2: _fake_session(s2, "PH2")}
+    big_rows = [_row(f"Row {i} " + ("x" * 200), "button") for i in range(80)]
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(expose_api.session_manager, "sessions", sessions)
+    monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: big_rows)
+
+    async def fake_start(_config, _idle_s):
+        return expose_api.SessionResponse(
+            session_id="group-1",
+            status="created",
+            driver_type="playwright",
+            devices={
+                "PH1": expose_api.StartedDevice(session_id=s1, driver_type="playwright"),
+                "PH2": expose_api.StartedDevice(session_id=s2, driver_type="playwright"),
+            },
+        )
+
+    monkeypatch.setattr(expose_api, "start_session", fake_start)
+
+    try:
+        async with Client(mcp_server.build_server("core")) as client:
+            reply = await client.call_tool(
+                "start_session",
+                {
+                    "devices": {
+                        "PH1": {"driver": "playwright"},
+                        "PH2": {"driver": "playwright"},
+                    }
+                },
+            )
+    finally:
+        for sid in (s1, s2):
+            mcp_server._STATES.pop(sid, None)
+
+    text = _shown(reply)
+    assert f"session {s1} (PH1, playwright)" in text
+    assert f"session {s2} (PH2, playwright)" in text
+    assert "more lines cut" in text

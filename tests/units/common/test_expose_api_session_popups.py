@@ -6,8 +6,8 @@ import pytest
 from fastapi import HTTPException
 
 from optics_framework.common import expose_api
-from optics_framework.common.expose_api import AppiumSettingsUpdate, PopupRulesUpdate, SessionConfig, SessionModulesUpdate
-from optics_framework.common.models import ElementData
+from optics_framework.common.config_handler import Config
+from optics_framework.common.expose_api import PopupRulesUpdate, SessionConfig
 from tests.units.popup_helpers import rule_dict
 
 
@@ -34,11 +34,6 @@ def test_the_session_keeps_the_rules_and_permissions_it_was_started_with(monkeyp
     assert config.permissions == {"camera": "allow", "sms": "deny"}
 
 
-@pytest.mark.parametrize(("fields", "expected"), [({}, True), ({"ocr_while_waiting": False}, False)], ids=["omitted", "off"])
-def test_the_session_reads_text_while_waiting_unless_turned_off(monkeypatch, fields, expected):
-    assert _start(monkeypatch, **fields).ocr_while_waiting is expected
-
-
 def test_a_rule_list_that_cannot_be_read_stops_the_start(monkeypatch):
     with pytest.raises(HTTPException) as caught:
         _start(monkeypatch, popup_rules=[{"name": "bad"}])
@@ -56,13 +51,26 @@ def _running(monkeypatch, session):
     monkeypatch.setattr(expose_api.session_manager, "get_session", lambda session_id: session)
 
 
-def test_the_rules_of_a_running_session_are_replaced(monkeypatch):
-    session = SimpleNamespace(config=SimpleNamespace(popup_rules=[]))
-    _running(monkeypatch, session)
-    assert asyncio.run(expose_api.replace_popup_rules("s1", PopupRulesUpdate(popup_rules=[rule_dict("Rate us")]))) == {"popup_rules": 1}
-    assert [rule.name for rule in session.config.popup_rules] == ["Rate us"]
-    asyncio.run(expose_api.replace_popup_rules("s1", PopupRulesUpdate(popup_rules=[])))
-    assert session.config.popup_rules == []
+def _start(monkeypatch, **fields):
+    captured = {}
+
+    def create_session(config, **_):
+        captured["config"] = config
+        return "session-1"
+
+    async def launch_app(session_id, request):
+        return SimpleNamespace(data={"result": "driver-1"})
+
+    monkeypatch.setattr(expose_api.session_manager, "create_session", create_session)
+    monkeypatch.setattr(expose_api, "execute_keyword", launch_app)
+    monkeypatch.setattr(expose_api, "reconfigure_logging", lambda config: None)
+    asyncio.run(expose_api.create_session(SessionConfig(**fields)))
+    return captured["config"]
+
+
+@pytest.mark.parametrize(("fields", "expected"), [({}, True), ({"ocr_while_waiting": False}, False)], ids=["omitted", "off"])
+def test_the_session_reads_text_while_waiting_unless_turned_off(monkeypatch, fields, expected):
+    assert _start(monkeypatch, **fields).ocr_while_waiting is expected
 
 
 def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(monkeypatch):

@@ -544,6 +544,21 @@ class ExecuteCommand(Command):
             include=args.include,
             exclude=args.exclude,
         )
+        if execute_args.split and not execute_args.on:
+            self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
+        if execute_args.on:
+            from optics_framework.helper.device_pool import pool_main
+
+            pool_main(
+                execute_args.folder_path,
+                execute_args.on,
+                execute_args.split,
+                include=execute_args.include,
+                exclude=execute_args.exclude,
+                output=execute_args.output,
+                runner=execute_args.runner,
+            )
+            return
         from optics_framework.helper.execute import execute_main
 
         execute_main(

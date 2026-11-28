@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
@@ -201,6 +202,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._repeat_requests: dict[Request, Frame] | None = None
         self._trace_output: pathlib.Path | None = None
         self._trace_dir: pathlib.Path | None = None
         self._tracing = False
@@ -283,6 +285,9 @@ class Playwright(DriverInterface):
     # =====================================================
     # APP / SESSION
     # =====================================================
+
+    def connect(self) -> None:
+        self.launch_app()
 
     @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
@@ -381,6 +386,7 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        self._watch_repeat_page(page)
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
@@ -437,6 +443,10 @@ class Playwright(DriverInterface):
             internal_logger.debug("[Playwright] The dialog closed before it was answered: %s", e)
 
     async def _on_page_closed(self, page: Page):
+        if self._repeat_requests is not None:
+            for request, frame in tuple(self._repeat_requests.items()):
+                if frame.page is page:
+                    self._repeat_request_ended(request)
         self._network.close_scope(page)
         for request, start in list(self._started.items()):
             if start.scope is page:
@@ -1323,6 +1333,68 @@ class Playwright(DriverInterface):
             timeout=self._navigation_timeout_ms(),
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
+
+    def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        changes = {
+            ScreenChange.SCROLL: self._scroll_one_screen,
+            ScreenChange.VIEWPORT: lambda: self._resize_viewport(size),
+            ScreenChange.COLOR_SCHEME: self._flip_color_scheme,
+            ScreenChange.RELOAD: self._reload,
+        }
+        try:
+            undo = changes[change]()
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0105, message=f"Could not apply {change.value} screen change: {e}", cause=e) from e
+        try:
+            self.wait_for_page_settled()
+        except Exception as e:
+            try:
+                undo()
+            except Exception as undo_err:
+                internal_logger.debug("[Playwright] Failed to undo %s after settle error: %s", change.value, undo_err)
+            if isinstance(e, PlaywrightError):
+                raise_if_session_dead(e)
+            raise
+        return undo
+
+    def _scroll_one_screen(self) -> Callable[[], None]:
+        x, y, height, max_y = self.run(self.page.evaluate(
+            "() => [scrollX, scrollY, innerHeight, Math.max(0, document.documentElement.scrollHeight - innerHeight)]"
+        ))
+        delta = -height if y > 0 and y >= max_y else height
+        self.run(self._scroll_by(delta))
+        return lambda: self.run(self.page.evaluate(
+            "([left, top]) => scrollTo({left, top, behavior: 'instant'})", [x, y],
+        ))
+
+    def _resize_viewport(self, size: Optional[tuple[int, int]]) -> Callable[[], None]:
+        if size is None:
+            raise OpticsError(Code.E0403, message="A viewport change needs a width and a height.")
+        before = self.page.viewport_size
+        if before is None:
+            # A page with no viewport of its own (no_viewport, an attached browser) has no size to restore.
+            raise OpticsError(Code.E0105, message="This page has no viewport size to restore after a resize.")
+        self.run(self.page.set_viewport_size({"width": size[0], "height": size[1]}))
+        return lambda: self.run(self.page.set_viewport_size(before))
+
+    def _flip_color_scheme(self) -> Callable[[], None]:
+        dark = self.run(self.page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
+        self.run(self.page.emulate_media(color_scheme="light" if dark else "dark"))
+        return lambda: self.run(self.page.emulate_media(color_scheme="dark" if dark else "light"))
+
+    def _reload(self) -> Callable[[], None]:
+        self.run(
+            self.page.reload(
+                timeout=self._navigation_timeout_ms(),
+                wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
+            ),
+            timeout_s=self._call_budget_s(self._navigation_timeout_ms() / 1000),
+        )
+        # What the page held before the reload is gone; nothing puts it back.
+        return lambda: None
 
     def uses_host_clipboard(self) -> bool:
         # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the

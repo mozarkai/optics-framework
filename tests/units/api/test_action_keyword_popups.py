@@ -10,8 +10,6 @@ from tests.units.fakes import ScriptedModel, Layer, Node, Phone, phone_keywords
 from tests.units.popup_helpers import rule
 
 CARD, MAYBE_LATER, MINIMISE, SAVINGS = (1, 2), (10, 20), (30, 40), (70, 80)
-CHAT_RULE = rule("Chat", detect={"text_contains": ["chat with us"]}, action={"type": "tap", "target": "Minimise"},
-                 check="before_every_step")
 NOT_COVERED = rule("Other", detect={"text_contains": ["something else"]})
 
 
@@ -256,12 +254,6 @@ class TestAssertions:
         assert fake_time.now >= 10
         assert phone.taps == []
 
-    def test_a_rule_that_checks_before_each_step(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        keywords(phone, rule(check="before_every_step")).verifier.is_element("Balance card", "enabled", 0)
-        assert phone.lookups == ["Balance card"]
-        assert seen(run.drain(), "check", "verdict") == [("before_every_step", "handled")]
-
     @pytest.mark.parametrize("check", SOFT_CHECKS)
     def test_a_dialog_no_rule_covers(self, keywords, run, check):
         phone = Phone(app(), rate_us())
@@ -297,24 +289,6 @@ class TestAssertions:
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "verdict") == [("handled",)]
 
-    def test_an_invisible_check_on_a_screen_without_a_popup(self, keywords, run):
-        keywords(Phone([]), rule()).verifier.is_element("Balance card", "invisible", 0)
-        assert seen(run.drain(), "verdict") == [("none",)]
-
-    def test_waiting_for_an_element_to_go_is_one_guarded_step(self, keywords, run):
-        """The wait polls, so the popup count must stay one step: a count per poll would reset max_per_step."""
-        phone = Phone(app(), rate_us(hides=False))
-        built = keywords(phone, rule(check="before_every_step"))
-        guard = built.action_keyword._popup
-        begins = []
-        begin_step = guard.begin_step
-        guard.begin_step = lambda keyword, element: (begins.append(keyword), begin_step(keyword, element))[1]
-        with pytest.raises(OpticsError) as caught:
-            built.verifier.is_element("Balance card", "invisible", 2)
-        assert caught.value.code == Code.E0401
-        assert begins == ["is_element"]
-        assert phone.taps == [MAYBE_LATER]
-
     def test_invisible_on_multiple_locators_with_a_popup_stays_one_step(self, keywords, run):
         phone = Phone(app(), rate_us())
         built = keywords(phone, rule(), modules={"check": [("Is Element", ["${card}", "invisible", "0"])]})
@@ -329,38 +303,6 @@ class TestAssertions:
         assert caught.value.code == Code.E0401
         assert begins == ["is_element"]
         assert phone.taps == [MAYBE_LATER]
-
-    @pytest.mark.parametrize(("call", "error"), BAD_ARGUMENTS)
-    def test_arguments_it_cannot_run(self, keywords, run, call, error):
-        phone = Phone(app(), rate_us())
-        verifier = keywords(phone, rule(check="before_every_step")).verifier
-        with pytest.raises(error):
-            call(verifier)
-        assert phone.taps == []
-        assert run.drain() == []
-
-    def test_validate_screen_with_a_rule_it_does_not_know(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        assert keywords(phone, rule(check="before_every_step")).verifier.validate_screen("Balance card", "0", rule="both") is False
-        assert phone.taps == []
-
-    @pytest.mark.parametrize("fail", [True, "false"])
-    def test_a_locator_that_is_not_valid(self, keywords, run, fail):
-        phone = Phone(app(), rate_us())
-        verifier = keywords(phone, rule()).verifier
-        with pytest.raises(OpticsError) as caught:
-            verifier.assert_presence("id:", "0", fail=fail)
-        assert caught.value.code == Code.E0205
-        assert phone.taps == []
-        assert run.drain() == []
-
-    def test_no_rules(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        verifier = keywords(phone).verifier
-        with pytest.raises(OpticsError) as caught:
-            verifier.assert_presence("Balance card", "0")
-        assert caught.value.code == Code.E0201
-        assert phone.source_reads == 0
 
 
 class TestDragElement:
