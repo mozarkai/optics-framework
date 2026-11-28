@@ -288,10 +288,10 @@ class DeviceEntry(BaseModel):
         return self
 
 
-def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, DependencyConfig]) -> None:
+def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, List[DependencyConfig]]) -> None:
     """Refuse a device that does not name its own ``kind``, and one that names the ``kind`` of another device."""
     taken: Dict[tuple, str] = {}
-    for identifier, details in users.items():
+    for identifier, details in ((identifier, details) for identifier, found in users.items() for details in found):
         key = next((key for key in keys if details.capabilities.get(key) is not None), None)
         if key is None and kind == "appium":
             # An Appium server or a device farm picks the phone; the connect step refuses one phone for two devices.
@@ -302,12 +302,12 @@ def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, D
                 f"devices: {identifier} sets no {keys[0]} for {kind}, and {other} uses {kind} too, so both can take the same one;"
                 f" set {keys[0]} in the own entry of each device")
         name = key.removeprefix("appium:")
-        thing = (details.url, name, details.capabilities[key])
-        if thing in taken:
+        # Only a phone is at its server's url; a camera or a dongle is on this machine, and 0 and "0" are one camera.
+        thing = (details.url if kind == "appium" else None, name, str(details.capabilities[key]))
+        if taken.setdefault(thing, identifier) != identifier:
             raise ValueError(
                 f"devices: {taken[thing]} and {identifier} both name {name} {thing[2]} for {kind};"
                 f" set a different {name} in the own entry of each device")
-        taken[thing] = identifier
 
 
 class Config(BaseModel):
@@ -370,20 +370,20 @@ class Config(BaseModel):
     @model_validator(mode="after")
     def _each_device_has_its_own_hardware(self) -> "Config":
         for kind, keys in _PHYSICAL_THING.items():
-            users = {identifier: details for identifier in self.devices if (details := self._hardware(identifier, kind))}
+            users = {identifier: found for identifier in self.devices if (found := self._hardware(identifier, kind))}
             if len(users) > 1:
                 _refuse_shared_hardware(kind, keys, users)
         return self
 
-    def _hardware(self, identifier: str, kind: str) -> Optional[DependencyConfig]:
-        """The enabled ``kind`` source of a device, when it is hardware that one device alone can use."""
+    def _hardware(self, identifier: str, kind: str) -> List[DependencyConfig]:
+        """Each enabled ``kind`` source of a device that is hardware one device alone can use."""
         entry = self.devices[identifier]
         elements = entry.elements_sources if entry.elements_sources is not None else self._shared_element_sources(identifier)
-        details = next((source[kind] for source in [*entry.driver_sources, *elements] if kind in source and source[kind].enabled), None)
-        if kind != "appium" or details is None:
-            return details
-        platform = details.capabilities.get("platformName") or details.capabilities.get("appium:platformName")
-        return details if str(platform).lower() in _PHONE_PLATFORMS else None
+        found = [source[kind] for source in [*entry.driver_sources, *elements] if kind in source and source[kind].enabled]
+        if kind != "appium":
+            return found
+        return [details for details in found if str(
+            details.capabilities.get("platformName") or details.capabilities.get("appium:platformName")).lower() in _PHONE_PLATFORMS]
 
     @field_validator("popup_rules")
     @classmethod
@@ -446,7 +446,8 @@ class Config(BaseModel):
         }
         of_others = set().union(*drivers.values()) - drivers[identifier]
         # An element source is named after its driver: appium_find_element is for the appium driver.
-        return [source for source in self.elements_sources if not any(name.split("_")[0] in of_others for name in source)]
+        return [kept for source in self.elements_sources
+                if (kept := {name: details for name, details in source.items() if name.split("_")[0] not in of_others})]
 
     @property
     def capture_dir(self) -> Optional[str]:
