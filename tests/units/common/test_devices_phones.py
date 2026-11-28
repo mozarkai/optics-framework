@@ -115,6 +115,16 @@ def test_the_first_launch_on_a_connected_phone_does_what_a_session_start_does(ph
     assert (_opens(servers["PH1"]), captured) == (opens, events)
 
 
+@pytest.mark.parametrize(("ph1", "unlocks"), [("", ["mobile: unlock"]), (", skipUnlock: true", [])],
+                         ids=["a locked screen is unlocked", "skipUnlock leaves it locked"])
+def test_the_first_launch_on_a_connected_phone_unlocks_its_screen_as_a_session_start_does(phones, ph1, unlocks):
+    servers, run = phones
+    servers["PH1"].answers["mobile: isLocked"] = True
+    assert run([("Ride", "Open", "PH1"), ("Ride", "Wait", "PH2")], ph1=ph1) is True
+    opened = [command for command, *_ in servers["PH1"].commands("mobile: unlock", "mobile: startActivity")]
+    assert opened == [*unlocks, "mobile: startActivity"]
+
+
 def test_the_first_launch_on_a_session_that_optics_attached_to_keeps_its_app_running(phones, monkeypatch):
     servers, run = phones
     # The driver attaches with a subclass of the client, so the client is the class of PH1's server.
