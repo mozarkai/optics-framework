@@ -272,23 +272,19 @@ class TestRunner(Runner):
         except (ValueError, OpticsError):
             return param
 
+    def _step_label(self, keyword: KeywordNode) -> str:
+        params = [str(self._safe_resolve_param(param)) for param in keyword.params]
+        return mask_secrets(f"{keyword.name} ({', '.join(params)})" if params else keyword.name)
+
     def _initialize_test_state(self) -> None:
         def _init_keywords(module_node):
             keywords = []
             current_keyword = module_node.keywords_head
             while current_keyword:
-                resolved_params = [
-                    self._safe_resolve_param(param) for param in current_keyword.params
-                ]
-                resolved_name = mask_secrets(
-                    f"{current_keyword.name} ({', '.join(str(p) for p in resolved_params)})"
-                    if resolved_params
-                    else current_keyword.name
-                )
                 keyword_result = KeywordResult(
                     id=current_keyword.id,
                     name=current_keyword.name,
-                    resolved_name=resolved_name,
+                    resolved_name=self._step_label(current_keyword),
                     elapsed="0.00s",
                     status="NOT_RUN",
                     reason="",
@@ -841,6 +837,12 @@ class TestRunner(Runner):
     ) -> bool:
         self._use_device(module_node.device)
         module_result = self._find_result(test_case_result.name, module_node)
+        if module_node.device is not None:
+            # The labels were made before the step had its device, from the values that all devices share.
+            keyword = module_node.keywords_head
+            for keyword_result in module_result.keywords:
+                keyword_result.resolved_name = self._step_label(keyword)
+                keyword = keyword.next
         start_time = time.time()
         module_node.state = State.RUNNING
         await self._send_event(
