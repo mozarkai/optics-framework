@@ -671,6 +671,10 @@ class Appium(DriverInterface):
     def is_dead_session_error(exc: BaseException) -> bool:
         return isinstance(exc, InvalidSessionIdException) or is_webdriver_server_unreachable(exc)
 
+    def keep_alive(self) -> None:
+        if self.driver is not None:
+            self.driver.get_window_size()
+
     def _is_session_alive(self) -> bool:
         if self.driver is None:
             return False
