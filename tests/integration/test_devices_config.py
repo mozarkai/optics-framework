@@ -14,6 +14,18 @@ SHARED = """elements_sources:
 """
 
 
+def _phone(udid="", url="http://localhost:4723", platform="Android"):
+    named = f", udid: {udid}" if udid else ""
+    return f"\n    driver_sources:\n      - appium: {{enabled: true, url: '{url}', capabilities: {{platformName: {platform}{named}}}}}\n"
+
+
+def _dongle(serial=""):
+    return f"\n    driver_sources:\n      - ble: {{enabled: true, capabilities: {{platform: ios{', serial: ' + serial if serial else ''}}}}}\n"
+
+
+CAMERA = "elements_sources:\n  - camera_screenshot: {enabled: true, capabilities: {camera_index: 0}}\n"
+
+
 @pytest.fixture
 def project(tmp_path):
     (tmp_path / "test_cases.csv").write_text("test_case,test_step\nGreet,Wait\n")
@@ -41,12 +53,33 @@ def dry_run(cli):
                  "'PH1' and 'ph1' differ only by case", id="two identifiers that differ by case"),
     pytest.param(SHARED + "devices:\n  PH1:" + BROWSER + "    values: {pin: 0123}",
                  "devices.PH1.values.pin: put the value in quotes", id="a device value that YAML does not read as text"),
+    pytest.param("devices:\n  PH1:" + _phone("R1") + "  PH2:" + _phone("R1"),
+                 "PH1 and PH2 both name udid R1 for appium", id="two phones with one udid"),
+    pytest.param("devices:\n  PH1:" + _phone("R1") + "  PH2:" + _phone(),
+                 "PH2 sets no udid for appium, and PH1 uses appium too", id="a second phone with no udid"),
+    pytest.param("devices:\n  PH1:" + _dongle("A1") + "  PH2:" + _dongle(),
+                 "PH2 sets no serial for ble, and PH1 uses ble too", id="a second dongle with no serial"),
+    pytest.param(CAMERA + "devices:\n  PH1:" + _dongle("A1") + "  PH2:" + _dongle("A2"),
+                 "PH1 and PH2 both name camera_index 0 for camera_screenshot", id="one camera for two devices"),
 ])
 def test_a_wrong_devices_block_stops_the_run_and_names_the_field(project, dry_run, config, problem):
     (project / "config.yaml").write_text(config)
     result = dry_run(project)
     assert result.returncode != 0
     assert problem in " ".join(result.stderr.split())
+
+
+@pytest.mark.parametrize("devices", [
+    "  PH1:" + _phone() + "  PH2:" + BROWSER,
+    "  PH1:" + _phone("emulator-5554") + "  PH2:" + _phone("emulator-5554", url="http://other:4723"),
+    "  PH1:" + _phone(platform="Mac") + "  PH2:" + _phone(platform="Mac", url="http://other:4723"),
+    "  PH1:" + _dongle("A1") + "    elements_sources:\n      - camera_screenshot: {enabled: true, capabilities: {camera_index: 0}}\n"
+    + "  PH2:" + _dongle("A2") + "    elements_sources:\n      - camera_screenshot: {enabled: true, capabilities: {camera_index: 1}}\n",
+], ids=["one phone and a browser", "one udid on two servers", "two desktops", "a dongle and a camera for each device"])
+def test_devices_that_each_have_their_own_hardware_are_accepted(project, dry_run, devices):
+    (project / "test_cases.csv").write_text("test_case,test_step,device\nGreet,Wait,PH1\n")
+    (project / "config.yaml").write_text(SHARED + "devices:\n" + devices)
+    assert dry_run(project).returncode == 0
 
 
 def test_generate_refuses_a_devices_block(project, cli):
@@ -70,7 +103,7 @@ def test_a_devices_key_that_is_not_a_devices_block_keeps_its_old_meaning(project
 def test_a_device_config_is_its_entry_over_the_shared_settings_and_shares_nothing():
     def source(*names):
         return [{name: {"enabled": True}} for name in names]
-    shared = source("playwright_find_element", "camera_screenshot")
+    shared = source("playwright_find_element", "screen_reader")
     config = config_from({"elements_sources": shared, "text_detection": source("easyocr"), "devices": {
         "PH1": {"driver_sources": source("playwright"), "text_detection": source("rapidocr"), "values": {"pin": "0123"}},
         "PH2": {"driver_sources": source("playwright")},
@@ -78,6 +111,6 @@ def test_a_device_config_is_its_entry_over_the_shared_settings_and_shares_nothin
     phone = config.for_device("PH1")
     phone.elements_sources[0]["playwright_find_element"].capabilities["headless"] = True
     assert [[name for entry in section for name in entry] for section in (phone.driver_sources, phone.elements_sources, phone.text_detection)] == [
-        ["playwright"], ["playwright_find_element", "camera_screenshot"], ["rapidocr"]]
+        ["playwright"], ["playwright_find_element", "screen_reader"], ["rapidocr"]]
     assert (phone.devices, config.for_device("PH2").elements_sources[0]["playwright_find_element"].capabilities) == ({}, {})
-    assert [name for entry in config.for_device("PH3").elements_sources for name in entry] == ["camera_screenshot"]
+    assert [name for entry in config.for_device("PH3").elements_sources for name in entry] == ["screen_reader"]
