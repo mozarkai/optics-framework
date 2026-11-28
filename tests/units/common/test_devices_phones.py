@@ -133,6 +133,7 @@ def test_a_project_with_no_devices_block_starts_its_session_as_before(phones, tm
     (tmp_path / "config.yaml").write_text("elements_sources:\n  - appium_find_element: {enabled: true}\n" + ONE_PHONE)
     (tmp_path / "test_cases.csv").write_text("test_case,test_step\n" + "".join(f"Ride,{step}\n" for step in steps))
     _, captured = _commands(servers, monkeypatch)
+    monkeypatch.setenv("OPTICS_DEVICE_IDLE_S", "not a number")
     assert run_project(str(tmp_path), use_printer=False) is True
     session = servers["PH1"].commands("new_session")[0][1]
     assert ((session["appium:appPackage"], session["appium:appActivity"]), _opens(servers["PH1"]), captured) == (app, opens, events)
