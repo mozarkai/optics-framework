@@ -121,6 +121,79 @@ class Runner:
         known = {"hint": self._last_failure_hint, "device": self._last_failure_device}
         return {name: value for name, value in known.items() if value}
 
+    def _screens(self) -> list[tuple[Optional[str], Session]]:
+        """The session of each device of the run, by its identifier; a project with no devices block has one session and no identifier."""
+        if not self._devices:
+            return [(None, self.screen)]
+        return [(identifier, session) for identifier, (session, _) in self._devices.items()]
+
+    def _capture_dir(self, screen: Session) -> Optional[str]:
+        """Where a failure's captures go, or None when captures are off or the driver is closed."""
+        output_dir = self.config.capture_dir
+        if not output_dir or not self._screen_readable(screen):
+            return None
+        return output_dir
+
+    def _screen_readable(self, screen: Session) -> bool:
+        return self._driver_open(screen) and bool(screen.optics.get_element_source().instances)
+
+    @staticmethod
+    def _driver_open(screen: Session) -> bool:
+        """Best-effort check that the driver session is still alive.
+
+        Drivers expose their live handle as ``page`` (Playwright) or ``driver``
+        (Appium/Selenium); a present-but-None handle means the run's own teardown
+        already terminated it, so capture attempts would only raise. Handles must
+        be read off the wrapper's ``active_instance`` -- ``InstanceFallback``
+        routes attribute access through ``__getattr__``, which hides the real
+        value behind a generated callable.
+        """
+        driver_fallback = getattr(screen, "driver", None)
+        if driver_fallback is None:
+            return False
+        active_driver = getattr(driver_fallback, "active_instance", None)
+        driver = active_driver if active_driver is not None else driver_fallback
+        return all(
+            getattr(driver, attr) is not None
+            for attr in ("page", "driver")
+            if hasattr(driver, attr)
+        )
+
+    @staticmethod
+    def _strategy_manager(screen: Session) -> StrategyManager:
+        return StrategyManager(
+            screen.optics.get_element_source(),
+            screen.optics.get_text_detection(),
+            screen.optics.get_image_detection(),
+        )
+
+    @staticmethod
+    def _save_screenshot(strategy_manager: StrategyManager, name: str, output_dir: str, time_stamp: str) -> None:
+        """Save what a device shows; a device that gives no screenshot still gives its page source."""
+        try:
+            utils.save_screenshot(strategy_manager.capture_screenshot(), name, output_dir, time_stamp)
+        except Exception as e:
+            internal_logger.warning("Screenshot '%s' skipped: %s", name, e)
+
+    def _capture_failure_artifacts(self, test_case: str) -> None:
+        """Save the screenshot and page source that each device shows when a test case fails, named after the test case and the device."""
+        time_stamp = utils.capture_time_stamp()
+        for identifier, screen in self._screens():
+            output_dir = self._capture_dir(screen)
+            if output_dir is None:
+                continue
+            label = "_".join(filter(None, (f"failure_{test_case}", identifier)))
+            try:
+                with self.session.idle.read(identifier):
+                    strategy_manager = self._strategy_manager(screen)
+                    self._save_screenshot(strategy_manager, label, output_dir, time_stamp)
+                    if not strategy_manager.pagesource_strategies:
+                        continue
+                    page_source, _ = strategy_manager.capture_pagesource()
+                utils.save_page_source_file(mask_secrets(page_source), label, output_dir, time_stamp)
+            except Exception as e:
+                internal_logger.warning("Failure capture '%s' skipped: %s", label, e)
+
     def execute_test_case(self, test_case: str) -> Optional[TestCaseResult]:
         """Empty implementation to satisfy the interface contract.
         Subclasses must provide concrete logic for executing test cases."""
@@ -692,10 +765,11 @@ class TestRunner(Runner):
     def _save_failure_elements(self, test_case: str, step: str) -> None:
         """Keep the screen's compact element list for failed_steps_elements.json, to fix a failed step's locators."""
         get_elements = self.keyword_map.get("get_interactive_elements")
-        if get_elements is None or self._capture_dir() is None:
+        if get_elements is None or self._capture_dir(self.screen) is None:
             return
         try:
-            record = {"test_case": test_case, "step": step, "elements": get_elements(compact=True)}
+            device = {"device": self._device} if self._device else {}
+            record = {"test_case": test_case, **device, "step": step, "elements": get_elements(compact=True)}
             self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
         except Exception as e:
             internal_logger.warning("Element list for the failed step skipped: %s", e)
@@ -711,93 +785,39 @@ class TestRunner(Runner):
         except OSError as e:
             internal_logger.warning("failed_steps_elements.json not written: %s", e)
 
-    def _capture_dir(self) -> Optional[str]:
-        """Where a failure's captures go, or None when captures are off or the driver is closed."""
-        output_dir = self.config.capture_dir
-        if not output_dir or not self._screen_readable():
-            return None
-        return output_dir
-
-    def _screen_readable(self) -> bool:
-        return self._end_of_run_driver_open() and bool(self.screen.optics.get_element_source().instances)
-
-    def _end_of_run_driver_open(self) -> bool:
-        """Best-effort check that the driver session is still alive.
-
-        Drivers expose their live handle as ``page`` (Playwright) or ``driver``
-        (Appium/Selenium); a present-but-None handle means the run's own teardown
-        already terminated it, so capture attempts would only raise. Handles must
-        be read off the wrapper's ``active_instance`` -- ``InstanceFallback``
-        routes attribute access through ``__getattr__``, which hides the real
-        value behind a generated callable.
-        """
-        driver_fallback = getattr(self.screen, "driver", None)
-        if driver_fallback is None:
-            return False
-        active_driver = getattr(driver_fallback, "active_instance", None)
-        driver = active_driver if active_driver is not None else driver_fallback
-        return all(
-            getattr(driver, attr) is not None
-            for attr in ("page", "driver")
-            if hasattr(driver, attr)
-        )
-
     async def _capture_end_of_run_artifacts(self) -> None:
-        if not self._screen_readable():
-            internal_logger.debug(
-                "End-of-run artifact capture skipped: driver session unavailable."
-            )
-            return
-        try:
-            config = self.session.config
-            strategy_manager = self._strategy_manager()
-            if config.capture_dir is not None:
-                self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
-            page_source, timestamp = self._save_end_of_run_pagesource(strategy_manager, config.capture_dir)
-            await self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path)
-        except Exception as e:
-            internal_logger.warning("End-of-run artifact capture failed: %s", e)
+        """Save what each device shows at the end of the run, and report the on-screen errors of all of them once."""
+        detected: list[dict] = []
+        stamp = None
+        for identifier, screen in self._screens():
+            if not self._screen_readable(screen):
+                internal_logger.debug("End-of-run artifact capture skipped: driver session unavailable.")
+                continue
+            try:
+                with self.session.idle.read(identifier):
+                    page_source, timestamp = self._save_end_of_run(identifier, self._strategy_manager(screen))
+                stamp = stamp or timestamp
+                detected += self._detect_errors(page_source, identifier)
+            except Exception as e:
+                internal_logger.warning("End-of-run artifact capture failed: %s", e)
+        await self._report_detected_errors(detected, stamp, self.session.config.execution_output_path)
 
-    def _strategy_manager(self) -> StrategyManager:
-        return StrategyManager(
-            self.screen.optics.get_element_source(),
-            self.screen.optics.get_text_detection(),
-            self.screen.optics.get_image_detection(),
-        )
-
-    def _capture_failure_artifacts(self, test_case: str) -> None:
-        """Save the screenshot and page source a failed test case ended on, both named after it."""
-        output_dir = self._capture_dir()
-        if output_dir is None:
-            return
-        try:
-            strategy_manager = self._strategy_manager()
-            label = f"failure_{test_case}"
-            time_stamp = utils.capture_time_stamp()
-            utils.save_screenshot(strategy_manager.capture_screenshot(), label, output_dir, time_stamp)
-            if strategy_manager.pagesource_strategies:
-                page_source, _ = strategy_manager.capture_pagesource()
-                utils.save_page_source_file(mask_secrets(page_source), label, output_dir, time_stamp)
-        except Exception as e:
-            internal_logger.warning("Failure capture for '%s' skipped: %s", test_case, e)
-
-    def _save_end_of_run_screenshot(self, strategy_manager: StrategyManager, output_dir: str) -> None:
-        try:
-            screenshot = strategy_manager.capture_screenshot()
-            utils.save_screenshot(screenshot, "end_of_run", output_dir)
-            internal_logger.debug("End-of-run screenshot saved.")
-        except Exception as e:
-            internal_logger.warning("End-of-run screenshot skipped: %s", e)
-
-    def _save_end_of_run_pagesource(
-        self, strategy_manager: StrategyManager, output_dir: str | None
-    ) -> tuple[Optional[str], Optional[str]]:
-        """The final page source for error detection, saved masked only when captures are on."""
+    def _save_end_of_run(self, identifier: Optional[str], strategy_manager: StrategyManager) -> tuple[Optional[str], Optional[str]]:
+        """Save the final screenshot and page source of one device; the page source and its time are for error detection."""
+        output_dir = self.session.config.capture_dir
+        name = "_".join(filter(None, ("end_of_run", identifier)))
+        time_stamp = utils.capture_time_stamp()
+        if output_dir is not None:
+            self._save_screenshot(strategy_manager, name, output_dir, time_stamp)
         if not strategy_manager.pagesource_strategies:
             return None, None
         try:
             page_source, timestamp = strategy_manager.capture_pagesource()
             if output_dir is None:
+                return page_source, timestamp
+            if identifier is not None:
+                # One log of unnamed entries cannot say which device showed a page.
+                utils.save_page_source_file(mask_secrets(page_source), name, output_dir, time_stamp)
                 return page_source, timestamp
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
             save(mask_secrets(page_source), timestamp, output_dir)
@@ -807,21 +827,24 @@ class TestRunner(Runner):
             internal_logger.warning("End-of-run page source skipped: %s", e)
             return None, None
 
-    async def _run_end_of_run_detection(
-        self, page_source: Optional[str], timestamp: Optional[str], output_dir: str
-    ) -> None:
+    def _detect_errors(self, page_source: Optional[str], identifier: Optional[str]) -> list[dict]:
+        """The user-defined errors that a final page source shows, each with the device that shows it."""
+        error_defs = getattr(self.session, "error_definitions", None)
+        if not (error_defs and error_defs.get_all() and page_source):
+            return []
+        matched = detect_errors_in_text(extract_visible_text(page_source), error_defs.get_all(), context_label="end_of_run")
+        if not matched:
+            internal_logger.debug("No user-defined errors detected in end-of-run page source.")
+        return [{**error, "device": identifier} for error in matched] if identifier else matched
+
+    async def _report_detected_errors(self, matched: list[dict], timestamp: Optional[str], output_dir: str) -> None:
         try:
-            error_defs = getattr(self.session, "error_definitions", None)
-            if not (error_defs and error_defs.get_all() and page_source):
-                return
-            searchable = extract_visible_text(page_source)
-            matched = detect_errors_in_text(searchable, error_defs.get_all(), context_label="end_of_run")
             if not matched:
-                internal_logger.debug("No user-defined errors detected in end-of-run page source.")
                 return
             for m in matched:
                 execution_logger.warning(
-                    "ON-SCREEN ERROR DETECTED — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
+                    "ON-SCREEN ERROR DETECTED%s — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
+                    f" on {m['device']}" if m.get("device") else "",
                     m["error_code"], m["matched_on"], m.get("match_string", ""),
                     m.get("severity", ""), m.get("description", ""),
                 )
