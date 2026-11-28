@@ -1,4 +1,5 @@
 """A devices project of two phones, run on Appium servers that the test owns."""
+import signal
 import threading
 from xml.etree import ElementTree
 
@@ -157,6 +158,15 @@ def test_a_phone_that_cannot_connect_stops_the_run_and_ends_the_session_of_the_o
     error = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase/error")
     assert ([command for name, command in order if name == "PH1"], "Device PH2 did not connect" in error.get("message")) == (
         ["new_session", "quit"], True)
+
+
+def test_a_stop_while_a_session_starts_waits_for_that_session_and_then_ends_it(phones, monkeypatch):
+    servers, run = phones
+    servers["PH1"].answers["new_session"] = lambda _capabilities: signal.raise_signal(signal.SIGINT)
+    order, _ = _commands(servers, monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        run([("Ride", "Open", "PH1"), ("Ride", "Open", "PH2")])
+    assert order == [("PH1", "new_session"), ("PH1", "quit")]
 
 
 def test_a_stop_while_a_phone_connects_ends_the_session_of_the_other(phones):
