@@ -160,6 +160,17 @@ def test_a_phone_that_cannot_connect_stops_the_run_and_ends_the_session_of_the_o
         ["new_session", "quit"], True)
 
 
+def test_two_devices_that_get_one_phone_from_the_server_stop_the_run_before_any_step(phones, tmp_path, monkeypatch):
+    servers, run = phones
+    for server in servers.values():
+        server.device = {"deviceUDID": "R1"}
+    order, _ = _commands(servers, monkeypatch)
+    assert run([("Ride", "Open", "PH1"), ("Ride", "Open", "PH2")]) is False
+    error = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase/error")
+    assert ([command for _, command in order], "Device PH2 did not connect: the server gave it the phone of PH1" in error.get("message")) == (
+        ["new_session", "new_session", "quit", "quit"], True)
+
+
 def test_a_stop_while_a_session_starts_waits_for_that_session_and_then_ends_it(phones, monkeypatch):
     servers, run = phones
     servers["PH1"].answers["new_session"] = lambda _capabilities: signal.raise_signal(signal.SIGINT)

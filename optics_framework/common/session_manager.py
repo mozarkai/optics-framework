@@ -165,11 +165,15 @@ class Session:
         """Start the session of each device of the run, one after the other; the first that cannot start stops the rest.
 
         ``connected`` is called after each device, when no session is in the middle of its start."""
+        got: Dict[tuple[str, str], str] = {}
         for identifier, device in self.devices.items():
             self.idle.use(identifier)
             try:
                 for driver in device.driver.instances if device.driver else ():
-                    driver.connect()
+                    thing = driver.connect()
+                    if thing is not None and got.setdefault(thing, identifier) != identifier:
+                        raise OpticsError(Code.E0501, message=(
+                            f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
             except OpticsError as error:
                 raise OpticsError(error.code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
