@@ -709,6 +709,7 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
             if isinstance(error, OpticsError) and not asked:
                 return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
                                     code=error.code.value)
+            runner.report_no_start()
             # Inside the block, where a second stop is ignored: the cleanup ends the sessions that did start.
             runner.cleanup()
             stop_if_asked()
@@ -1068,12 +1069,14 @@ class BaseRunner:
         finally:
             self.cleanup()
 
-    def report_start_failure(self, problem: StartProblem) -> None:
-        """Report every queued test case as an error: the run could not start."""
+    def report_no_start(self, problem: StartProblem | None = None) -> None:
+        """Report every queued test case of a run that ends before its first step: as an error when the run could not
+        start, and as not run when a stop ended it."""
         handler = get_junit_handler_registry().get_handler(self.session_id)
         if handler is not None:
             handler.plan_run(
-                self.session_id, run_plan(self.execution_queue), start_error=problem.reason, start_code=problem.code,
+                self.session_id, run_plan(self.execution_queue),
+                start_error=problem and problem.reason, start_code=problem.code if problem else "",
             )
 
     def cleanup(self):
@@ -1150,7 +1153,7 @@ def run_project(
     problem = _first_start_problem(runner_instance, folder_path) or _connect_problem(runner_instance)
     if problem is not None:
         show_start_panel(problem.lines, problem.code)
-        runner_instance.report_start_failure(problem)
+        runner_instance.report_no_start(problem)
         runner_instance.cleanup()
         return False
     results = _run_until_stopped(runner_instance.execute())
