@@ -5,13 +5,14 @@ import re
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache
-from typing import Iterable, Optional, Dict, Set, List, Tuple, cast
+from typing import Any, Iterable, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
     ApiData,
     ApiDefinition,
+    DeviceStep,
     ExpectedResultDefinition,
     PopupRule,
     parse_popup_rules,
@@ -373,7 +374,8 @@ class CSVDataReader(DataReader):
                 continue
             if test_case not in test_cases:
                 test_cases[test_case] = []
-            test_cases[test_case].append(test_step)
+            device = row.get("device", "").strip()
+            test_cases[test_case].append(DeviceStep(test_step, device) if device else test_step)
         return test_cases
 
     def read_modules(
@@ -435,6 +437,18 @@ class CSVDataReader(DataReader):
         return result
 
 
+def _test_case_step(step: Any, where: str) -> str:
+    """A YAML test case step: a module name, or one ``module: device`` pair."""
+    if isinstance(step, str):
+        return step.strip()
+    if isinstance(step, dict) and len(step) == 1:
+        module, device = next(iter(step.items()))
+        if all(isinstance(part, str) and part.strip() for part in (module, device)):
+            return DeviceStep(module.strip(), device.strip())
+    raise OpticsError(
+        Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
+
+
 class YAMLDataReader(DataReader):
     """Concrete implementation of DataReader for YAML files."""
 
@@ -471,7 +485,8 @@ class YAMLDataReader(DataReader):
                 name = name.strip()
                 if not name or not steps:
                     continue
-                test_cases[name] = [step.strip() for step in steps if step.strip()]
+                named = (_test_case_step(step, f"{file_path}: test case '{name}'") for step in steps)
+                test_cases[name] = [step for step in named if step]
         return test_cases
 
     def _process_module_steps(
