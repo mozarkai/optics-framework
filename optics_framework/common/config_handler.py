@@ -18,7 +18,7 @@ _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_p
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
 # Expanded by the driver at connect time, which also masks the referenced values out of its errors.
 _DRIVER_EXPANDED = {"playwright": frozenset({"url", "headers"})}
-BASE_KEY = "$from"
+_BASE_KEY = "$from"
 MAX_YAML_NODES = 1_000_000
 
 
@@ -131,7 +131,7 @@ class _Resolver:
         if not isinstance(value, str):
             return value
         value = expand_env(value)
-        if self.base_dir is None or not value.startswith(_RELATIVE_PREFIXES):
+        if not value.startswith(_RELATIVE_PREFIXES):
             return value
         path = os.path.abspath(os.path.join(self.base_dir, value))
         if must_exist and not os.path.exists(path):
@@ -142,9 +142,9 @@ class _Resolver:
         resolved = {
             key: _checked(item) if key in keep else self.value(item, must_exist, keep)
             for key, item in value.items()
-            if key != BASE_KEY
+            if key != _BASE_KEY
         }
-        return {**_base_map(value[BASE_KEY]), **resolved} if BASE_KEY in value else resolved
+        return {**_base_map(value[_BASE_KEY]), **resolved} if _BASE_KEY in value else resolved
 
 
 def _base_map(reference: Any) -> dict:
@@ -162,7 +162,7 @@ def _base_map(reference: Any) -> dict:
 def _checked(value: Any) -> Any:
     """Raise for an unset reference in ``value``, but return it unexpanded."""
     if isinstance(value, dict):
-        if BASE_KEY in value:
+        if _BASE_KEY in value:
             raise OpticsError(
                 Code.E0501,
                 message="The config takes $from in a map the driver expands at run time, such as Playwright headers. Give its keys one by one.",

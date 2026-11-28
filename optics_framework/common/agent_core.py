@@ -503,13 +503,14 @@ def _check_vars(action: Action, elements: Mapping[str, Any] | None) -> None:
                 raise _invalid(f"${{{name}}} is not a named element; named elements: {', '.join(elements) or 'none'}")
 
 
-def _check_var_slots(calls: Sequence[Call]) -> None:
-    """Refuse a ``${name}`` anywhere but a locator or a VALUE_PARAMS write slot, so no secret reaches a URL or script."""
+def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None) -> None:
+    """Refuse a ``${name}`` (with ``held``, only a name it holds) anywhere but a locator or a VALUE_PARAMS write slot."""
     for call in calls:
         allowed = {*element_params(call.keyword), VALUE_PARAMS.get(call.keyword, "")}
         for name, value in call.params.items():
             items = value if isinstance(value, list) else [value]
-            if name not in allowed and any(next(var_refs(str(item)), None) for item in items):
+            names = (ref.name.strip() for item in items for ref in var_refs(str(item)) if not ref.escaped)
+            if name not in allowed and any(held is None or found in held for found in names):
                 raise _invalid(
                     f'{call.keyword} cannot take a ${{name}} in "{name}"; '
                     "use one only in a locator or a typed/clipboard/assert value"
@@ -527,13 +528,17 @@ def _keyword_call(
     element: Value | None = list(found[1].act) if found else action.target.strip() or None
     names = {action.target.strip(), *((found[0].ref, found[0].label) if found else ())} - {""}
     spec = visible_params(fn)
+    params, kept = action.params, {}
+    if isinstance(params, Mapping):
+        params, kept = _without_store_as(params)
     try:
-        bound = bind(fn, action.params, element, drop_first=names)
+        bound = bind(fn, params, element, drop_first=names)
     except ValueError as exc:
         listed = ", ".join(p.name if p.default is inspect.Parameter.empty else f"{p.name}?" for p in spec)
         raise _invalid(f"{exc}\nParams: {listed or 'none'}") from exc
     # Bound first, so a ref or a timeout given by position, or under a guessed name, is expanded or capped by its param.
     bound, targets = _expand(action.keyword, bound, refs)
+    bound |= kept
     slot = element_slot(spec)
     if found and slot in bound:
         targets[slot] = found
@@ -891,7 +896,12 @@ class AgentSession:
         return snap
 
     def expand_refs(self, keyword: str, params: Mapping[str, Value]) -> dict[str, Value]:
-        return _expand(keyword, params, self.refs)[0]
+        """``params`` of a keyword called by its own name, each ref as its locator; a held ``${name}`` keeps to its slots."""
+        expanded = _expand(keyword, params, self.refs)[0]
+        rest, kept = _without_store_as(expanded)
+        _check_store_as(kept, self._initial_elements)
+        _check_var_slots([Call(keyword, rest)], self.recorder.existing)
+        return expanded
 
     def repeats(self, key: tuple[str, str, str] | None) -> int:
         """How many earlier steps made the same attempt and left the screen unchanged."""
@@ -969,6 +979,8 @@ class AgentSession:
         # A name this run recorded, such as a marked clipboard value, is as valid as a session one.
         known = None if self.elements is None else self._known_element_names()
         p = prepare(action, self.refs, self.keywords, known)
+        for call in p.calls:
+            _check_store_as(_without_store_as(call.params)[1], self._initial_elements)
         key = self._guard_loop(p)
         named = None
         if p.tried:

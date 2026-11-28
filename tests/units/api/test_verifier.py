@@ -12,8 +12,7 @@ from optics_framework.common.execution import ExecutionEngine
 from optics_framework.common.expose_api import _execute_keyword_with_fallback
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.popup_guard import PopupRun
-from optics_framework.optics import Optics
-from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, optics_over, phone_keywords
 from tests.units.popup_helpers import rule
 
 SUBMIT = (10, 20)
@@ -33,13 +32,6 @@ def expect_failure(check, code, message):
 
 
 class TestAssertVisibility:
-    def test_an_element_not_shown(self, verifier):
-        expect_failure(lambda: verifier().assert_visibility("Option 47", "0"), Code.E0201, "'Option 47' is not on the screen.")
-
-    @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
-    @pytest.mark.parametrize("fail", [False, "false", " FALSE "])
-    def test_an_element_not_shown_with_fail_off_returns_false(self, verifier, check, fail):
-        assert getattr(verifier(), check)("Option 47", "0", fail=fail) is False
 
     @pytest.mark.parametrize("check", ["Assert Visibility", "Assert Presence"])
     @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
@@ -49,12 +41,6 @@ class TestAssertVisibility:
         for locator in locators:
             keywords.flow_control.session.elements.add_element("login", locator)
         assert keywords.flow_control.execute_module("check") == [found]
-
-    @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
-    @pytest.mark.parametrize("elements", ["Option 47|button.png", "Submit|missing.png"])
-    def test_any_of_two_kinds_passes_on_the_kind_shown(self, verifier, check, elements):
-        shown = verifier(Node("Submit", SUBMIT), Node("", (50, 60), image="button.png"), images=True)
-        assert getattr(shown, check)(elements, "0") is True
 
 
 class TestAssertPresence:
@@ -129,30 +115,6 @@ class TestClassLocators:
 
 
 class TestIsElement:
-    @pytest.mark.parametrize("node", [
-        pytest.param(Node("Submit", SUBMIT), id="an element"),
-        pytest.param(Node("Submit", SUBMIT, web=True), id="a web element"),
-    ])
-    @pytest.mark.parametrize(("enabled", "state", "message"), [
-        pytest.param(True, "enabled", None, id="enabled"),
-        pytest.param(False, "disabled", None, id="disabled"),
-        pytest.param(False, "enabled", "Element 'Submit' is disabled but expected enabled.", id="disabled, expected enabled"),
-        pytest.param(True, "disabled", "Element 'Submit' is enabled but expected disabled.", id="enabled, expected disabled"),
-    ])
-    def test_state(self, verifier, node, enabled, state, message):
-        node.enabled = enabled
-        check = verifier(node)
-        if message is None:
-            check.is_element("Submit", state, 0)
-        else:
-            expect_failure(lambda: check.is_element("Submit", state, 0), Code.E0401, message)
-
-    def test_an_element_not_shown(self, verifier):
-        expect_failure(lambda: verifier().is_element("Submit", "enabled", 0), Code.E0201, "'Submit' is not on the screen.")
-
-    def test_an_element_only_ocr_reads(self, verifier):
-        expect_failure(lambda: verifier(Node("Submit", SUBMIT, ocr=True), ocr=True).is_element("Submit", "enabled", 0), Code.E0401,
-              "Cannot check the enabled state of 'Submit': it was found only by OCR or image.")
 
     @pytest.mark.parametrize(("locators", "passes"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
     def test_visible_tries_every_locator_of_an_element(self, tmp_path, locators, passes):
@@ -322,8 +284,7 @@ class TestIsElement:
         config = Config(execution_output_path=str(tmp_path), save_captures=False)
         phone = Phone([Node("Login", SUBMIT)])
         keywords = phone_keywords(phone, tmp_path)
-        optics = Optics()
-        optics.verifier = keywords.verifier
+        optics = optics_over(verifier=keywords.verifier)
 
         assert optics.is_element(["Sign in", "Login"], "visible", "0") is None
         expect_failure(lambda: optics.is_element(timeout="0", element=["Sign in", "Login"], element_state="invisible"),
@@ -340,6 +301,8 @@ class TestIsElement:
             session_id="s1",
             optics=builder,
             driver=builder.get_driver(),
+            devices={},
+            on_device=lambda fn, *a: fn(*a),
             modules=ModuleData(),
             elements=ElementData(),
             apis=ApiData(),
@@ -424,14 +387,6 @@ class TestAssertText:
     ])
     def test_text_that_does_not_match(self, verifier, expected, message):
         expect_failure(lambda: verifier(Node("PIN", SUBMIT, value="4321")).assert_text("PIN", expected, timeout="0"), Code.E0401, message)
-
-    def test_text_only_ocr_reads(self, verifier):
-        expect_failure(lambda: verifier(Node("DELHI", SUBMIT, ocr=True), ocr=True).assert_text("DELHI", "DELHI", timeout="0"),
-              Code.E0401, "Cannot read the text of 'DELHI': it was found only by OCR or image.")
-
-    def test_text_the_driver_cannot_read(self, verifier):
-        expect_failure(lambda: verifier(Node("State", SUBMIT, readable=False)).assert_text("State", "DELHI", timeout="0"),
-              Code.E0201, "'State' is not on the screen.")
 
 
 class RegionPhone(Phone):

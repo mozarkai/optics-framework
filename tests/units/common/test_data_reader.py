@@ -13,7 +13,6 @@ from optics_framework.common.runner.data_reader import (
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, Node, Phone, RecordingEvents, phone_keywords
-from tests.units.popup_helpers import rule, rule_dict
 
 
 def _write(tmp_path, name, content):

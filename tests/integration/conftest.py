@@ -4,6 +4,9 @@ import subprocess
 import time
 
 import pytest
+from appium import webdriver as appium_webdriver
+
+from tests.units.fake_appium import AppiumServer
 
 
 @pytest.fixture(scope="module")
@@ -37,3 +40,14 @@ def server_url():
     finally:
         server.kill()
         server.wait()
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """The Appium server of PH1 and of PH2."""
+    servers = {name: AppiumServer() for name in ("PH1", "PH2")}
+
+    def remote(server_url, options=None, **rest):
+        return servers[options.to_capabilities()["appium:udid"]].remote(server_url, options=options, **rest)
+    monkeypatch.setattr(appium_webdriver, "Remote", remote)
+    return servers

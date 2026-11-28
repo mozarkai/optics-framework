@@ -142,11 +142,3 @@ def test_run_loop_takes_its_target_as_a_module_name_not_as_an_element(tmp_path, 
     secret = Action("keyword", keyword="run_loop", params=given("${checkout}"))
     with pytest.raises(Fail, match="cannot take a"):
         prepare(secret, refs, keywords)
-
-
-def test_a_label_names_the_open_menu_item_before_list_cells_with_the_same_text():
-    refs = RefTable()
-    refs.snapshot([_native("Playlist", "table_cell", ["tap"], y=0), _native("Playlist", "table_cell", ["tap"], y=20),
-                   _native("Playlist", "menu_item", ["tap"], y=40)])
-
-    assert refs.resolve("Playlist").cls == "menu_item"

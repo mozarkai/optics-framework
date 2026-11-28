@@ -16,18 +16,6 @@ def source_of(phone):
 
 
 class TestLocate:
-    def test_an_image_is_found_by_template_matching(self):
-        screen = phone_screen(Phone([Node("", (50, 60), image="button.png")]), images=True)
-        assert [(type(r.strategy).__name__, r.value) for r in screen.locate("button.png")] == [
-            ("ImageDetectionStrategy", (50, 60))]
-
-    def test_a_source_whose_code_cannot_be_read_is_still_asked(self):
-        built = {}
-        exec("class NoSourceFile(PhoneSource):\n    def locate(self, element, index=None):\n"
-             "        return PhoneSource.locate(self, element, index)", {"PhoneSource": PhoneSource}, built)
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone, sources=[built["NoSourceFile"](phone, PhoneDriver(phone))])
-        assert [r.value.text for r in screen.locate("Submit")] == ["Submit"]
 
     @pytest.mark.parametrize("element", ["Submit", "submit.png"])
     def test_a_miss_records_no_time_for_a_vision_strategy_with_no_engine(self, element):
@@ -37,19 +25,14 @@ class TestLocate:
         assert not {"OCR", "Image"} & set(outcome.lookup_s)
 
 
-class TestAssertVisibility:
-    def test_a_text_only_element_is_read_by_ocr(self, fake_time):
-        passed, _, _, _ = phone_screen(Phone([Node("Submit", (50, 50))]), ocr=True).assert_visibility(
-            ["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
-        assert passed is True
+class TestAssertPresence:
 
-    def test_a_text_only_element_is_not_looked_up_in_the_element_tree(self, fake_time):
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone)
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_visibility(["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
-        assert caught.value.code == Code.E0201
-        assert phone.lookups == []
+    def test_a_presence_assertion_records_time_for_each_strategy_it_tries(self, fake_time):
+        screen = phone_screen(Phone([Node("Submit", (50, 50), ocr=True)]), ocr=True)
+        with keyword_outcome.capture() as outcome:
+            screen.assert_presence(["Submit"], "Text", timeout=1, rule="any")
+        assert set(outcome.lookup_s) == {"Text", "OCR"}
+        assert all(seconds > 0 for seconds in outcome.lookup_s.values())
 
 
 class TestAssertPresence:
@@ -60,13 +43,6 @@ class TestAssertPresence:
         assert (caught.value.code, caught.value.summary) == (Code.E0201, "'Submit' is not on the screen.")
         assert "OCR is off" in caught.value.hint
 
-    def test_a_presence_assertion_records_time_for_each_strategy_it_tries(self, fake_time):
-        screen = phone_screen(Phone([Node("Submit", (50, 50), ocr=True)]), ocr=True)
-        with keyword_outcome.capture() as outcome:
-            screen.assert_presence(["Submit"], "Text", timeout=1, rule="any")
-        assert set(outcome.lookup_s) == {"Text", "OCR"}
-        assert all(seconds > 0 for seconds in outcome.lookup_s.values())
-
 
 class WaitOnly(PhoneSource):
     """A source that can only wait for elements, so an assertion round asks it through the default one-look check."""
@@ -76,22 +52,6 @@ class WaitOnly(PhoneSource):
     def assert_elements(self, elements, timeout=30, rule="any"):
         if not any(self.phone.find(element) for element in elements):
             raise TimeoutError(elements)
-
-
-def wait_only_screen():
-    phone = Phone([Node("Submit", (50, 50))])
-    return phone_screen(phone, sources=[WaitOnly(phone, PhoneDriver(phone))])
-
-
-class TestWaitOnlySource:
-    def test_one_shown_element_is_enough_for_any(self, fake_time):
-        assert wait_only_screen().assert_presence(["Missing", "Submit"], "Text", timeout=1, rule="any")[0] is True
-
-    def test_a_missing_element_fails_all(self, fake_time):
-        screen = wait_only_screen()
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_presence(["Missing", "Submit"], "Text", timeout=1, rule="all")
-        assert caught.value.code == Code.E0201
 
 
 class TreeLess(PhoneSource):

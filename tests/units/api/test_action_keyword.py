@@ -2,9 +2,7 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Layer, Node, Phone, ScriptedModel, phone_keywords
-
-COUNTRY = (50, 10)
+from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 GROCERIES, DONE = (50, 20), (50, 80)
 
 

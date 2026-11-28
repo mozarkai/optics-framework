@@ -54,3 +54,15 @@ def test_without_base_dir_expands_env_and_keeps_relative_paths(env):
         "url": "https://hub.example.com/wd/hub",
         "capabilities": {"app": "./app.apk"},
     }
+
+
+def test_a_device_entry_resolves_as_the_top_level_does(env, tmp_path):
+    browser = {"enabled": True, "url": "wss://$HUB", "capabilities": {"browser": "$HUB"}}
+    entry = {"driver_sources": [{"playwright": browser}], "element_sources": [{"playwright_find_element": {"enabled": True}}],
+             "values": {"username": "rider@$HUB", "folder": "./not-a-file"}}
+    resolved = resolve_config_file({"devices": {"PH1": entry}}, str(tmp_path))
+    assert resolved["devices"]["PH1"] == {
+        "driver_sources": [{"playwright": {"enabled": True, "url": "wss://$HUB", "capabilities": {"browser": "hub.example.com"}}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "values": {"username": "rider@hub.example.com", "folder": "./not-a-file"},
+    }

@@ -7,19 +7,11 @@ from optics_framework.engines.elementsources import playwright_find_element  # n
 from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement  # noqa: E402
 
 
-class MainFrame:
-    """The top frame of a page with no iframes."""
-
-    child_frames = ()
-
-
 class ChangingPage:
     """A page that shows one set of CSS ids per poll; the source's sleep between polls brings the next set."""
 
     def __init__(self, *screens):
         self.screens, self.now, self.slept = list(screens), 0.0, []
-        self.main_frame = MainFrame()
-        self.frames = [self.main_frame]
 
     def monotonic(self):
         return self.now

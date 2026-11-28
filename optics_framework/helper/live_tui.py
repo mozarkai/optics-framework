@@ -685,6 +685,8 @@ class LiveTUI:
         if text.lower() in ("quit", "exit", "/quit", "/exit"):
             self._request_quit()
             return
+        if text.split()[0].lower() != "/device":
+            self._discard_armed = None
         if self._stopping:
             return
         if self._exit_when_idle:

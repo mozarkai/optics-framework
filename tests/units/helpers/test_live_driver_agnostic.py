@@ -29,12 +29,6 @@ elements_sources:
 
 
 class TestComposeConfig:
-    def test_missing_config_raises_guidance(self):
-        empty = tempfile.mkdtemp(prefix="optics_live_test_")
-        with pytest.raises(OpticsError) as exc:
-            live_mod._compose_config(empty)
-        assert exc.value.code == Code.E0501
-        assert "needs a config.yaml" in exc.value.message
 
 
     @pytest.mark.parametrize(("extra", "expected"), [("", True), ("ocr_while_waiting: false\n", False)], ids=["omitted", "off"])

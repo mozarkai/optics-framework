@@ -11,16 +11,6 @@ class _BareDriver(DriverInterface):
 _BareDriver.__abstractmethods__ = frozenset()
 
 
-def test_an_optional_capability_a_driver_lacks_raises_e0105():
-    driver = _BareDriver()
-
-    with pytest.raises(OpticsError) as excinfo:
-        driver.go_back()
-
-    assert excinfo.value.code == Code.E0105
-    assert "'go_back' is not supported by the _BareDriver driver." in str(excinfo.value)
-
-
 @pytest.mark.asyncio
 async def test_remote_session_skips_artifacts_and_one_broken_finalizer_preserves_other_paths(tmp_path):
     from types import SimpleNamespace

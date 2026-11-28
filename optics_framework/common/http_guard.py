@@ -18,7 +18,8 @@ ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
 ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
 ENV_API_TOKENS = "OPTICS_API_TOKENS"  # nosec B105 - an env var name, not a secret
-OPEN_PATHS = frozenset({"/", "/health", "/livez", "/readyz"})  # probes carry no token
+# probes and the builder page's own files carry no token
+OPEN_PATHS = frozenset({"/", "/health", "/livez", "/readyz", "/builder", "/builder/builder.css", "/builder/builder.js"})
 _CALLER: ContextVar[Optional[str]] = ContextVar("optics_caller", default=None)
 
 

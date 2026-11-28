@@ -17,7 +17,7 @@ from optics_framework.common.logging_config import LoggerContext, internal_logge
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
 from optics_framework.common.utils import _is_list_type
-from optics_framework.api.keywords import build_keywords
+from optics_framework.api.keywords import build_keywords, keyword_shapes
 from optics_framework.common.events import EntityType, Event, EventManager, EventStatus, get_event_manager
 
 NO_TEST_CASES_LOADED = "No test cases loaded"
@@ -29,7 +29,7 @@ class ExecutionParams(BaseModel):
     session_id: str = Field(default_factory=lambda: str(uuid4()))
     mode: str
     keyword: Optional[str] = None
-    params: List[str | None] = Field(default_factory=list)
+    params: List[str] = Field(default_factory=list)
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
@@ -134,7 +134,7 @@ class DryRunExecutor(Executor):
         return runner.result_printer.test_state
 
 
-def _deserialize_single_param(param_value: str | None, param_type: Any) -> Any:
+def _deserialize_single_param(param_value: str, param_type: Any) -> Any:
     """Deserialize one param when its type is a list; otherwise return as-is."""
     if param_type is None or not _is_list_type(param_type):
         return param_value
@@ -145,7 +145,7 @@ def _deserialize_single_param(param_value: str | None, param_type: Any) -> Any:
         return param_value
 
 
-def _deserialize_params(method: Callable[..., Any], params: List[str | None]) -> List[Any]:
+def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[Any]:
     """
     Deserialize parameters based on method signature.
     JSON-encoded lists are deserialized back to Python lists.
@@ -168,7 +168,7 @@ def _deserialize_params(method: Callable[..., Any], params: List[str | None]) ->
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
-    def __init__(self, keyword: str, params: List[str | None], event_manager: EventManager):
+    def __init__(self, keyword: str, params: List[str], event_manager: EventManager):
         self.keyword = keyword
         self.params = params
         self.event_manager = event_manager
@@ -239,10 +239,14 @@ class RunnerFactory:
         session: Session,
         runner_type: str,
         use_printer: bool,
-        event_manager: EventManager
+        event_manager: EventManager,
+        dry_run: bool = False,
     ) -> Runner:
-
-        keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
+        if dry_run:
+            # no device opens; FlowControl needs none, and a keyword's dry-run check reads this session's project data
+            keyword_map = keyword_shapes() | build_keywords(session, device=False).keyword_map
+        else:
+            keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
 
         if runner_type == "test_runner":
             result_printer = TreeResultPrinter.get_instance(
@@ -398,7 +402,7 @@ class ExecutionEngine:
 
         with LoggerContext(params.session_id):
             runner = RunnerFactory.create_runner(
-                session, runner_type, use_printer, event_manager=event_manager
+                session, runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
             )
             if hasattr(runner, "result_printer") and runner.result_printer and use_printer:
                 internal_logger.debug("Starting result printer live display")

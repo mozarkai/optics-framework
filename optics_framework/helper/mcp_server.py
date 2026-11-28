@@ -52,6 +52,7 @@ from optics_framework.common.agent_core import (
     keyword_params,
     visible_params,
 )
+from optics_framework.common.config_handler import DEVICE_IDENTIFIER
 from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
 from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
@@ -991,7 +992,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         request_params = _stringify_params(kwargs)
         try:
             async with slot.lock:
-                request_params = slot.session.expand_refs(slug, request_params)
+                request_params = slot.session.expand_refs(request_params)
                 slot.last_used = time.monotonic()
                 request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
                 try:
@@ -1195,6 +1196,13 @@ def _add_resources(mcp: "FastMCP") -> None:
         """Captured screen elements for the current screen."""
         return await _observe(session_id, "get_screen_elements")
 
+    @mcp.resource("optics://session/{session_id}/locators/{ref}", mime_type="application/json")
+    async def locators(session_id: str, ref: str) -> dict[str, Any]:
+        """Every locator that can name an observed row (ref e3), and what each finds now, on a reread and
+        after a scroll and back: the same row, another element, or nothing, with its match count. order
+        ranks them, best first. Read it before recording a step on a row with no unique text or id."""
+        return await _locators(session_id, ref)
+
     @mcp.resource("optics://session/{session_id}/logs", mime_type="application/json")
     async def session_logs(session_id: str) -> Any:
         """The app's or browser's newest 200 warning and error log lines as {timestamp, level, source, message}, secrets masked; run_keyword get_logs reads other levels and filters."""
@@ -1239,15 +1247,19 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
         strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
         ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
+        devices: Annotated[dict[str, dict[str, Any]], Field(description=(
+            'One session per device: {"PH1": {...}, "PH2": {...}}. An entry replaces driver, app, url, '
+            "elements_sources, adds to capabilities, and gives values: {name: text} it reads as ${name}."
+        ))] = {},  # noqa: B006
     ) -> Any:
-        capabilities = _session_caps(driver, app, capabilities)
-        config = _session_config(
-            driver, url, capabilities, elements_sources, text_detection=text_detection,
-            image_detection=image_detection, project_path=project_path or None, ai_self_heal=ai_self_heal,
-            llm_provider=llm_provider or None, llm_model=llm_model or None, strict_element_match=strict_element_match,
-            ocr_while_waiting=ocr_while_waiting,
-        )
-        return await _start(driver, app, config, _setup_lines(driver, capabilities))
+        own = _Device(driver=driver, app=app, url=url, capabilities=capabilities, elements_sources=elements_sources)
+        engines = {"text_detection": text_detection, "image_detection": image_detection}
+        fields = {
+            "project_path": project_path or None, "ai_self_heal": ai_self_heal, "llm_provider": llm_provider or None,
+            "llm_model": llm_model or None, "strict_element_match": strict_element_match,
+            "ocr_while_waiting": ocr_while_waiting,
+        }
+        return await _start_each(own, devices, engines, fields)
 
     async def terminate_session(session_id: _SID = "") -> Any:
         try:
