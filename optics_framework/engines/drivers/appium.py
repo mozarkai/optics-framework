@@ -1181,13 +1181,22 @@ class Appium(DriverInterface):
     def _start_app_again(self, app: str, app_activity: Optional[str]) -> None:
         """Open the app as the start of a session does: stopped first when forceAppLaunch is on, then at its activity."""
         caps = self._session_capabilities()
+        android = self._active_platform() == ANDROID
+        if android and not caps.get("skipUnlock", caps.get("appium:skipUnlock")):
+            self._unlock_screen()
         if caps.get("forceAppLaunch", caps.get("appium:forceAppLaunch")):
             self.force_terminate_app(app)
         activity = app_activity or self._own_activity(app, caps)
-        if activity and self._active_platform() == ANDROID:
+        if activity and android:
             self._start_held_app(app, activity, caps.get("appWaitForLaunch", caps.get("appium:appWaitForLaunch", True)))
         else:
             self._bring_to_front(app)
+
+    def _unlock_screen(self) -> None:
+        """The start of an Android session unlocks the screen, and the phone can lock while it waits for its first step."""
+        driver = self._require_driver()
+        if driver.execute_script("mobile: isLocked"):
+            driver.execute_script("mobile: unlock")
 
     def _own_activity(self, app: str, caps: dict[str, Any]) -> Optional[str]:
         if app != self._own_app():
