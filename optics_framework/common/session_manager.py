@@ -65,9 +65,11 @@ def _release(session_id: str, session_dir: Optional[str]) -> None:
 
 
 def _device_session(session_id: str, identifier: str, config: Config, shared: tuple) -> "Session":
-    """The session of one device of a run; it sends no report of its own."""
+    """The session of one device of a run: it reads the run's store through its own values and sends no report."""
+    modules, store, *rest = shared
+    own = store.for_device(identifier, {device: entry.values for device, entry in config.devices.items()})
     try:
-        return Session(f"{session_id}-{identifier}", config.for_device(identifier), None, *shared, reports=False)
+        return Session(f"{session_id}-{identifier}", config.for_device(identifier), None, modules, own, *rest, reports=False)
     except OpticsError as error:
         raise OpticsError(error.code, message=f"Device {identifier} did not start", cause=error) from error
 
@@ -227,7 +229,8 @@ class SessionManager(SessionHandler):
                        devices: Sequence[str] = ()) -> str:
         """Creates a session with a unique ID; with ``devices``, it holds one session for each of those identifiers."""
         session_id = str(uuid.uuid4())
-        shared = (modules, elements, apis, templates, error_definitions, open_devices)
+        store = ElementData() if devices and elements is None else elements
+        shared = (modules, store, apis, templates, error_definitions, open_devices)
         own_config = config.model_copy(update={"devices": {}}) if devices else config
         session = self.sessions[session_id] = Session(session_id, own_config, test_cases, *shared)
         try:
