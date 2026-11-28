@@ -385,8 +385,19 @@ class Config(BaseModel):
     def for_device(self, identifier: str) -> "Config":
         """The config of one device of the ``devices`` block: its entry laid over the top-level settings."""
         own = {field: value for field, value in self.devices[identifier] if field != "values" and value is not None}
+        own.setdefault("elements_sources", self._shared_element_sources(identifier))
         # A session changes its config, so the deep copy leaves no list or mapping shared between two devices.
         return self.model_copy(update={**own, "devices": {}}).model_copy(deep=True)
+
+    def _shared_element_sources(self, identifier: str) -> Sources:
+        """The top-level element sources, without those of a driver that only another device has."""
+        drivers = {
+            device: {name for source in entry.driver_sources for name, details in source.items() if details.enabled}
+            for device, entry in self.devices.items()
+        }
+        of_others = set().union(*drivers.values()) - drivers[identifier]
+        # An element source is named after its driver: appium_find_element is for the appium driver.
+        return [source for source in self.elements_sources if not any(name.split("_")[0] in of_others for name in source)]
 
     @property
     def capture_dir(self) -> Optional[str]:
