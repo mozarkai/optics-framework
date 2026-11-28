@@ -689,9 +689,22 @@ def _first_start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem
 
 def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
     """Connect each device of the run before its first step; the first that cannot connect is the problem."""
-    with _stops_raise():
+    asked: list[int] = []
+
+    def hold(signum: int, frame) -> None:
+        # The server finishes a session that is starting, and only a session that Optics knows can be ended.
+        if asked:
+            _stop_run(signum, frame)
+        asked.append(signum)
+        internal_logger.warning("The run stops when the session that is starting is ready. Stop again to not wait for it.")
+
+    def stop_if_asked() -> None:
+        if asked:
+            _stop_run(asked[0], None)
+
+    with _stops(hold):
         try:
-            runner.manager.sessions[runner.session_id].connect()
+            runner.manager.sessions[runner.session_id].connect(stop_if_asked)
         except OpticsError as error:
             return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
                                 code=error.code.value)
@@ -1147,12 +1160,12 @@ _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 @contextmanager
-def _stops_raise():
-    """Ctrl-C and SIGTERM raise in the main thread, so the cleanup that writes the JUnit report and ends the sessions runs."""
+def _stops(handler):
+    """Ctrl-C and SIGTERM call ``handler`` in the main thread for as long as the block runs."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    previous = {stop: signal.signal(stop, _stop_run) for stop in _STOP_SIGNALS}
+    previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS}
     try:
         yield
     finally:
@@ -1161,8 +1174,9 @@ def _stops_raise():
 
 
 def _run_until_stopped(coroutine):
-    """Run ``coroutine``; Ctrl-C and SIGTERM stop it at once."""
-    with _stops_raise():
+    """Run ``coroutine``; Ctrl-C and SIGTERM raise in it at once, so the cleanup that writes the JUnit report and ends
+    the sessions runs."""
+    with _stops(_stop_run):
         return asyncio.run(coroutine)
 
 
