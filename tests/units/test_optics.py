@@ -69,7 +69,8 @@ def test_setup_with_a_popup_rule_that_cannot_work():
 
 
 def test_setup_refuses_a_devices_block():
-    devices = {identifier: {"driver_sources": APPIUM_ONLY["driver_sources"]} for identifier in ("PH1", "PH2")}
+    devices = {identifier: {"driver_sources": [{"appium": {"enabled": True, "capabilities": {"platformName": "Android", "udid": identifier}}}]}
+               for identifier in ("PH1", "PH2")}
     optics = Optics()
     with pytest.raises(ValueError, match="A session drives one device, and this config names PH1, PH2"):
         optics.setup(config={"driver_sources": [], "elements_sources": [], "devices": devices})
