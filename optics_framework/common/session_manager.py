@@ -169,11 +169,11 @@ class Session:
         for identifier, device in self.devices.items():
             self.idle.use(identifier)
             try:
-                for driver in device.driver.instances if device.driver else ():
-                    thing = driver.connect()
-                    if thing is not None and got.setdefault(thing, identifier) != identifier:
-                        raise OpticsError(Code.E0501, message=(
-                            f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
+                # As a step does: the first driver of the device that connects is the one in use.
+                thing = device.driver.connect() if device.driver else None
+                if thing is not None and got.setdefault(thing, identifier) != identifier:
+                    raise OpticsError(Code.E0501, message=(
+                        f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
             except OpticsError as error:
                 raise OpticsError(error.code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
