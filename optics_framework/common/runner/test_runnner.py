@@ -72,12 +72,30 @@ class Runner:
     keyword_map: Dict[str, Callable[..., Any]]
     apis: ApiData
     elements: ElementData
+    session: Session
+    screen: Session
+    config: Config
+    _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
+    _device: Optional[str] = None
+
+    def _use_device(self, identifier: Optional[str]) -> None:
+        """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
+        if identifier is not None:
+            self.screen, self.keyword_map = self._devices[identifier]
+            self.elements = self.screen.elements
+            self.session.idle.use(identifier)
+            self._device = identifier
+
+    def _step_extra(self, session_id: str) -> dict[str, str]:
+        """What every event of a module or a keyword carries: its session, and its device when the step names one."""
+        return {"session_id": session_id, **({"device": self._device} if self._device else {})}
 
     def _clear_failure(self) -> None:
         self._last_failure_reason: Optional[str] = None
         self._last_failure_code: Optional[str] = None
         self._last_failure_status = EventStatus.FAIL
         self._last_failure_hint: Optional[str] = None
+        self._last_failure_device: Optional[str] = None
 
     def _note_failure(self, reason: str, code: str, status: EventStatus = EventStatus.FAIL, hint: Optional[str] = None) -> None:
         """Record the latest failure reason, and log it where logs are kept."""
@@ -86,6 +104,7 @@ class Runner:
         self._last_failure_status = status
         spec = ERROR_REGISTRY.get(code)
         self._last_failure_hint = hint or (spec.hint if spec else None)
+        self._last_failure_device = self._device
         # With no handler, Python writes the bare reason to stderr, a second copy of what the output shows.
         if execution_logger.hasHandlers():
             execution_logger.error(reason)
@@ -94,12 +113,13 @@ class Runner:
         """Reason for a step that resolves to neither a module nor a keyword."""
         return f"'{name}' is not a keyword or a module.{suggest_keyword(name, self.keyword_map)}"
 
-    def _hint_extra(self, status: EventStatus, reason: Optional[str]) -> dict[str, str]:
-        """The next step for the failure this event reports, when the runner knows one."""
+    def _failure_extra(self, status: EventStatus, reason: Optional[str]) -> dict[str, str]:
+        """What the runner knows of the failure this event reports: the next step, and the device of the step that failed."""
         failed = status in (EventStatus.FAIL, EventStatus.ERROR)
-        if failed and reason and reason == self._last_failure_reason and self._last_failure_hint:
-            return {"hint": self._last_failure_hint}
-        return {}
+        if not (failed and reason and reason == self._last_failure_reason):
+            return {}
+        known = {"hint": self._last_failure_hint, "device": self._last_failure_device}
+        return {name: value for name, value in known.items() if value}
 
     def execute_test_case(self, test_case: str) -> Optional[TestCaseResult]:
         """Empty implementation to satisfy the interface contract.
@@ -202,7 +222,7 @@ def heal_extra(heal: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, s
     }
 
 
-def popup_event(popup: dict, session_id: str, keyword: str, keyword_id: str, module_id: str, **context: Any) -> Event:
+def popup_event(popup: dict, extra: dict[str, str], keyword: str, keyword_id: str, module_id: str, **context: Any) -> Event:
     """The ``popup`` event for one inspection the guard recorded; its fields travel in ``args``, since ``extra`` holds strings only."""
     verdict = popup["verdict"]
     return Event(
@@ -213,8 +233,8 @@ def popup_event(popup: dict, session_id: str, keyword: str, keyword_id: str, mod
         message=popup.get("popup_text") or "",
         code=popup.get("code"),
         parent_id=module_id,
-        extra={"session_id": session_id},
-        args={**popup, "session_id": session_id, "test_case": test_context.current_test_case.get(), **context},
+        extra=extra,
+        args={**popup, "session_id": extra["session_id"], "test_case": test_context.current_test_case.get(), **context},
     )
 
 
@@ -300,6 +320,7 @@ class TestRunner(Runner):
                 module_result = ModuleResult(
                     id=current_module.id,
                     name=current_module.name,
+                    device=current_module.device or "",
                     elapsed="0.00s",
                     status="NOT_RUN",
                     keywords=_init_keywords(current_module),
@@ -448,11 +469,11 @@ class TestRunner(Runner):
             code=code,
             parent_id=parent_id,
             extra={
-                "session_id": self.session_id,
-                **({"kind": node.kind.value} if isinstance(node, TestCaseNode) else {}),
+                **({"session_id": self.session_id, "kind": node.kind.value} if isinstance(node, TestCaseNode)
+                   else self._step_extra(self.session_id)),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
-                **self._hint_extra(status, reason),
+                **self._failure_extra(status, reason),
             },
             args=args,
             start_time=start_time,
@@ -553,7 +574,7 @@ class TestRunner(Runner):
             step, keyword = step + 1, keyword.next
         for popup in popups:
             await queue_event(
-                popup_event(popup, self.session_id, keyword_node.name, keyword_node.id, module_node.id,
+                popup_event(popup, self._step_extra(self.session_id), keyword_node.name, keyword_node.id, module_node.id,
                             module=module_node.name, step_index=step),
                 self.event_manager,
             )
@@ -820,13 +841,6 @@ class TestRunner(Runner):
             )
         except Exception as e:
             internal_logger.warning("Error detection scan failed: %s", e)
-
-    def _use_device(self, identifier: Optional[str]) -> None:
-        """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
-        if identifier is not None:
-            self.screen, self.keyword_map = self._devices[identifier]
-            self.elements = self.screen.elements
-            self.session.idle.use(identifier)
 
     async def _process_module(
         self,
@@ -1193,7 +1207,8 @@ class PytestRunner(Runner):
         finally:
             for popup in self.popup_run.drain():
                 queue_event_sync(
-                    popup_event(popup, self.session.session_id, keyword, keyword_id, module_id, module=module_name, step_index=step_index),
+                    popup_event(popup, self._step_extra(self.session.session_id), keyword, keyword_id, module_id,
+                                module=module_name, step_index=step_index),
                     self.event_manager,
                 )
 
@@ -1208,7 +1223,7 @@ class PytestRunner(Runner):
                 status=EventStatus.PASS,
                 message="Keyword validated",
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id},
+                extra=self._step_extra(self.session.session_id),
             ),
             self.event_manager
         )
@@ -1222,7 +1237,7 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.RUNNING,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id},
+                extra=self._step_extra(self.session.session_id),
             ),
             self.event_manager
         )
@@ -1238,7 +1253,7 @@ class PytestRunner(Runner):
                 message=message,
                 code=code,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, message)},
+                extra={**self._step_extra(self.session.session_id), **self._failure_extra(EventStatus.FAIL, message)},
             ),
             self.event_manager
         )
@@ -1269,7 +1284,7 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.PASS,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **({"stored": json.dumps(stored)} if stored else {})},
+                extra={**self._step_extra(self.session.session_id), **({"stored": json.dumps(stored)} if stored else {})},
             ),
             self.event_manager
         )
@@ -1280,7 +1295,7 @@ class PytestRunner(Runner):
         _fail(explanation.summary)
 
     def _process_module(
-        self, module_name: str, dry_run: bool = False, testcase_id: str = "unknown"
+        self, module_name: str, dry_run: bool = False, testcase_id: str = "unknown", device: Optional[str] = None,
     ) -> bool:
         if not isinstance(self.modules, ModuleData):
             raise TypeError("self.modules must be a ModuleData instance.")
@@ -1293,7 +1308,7 @@ class PytestRunner(Runner):
                 name=module_name,
                 status=EventStatus.RUNNING,
                 parent_id=testcase_id,
-                extra={"session_id": self.session.session_id},
+                extra=self._step_extra(self.session.session_id),
             ),
             self.event_manager
         )
@@ -1311,7 +1326,7 @@ class PytestRunner(Runner):
                     message=reason,
                     code=Code.E0402,
                     parent_id=testcase_id,
-                    extra={"session_id": self.session.session_id},
+                    extra=self._step_extra(self.session.session_id),
                 ),
                 self.event_manager
             )
@@ -1344,7 +1359,7 @@ class PytestRunner(Runner):
                 status=EventStatus.PASS if passed else EventStatus.FAIL,
                 code=None if passed else self._last_failure_code,
                 parent_id=testcase_id,
-                extra={"session_id": self.session.session_id},
+                extra=self._step_extra(self.session.session_id),
             ),
             self.event_manager
         )
@@ -1417,7 +1432,7 @@ class PytestRunner(Runner):
                 status=status,
                 message=message or "",
                 code=code,
-                extra={"session_id": self.session.session_id, "kind": kind.value, **self._hint_extra(status, message)},
+                extra={"session_id": self.session.session_id, "kind": kind.value, **self._failure_extra(status, message)},
             ),
             self.event_manager
         )
