@@ -25,6 +25,19 @@ class CaseKind(str, Enum):
     SUITE_TEARDOWN = "suite_teardown"
 
 
+class DeviceStep(str):
+    """A test case step that names the device it runs on."""
+    device: str
+
+    def __new__(cls, step: str, device: str) -> "DeviceStep":
+        named = super().__new__(cls, step)
+        named.device = device
+        return named
+
+    def __getnewargs__(self) -> tuple[str, str]:
+        return str(self), self.device
+
+
 # Node Base Class
 class Node(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
@@ -47,6 +60,7 @@ class KeywordNode(Node):
 
 class ModuleNode(Node):
     keywords_head: Optional[KeywordNode] = None
+    device: Optional[str] = None
     next: Optional['ModuleNode'] = None
 
     def add_keyword(self, keyword: 'KeywordNode'):

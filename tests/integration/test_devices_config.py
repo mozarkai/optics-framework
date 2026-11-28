@@ -49,10 +49,9 @@ def test_a_wrong_devices_block_stops_the_run_and_names_the_field(project, dry_ru
     assert problem in " ".join(result.stderr.split())
 
 
-@pytest.mark.parametrize("command", ["execute", "dry_run", "generate"])
-def test_a_command_that_runs_one_device_refuses_a_devices_block(project, cli, command):
+def test_generate_refuses_a_devices_block(project, cli):
     (project / "config.yaml").write_text(SHARED + "devices:\n  PH1:" + BROWSER + "  PH2:" + BROWSER)
-    result = cli(command, str(project))
+    result = cli("generate", str(project))
     assert result.returncode != 0
     assert "has a devices block" in " ".join((result.stdout + result.stderr).replace("│", " ").split())
 
