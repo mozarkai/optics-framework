@@ -542,10 +542,11 @@ class ActionKeyword:
 
         return self._popup_step(func_name, element, attempt)
 
-    def _popup_step(self, func_name: str, element: Any, attempt: Callable[[], Any]) -> Any:
+    def _popup_step(self, func_name: str, element: Any, attempt: Callable[[], Any], begin: bool = True) -> Any:
         """``attempt`` as one step under the popup guard: the before-every-step rules run before each pass, and a pass
-        that ends in E0409 (popup dismissed) makes the step try again."""
-        if self._popup.active:
+        that ends in E0409 (popup dismissed) makes the step try again. ``begin=False`` keeps the step open, for a
+        keyword that runs several of these under one step."""
+        if begin and self._popup.active:
             self._popup.begin_step(func_name, element)
         while True:
             if self._popup.active:
@@ -556,7 +557,7 @@ class ActionKeyword:
                 if e.code != Code.E0409:
                     raise
 
-    def _assert_step(self, func_name: str, element: Any, look: Callable[[], Any]) -> Any:
+    def _assert_step(self, func_name: str, element: Any, look: Callable[[], Any], begin: bool = True) -> Any:
         """An assertion's ``look`` as one popup-guarded step. A look changes nothing, so a miss asks about a popup and
         looks again, with its full timeout, once a rule has dismissed one."""
         def attempt() -> Any:
@@ -567,7 +568,7 @@ class ActionKeyword:
                     self._popup_before_self_heal()
                 raise
 
-        return self._popup_step(func_name, element, attempt)
+        return self._popup_step(func_name, element, attempt, begin=begin)
 
     def _act_on(
         self, result: Any, act: Callable[[Any], Any], element: Any, func_name: str, allow_covered: bool

@@ -228,6 +228,20 @@ class TestAssertions:
         keywords(Phone([]), rule()).verifier.is_element("Balance card", "invisible", 0)
         assert seen(run.drain(), "verdict") == [("none",)]
 
+    def test_waiting_for_an_element_to_go_is_one_guarded_step(self, keywords, run):
+        """The wait polls, so the popup count must stay one step: a count per poll would reset max_per_step."""
+        phone = Phone(app(), rate_us(hides=False))
+        built = keywords(phone, rule(check="before_every_step"))
+        guard = built.action_keyword._popup
+        begins = []
+        begin_step = guard.begin_step
+        guard.begin_step = lambda keyword, element: (begins.append(keyword), begin_step(keyword, element))[1]
+        with pytest.raises(OpticsError) as caught:
+            built.verifier.is_element("Balance card", "invisible", 2)
+        assert caught.value.code == Code.E0401
+        assert begins == ["is_element"]
+        assert phone.taps == [MAYBE_LATER]
+
     @pytest.mark.parametrize(("call", "error"), BAD_ARGUMENTS)
     def test_arguments_it_cannot_run(self, keywords, run, call, error):
         phone = Phone(app(), rate_us())
