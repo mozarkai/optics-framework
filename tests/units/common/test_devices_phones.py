@@ -182,7 +182,7 @@ def test_two_devices_that_get_one_phone_from_the_server_stop_the_run_before_any_
 
 @pytest.mark.parametrize(("starts", "ended"), [(True, [("PH1", "quit")]), (False, [])],
                          ids=["and then ends it", "and stops the run when it does not start"])
-def test_a_stop_while_a_session_starts_waits_for_that_session(phones, monkeypatch, starts, ended):
+def test_a_stop_while_a_session_starts_waits_for_that_session_and_reports_each_test_case_as_not_run(phones, tmp_path, monkeypatch, starts, ended):
     servers, run = phones
 
     def new_session(_capabilities):
@@ -193,7 +193,9 @@ def test_a_stop_while_a_session_starts_waits_for_that_session(phones, monkeypatc
     order, _ = _commands(servers, monkeypatch)
     with pytest.raises(KeyboardInterrupt):
         run([("Ride", "Open", "PH1"), ("Ride", "Open", "PH2")])
-    assert order == [("PH1", "new_session"), *ended]
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    assert (order, [(case.get("name"), case.get("status")) for case in report.iter("testcase")]) == (
+        [("PH1", "new_session"), *ended], [("Ride", "NOT_RUN")])
 
 
 def test_a_stop_while_a_phone_connects_ends_the_session_of_the_other(phones):
