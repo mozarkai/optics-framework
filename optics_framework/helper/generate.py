@@ -21,7 +21,6 @@ from optics_framework.common.runner.data_reader import (
     parse_module_step,
 )
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.common.utils import unescape_csv_value
 from optics_framework.helper.execute import merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
@@ -181,41 +180,10 @@ class CSVDataReader(DataReader):
     """Reader for CSV-based test data."""
 
     def read_test_cases(self, source: str) -> TestCases:
-        df = pd.read_csv(source)
-        test_cases = {}
-        for test_case in df["test_case"].unique():
-            test_cases[test_case.strip()] = (
-                df[df["test_case"] == test_case]["test_step"].str.strip().tolist()
-            )
-        return test_cases
+        return RunnerCSVReader().read_test_cases(source)
 
     def read_modules(self, source: str) -> Modules:
-        df = pd.read_csv(source, dtype=str)
-        param_columns = [column for column in df.columns if str(column).startswith("param_")]
-        modules = {}
-        for module_name in df["module_name"].unique():
-            module_df = df[df["module_name"] == module_name]
-            steps = []
-            for _, row in module_df.iterrows():
-                # Skip rows where module_step is NaN or empty
-                if pd.isna(row["module_step"]) or not str(row["module_step"]).strip():
-                    continue
-
-                step = (
-                    str(row["module_step"]).strip(),
-                    [
-                        self._format_param_value(row[column])
-                        for column in param_columns
-                        if pd.notna(row[column]) and str(row[column]).strip()
-                    ],
-                )
-                steps.append(step)
-            modules[str(module_name).strip()] = steps
-        return modules
-
-    def _format_param_value(self, value) -> str:
-        """Format parameter value, preserving the original format from CSV."""
-        return unescape_csv_value(str(value).strip())
+        return RunnerCSVReader().read_modules(source)
 
     def read_elements(self, source: str) -> Elements:
         """Each element's locators in column order, as a list when there are several: a keyword tries each in turn."""
