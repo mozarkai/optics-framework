@@ -342,6 +342,9 @@ class DriverInterface(ABC):
             message=f"'{capability}' is not supported by the {type(self).__name__} driver.",
         )
 
+    def connect(self) -> None:
+        """Start the driver's session before the first step of a run, where the driver has a session to start."""
+
     def keep_alive(self) -> None:
         """Send the session's server one cheap command, so it does not end a session that waits for its turn."""
 
