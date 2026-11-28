@@ -22,16 +22,21 @@ class IdleDevices:
         self._in_use: Optional[str] = None
         self._idle_s = DEFAULT_IDLE_S
         self._stopped = threading.Event()
-        self._thread = threading.Thread(target=self._watch, name="optics-idle-devices", daemon=True)
+        self._threads: list[threading.Thread] = []
 
     def watch(self, drivers: dict[str, Iterable[DriverInterface]]) -> None:
         """Start to keep open the drivers of each device, by its identifier; a device alone never waits."""
         self._drivers = {identifier: list(found) for identifier, found in drivers.items()}
         self._locks = {identifier: threading.Lock() for identifier in drivers}
         self._since = dict.fromkeys(drivers, time.monotonic())
-        if sum(1 for found in self._drivers.values() if found) > 1:
+        waiting = [identifier for identifier, found in self._drivers.items() if found]
+        if len(waiting) > 1:
             self._idle_s = float(os.environ.get(IDLE_ENV, DEFAULT_IDLE_S))
-            self._thread.start()
+            # A thread for each device: a server that does not answer holds only the command of its own device.
+            self._threads = [threading.Thread(target=self._watch, args=(identifier,), name="optics-idle-devices", daemon=True)
+                             for identifier in waiting]
+            for thread in self._threads:
+                thread.start()
 
     def use(self, identifier: str) -> None:
         """The next steps run on ``identifier``: the device before it starts to wait."""
@@ -43,22 +48,24 @@ class IdleDevices:
 
     def stop(self) -> None:
         self._stopped.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=self._idle_s)
+        deadline = time.monotonic() + self._idle_s
+        for thread in self._threads:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _watch(self) -> None:
-        while not self._stopped.wait(self._idle_s / 4):
-            for identifier in list(self._drivers):
-                with self._locks[identifier]:
-                    if identifier != self._in_use and time.monotonic() - self._since[identifier] >= self._idle_s:
-                        self._since[identifier] = time.monotonic()
-                        self._send(identifier)
+    def _watch(self, identifier: str) -> None:
+        answers = True
+        while answers and not self._stopped.wait(self._idle_s / 4):
+            with self._locks[identifier]:
+                if identifier != self._in_use and time.monotonic() - self._since[identifier] >= self._idle_s:
+                    self._since[identifier] = time.monotonic()
+                    answers = self._answers(identifier)
 
-    def _send(self, identifier: str) -> None:
+    def _answers(self, identifier: str) -> bool:
         try:
             for driver in self._drivers[identifier]:
                 driver.keep_alive()
         except Exception as error:  # NOSONAR - a driver raises its backend's own errors
             # A session that is gone, or a server with no such command: the next command would fail the same way.
             internal_logger.warning("Device %s did not answer while it waited for its turn: %s", identifier, error)
-            del self._drivers[identifier]
+            return False
+        return True
