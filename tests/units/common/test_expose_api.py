@@ -1,14 +1,20 @@
+import asyncio
 import base64
 import pathlib
+import threading
 
 import cv2
 import numpy as np
 import pytest
+from appium import webdriver as appium_webdriver
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from selenium.common.exceptions import WebDriverException
 
 from optics_framework.common import expose_api
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from tests.units.fake_appium import AppiumServer
 
 
 def test_make_dependency_entry_refuses_a_storage_state_path():
@@ -64,6 +70,35 @@ def test_a_session_whose_app_does_not_close_is_still_stopped(client):
     resp = client.delete(f"/v1/sessions/{session_id}/stop")
     assert (resp.status_code, resp.json()["status"]) == (200, "terminated")
     assert expose_api.session_manager.get_session(session_id) is None
+
+
+@pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],
+                         ids=["its app does not come to the front", "its request is cancelled while its driver opens"])
+def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, error):
+    opening, opened = threading.Event(), threading.Event()
+
+    def new_session(_capabilities):
+        opening.set()
+        opened.wait(10)
+    server = AppiumServer({"new_session": new_session, "current_package": "com.android.launcher",
+                           "activate_app": WebDriverException("the app did not open")})
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
+    before = set(expose_api.session_manager.sessions)
+
+    async def start():
+        request = asyncio.ensure_future(expose_api.create_session(
+            expose_api.SessionConfig(driver_sources=[{"appium": appium}], elements_sources=[])))
+        await asyncio.to_thread(opening.wait, 10)
+        if cancelled:
+            request.cancel()
+            # A start that does not wait for its driver ends here, before the driver opens.
+            await asyncio.wait([request], timeout=0.5)
+        opened.set()
+        with pytest.raises(error):
+            await request
+    asyncio.run(start())
+    assert (server.commands("quit"), set(expose_api.session_manager.sessions)) == ([("quit",)], before)
 
 
 def test_add_session_api_invalid_data_returns_400(client, session):
