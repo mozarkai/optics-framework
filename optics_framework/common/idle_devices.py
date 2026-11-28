@@ -2,7 +2,8 @@
 import os
 import threading
 import time
-from typing import Iterable, Optional
+from contextlib import contextmanager
+from typing import Iterable, Iterator, Optional
 
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.logging_config import internal_logger
@@ -45,6 +46,17 @@ class IdleDevices:
             if self._in_use is not None:
                 self._since[self._in_use] = time.monotonic()
             self._in_use = identifier
+
+    @contextmanager
+    def read(self, identifier: Optional[str]) -> Iterator[None]:
+        """Read the screen of a device, also one that waits: its keep-alive command never runs beside the read."""
+        lock = self._locks.get(identifier)
+        if lock is None:
+            yield
+            return
+        with lock:
+            yield
+            self._since[identifier] = time.monotonic()
 
     def stop(self) -> None:
         self._stopped.set()
