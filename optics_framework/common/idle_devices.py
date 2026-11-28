@@ -29,8 +29,8 @@ class IdleDevices:
         self._drivers = {identifier: list(found) for identifier, found in drivers.items()}
         self._locks = {identifier: threading.Lock() for identifier in drivers}
         self._since = dict.fromkeys(drivers, time.monotonic())
-        self._idle_s = float(os.environ.get(IDLE_ENV, DEFAULT_IDLE_S))
         if sum(1 for found in self._drivers.values() if found) > 1:
+            self._idle_s = float(os.environ.get(IDLE_ENV, DEFAULT_IDLE_S))
             self._thread.start()
 
     def use(self, identifier: str) -> None:
