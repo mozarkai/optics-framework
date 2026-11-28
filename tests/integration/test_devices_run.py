@@ -134,6 +134,13 @@ def test_a_step_cannot_store_a_name_that_a_device_value_holds(tmp_path, cli, com
     assert (result.returncode != 0, refusal in result.stdout) == (True, True)
 
 
+def test_a_device_leaves_out_the_shared_element_sources_of_another_devices_driver(tmp_path, cli, chromium):
+    phone = "  PH3:\n    driver_sources:\n      - appium: {enabled: true}\n"
+    config = RIDERS.replace(SOURCES, SOURCES + "  - appium_find_element: {enabled: true}\n") + phone
+    result = cli("execute", str(_ride(tmp_path, config=config)), "--output", "plain")
+    assert (result.returncode, "Appium driver is not initialized" in result.stdout + result.stderr) == (0, False)
+
+
 def test_a_device_that_cannot_start_stops_the_run_and_is_named(tmp_path, cli):
     folder = _ride(tmp_path, config=RIDERS + "  PH3:\n    driver_sources:\n      - playwrite: {enabled: true}\n",
                    rows=[*RIDE, ("Ride", "Leave", "PH3")])

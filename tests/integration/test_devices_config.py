@@ -68,13 +68,16 @@ def test_a_devices_key_that_is_not_a_devices_block_keeps_its_old_meaning(project
 
 
 def test_a_device_config_is_its_entry_over_the_shared_settings_and_shares_nothing():
-    def source(name):
-        return [{name: {"enabled": True}}]
-    config = config_from({"elements_sources": source("playwright_find_element"), "text_detection": source("easyocr"), "devices": {
+    def source(*names):
+        return [{name: {"enabled": True}} for name in names]
+    shared = source("playwright_find_element", "camera_screenshot")
+    config = config_from({"elements_sources": shared, "text_detection": source("easyocr"), "devices": {
         "PH1": {"driver_sources": source("playwright"), "text_detection": source("rapidocr"), "values": {"pin": "0123"}},
-        "PH2": {"driver_sources": source("selenium")}}})
+        "PH2": {"driver_sources": source("playwright")},
+        "PH3": {"driver_sources": source("ble")}}})
     phone = config.for_device("PH1")
     phone.elements_sources[0]["playwright_find_element"].capabilities["headless"] = True
-    assert [list(section[0]) for section in (phone.driver_sources, phone.elements_sources, phone.text_detection)] == [
-        ["playwright"], ["playwright_find_element"], ["rapidocr"]]
+    assert [[name for entry in section for name in entry] for section in (phone.driver_sources, phone.elements_sources, phone.text_detection)] == [
+        ["playwright"], ["playwright_find_element", "camera_screenshot"], ["rapidocr"]]
     assert (phone.devices, config.for_device("PH2").elements_sources[0]["playwright_find_element"].capabilities) == ({}, {})
+    assert [name for entry in config.for_device("PH3").elements_sources for name in entry] == ["camera_screenshot"]
