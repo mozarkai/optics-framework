@@ -126,6 +126,15 @@ def test_the_first_launch_on_a_connected_phone_unlocks_its_screen_as_a_session_s
     assert opened == [*unlocks, "mobile: startActivity"]
 
 
+def test_the_first_launch_on_a_connected_phone_fails_when_its_app_does_not_come_to_the_front(phones, tmp_path, monkeypatch):
+    servers, run = phones
+    monkeypatch.setattr("optics_framework.engines.drivers.appium._LAUNCH_SETTLE_S", 0)
+    servers["PH1"].answers["current_package"] = "com.android.launcher"
+    assert run([("Ride", "Open", "PH1"), ("Ride", "Wait", "PH2")]) is False
+    failure = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase/failure")
+    assert (failure.get("code"), "'com.android.launcher' is in front" in failure.get("message")) == ("E0401", True)
+
+
 def test_the_first_launch_on_a_session_that_optics_attached_to_keeps_its_app_running(phones, monkeypatch):
     servers, run = phones
     # The driver attaches with a subclass of the client, so the client is the class of PH1's server.
