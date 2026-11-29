@@ -14,7 +14,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api
-from optics_framework.common.agent_core import RESOURCE_KEYWORDS
+from optics_framework.common.agent_core import RESOURCE_KEYWORDS, AgentSession
 from optics_framework.common.logging_config import (
     internal_logger,
     logging_manager,
@@ -32,8 +32,8 @@ def owned(monkeypatch):
 
     def own(*sids: str) -> None:
         for sid in sids:
-            agent = SimpleNamespace(expand_refs=lambda params: params, refs=SimpleNamespace(latest=None))
-            slot = mcp_server._Slot(agent, _no_screenshot, owner="client")
+            screen = _Desktop([])
+            slot = mcp_server._Slot(AgentSession(screen.read, screen.run, {}), _no_screenshot, owner="client")
             monkeypatch.setitem(mcp_server._STATES, sid, slot)
 
     return own

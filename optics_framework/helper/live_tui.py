@@ -38,9 +38,10 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
+from optics_framework.common.error import OpticsError
 from optics_framework.helper.live import (
     LiveController, ActionResult, NLStep, NLSummary,
-    ActionStatus, NLRunStatus, NLStepKind, SaveConflictError,
+    ActionStatus, NLRunStatus, NLStepKind, SaveConflictError, UnsavedStepsError,
 )
 
 
@@ -82,7 +83,9 @@ Slash commands (work in both modes)
                  Save recorded actions as <module_name> in modules/modules.csv and a
                  <test_case> row in test_cases/test_cases.csv (appends if they exist;
                  clears the buffer so the next actions form the next module)
-  /device [id]   List/switch connected Android + iOS devices (Appium sessions only)
+  /device [id]   List/switch connected Android + iOS devices (Appium sessions only).
+                 With a devices block in config.yaml: select the device that the
+                 next steps act on (save or discard its recorded steps first)
   /elements      Show named elements and their locators (read-only)
   /screenshot    Capture the device screen to a file
   /help          Show this reference
@@ -238,6 +241,8 @@ class LiveTUI:
         # Set to the (test_case, module_name) of the last /save that hit a name
         # conflict; re-running the identical /save then confirms the append.
         self._save_armed: Optional[Tuple[str, str]] = None
+        # The device of a /device that met unsaved steps: the same /device as the next input discards them.
+        self._discard_armed: Optional[str] = None
         self._known_devices: List[str] = []
 
         # Natural-language mode: when on, the whole input box is treated as English and
@@ -525,9 +530,10 @@ class LiveTUI:
         )
 
     def _input_prefix(self, _lineno, _wrap_count):
+        device = f"{self.controller.device} " if self.controller.device else ""
         if self._nl_mode:
-            return [(_RUNNING, "ai › ")]
-        return [("class:cmd", "› ")]
+            return [(_RUNNING, f"{device}ai › ")]
+        return [("class:cmd", f"{device}› ")]
 
     # -- Key bindings -------------------------------------------------------------
 
@@ -659,6 +665,8 @@ class LiveTUI:
         if self._busy:
             self._info("Busy — wait for the current action to finish.")
             return
+        if text.split()[0].lower() != "/device":
+            self._discard_armed = None
         if text.startswith("/"):
             self._handle_command(text)
         elif text.lower() in ("quit", "exit"):
@@ -844,6 +852,9 @@ class LiveTUI:
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
 
     def _cmd_device(self, arg: str) -> None:
+        if self.controller.device is not None:
+            self._cmd_select_device(arg)
+            return
         if not self.controller.supports_device_switching():
             self._info(
                 f"Device switching is available for Appium sessions only — this session "
@@ -875,6 +886,31 @@ class LiveTUI:
             self._info(f"Device switch failed: {exc}")
             return
         self._info(f"Active device is now {serial}")
+
+    def _cmd_select_device(self, arg: str) -> None:
+        if arg:
+            self._select_device(arg)
+            return
+        selected = self.controller.device
+        items = [(f"{device}  (active)" if device == selected else device, device) for device in self.controller.devices()]
+        self.open_overlay("Select device", items, self._select_device)
+        get_app().invalidate()
+
+    def _select_device(self, identifier: str) -> None:
+        try:
+            self.controller.select_device(identifier, discard=self._discard_armed == identifier)
+        except UnsavedStepsError as unsaved:
+            self._discard_armed = identifier
+            self._info(
+                f"{unsaved} Use /save <test_case> <module_name> to keep them, "
+                f"or /device {identifier} again to discard them."
+            )
+            return
+        except OpticsError as error:
+            self._info(error.message)
+            return
+        self._discard_armed = None
+        self._info(f"Active device is now {identifier}")
 
     def _cmd_elements(self, _arg: str) -> None:
         names = self.controller.element_names()

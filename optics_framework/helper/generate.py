@@ -16,6 +16,7 @@ from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import is_devices_block, load_project_yaml
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
+from optics_framework.common.utils import STORE_AS, store_name
 from optics_framework.helper.execute import merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
@@ -156,6 +157,7 @@ class TestFrameworkGenerator(ABC):
 
     def __init__(self):
         self.logger = logging.getLogger(__name__)
+        self._stored: frozenset[str] = frozenset()
 
     @abstractmethod
     def generate(
@@ -185,14 +187,22 @@ class TestFrameworkGenerator(ABC):
             first_named -= 1
         return [
             _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
-            else _positional(param, elements, looks_named=bool(kwarg) and accepted is not None)
+            else _positional(param, elements, self._stored, looks_named=bool(kwarg) and accepted is not None)
             for i, (param, kwarg) in enumerate(zip(params, kwargs))
         ]
 
 
-def _positional(param: str, elements: Mapping[str, Any], looks_named: bool) -> _Arg:
+def _stored_names(modules: Modules) -> frozenset[str]:
+    """The names the project's steps keep a value under; the SDK fills their ``${name}`` when the step runs."""
+    found = (_KWARG.match(param) for steps in modules.values() for _, params in steps for param in params)
+    return frozenset(store_name(match.group(2)) for match in found if match and match.group(1) == STORE_AS)
+
+
+def _positional(param: str, elements: Mapping[str, Any], stored: frozenset[str], looks_named: bool) -> _Arg:
     if param.startswith("${") and param.endswith("}"):
         var_name = param[2:-1]
+        if var_name in stored and var_name not in elements:
+            return _Arg(param)
         if var_name not in elements:
             raise ValueError(f"Element '{var_name}' not found in elements.")
         return _Arg(var_name, element=True)
@@ -245,6 +255,7 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
+        self._stored = _stored_names(modules)
         popup = _popup_modules(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
@@ -340,6 +351,7 @@ class RobotGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers()
+        self._stored = _stored_names(modules)
         keys = {name: names.module(name) for name in elements}
         popup = _popup_modules(modules, elements, config)
         code_parts = [

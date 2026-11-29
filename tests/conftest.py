@@ -11,6 +11,9 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from optics_framework.common import logging_config
+from optics_framework.common.config_handler import Config
+from optics_framework.common.models import ElementData
+from optics_framework.common.session_manager import SessionManager
 from optics_framework.helper.cli import main
 from tests.mock_servers.single_server import start_server
 
@@ -88,6 +91,18 @@ def pt_app_session():
     with create_pipe_input() as pipe_input:
         with create_app_session(input=pipe_input, output=DummyOutput()):
             yield
+
+
+@pytest.fixture
+def driverless_session():
+    """Makes real sessions that drive nothing, each with the elements given; they end with the test."""
+    manager = SessionManager()
+
+    def make(elements=None):
+        return manager.get_session(manager.create_session(Config(), None, None, elements or ElementData(), None))
+
+    yield make
+    manager.terminate_all()
 
 
 @pytest.fixture(scope="session")

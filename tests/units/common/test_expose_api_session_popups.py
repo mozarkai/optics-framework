@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from optics_framework.common import expose_api
+from optics_framework.common.config_handler import Config
 from optics_framework.common.expose_api import AppiumSettingsUpdate, PopupRulesUpdate, SessionConfig, SessionModulesUpdate
 from optics_framework.common.models import ElementData
 from tests.units.popup_helpers import rule_dict
@@ -47,40 +48,46 @@ def test_an_unknown_permission_name_stops_the_start_as_a_client_error(monkeypatc
     assert "Unknown permission 'telepathy'" in str(caught.value.detail)
 
 
-def _running(monkeypatch, session):
-    monkeypatch.setattr(expose_api.session_manager, "get_session", lambda session_id: session)
+@pytest.fixture
+def session():
+    """A running session of the server, without a driver."""
+    session_id = expose_api.session_manager.create_session(Config(), None, None, None, None)
+    yield expose_api.session_manager.get_session(session_id)
+    expose_api.session_manager.terminate_session(session_id)
 
 
-def test_the_rules_of_a_running_session_are_replaced(monkeypatch):
-    session = SimpleNamespace(config=SimpleNamespace(popup_rules=[]))
-    _running(monkeypatch, session)
-    assert asyncio.run(expose_api.replace_popup_rules("s1", PopupRulesUpdate(popup_rules=[rule_dict("Rate us")]))) == {"popup_rules": 1}
+def _driven_by(session, monkeypatch, **driver):
+    monkeypatch.setattr(session, "driver", SimpleNamespace(active_instance=SimpleNamespace(**driver)))
+
+
+def test_the_rules_of_a_running_session_are_replaced(session):
+    sid = session.session_id
+    assert asyncio.run(expose_api.replace_popup_rules(sid, PopupRulesUpdate(popup_rules=[rule_dict("Rate us")]))) == {"popup_rules": 1}
     assert [rule.name for rule in session.config.popup_rules] == ["Rate us"]
-    asyncio.run(expose_api.replace_popup_rules("s1", PopupRulesUpdate(popup_rules=[])))
+    asyncio.run(expose_api.replace_popup_rules(sid, PopupRulesUpdate(popup_rules=[])))
     assert session.config.popup_rules == []
 
 
-def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(monkeypatch):
-    keep = ["kept"]
-    session = SimpleNamespace(config=SimpleNamespace(popup_rules=keep))
-    _running(monkeypatch, session)
-    call = expose_api.replace_popup_rules("s1", PopupRulesUpdate(popup_rules=[{"name": "bad"}]))
+def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(session):
+    sid = session.session_id
+    asyncio.run(expose_api.replace_popup_rules(sid, PopupRulesUpdate(popup_rules=[rule_dict("Kept")])))
+    call = expose_api.replace_popup_rules(sid, PopupRulesUpdate(popup_rules=[{"name": "bad"}]))
     with pytest.raises(HTTPException):
         asyncio.run(call)
-    assert session.config.popup_rules is keep
+    assert [rule.name for rule in session.config.popup_rules] == ["Kept"]
 
 
-def test_appium_settings_reach_the_drivers_session(monkeypatch):
+def test_appium_settings_reach_the_drivers_session(session, monkeypatch):
     seen = []
-    _running(monkeypatch, SimpleNamespace(driver=SimpleNamespace(active_instance=SimpleNamespace(update_appium_settings=seen.append))))
-    result = asyncio.run(expose_api.update_appium_settings("s1", AppiumSettingsUpdate(settings={"autoClickAlertSelector": "x"})))
+    _driven_by(session, monkeypatch, update_appium_settings=seen.append)
+    result = asyncio.run(expose_api.update_appium_settings(session.session_id, AppiumSettingsUpdate(settings={"autoClickAlertSelector": "x"})))
     assert seen == [{"autoClickAlertSelector": "x"}]
     assert result == {"settings": ["autoClickAlertSelector"]}
 
 
-def test_a_driver_that_cannot_change_settings_is_refused_and_a_device_refusal_is_reported(monkeypatch):
-    _running(monkeypatch, SimpleNamespace(driver=SimpleNamespace(active_instance=SimpleNamespace())))
-    call = expose_api.update_appium_settings("s1", AppiumSettingsUpdate(settings={"a": 1}))
+def test_a_driver_that_cannot_change_settings_is_refused_and_a_device_refusal_is_reported(session, monkeypatch):
+    _driven_by(session, monkeypatch)
+    call = expose_api.update_appium_settings(session.session_id, AppiumSettingsUpdate(settings={"a": 1}))
     with pytest.raises(HTTPException) as refused:
         asyncio.run(call)
     assert refused.value.status_code == 400
@@ -88,8 +95,8 @@ def test_a_driver_that_cannot_change_settings_is_refused_and_a_device_refusal_is
     def refuse(settings):
         raise RuntimeError("no such setting")
 
-    _running(monkeypatch, SimpleNamespace(driver=SimpleNamespace(active_instance=SimpleNamespace(update_appium_settings=refuse))))
-    call = expose_api.update_appium_settings("s1", AppiumSettingsUpdate(settings={"a": 1}))
+    _driven_by(session, monkeypatch, update_appium_settings=refuse)
+    call = expose_api.update_appium_settings(session.session_id, AppiumSettingsUpdate(settings={"a": 1}))
     with pytest.raises(HTTPException) as failed:
         asyncio.run(call)
     assert failed.value.status_code == 500
@@ -118,14 +125,14 @@ def test_a_session_started_with_modules_and_elements_can_run_them(monkeypatch):
     assert captured["elements"].elements == {"maybe_later": ["Maybe Later"]}
 
 
-def test_the_modules_of_a_running_session_are_replaced_and_its_elements_added_to(monkeypatch):
-    session = SimpleNamespace(modules=None, elements=ElementData(elements={"kept": ["Kept"]}))
-    _running(monkeypatch, session)
-    result = asyncio.run(expose_api.replace_session_modules("s1", SessionModulesUpdate(modules_csv=MODULES_CSV, elements_csv=ELEMENTS_CSV)))
+def test_the_modules_of_a_running_session_are_replaced_and_its_elements_added_to(session):
+    sid = session.session_id
+    session.elements = ElementData(elements={"kept": ["Kept"]})
+    result = asyncio.run(expose_api.replace_session_modules(sid, SessionModulesUpdate(modules_csv=MODULES_CSV, elements_csv=ELEMENTS_CSV)))
     assert result == {"modules": 1, "elements": 1}
     assert list(session.modules.modules) == ["Dismiss Rate Us"]
     assert session.elements.elements == {"kept": ["Kept"], "maybe_later": ["Maybe Later"]}
-    asyncio.run(expose_api.replace_session_modules("s1", SessionModulesUpdate()))
+    asyncio.run(expose_api.replace_session_modules(sid, SessionModulesUpdate()))
     assert session.modules is None, "empty text removes the modules"
 
 
