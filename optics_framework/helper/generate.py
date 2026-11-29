@@ -314,9 +314,19 @@ def _device_values(config: Config) -> frozenset[str]:
     return frozenset(name for entry in _devices(config).values() for name in entry.get("values") or {})
 
 
-def _read_by_name(modules: Modules, elements: Mapping[str, Any], config: Config) -> frozenset[str]:
+def _read_by_name(modules: Modules, config: Config) -> frozenset[str]:
     """The ``${name}`` params the SDK fills when the step runs: a value a step stores, and a value of a device."""
-    return frozenset(name for name in _stored_names(modules) if name not in elements) | _device_values(config)
+    return _stored_names(modules) | _device_values(config)
+
+
+def _start_values(modules: Modules, elements: Elements, config: Config, popup: Dict[str, Any]) -> Dict[str, List[str]]:
+    """The elements a step also stores into; the generated setup adds them, so a ``${name}`` holds them until that step runs.
+
+    A popup setup adds every element already, and a device holds its own values."""
+    if popup:
+        return {}
+    stored, held = _stored_names(modules), _device_values(config)
+    return {name: values for name, values in _element_values(elements).items() if name in stored and name not in held}
 
 
 def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
@@ -375,12 +385,16 @@ _PYTEST_SETUP = """@pytest.fixture(scope='module')
 def optics():
     optics = Optics()
     optics.setup(config=CONFIG)
-{popup}    yield optics
+{added}    yield optics
     optics.quit()
 """
 _PYTEST_POPUP_SETUP = """    for name, steps in POPUP_MODULES['modules'].items():
         optics.add_module(name, steps)
     for name, values in POPUP_MODULES['elements'].items():
+        for value in values:
+            optics.add_element(name, value)
+"""
+_PYTEST_START_SETUP = """    for name, values in START_VALUES.items():
         for value in values:
             optics.add_element(name, value)
 """
@@ -397,14 +411,18 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        self._by_name = _read_by_name(modules, elements, config)
+        self._by_name = _read_by_name(modules, config)
         popup = _popup_modules(modules, elements, config)
+        added = [(name, data, setup) for name, data, setup in (
+            ("POPUP_MODULES", popup, _PYTEST_POPUP_SETUP),
+            ("START_VALUES", _start_values(modules, elements, config, popup), _PYTEST_START_SETUP),
+        ) if data]
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(config, _written_devices(elements, config)),
             self._generate_elements(elements),
-            *([f"POPUP_MODULES = {_python_literal(popup)}\n"] if popup else []),
-            _PYTEST_SETUP.format(popup=_PYTEST_POPUP_SETUP if popup else ""),
+            *(f"{name} = {_python_literal(data)}\n" for name, data, _ in added),
+            _PYTEST_SETUP.format(added="".join(setup for *_, setup in added)),
             "# Module functions\n",
         ]
         module_funcs = {name: names.module(name) for name in modules}
@@ -489,6 +507,17 @@ class PytestGenerator(TestFrameworkGenerator):
         return "\n".join(lines) + "\n"
 
 
+def _robot_add_elements(source: str) -> List[str]:
+    """The setup lines that add each element of ``source``, a Robot dictionary of name to values."""
+    return [
+        f"    FOR    ${{name}}    ${{values}}    IN    {source}",
+        "        FOR    ${value}    IN    @{values}",
+        "            Add Element    ${name}    ${value}",
+        "        END",
+        "    END",
+    ]
+
+
 class RobotGenerator(TestFrameworkGenerator):
     """Generator for Robot Framework-compatible test code."""
 
@@ -500,14 +529,15 @@ class RobotGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers()
-        self._by_name = _read_by_name(modules, elements, config)
+        self._by_name = _read_by_name(modules, config)
         keys = {name: names.module(name) for name in elements}
         popup = _popup_modules(modules, elements, config)
+        start = _start_values(modules, elements, config, popup)
         code_parts = [
             self._generate_header(),
-            self._generate_variables(elements, keys, config, popup),
+            self._generate_variables(elements, keys, config, popup, start),
             self._generate_test_cases(test_cases, bool(_devices(config))),
-            self._generate_keywords(modules, keys, popup),
+            self._generate_keywords(modules, keys, popup, start),
         ]
         return "\n".join(code_parts)
 
@@ -541,7 +571,9 @@ class RobotGenerator(TestFrameworkGenerator):
             transformed["devices"] = devices
         return transformed
 
-    def _generate_variables(self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any]) -> str:
+    def _generate_variables(
+        self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any], start: Dict[str, List[str]],
+    ) -> str:
         lists = {name: f"LOCATORS_{n}" for n, name in enumerate(
             (name for name, value in elements.items() if isinstance(value, list)), 1)}
         lines = ["*** Variables ***"]
@@ -559,9 +591,9 @@ class RobotGenerator(TestFrameworkGenerator):
         lines.append("")
         config_json = json.dumps(_plain(self._transform_config_structure(config, _written_devices(elements, config))), separators=(',', ':'))
         lines.extend([f"${{OPTICS_CONFIG_JSON}}=    {_robot_cell(config_json)}", ""])
-        if popup:
-            popup_json = json.dumps(_plain(popup), separators=(",", ":"))
-            lines.extend([f"${{OPTICS_POPUP_JSON}}=    {_robot_cell(popup_json)}", ""])
+        for name, data in (("OPTICS_POPUP_JSON", popup), ("OPTICS_START_JSON", start)):
+            if data:
+                lines.extend([f"${{{name}}}=    {_robot_cell(json.dumps(_plain(data), separators=(',', ':')))}", ""])
         return "\n".join(lines)
 
     def _generate_test_cases(self, test_cases: TestCases, devices: bool) -> str:
@@ -593,7 +625,7 @@ class RobotGenerator(TestFrameworkGenerator):
         # The name part is an identifier, so the first "=" is the one Robot would split on.
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
-    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any]) -> str:
+    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any], start: Dict[str, List[str]]) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
@@ -601,6 +633,7 @@ class RobotGenerator(TestFrameworkGenerator):
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._popup_setup() if popup else []),
+            *(self._start_setup() if start else []),
             "",
             "Quit Optics",
             "    Quit",
@@ -623,11 +656,14 @@ class RobotGenerator(TestFrameworkGenerator):
             "    FOR    ${name}    ${steps}    IN    &{popup}[modules]",
             "        Add Module    ${name}    ${steps}",
             "    END",
-            "    FOR    ${name}    ${values}    IN    &{popup}[elements]",
-            "        FOR    ${value}    IN    @{values}",
-            "            Add Element    ${name}    ${value}",
-            "        END",
-            "    END",
+            *_robot_add_elements("&{popup}[elements]"),
+        ]
+
+    @staticmethod
+    def _start_setup() -> List[str]:
+        return [
+            "    ${start}=    BuiltIn.Evaluate    json.loads($OPTICS_START_JSON)    modules=json",
+            *_robot_add_elements("&{start}"),
         ]
 
 
