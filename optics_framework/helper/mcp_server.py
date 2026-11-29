@@ -52,6 +52,7 @@ from optics_framework.common.agent_core import (
     keyword_params,
     visible_params,
 )
+from optics_framework.common.config_handler import DEVICE_IDENTIFIER
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
 from optics_framework.common.http_guard import allowed_hosts, warn_if_exposed
@@ -432,11 +433,14 @@ def _steps_dir() -> pathlib.Path:
 
 
 def _saved_file(sid: str) -> pathlib.Path | None:
+    """The steps file of an ID as the server makes one: a UUID, and for the session of a device its identifier after it."""
+    group, dash, device = sid[:36], sid[36:37], sid[37:]
     try:
-        canonical = str(uuid.UUID(sid)) == sid
+        canonical = str(uuid.UUID(group)) == group
     except ValueError:
         return None
-    return _steps_dir() / f"{sid}.json" if canonical else None
+    named = not dash or (dash == "-" and DEVICE_IDENTIFIER.fullmatch(device))
+    return _steps_dir() / f"{sid}.json" if canonical and named else None
 
 
 def _write_private(path: pathlib.Path, data: dict[str, Any]) -> None:
