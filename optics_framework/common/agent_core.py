@@ -493,7 +493,7 @@ def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None)
         allowed = {*ELEMENT_SLOTS, TYPED_VALUE_PARAMS.get(call.keyword, "")}
         for name, value in call.params.items():
             items = value if isinstance(value, list) else [value]
-            names = (ref.name.strip() for item in items for ref in var_refs(str(item)))
+            names = (ref.name.strip() for item in items for ref in var_refs(str(item)) if not ref.escaped)
             if name not in allowed and any(held is None or found in held for found in names):
                 raise _invalid(f'{call.keyword} cannot take a ${{name}} in "{name}"; use one only in a locator or the text to type')
 
@@ -958,7 +958,7 @@ class AgentSession:
     def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
         """Whether the value ``p`` types goes into a secret field; if so, mask it in the log."""
         written = _value(p.calls, VALUE_PARAMS)
-        secret = typed_secret(into, written, self.elements or ())
+        secret = typed_secret(into, written, self.recorder.existing)
         if secret:
             mask_typed_secret(written)
         return secret
