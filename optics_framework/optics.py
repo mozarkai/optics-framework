@@ -412,18 +412,17 @@ class Optics:
             raise ValueError(f"Failed to create session: {e}") from e
 
         session = self.session_manager.sessions[self.session_id]
-        if not devices:
-            self._targets = {None: _Target(None, session, build_keywords(session), session.idle)}
-            return
         try:
-            session.connect()
+            if devices:
+                session.connect()
+            owners = list(session.devices.items()) if devices else [(None, session)]
+            self._targets = {
+                identifier: _Target(identifier, own, build_keywords(own), session.idle)
+                for identifier, own in owners
+            }
         except BaseException:
             self.quit()
             raise
-        self._targets = {
-            identifier: _Target(identifier, own, build_keywords(own), session.idle)
-            for identifier, own in session.devices.items()
-        }
 
     @keyword("Setup From File")
     def setup_from_file(self, config_file_path: str) -> None:
