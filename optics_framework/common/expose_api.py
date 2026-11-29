@@ -12,7 +12,7 @@ import asyncio
 import warnings
 import hashlib
 from contextlib import asynccontextmanager
-from typing import Annotated, Awaitable, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
+from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
@@ -24,7 +24,7 @@ from optics_framework.common.execution import (
     ExecutionParams,
 )
 from optics_framework.common.logging_config import (
-    holding_logs_for_secret, internal_logger, reconfigure_logging, redact_secret_values, use_secrets,
+    internal_logger, reconfigure_logging, redact_secret_values, use_secrets,
 )
 from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
@@ -36,6 +36,7 @@ from optics_framework.common.runner.data_reader import csv_rows, elements_from_r
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common import utils
+from optics_framework.common.runner.step_params import is_keyword_param, refuse_store_as
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, redact_url
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
@@ -773,15 +774,19 @@ class _NamedParamsContext(NamedTuple):
     all_param_names: List[str]
     param_defaults: Dict[str, Any]
     param_is_list: Dict[str, bool]
+    keyword_only: dict[str, str]
 
 
-def _keyword_execution_params(session_id: str, keyword: str, param_list: List[str]) -> ExecutionParams:
+def _keyword_execution_params(
+    session_id: str, keyword: str, param_list: List[str], keyword_only: dict[str, str] | None = None
+) -> ExecutionParams:
     """Build ExecutionParams for a single keyword run."""
     return ExecutionParams(
         session_id=session_id,
         mode=MODE_KEYWORD,
         keyword=keyword,
         params=param_list,
+        keyword_only=keyword_only or {},
         runner_type=RUNNER_TYPE_KEYWORD,
         output=OutputMode.NONE,
     )
@@ -854,6 +859,7 @@ def _build_named_param_context(
         all_param_names=all_param_names,
         param_defaults=param_defaults,
         param_is_list=param_is_list,
+        keyword_only={name: _one_value(name, params[name]) for name in _keyword_only_names(method) if name in params},
     )
 
 
@@ -868,10 +874,11 @@ def _combo_to_positional_named(
     combo: tuple,
     ctx: _NamedParamsContext,
 ) -> List[str]:
-    """Map one named-param combo to positional args in method order."""
+    """Map one named-param combo to positional args in method order, up to the last given one, so the rest keep their defaults."""
     combo_dict = dict(zip(ctx.provided_param_names, combo))
+    given = [i for i, name in enumerate(ctx.all_param_names) if name in combo_dict]
     out: List[str] = []
-    for param_name in ctx.all_param_names:
+    for param_name in ctx.all_param_names[: given[-1] + 1 if given else 0]:
         if param_name in combo_dict:
             out.append(combo_dict[param_name])
         elif param_name in ctx.param_defaults:
@@ -892,7 +899,7 @@ async def _try_combos_named(
     """Try the named-param combos in order; return the first success."""
     async def attempt(combo: tuple) -> Any:
         args = _combo_to_positional_named(combo, ctx)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, args))
+        return await engine.execute(_keyword_execution_params(session_id, keyword, args, ctx.keyword_only))
 
     return await fallback.run_async(ctx.normalized_param_lists, attempt, f"keyword '{keyword}'")
 
@@ -902,12 +909,37 @@ async def _try_combos_positional(
     session_id: str,
     keyword: str,
     normalized_param_lists: List[List[str]],
+    keyword_only: dict[str, str],
 ) -> Any:
     """Try the positional combos in order; return the first success."""
     async def attempt(combo: tuple) -> Any:
-        return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
+        return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo), keyword_only))
 
     return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
+
+
+def _one_value(name: str, value: str | List[str]) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"'{name}' takes one value, not a list")
+    return value
+
+
+def _keyword_only_names(method: Callable[..., Any]) -> set[str]:
+    return {p.name for p in inspect.signature(method).parameters.values() if p.kind is inspect.Parameter.KEYWORD_ONLY}
+
+
+def _keyword_only_tokens(method: Callable[..., Any], params: List[str | List[str]]) -> tuple[List[str | List[str]], dict[str, str]]:
+    """Take the ``name=value`` params that name a keyword-only param, such as ``store_as``, out of the positional ones."""
+    names = _keyword_only_names(method)
+    positional: List[str | List[str]] = []
+    keyword_only: dict[str, str] = {}
+    for param in params:
+        key, _, value = param.partition("=") if isinstance(param, str) and is_keyword_param(param) else ("", "", "")
+        if key.strip() in names:
+            keyword_only[key.strip()] = value.strip()
+        else:
+            positional.append(param)
+    return positional, keyword_only
 
 
 def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
@@ -926,7 +958,12 @@ _Params = List[str | List[str]] | Dict[str, str | List[str]]
 def _raw_places(method: Callable[..., Any]) -> set[int | str]:
     """The params a keyword reads as written: their positions, and their names for a params map."""
     raw = utils.raw_param_indices(method)
-    return raw | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+    return raw | utils.raw_param_names(method) | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+
+
+def _written_as_is(value: Any, raw: set[int | str]) -> bool:
+    """Whether a list item is a ``name=value`` param that the keyword reads as written, such as ``store_as=total``."""
+    return isinstance(value, str) and value.partition("=")[0].strip() in raw
 
 
 def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
@@ -937,28 +974,12 @@ def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
 def _with_held_values(session: Session, method: Callable[..., Any], params: _Params) -> _Params:
     """``params`` with each ``${name}`` the session holds replaced, as in a step of a project; any other ``${...}`` stays."""
     elements = session.elements
-    if not isinstance(elements, ElementData) or getattr(method, "_substitutes_own_vars", False):
+    if getattr(method, "_substitutes_own_vars", False):
         return params
     raw = _raw_places(method)
     if isinstance(params, dict):
         return {name: value if name in raw else _held(elements, value) for name, value in params.items()}
-    return [value if place in raw else _held(elements, value) for place, value in enumerate(params)]
-
-
-def _step_params(session: Session, method: Callable[..., Any], params: _Params) -> Tuple[_Params, Optional[str]]:
-    """The params a step runs with, the session's values put in, and the name its ``store_as`` gives."""
-    params, store_as = utils.split_store_as(params)
-    return _with_held_values(session, method, params), store_as
-
-
-async def _run_and_store(session: Session, store_as: Optional[str], run: Callable[[], Awaitable[Any]]) -> Any:
-    """The result of ``run()``; with ``store_as``, the session keeps what the keyword returned under that name."""
-    with holding_logs_for_secret(store_as):
-        result = await run()
-        if store_as is not None:
-            healed = isinstance(result, dict) and result.get("healed") is True
-            utils.store_result(cast(ElementData, session.elements), store_as, result[KEY_RESULT] if healed else result)
-    return result
+    return [value if place in raw or _written_as_is(value, raw) else _held(elements, value) for place, value in enumerate(params)]
 
 
 def _sharing(session: Session) -> List[Session]:
@@ -982,13 +1003,15 @@ async def _execute_keyword_with_fallback(
     method: Callable[..., Any],
 ) -> Any:
     """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
+    refuse_store_as(keyword, method, [f"{name}=" for name in params] if isinstance(params, dict) else params)
     if isinstance(params, dict):
         ctx = _build_named_param_context(method, params)
-        if ctx.normalized_param_lists:
+        if ctx.normalized_param_lists or ctx.keyword_only:
             return await _try_combos_named(engine, session_id, keyword, ctx)
         params = []
+    params, keyword_only = _keyword_only_tokens(method, params)
     fallback.check_arity(method, len(params), keyword)
-    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params))
+    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), keyword_only)
 
 
 async def _setup_request_template_overrides(
@@ -1043,7 +1066,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Supports both positional and named parameters with fallback support.
     A ``${name}`` the session holds is replaced by its value; any other ``${...}`` is sent as written.
     ``store_as`` keeps the result as ``${name}``: a ``store_as=name`` item of a params list, or the
-    ``store_as`` key of a params map.
+    ``store_as`` key of a params map; only a keyword that returns a value takes it.
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
@@ -1053,8 +1076,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
     if request.mode != MODE_KEYWORD or not request.keyword:
         raise HTTPException(status_code=400, detail=MSG_ONLY_KEYWORD_MODE_SUPPORTED)  # NOSONAR delete_session turns this into a 500
-    if isinstance(session.elements, ElementData):
-        use_secrets(session.elements.secrets)
+    use_secrets(session.elements.secrets)
 
     engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
@@ -1076,12 +1098,10 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
         if not method:
             raise keyword_not_found(request.keyword, keywords.keyword_map)
-        params, store_as = _step_params(session, method, request.params)
+        params = _with_held_values(session, method, request.params)
         _reject_server_env_read(keyword_slug, params)
 
-        result = await _run_and_store(session, store_as, lambda: _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, params, method
-        ))
+        result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
@@ -1332,7 +1352,7 @@ async def get_session_variables(session_id: str):
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     elements = session.elements
-    return {"variables": dict(elements.elements) if isinstance(elements, ElementData) else {}}
+    return {"variables": dict(elements.elements)}
 
 @app.get(
     "/v1/sessions/{session_id}/elements",

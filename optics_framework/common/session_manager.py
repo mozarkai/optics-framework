@@ -165,10 +165,10 @@ class Session:
             _release(session_id, self._session_dir)
             raise
 
-    def on_device(self, call: Callable[..., Any], *args: Any) -> Any:
-        """``call(*args)``, with no keep-alive command sent to this session's device beside it."""
+    def on_device(self, call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """``call(*args, **kwargs)``, with no keep-alive command sent to this session's device beside it."""
         with self.group.idle.busy(self.device):
-            return call(*args)
+            return call(*args, **kwargs)
 
     def connect(self, connected: Callable[[], None] = lambda: None) -> None:
         """Start the session of each device of the run, one after the other; the first that cannot start stops the rest.

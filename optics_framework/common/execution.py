@@ -30,6 +30,7 @@ class ExecutionParams(BaseModel):
     mode: str
     keyword: Optional[str] = None
     params: List[str] = Field(default_factory=list)
+    keyword_only: dict[str, str] = Field(default_factory=dict)
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
@@ -162,9 +163,10 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
-    def __init__(self, keyword: str, params: List[str], event_manager: EventManager):
+    def __init__(self, keyword: str, params: List[str], event_manager: EventManager, keyword_only: dict[str, str] | None = None):
         self.keyword = keyword
         self.params = params
+        self.keyword_only = keyword_only or {}
         self.event_manager = event_manager
 
     async def execute(self, session: Session, runner: Runner) -> Any:
@@ -182,7 +184,7 @@ class KeywordExecutor(Executor):
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
-                    result = await asyncio.to_thread(session.on_device, method, *deserialized_params)
+                    result = await asyncio.to_thread(session.on_device, method, *deserialized_params, **self.keyword_only)
                     heal_info = pop_heal(runner.keyword_map)
             except Exception as e:
                 await event_manager.publish_event(Event(
@@ -338,7 +340,7 @@ class ExecutionEngine:
             )
             raise OpticsError(Code.E0403, message="Keyword mode requires a keyword")
         try:
-            return KeywordExecutor(params.keyword, params.params, event_manager=event_manager)
+            return KeywordExecutor(params.keyword, params.params, event_manager=event_manager, keyword_only=params.keyword_only)
         except Exception as e:
             await event_manager.publish_event(
                 _execution_event(params.session_id, EventStatus.ERROR, "Failed to create keyword executor", e)
