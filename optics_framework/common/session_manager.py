@@ -1,6 +1,7 @@
 import shutil
 import os
 import tempfile
+import threading
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
@@ -245,6 +246,7 @@ class SessionManager(SessionHandler):
 
     def __init__(self):
         self.sessions: Dict[str, Session] = {}
+        self._leaving = threading.Lock()
 
     def create_session(self, config: Config,
                        test_cases: Optional[TestCaseNode],
@@ -282,18 +284,21 @@ class SessionManager(SessionHandler):
 
     def terminate_session(self, session_id: str) -> None:
         """Ends a session and what it holds. The ID of one device ends that device, and the last device ends the rest."""
-        session = self.get_session(session_id)
-        if session is None:
-            _release(session_id, None)
-            return
-        group = session.group
-        if session is not group and len(group.devices) > 1:
+        # One call at a time takes a session out: two calls for the devices of one start call cannot each see the other still there.
+        with self._leaving:
+            session = self.get_session(session_id)
+            if session is None:
+                _release(session_id, None)
+                return
+            group = session.group
+            whole = session is group or len(group.devices) == 1
+            if whole:
+                del self.sessions[group.session_id]
+            else:
+                del group.devices[session.device]
+        if not whole:
             group.idle.forget(session.device)
-            del group.devices[session.device]
             _end(session)
-            return
-        # A second call for the same session finds it gone from here on.
-        if self.sessions.pop(group.session_id, None) is None:
             return
         group.idle.stop()
         for ended in [*group.devices.values(), group]:
