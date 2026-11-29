@@ -124,6 +124,7 @@ _NL_STATUS_MAP: Dict[str, NLRunStatus] = {
     "aborted": NLRunStatus.ABORTED,
     "exhausted": NLRunStatus.MAX_STEPS,
 }
+_KEPT_RUNS =frozenset({"done", "done_unverified"})
 
 
 @dataclass
@@ -140,6 +141,8 @@ class ActionResult:
     error: BaseException | None = None
     value: Any = None
     recorded: bool = False
+    # What the store held under each name the step's ``store_as`` kept, before the step (None: nothing).
+    stored: Dict[str, Optional[List[str]]] = field(default_factory=dict)
     # Set by the TUI when this entry belongs to a natural-language run, so the
     # history pane can render it as an indented child / muted thinking line.
     nl_child: bool = False
@@ -418,6 +421,8 @@ class LiveController:
         self._stored_names: set[str] = set()
         # What the store held under a name before the steps not yet saved stored into it (None: nothing), for a discard.
         self._unsaved_stores: dict[str, Optional[List[str]]] = {}
+        # The same, for the natural-language run in progress: its steps are kept or dropped as one.
+        self._run_stores: dict[str, Optional[List[str]]] = {}
         self._focus = Focus()
 
     # -- Logging ------------------------------------------------------------------
@@ -620,25 +625,30 @@ class LiveController:
         secret = self._typed_secret(func_name, typing)
         if secret:
             mask_typed_secret(secret)
-        held = dict(self.session.group.elements.elements)
-        kept: dict[str, str] = {}
-        keeping = test_context.stored.set(kept)
-        try:
-            result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
-        finally:
-            test_context.stored.reset(keeping)
+        result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
         if result.status is ActionStatus.PASS:
-            self._record(func_name, self._redact_typed_secret(method, func_name, params, typing, secret), {name: held.get(name) for name in kept})
+            self._keep_stores(result.stored)
+            self.recorded.append((func_name, self._redact_typed_secret(method, func_name, params, typing, secret)))
+            self.saved = False
             result.recorded = True
         return result
 
-    def _record(self, keyword: str, params: List[str], stored: dict[str, Optional[List[str]]]) -> None:
-        """Keep a passed step and, for each name its ``store_as`` kept, what the store held under it before the step."""
+    def _keep_stores(self, stored: dict[str, Optional[List[str]]]) -> None:
+        """Note the names that recorded steps stored into, and what the store held under each before the first of them."""
         for name, held in stored.items():
             self._stored_names.add(name)
             self._unsaved_stores.setdefault(name, held)
-        self.recorded.append((keyword, params))
-        self.saved = False
+
+    def _put_back(self, stored: dict[str, Optional[List[str]]]) -> None:
+        """Give the store what it held under each name before the steps that are now dropped."""
+        if not stored:
+            return
+        held = self.session.group.elements.elements
+        for name, before in stored.items():
+            if before is None:
+                del held[name]
+            else:
+                held[name] = before
 
     def _match_keyword(self, tokens: List[str]) -> Tuple[Optional[str], List[str]]:
         """Resolve the leading tokens to a keyword in ``self.keyword_map``.
@@ -697,12 +707,17 @@ class LiveController:
         self, method: Callable[..., Any], param_candidates: List[List[str]],
         raw: str, func_name: str, params: List[str], start: float,
     ) -> ActionResult:
-        """Try the fallback combinations in order; return the first success."""
+        """Try the fallback combinations in order; return the first success, with what its ``store_as`` replaced."""
         self.ensure_elements_loaded()
+        held = dict(self.session.group.elements.elements)
+        kept: dict[str, str] = {}
+        keeping = test_context.stored.set(kept)
         try:
             value, strategy = fallback.run(param_candidates, partial(self._run_single_combo, method), f"'{func_name}'")
         # Surfaced to the user, never crashes the controller.
         except Exception as exc:  # noqa: BLE001
+            # A keyword can store its value and then fail the step through an error it only logged.
+            self._put_back({name: held.get(name) for name in kept})
             return ActionResult(
                 raw=raw,
                 keyword=func_name,
@@ -712,6 +727,8 @@ class LiveController:
                 message=self._failure_message(func_name, exc),
                 error=exc,
             )
+        finally:
+            test_context.stored.reset(keeping)
         return ActionResult(
             raw=raw,
             keyword=func_name,
@@ -720,6 +737,7 @@ class LiveController:
             elapsed=time.time() - start,
             strategy=strategy,
             value=value,
+            stored={name: held.get(name) for name in kept},
         )
 
     def _failure_message(self, func_name: str, exc: Exception) -> str:
@@ -740,6 +758,8 @@ class LiveController:
         result = self._attempt_combos(method, candidates, keyword, keyword, [], time.time())
         if result.error is not None:
             raise result.error
+        for name, before in result.stored.items():
+            self._run_stores.setdefault(name, before)
         return result.value, result.strategy
 
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
@@ -1045,13 +1065,8 @@ class LiveController:
 
     def _discard_recording(self) -> None:
         """Drop the steps not saved, and put back what the store held before they stored into it."""
-        held = self.session.group.elements.elements
-        for name, before in self._unsaved_stores.items():
-            if before is None:
-                del held[name]
-                self._stored_names.discard(name)
-            else:
-                held[name] = before
+        self._put_back(self._unsaved_stores)
+        self._stored_names -= {name for name, before in self._unsaved_stores.items() if before is None}
         self.recorded, self._unsaved_stores, self.saved = [], {}, True
 
     def devices(self) -> List[str]:
@@ -1392,12 +1407,15 @@ class LiveController:
 
         heal = self._action_keyword.ai_self_heal_enabled
         self._action_keyword.ai_self_heal_enabled = False
+        self._run_stores = {}
+        kept = False
         try:
             result: AgentResult = agent.run(
                 instruction,
                 on_step=lambda step: self._emit_nl_step(step, on_step),
                 should_abort=should_abort,
             )
+            kept = result.status in _KEPT_RUNS
         except Exception as exc:  # noqa: BLE001 - never crash the controller
             return NLSummary(
                 instruction, NLRunStatus.FAIL, 0, time.time() - start, f"{type(exc).__name__}: {exc}"
@@ -1405,8 +1423,10 @@ class LiveController:
         finally:
             self._action_keyword.ai_self_heal_enabled = heal
             self._focus = Focus()
+            if not kept:
+                self._put_back(self._run_stores)
 
-        if result.status in ("done", "done_unverified"):
+        if kept:
             self._commit(result)
 
         return NLSummary(
@@ -1431,6 +1451,7 @@ class LiveController:
             self._agent_elements.add(new)
             if name in result.secrets:
                 self._secret_names.add(new)
+        self._keep_stores(self._run_stores)
         if steps:
             self.recorded.extend(steps)
             self.saved = False
