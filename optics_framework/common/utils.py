@@ -11,7 +11,7 @@ import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
@@ -166,7 +166,12 @@ def unescape_vars(method: Any, params: list) -> list:
     return [p.replace("$${", "${") if i in targets else p for i, p in enumerate(params)]
 
 
-def split_store_as(params: list) -> tuple[list, str | None]:
+def split_store_as(params: list | Mapping[str, Any]) -> tuple[Any, str | None]:
+    """``params`` without ``store_as``, and the name it gives: a ``store_as=name`` item of a list, the key of a map."""
+    if isinstance(params, Mapping):
+        written = params.get("store_as")
+        named = {name: value for name, value in params.items() if name != "store_as"}
+        return named, None if written is None else store_name(written if isinstance(written, str) else "")
     rest, name = [], None
     for param in params:
         match = STORE_AS_PATTERN.match(param) if isinstance(param, str) else None
