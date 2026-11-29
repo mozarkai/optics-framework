@@ -1,6 +1,7 @@
 """Root test configuration shared across the whole suite."""
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404
 import sys
 
@@ -24,6 +25,19 @@ def pytest_collection_modifyitems(config, items):
             continue
         if not any(m.name in _BOX_MARKERS for m in item.iter_markers()):
             item.add_marker(pytest.mark.white_box)
+
+
+@pytest.fixture(scope="session")
+def chromium():
+    """Skip a test that drives a browser when Playwright has no Chromium; in CI a missing browser is an error."""
+    playwright_api = pytest.importorskip("playwright.sync_api")
+    try:
+        with playwright_api.sync_playwright() as playwright:
+            playwright.chromium.launch(headless=True).close()
+    except Exception as e:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
 @pytest.fixture

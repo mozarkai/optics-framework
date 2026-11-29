@@ -134,8 +134,15 @@ class LogCaptureBuffer(logging.Handler):
 
 _MASKED_EVENT_FIELDS = ("message", "args", "logs")
 
+
+class PlannedModule(NamedTuple):
+    name: str
+    keywords: List[str]
+    device: Optional[str] = None
+
+
 # A test case's modules in order, each with its keywords in order.
-CasePlan = List[tuple[str, List[str]]]
+CasePlan = List[PlannedModule]
 
 
 class PlannedCase(NamedTuple):
@@ -159,6 +166,10 @@ def _iso_time(epoch: float) -> str:
 
 def _robot_time(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%Y%m%d %H:%M:%S.%f")[:-3]
+
+
+def _device(device: str | None) -> Dict[str, str]:
+    return {"device": device} if device else {}
 
 
 def _set_step_result(element: ET.Element, event: Event) -> None:
@@ -298,7 +309,8 @@ class JUnitEventHandler(EventSubscriber):
         if testcase is None:
             return
         if event.status in (EventStatus.RUNNING, EventStatus.NOT_RUN):
-            self.module_elements[event.entity_id] = ET.SubElement(testcase, "kw", name=event.name, type="setup")
+            self.module_elements[event.entity_id] = ET.SubElement(
+                testcase, "kw", name=event.name, type="setup", **_device(event.extra.get("device")))
         module_kw = self.module_elements.get(event.entity_id)
         if module_kw is not None:
             _set_step_result(module_kw, event)
@@ -310,7 +322,7 @@ class JUnitEventHandler(EventSubscriber):
 
         kw_element = self.active_keyword_elements.pop(event.entity_id, None)
         if kw_element is None:
-            kw_element = ET.SubElement(module_kw, "kw", name=event.name)
+            kw_element = ET.SubElement(module_kw, "kw", name=event.name, **_device(event.extra.get("device")))
         if event.status == EventStatus.RUNNING:
             self.active_keyword_elements[event.entity_id] = kw_element
         _set_step_result(kw_element, event)
@@ -328,17 +340,18 @@ class JUnitEventHandler(EventSubscriber):
 
     def _update_testcase_status(self, testcase: ET.Element, event: Event, testsuite: ET.Element) -> None:
         testcase.set("status", event.status.value)
-        code = {"code": event.code} if event.code else {}
-        body = "\n".join(part for part in (event.message, event.extra.get("hint")) if part)
+        device = event.extra.get("device")
+        named = {**({"code": event.code} if event.code else {}), **_device(device)}
+        body = "\n".join(part for part in (event.message, event.extra.get("hint"), device and f"Device: {device}") if part)
         if event.status == EventStatus.FAIL:
             failure = ET.SubElement(
-                testcase, "failure", message=event.message, type="Failure", **code)
+                testcase, "failure", message=event.message, type="Failure", **named)
             failure.text = body
             testsuite.set("failures", str(
                 int(testsuite.get("failures", "0")) + 1))
         elif event.status == EventStatus.ERROR:
             error = ET.SubElement(
-                testcase, "error", message=event.message, type="Error", **code)
+                testcase, "error", message=event.message, type="Error", **named)
             error.text = body
             testsuite.set("errors", str(int(testsuite.get("errors", "0")) + 1))
         elif event.status == EventStatus.SKIPPED:
@@ -370,7 +383,8 @@ class JUnitEventHandler(EventSubscriber):
         )
         for err in detected:
             msg = describe_detected_error(err)
-            failure = ET.SubElement(testcase, "failure", message=msg, type="OnScreenError", code=err["error_code"])
+            failure = ET.SubElement(
+                testcase, "failure", message=msg, type="OnScreenError", code=err["error_code"], **_device(err.get("device")))
             failure.text = msg
         session_suite.set("tests", str(int(session_suite.get("tests", "0")) + 1))
         session_suite.set("failures", str(int(session_suite.get("failures", "0")) + len(detected)))
@@ -426,13 +440,14 @@ class JUnitEventHandler(EventSubscriber):
 
     def _end_with_error(self, testcase: ET.Element, suite: ET.Element, session_id: str) -> None:
         """Give an error to a test case that started but has no result."""
-        for kw in testcase.iter("kw"):
-            if kw.get("status") == EventStatus.RUNNING.value:
-                kw.set("status", EventStatus.ERROR.value)
-                kw.set("code", Code.E0706.value)
+        running = [kw for kw in testcase.iter("kw") if kw.get("status") == EventStatus.RUNNING.value]
+        for kw in running:
+            kw.set("status", EventStatus.ERROR.value)
+            kw.set("code", Code.E0706.value)
         unfinished = Event(
             entity_type=EntityType.TEST_CASE, entity_id=testcase.get("id", ""), name=testcase.get("name", ""),
             status=EventStatus.ERROR, message="The run ended before this test case reported a result.", code=Code.E0706,
+            extra=_device(running[-1].get("device") if running else None),
         )
         self._handle_test_case_event(unfinished, suite, session_id)
 
@@ -476,7 +491,7 @@ def run_plan(test_cases: Optional[TestCaseNode]) -> List[PlannedCase]:
             while keyword:
                 keywords.append(keyword.name)
                 keyword = keyword.next
-            modules.append((module.name, keywords))
+            modules.append(PlannedModule(module.name, keywords, module.device))
             module = module.next
         plan.append(PlannedCase(case.name, case.kind.value, modules))
         case = case.next
@@ -491,13 +506,13 @@ def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
     """Add the planned modules and keywords a test case did not reach, after the ones it ran, as NOT_RUN."""
     ran = testcase.findall("kw")
     if ran and len(ran) <= len(case_plan):
-        last = ran[-1]
-        for keyword in case_plan[len(ran) - 1][1][len(last.findall("kw")):]:
-            ET.SubElement(last, "kw", name=keyword, status=EventStatus.NOT_RUN.value)
-    for module, keywords in case_plan[len(ran):]:
-        module_kw = ET.SubElement(testcase, "kw", name=module, type="setup", status=EventStatus.NOT_RUN.value)
-        for keyword in keywords:
-            ET.SubElement(module_kw, "kw", name=keyword, status=EventStatus.NOT_RUN.value)
+        last, planned = ran[-1], case_plan[len(ran) - 1]
+        for keyword in planned.keywords[len(last.findall("kw")):]:
+            ET.SubElement(last, "kw", name=keyword, **_device(planned.device), status=EventStatus.NOT_RUN.value)
+    for module in case_plan[len(ran):]:
+        module_kw = ET.SubElement(testcase, "kw", name=module.name, type="setup", **_device(module.device), status=EventStatus.NOT_RUN.value)
+        for keyword in module.keywords:
+            ET.SubElement(module_kw, "kw", name=keyword, **_device(module.device), status=EventStatus.NOT_RUN.value)
 
 
 def _mask_tree(root: ET.Element) -> None:
