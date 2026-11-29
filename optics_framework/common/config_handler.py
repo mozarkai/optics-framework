@@ -29,7 +29,7 @@ _PHYSICAL_THING = {
 }
 # Only a phone has a udid: an Appium desktop or TV is the machine at the server's url.
 _PHONE_PLATFORMS = frozenset({"android", "ios"})
-_BASE_KEY = "$from"
+BASE_KEY = "$from"
 DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
@@ -115,11 +115,11 @@ def refers_to_environment(data: dict) -> bool:
 
 
 def is_devices_block(value: Any) -> bool:
-    """True for the shape of a ``devices`` block, a map of entries of which one at least holds ``driver_sources``."""
-    return isinstance(value, dict) and any(
+    """True for the shape of a ``devices`` block: a map that takes entries from ``$from``, or of which one entry at least holds ``driver_sources``."""
+    return isinstance(value, dict) and (BASE_KEY in value or any(
         isinstance(entry, DeviceEntry) or isinstance(entry, dict) and "driver_sources" in entry
         for entry in value.values()
-    )
+    ))
 
 
 def _resolve_fields(resolver: "_Resolver", data: dict) -> dict:
@@ -133,10 +133,24 @@ def _resolve_field(resolver: "_Resolver", key: str, value: Any) -> Any:
     if key in _VERBATIM_FIELDS:
         return value
     if key == "devices" and is_devices_block(value):
-        return {identifier: _resolve_device(resolver, entry) for identifier, entry in value.items()}
+        return _resolve_devices(resolver, value)
     if key == "driver_sources" and isinstance(value, list):
         return [resolver.driver(entry) for entry in value]
     return resolver.value(value, key not in _OUTPUT_PATH_FIELDS)
+
+
+def _resolve_devices(resolver: "_Resolver", block: dict) -> dict:
+    """Each device of the block resolved. A ``$from`` value gives devices as they are, and an entry of the file replaces one of its identifier."""
+    written = {identifier: _resolve_device(resolver, entry) for identifier, entry in block.items() if identifier != BASE_KEY}
+    if BASE_KEY not in block:
+        return written
+    devices = {**_base_map(block[BASE_KEY]), **written}
+    if not is_devices_block(devices):
+        raise OpticsError(
+            Code.E0501,
+            message=f"The config takes its devices from {_named(block[BASE_KEY])}, but no device of that value holds driver_sources.",
+        )
+    return devices
 
 
 def _resolve_device(resolver: "_Resolver", entry: Any) -> Any:
@@ -184,9 +198,9 @@ class _Resolver:
         resolved = {
             key: _checked(item) if key in keep else self.value(item, must_exist, keep)
             for key, item in value.items()
-            if key != _BASE_KEY
+            if key != BASE_KEY
         }
-        return {**_base_map(value[_BASE_KEY]), **resolved} if _BASE_KEY in value else resolved
+        return {**_base_map(value[BASE_KEY]), **resolved} if BASE_KEY in value else resolved
 
 
 def _base_map(reference: Any) -> dict:
@@ -196,15 +210,19 @@ def _base_map(reference: Any) -> dict:
     except (TypeError, json.JSONDecodeError):
         base = None
     if not isinstance(base, dict):
-        named = reference if isinstance(reference, str) and env_names(reference) else "a value"
-        raise OpticsError(Code.E0501, message=f"The config takes $from: {named}, but its value is not a JSON object.")
+        raise OpticsError(Code.E0501, message=f"The config takes $from: {_named(reference)}, but its value is not a JSON object.")
     return base
+
+
+def _named(reference: Any) -> str:
+    """A ``$from`` value as an error shows it: the reference as written, and never a value written in its place."""
+    return reference if isinstance(reference, str) and env_names(reference) else "a value"
 
 
 def _checked(value: Any) -> Any:
     """Raise for an unset reference in ``value``, but return it unexpanded."""
     if isinstance(value, dict):
-        if _BASE_KEY in value:
+        if BASE_KEY in value:
             raise OpticsError(
                 Code.E0501,
                 message="The config takes $from in a map the driver expands at run time, such as Playwright headers. Give its keys one by one.",
@@ -349,7 +367,11 @@ class Config(BaseModel):
     @classmethod
     def _devices_block_only(cls, devices: Any) -> Any:
         # Config ignores a key it does not know, and a config written before the block may hold its own ``devices``.
-        return devices if is_devices_block(devices) else {}
+        if not is_devices_block(devices):
+            return {}
+        if BASE_KEY in devices:
+            raise ValueError(f"{BASE_KEY} gives the devices only when a run reads config.yaml; write each device out to use it here")
+        return devices
 
     @field_validator("devices")
     @classmethod

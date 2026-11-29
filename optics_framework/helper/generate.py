@@ -13,7 +13,7 @@ import pandas as pd
 import json
 
 from optics_framework.common import safe_fs
-from optics_framework.common.config_handler import is_devices_block, load_project_yaml, refers_to_environment
+from optics_framework.common.config_handler import BASE_KEY, is_devices_block, load_project_yaml, refers_to_environment
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.common.utils import STORE_AS, store_name
@@ -779,6 +779,15 @@ def read_mixed_data(files: list[str], data_type: str) -> dict:
     return merged_data
 
 
+def _device_problems(test_cases: TestCases, config: Config) -> List[str]:
+    """Why code cannot be generated for the devices of the project, when it cannot."""
+    devices = _devices(config)
+    if BASE_KEY in devices:
+        # The generated file holds each device's values, and $from gives the devices only when a run starts.
+        return [f"config.yaml takes its devices from {BASE_KEY}. Write the devices out in config.yaml to generate code."]
+    return device_problems(test_cases, devices)
+
+
 def generate_test_file(
     folder_path: str, framework: str = "pytest", output_filename: str | None = None
 ) -> None:
@@ -825,7 +834,7 @@ def generate_test_file(
 
     # Config is always single YAML file
     config = load_project_yaml(all_files["config"][0]) or {}
-    problems = device_problems(test_cases, _devices(config))
+    problems = _device_problems(test_cases, config)
     if problems:
         raise ValueError("Cannot generate: " + " ".join(problems))
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
