@@ -99,7 +99,6 @@ def whole_var_name(param: Any) -> str | None:
 
 
 STORE_AS = "store_as"
-STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
 def raw_param_indices(method: Any) -> set[int]:
@@ -152,17 +151,6 @@ def substitute_inline(method: Any, params: list, elements: ElementStore, raw: se
 def unescape_vars(method: Any, params: list) -> list:
     targets = _inline_targets(method, params)
     return [p.replace("$${", "${") if i in targets else p for i, p in enumerate(params)]
-
-
-def split_store_as(params: list) -> tuple[list, str | None]:
-    rest, name = [], None
-    for param in params:
-        match = STORE_AS_PATTERN.match(param) if isinstance(param, str) else None
-        if match:
-            name = whole_var_name(match.group(1)) or match.group(1).strip()
-        else:
-            rest.append(param)
-    return rest, name
 
 
 def store_name(written: str) -> str:
