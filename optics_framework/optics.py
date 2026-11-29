@@ -718,11 +718,13 @@ class Optics:
 
     @keyword("Get App Version")
     @fallback_params
-    def get_app_version(self, app_package: Optional[str] = None, store_as: Optional[str] = None) -> Optional[str]:
+    def get_app_version(
+        self, app_package: Optional[fallback_str] = None, store_as: Optional[str] = None
+    ) -> Optional[str]:
         """Get the application version."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.get_app_version(app_package=app_package, store_as=store_as)
+        return self.app_management.get_app_version(app_package=cast(Optional[str], app_package), store_as=store_as)
 
     ### ActionKeyword Methods ###
     @keyword("Press Element")
@@ -1042,11 +1044,12 @@ class Optics:
         )
 
     @keyword("Go Back")
-    def go_back(self, event_name: Optional[str] = None) -> None:
+    @fallback_params
+    def go_back(self, event_name: Optional[fallback_str] = None) -> None:
         """Go back one screen."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-        self.action_keyword.go_back(event_name=event_name)
+        self.action_keyword.go_back(event_name=cast(Optional[str], event_name))
 
     @keyword("Clear Element Text")
     @fallback_params
