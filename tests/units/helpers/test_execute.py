@@ -44,7 +44,7 @@ class TestNoEnabledDriverGate:
         )
         (tmp_path / "modules" / "modules.csv").write_text(
             "module_name,module_step,param_1,param_2\n"
-            "Compute Total,Evaluate,total,1 + 1\n"
+            "Compute Total,Evaluate,1 + 1,store_as=total\n"
         )
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 
