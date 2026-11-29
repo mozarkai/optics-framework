@@ -1,5 +1,6 @@
-"""One start call of ``optics serve`` that carries a devices block."""
+"""One start call of ``optics serve`` or of the MCP server that carries a devices block."""
 import json
+import re
 import threading
 
 import pytest
@@ -202,3 +203,61 @@ def test_rules_and_modules_sent_to_one_session_of_a_start_call_reach_every_phone
     closed = {name: len(server.commands("quit")) for name, server in servers.items()}
     assert (rules.status_code, modules.status_code, seen, taps, closed, expose_api.session_manager.sessions) == (
         200, 200, ["4711"], {"PH1": [], "PH2": [("tap", [(300, 350)])]}, {"PH1": 1, "PH2": 1}, {})
+
+
+async def test_one_mcp_start_call_opens_two_browsers_that_share_one_store(monkeypatch):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+
+    async with fastmcp.Client(build_server("core")) as client:
+        async def call(tool, session_id="", **arguments):
+            reply = await client.call_tool(tool, {**arguments, "session_id": session_id}, raise_on_error=False)
+            return reply.content[0].text
+
+        unread = await client.call_tool("start_session", {"driver": "playwright", "devices": {"PH1": {"udid": "x"}}}, raise_on_error=False)
+        refused = (unread.content[0].text, dict(expose_api.session_manager.sessions))
+        started = await client.call_tool("start_session", {
+            "driver": "playwright", "app": STORE, "capabilities": {"headless": True},
+            "devices": {"PH1": {"values": {"email": "rider@example.com"}}, "PH2": {"values": {"email": "driver@example.com"}}}})
+        ids = {device: session_id for session_id, device in re.findall(r"^session (\S+) \((PH\d)", started.content[0].text, re.M)}
+        for session_id in ids.values():
+            await call("type_text", session_id, target="css=#email", text="${email}")
+        which = await call("observe")
+        await call("type_text", ids["PH1"], target="css=#password", text="secret")
+        await call("tap", ids["PH1"], target="Sign in", expect_present=["Welcome, rider@example.com"])
+        kept = await call("run_keyword", ids["PH1"], keyword="get_text", params={"element": "css=#welcome p", "store_as": "greeting"})
+        typed = await call("type_text", ids["PH2"], target="css=#email", text="${greeting} ${nobody}", clear_first=True)
+        steps = {device: json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)["modules_csv"]
+                 for device, session_id in ids.items()}
+        ended = await call("terminate_session", ids["PH1"])
+        alone = await call("observe")
+        await call("terminate_session")
+
+    assert ("devices: PH1.udid: " in refused[0], refused[1]) == (True, {})
+    assert (sorted(ids), "2 sessions are open" in which) == (["PH1", "PH2"], True)
+    assert ("result: Welcome, rider@example.com" in kept, 'Welcome, rider@example.com ${nobody}"' in typed) == (True, True)
+    assert ("store_as=greeting" in steps["PH1"], "${email}" in steps["PH2"], ",${greeting} $${nobody}" in steps["PH2"]) == (True, True, True)
+    assert ("terminated" in ended, 'Welcome, rider@example.com ${nobody}"' in alone, expose_api.session_manager.sessions) == (True, True, {})
+
+
+async def test_a_keyword_tool_types_the_value_of_its_device_and_refuses_it_in_a_url(monkeypatch):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+
+    async with fastmcp.Client(build_server("full")) as client:
+        async def call(tool, **arguments):
+            reply = await client.call_tool(tool, arguments, raise_on_error=False)
+            return " ".join(part.text for part in reply.content)
+
+        started = await call("start_session", driver="playwright", app=STORE, capabilities={"headless": True},
+                             devices={"PH1": {"values": {"email": "rider@example.com"}}})
+        session_id = re.search(r"^session (\S+) \(PH1", started, re.M)[1]
+        await call("enter_text", session_id=session_id, element="css=#email", text="${email}")
+        refused = await call("launch_app", session_id=session_id, app_identifier=STORE + "?q=${email}")
+        typed = await call("get_text", session_id=session_id, element="css=#email")
+        await call("terminate_session", session_id=session_id)
+
+    assert ('cannot take a ${name} in "app_identifier"' in refused, typed, expose_api.session_manager.sessions) == (
+        True, "rider@example.com", {})
