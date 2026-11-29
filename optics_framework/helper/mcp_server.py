@@ -690,9 +690,8 @@ async def _new_slot(sid: str) -> _Slot:
     }
     read = partial(_driver_read, session, read_screen, observer)
     agent = AgentSession(read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT)
-    if isinstance(session.elements, ElementData):
-        # The names the session holds: a typed ${name} of one of them is recorded as it was written.
-        agent.recorder.existing = session.elements.elements
+    # The names the session holds: a typed ${name} of one of them is recorded as it was written.
+    agent.recorder.existing = session.elements.elements
     shot = partial(_driver_read, session, observer.strategy_manager.capture_screenshot_bytes)
     unsupported = frozenset(catalog.keys() - keywords.keys())
     return _Slot(agent, shot, owner=_caller(), unsupported=unsupported, group=session.group.session_id if session.device else "")
