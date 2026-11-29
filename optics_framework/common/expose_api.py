@@ -672,22 +672,22 @@ async def create_session(config: SessionConfig):
         if config.project_path and not server_reads_allowed:
             raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
         devices = config.device_entries()
-        session_config = config_from(dict(
-            remote_caller=not server_reads_allowed,
-            driver_sources=driver_sources,
-            elements_sources=elements_sources,
-            text_detection=text_detection,
-            image_detection=image_detection,
-            llm_models=llm_models,
-            ai_self_heal=ai_self_heal,
-            project_path=config.project_path,
-            log_level=LOG_LEVEL_DEBUG,
-            save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
-            strict_element_match=bool(config.strict_element_match),
-            popup_rules=parse_popup_rules(config.popup_rules),
-            permissions=config.permissions,
-            devices=devices,
-        ))
+        session_config = config_from({
+            "remote_caller": not server_reads_allowed,
+            "driver_sources": driver_sources,
+            "elements_sources": elements_sources,
+            "text_detection": text_detection,
+            "image_detection": image_detection,
+            "llm_models": llm_models,
+            "ai_self_heal": ai_self_heal,
+            "project_path": config.project_path,
+            "log_level": LOG_LEVEL_DEBUG,
+            "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
+            "strict_element_match": bool(config.strict_element_match),
+            "popup_rules": parse_popup_rules(config.popup_rules),
+            "permissions": config.permissions,
+            "devices": devices,
+        })
         templates = (
             discover_templates(config.project_path) if config.project_path else None
         )
