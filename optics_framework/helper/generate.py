@@ -238,8 +238,9 @@ def _written_devices(elements: Elements, config: Config, escape: bool) -> Dict[s
     """The devices block of the generated file. The SDK adds no element under a name that a device holds, so a device that lacks such a value gets the project's element of that name as its value.
 
     With ``escape``, the generated file expands environment references, so an element's ``$`` is written as ``$$``."""
-    held = _device_values(config)
-    defaults = {name: values for name, values in _element_values(elements).items() if name in held}
+    devices = _devices(config)
+    lacked = {name for name in _device_values(config) if any(name not in (entry.get("values") or {}) for entry in devices.values())}
+    defaults = {name: values for name, values in _element_values(elements).items() if name in lacked}
     many = sorted(name for name, values in defaults.items() if len(values) > 1)
     if many:
         raise ValueError(
@@ -248,7 +249,7 @@ def _written_devices(elements: Elements, config: Config, escape: bool) -> Dict[s
     written = {name: values[0].replace("$", "$$") if escape else values[0] for name, values in defaults.items()}
     return {
         identifier: {**entry, "values": {**written, **(entry.get("values") or {})}} if written else entry
-        for identifier, entry in _devices(config).items()
+        for identifier, entry in devices.items()
     }
 
 
