@@ -210,6 +210,51 @@ text_detection:
 
 `optics configure <folder>` writes this file from a few questions. See the [configuration reference](https://optics-framework.org/docs/reference/config?ref=readme) for every key, the AI engines and self-heal.
 
+## One test, several devices
+
+A test case can use more than one device: the phone of a rider and the phone of a driver, a phone and a TV, or two browsers. Give `config.yaml` a `devices` block. Each key is a name that you choose. Each entry has its own driver and, if you need them, its own values.
+
+```yaml
+elements_sources:
+  - appium_find_element: { enabled: true }
+  - appium_page_source:  { enabled: true }
+  - appium_screenshot:   { enabled: true }
+
+devices:
+  rider:
+    driver_sources:
+      - appium:
+          enabled: true
+          url: "http://localhost:4723"
+          capabilities: { platformName: Android, automationName: UiAutomator2, udid: emulator-5554 }
+    values:
+      phone_number: "5550100"
+  driver:
+    driver_sources:
+      - appium:
+          enabled: true
+          url: "http://localhost:4723"
+          capabilities: { platformName: Android, automationName: UiAutomator2, udid: emulator-5556 }
+    values:
+      phone_number: "5550101"
+```
+
+The `device` column of `test_cases.csv` sets the device of each step:
+
+```csv
+test_case,test_step,device
+Book a ride,Sign In,rider
+Book a ride,Sign In,driver
+Book a ride,Request Ride,rider
+Book a ride,Accept Ride,driver
+```
+
+One module runs on each device. `${phone_number}` reads the value of the device that runs the step. All devices share one store, so a value that the rider's phone keeps with `store_as=booking_code` is `${booking_code}` on the driver's phone. The lines of the run and the files of a failed test case name the device.
+
+The block also works in `optics live` (`/device rider`), in Python (`optics.device("rider").press_element("Sign in")`), in Robot Framework (`Use Device    rider`), in `optics generate`, and in one start call of `optics serve` or the MCP server. A project with no block runs as before.
+
+To try it with no phone, run `optics init demo --template two_browsers`.
+
 ## Use the keywords from code
 
 The same keywords work from each of these:
