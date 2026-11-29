@@ -143,11 +143,16 @@ def test_apis_error_definitions_and_popup_rules_added_after_setup_reach_every_ph
         ["GEN"], [[], ["RATE"]], ["4711", "4711"], {"PH1": [], "PH2": [("tap", [(300, 350)])]})
 
 
-def test_a_phone_that_cannot_connect_stops_the_setup_and_ends_the_session_of_the_other(servers):
-    servers["PH2"].answers["new_session"] = WebDriverException("the device is not there")
+@pytest.mark.parametrize("refused, sources, error, sessions", [
+    ("PH2", [], "Device PH2 did not connect", {"PH1": ["new_session", "quit"], "PH2": ["new_session"]}),
+    (None, [{"no_such_source": {"enabled": True}}], "no_such_source",
+     {"PH1": ["new_session", "quit"], "PH2": ["new_session", "quit"]}),
+], ids=["a phone that cannot connect", "an element source that cannot load"])
+def test_a_setup_that_fails_ends_the_session_of_every_phone(servers, refused, sources, error, sessions):
+    if refused:
+        servers[refused].answers["new_session"] = WebDriverException("the device is not there")
     optics = Optics()
     with pytest.raises(OpticsError) as caught:
-        optics.setup(PHONES)
-    ph1 = [command for command, *_ in servers["PH1"].commands("new_session", "quit")]
-    assert ("Device PH2 did not connect" in str(caught.value), ph1, optics.session_manager.sessions) == (
-        True, ["new_session", "quit"], {})
+        optics.setup({**PHONES, "elements_sources": PHONES["elements_sources"] + sources})
+    opened = {name: [command for command, *_ in server.commands("new_session", "quit")] for name, server in servers.items()}
+    assert (error in str(caught.value), opened, optics.session_manager.sessions) == (True, sessions, {})
