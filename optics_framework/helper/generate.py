@@ -19,10 +19,11 @@ from optics_framework.common.runner.data_reader import (
     is_elements_header,
     named_locators,
     parse_module_step,
+    test_case_step,
 )
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.common.utils import STORE_AS, store_name, unescape_csv_value
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -181,13 +182,7 @@ class CSVDataReader(DataReader):
     """Reader for CSV-based test data."""
 
     def read_test_cases(self, source: str) -> TestCases:
-        df = pd.read_csv(source)
-        test_cases = {}
-        for test_case in df["test_case"].unique():
-            test_cases[test_case.strip()] = (
-                df[df["test_case"] == test_case]["test_step"].str.strip().tolist()
-            )
-        return test_cases
+        return RunnerCSVReader().read_test_cases(source)
 
     def read_modules(self, source: str) -> Modules:
         df = pd.read_csv(source, dtype=str)
@@ -238,7 +233,9 @@ class YAMLDataReader(DataReader):
         if isinstance(test_cases_list, list):
             for item in test_cases_list:
                 if isinstance(item, dict):
-                    test_cases.update(item)
+                    test_cases.update({
+                        name: [test_case_step(step, f"{source}: test case '{name}'") for step in steps or []]
+                        for name, steps in item.items()})
         elif isinstance(test_cases_list, dict):
             test_cases = test_cases_list
         return test_cases
@@ -265,7 +262,7 @@ class TestFrameworkGenerator(ABC):
 
     def __init__(self):
         self.logger = logging.getLogger(__name__)
-        self._stored: frozenset[str] = frozenset()
+        self._by_name: frozenset[str] = frozenset()
 
     @abstractmethod
     def generate(
@@ -295,7 +292,7 @@ class TestFrameworkGenerator(ABC):
             first_named -= 1
         return [
             _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
-            else _positional(param, elements, self._stored, looks_named=bool(kwarg) and accepted is not None)
+            else _positional(param, elements, self._by_name, looks_named=bool(kwarg) and accepted is not None)
             for i, (param, kwarg) in enumerate(zip(params, kwargs))
         ]
 
@@ -306,10 +303,50 @@ def _stored_names(modules: Modules) -> frozenset[str]:
     return frozenset(store_name(match.group(2)) for match in found if match and match.group(1) == STORE_AS)
 
 
-def _positional(param: str, elements: Mapping[str, Any], stored: frozenset[str], looks_named: bool) -> _Arg:
+def _devices(config: Config) -> Dict[str, Any]:
+    """The devices block of the project's config, or nothing when it has none."""
+    block = config.get("devices")
+    return block if is_devices_block(block) else {}
+
+
+def _device_values(config: Config) -> frozenset[str]:
+    """The names a device of the config holds as its own value."""
+    return frozenset(name for entry in _devices(config).values() for name in entry.get("values") or {})
+
+
+def _read_by_name(modules: Modules, elements: Mapping[str, Any], config: Config) -> frozenset[str]:
+    """The ``${name}`` params the SDK fills when the step runs: a value a step stores, and a value of a device."""
+    return frozenset(name for name in _stored_names(modules) if name not in elements) | _device_values(config)
+
+
+def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
+    """The devices block of the generated file. The SDK adds no element under a name that a device holds, so a device that lacks such a value gets the project's element of that name as its value."""
+    held = _device_values(config)
+    defaults = {name: values for name, values in _element_values(elements).items() if name in held}
+    many = sorted(name for name, values in defaults.items() if len(values) > 1)
+    if many:
+        raise ValueError(
+            f"Cannot generate: {', '.join(many)} is a value of a device and an element with more than one value. "
+            "A device value is one text, so give the element one value or another name.")
+    return {
+        identifier: {**entry, "values": {**{name: values[0] for name, values in defaults.items()}, **(entry.get("values") or {})}}
+        if defaults else entry
+        for identifier, entry in _devices(config).items()
+    }
+
+
+def _element_values(elements: Elements) -> Dict[str, List[str]]:
+    named = {
+        name: [str(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
+        for name, value in elements.items()
+    }
+    return {name: values for name, values in named.items() if values}
+
+
+def _positional(param: str, elements: Mapping[str, Any], by_name: frozenset[str], looks_named: bool) -> _Arg:
     if param.startswith("${") and param.endswith("}"):
         var_name = param[2:-1]
-        if var_name in stored and var_name not in elements:
+        if var_name in by_name:
             return _Arg(param)
         if var_name not in elements:
             raise ValueError(f"Element '{var_name}' not found in elements.")
@@ -321,13 +358,10 @@ def _popup_modules(modules: Modules, elements: Elements, config: Config) -> Dict
     """Every module and element once a rule runs a module, since its steps may reach any other module."""
     if not any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or []):
         return {}
-    named = {
-        name: [str(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
-        for name, value in elements.items()
-    }
     return {
         "modules": {name: [[keyword, list(params)] for keyword, params in steps] for name, steps in modules.items()},
-        "elements": {name: values for name, values in named.items() if values},
+        # The devices block of the generated file holds a device's value, and the SDK adds no element of that name.
+        "elements": {name: values for name, values in _element_values(elements).items() if name not in _device_values(config)},
     }
 
 
@@ -363,11 +397,11 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        self._stored = _stored_names(modules)
+        self._by_name = _read_by_name(modules, elements, config)
         popup = _popup_modules(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
-            self._generate_config(config),
+            self._generate_config(config, _written_devices(elements, config)),
             self._generate_elements(elements),
             *([f"POPUP_MODULES = {_python_literal(popup)}\n"] if popup else []),
             _PYTEST_SETUP.format(popup=_PYTEST_POPUP_SETUP if popup else ""),
@@ -379,15 +413,17 @@ class PytestGenerator(TestFrameworkGenerator):
                 self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs)
             )
         code_parts.append("# Test functions\n")
-        for test_case_name, module_names in test_cases.items():
+        devices = _devices(config)
+        for test_case_name, steps in test_cases.items():
             code_parts.append(
                 self._generate_test_function(
-                    names.test(test_case_name), [names.module(m) for m in module_names]
+                    names.test(test_case_name),
+                    [(names.module(step), getattr(step, "device", None) if devices else None) for step in steps],
                 )
             )
         return "\n".join(code_parts)
 
-    def _generate_config(self, config: Config) -> str:
+    def _generate_config(self, config: Config, devices: Dict[str, Any]) -> str:
         return "\n".join(
             [
                 "# Get project path and setup execution output path",
@@ -397,6 +433,7 @@ class PytestGenerator(TestFrameworkGenerator):
                 "",
                 "CONFIG = {",
                 *(f"    {key!r}: {_python_literal(config.get(key) or empty)}," for key, empty in _CONFIG_SECTIONS.items()),
+                *([f"    'devices': {_python_literal(devices)},"] if devices else []),
                 "    'execution_output_path': EXECUTION_OUTPUT_PATH,",
                 "    'project_path': PROJECT_PATH,",
                 "    'event_attributes_json': os.environ.get('MOZARK_ATTRIBUTES_JSON'),",
@@ -442,9 +479,13 @@ class PytestGenerator(TestFrameworkGenerator):
             lines.append(f"    optics.{method_name}({param_str})")
         return "\n".join(lines) + "\n"
 
-    def _generate_test_function(self, func_name: str, module_funcs: list[str]) -> str:
+    def _generate_test_function(self, func_name: str, calls: list[tuple[str, Optional[str]]]) -> str:
+        """One test function; a module of a step that names a device gets the handle of that device."""
         lines = [f"def {func_name}(optics):"]
-        lines.extend(f"    {module_func}(optics)" for module_func in module_funcs)
+        lines.extend(
+            f"    {module_func}(optics.device({_python_literal(device)}))" if device else f"    {module_func}(optics)"
+            for module_func, device in calls
+        )
         return "\n".join(lines) + "\n"
 
 
@@ -459,13 +500,13 @@ class RobotGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers()
-        self._stored = _stored_names(modules)
+        self._by_name = _read_by_name(modules, elements, config)
         keys = {name: names.module(name) for name in elements}
         popup = _popup_modules(modules, elements, config)
         code_parts = [
             self._generate_header(),
             self._generate_variables(elements, keys, config, popup),
-            self._generate_test_cases(test_cases),
+            self._generate_test_cases(test_cases, bool(_devices(config))),
             self._generate_keywords(modules, keys, popup),
         ]
         return "\n".join(code_parts)
@@ -481,7 +522,7 @@ class RobotGenerator(TestFrameworkGenerator):
             ]
         )
 
-    def _transform_config_structure(self, config: Config) -> Dict[str, Any]:
+    def _transform_config_structure(self, config: Config, devices: Dict[str, Any]) -> Dict[str, Any]:
         """Keep the config sections Optics setup reads, dropping empty optional ones."""
         transformed = {
             "driver_sources": config.get('driver_sources', []),
@@ -496,6 +537,8 @@ class RobotGenerator(TestFrameworkGenerator):
         for key in ("popup_rules", "permissions"):
             if config.get(key):
                 transformed[key] = config[key]
+        if devices:
+            transformed["devices"] = devices
         return transformed
 
     def _generate_variables(self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any]) -> str:
@@ -514,19 +557,25 @@ class RobotGenerator(TestFrameworkGenerator):
                 cell = ""
             lines.append(f"...    {keys[name]}={cell}")
         lines.append("")
-        config_json = json.dumps(_plain(self._transform_config_structure(config)), separators=(',', ':'))
+        config_json = json.dumps(_plain(self._transform_config_structure(config, _written_devices(elements, config))), separators=(',', ':'))
         lines.extend([f"${{OPTICS_CONFIG_JSON}}=    {_robot_cell(config_json)}", ""])
         if popup:
             popup_json = json.dumps(_plain(popup), separators=(",", ":"))
             lines.extend([f"${{OPTICS_POPUP_JSON}}=    {_robot_cell(popup_json)}", ""])
         return "\n".join(lines)
 
-    def _generate_test_cases(self, test_cases: TestCases) -> str:
+    def _generate_test_cases(self, test_cases: TestCases, devices: bool) -> str:
         lines = ["*** Test Cases ***"]
-        for test_case_name, module_names in test_cases.items():
+        for test_case_name, steps in test_cases.items():
             lines.append(_robot_cell(str(test_case_name)))
             lines.append("    [Setup]    Setup Optics")
-            lines.extend(f"    {_robot_cell(str(module_name))}" for module_name in module_names)
+            in_use = None
+            for step in steps:
+                device = getattr(step, "device", None) if devices else None
+                if device != in_use:
+                    lines.append(f"    Use Device    {_robot_cell(device)}")
+                    in_use = device
+                lines.append(f"    {_robot_cell(str(step))}")
             lines.append("    [Teardown]    Quit Optics")
             lines.append("")
         return "\n".join(lines)
@@ -818,11 +867,9 @@ def generate_test_file(
     # Config is always single YAML file
     config_reader = YAMLDataReader()
     config = config_reader.read_config(all_files["config"][0])
-    if is_devices_block(config.get("devices")):
-        raise ValueError(
-            f"Cannot generate: {all_files['config'][0]} has a devices block, and optics generate "
-            "writes code for one device and cannot write it for a devices block yet."
-        )
+    problems = device_problems(test_cases, _devices(config))
+    if problems:
+        raise ValueError("Cannot generate: " + " ".join(problems))
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
