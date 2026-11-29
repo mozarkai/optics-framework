@@ -20,6 +20,12 @@ One row per (test case, module) in run order; `test_step` holds a MODULE name
     Set Alarm,Open Clock
     Set Alarm,Create Alarm
 
+A project for several devices adds a `device` column: each row names the device
+of the `devices` block of config.yaml that runs the module.
+    test_case,test_step,device
+    Book Ride,Sign In,rider
+    Book Ride,Accept Ride,driver
+
 ## modules/modules.csv  — columns: module_name,module_step,param_1,param_2,...
 One row per step. `module_step` is a keyword's display name (Title Case of the
 tool/keyword name: `press_element` -> "Press Element"; full catalog at the
@@ -177,6 +183,23 @@ caption, id or locator has a secret word such as password or PIN, is written as
 its own element with the value `<redacted>`. Before you run the suite, write the
 value as `@:value` or set it with `Read Data,ENV:NAME,store_as=name`. A `check` with
 `absent` items has no keyword form and is left out.
+
+## Several devices
+A session that `start_session` started with `devices` gives one steps resource for
+each device. To write one suite from them, give config.yaml a `devices` block and
+each test case row its device:
+    devices:
+      rider:
+        driver_sources:
+          - appium: {enabled: true, url: "<driver server url>", capabilities: {}}
+        values: {phone_number: "5550100"}
+      driver:
+        driver_sources:
+          - appium: {enabled: true, url: "<driver server url>", capabilities: {}}
+A top-level `driver_sources` entry must not be enabled beside the block; the other
+top-level sections are for every device, and an entry can set its own. A step reads
+a value of its device as `${phone_number}`, and a value that one device keeps with
+`store_as=name` is `${name}` on every device.
 
 ## Escaping
 CSV values containing commas are quoted by the writer; a literal newline, tab or

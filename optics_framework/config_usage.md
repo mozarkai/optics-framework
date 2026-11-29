@@ -258,6 +258,55 @@ halt_duration: 0.1  # 100ms pause between actions
 project_path: "./tests"
 ```
 
+## Devices
+- What it does: Lets one test case use several devices. Each entry of the `devices` block is one device. Its key is a name that you choose (letters, digits, `-` and `_`).
+```bash
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+
+devices:
+  first:
+    driver_sources:
+      - playwright:
+          enabled: true
+          capabilities:
+            browser: chromium
+    values:
+      topic: Appium
+  second:
+    driver_sources:
+      - playwright:
+          enabled: true
+          capabilities:
+            browser: chromium
+    values:
+      topic: Selenium
+```
+### Key settings to update:
+
+- driver_sources: Each device needs its own enabled driver. Do not enable a driver at the top level when the file has a `devices` block.
+- elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
+- values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
+- Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble, usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device.
+
+### Device of each step
+The `device` column of `test_cases.csv` sets the device that runs each step. Each step must name a device of the block.
+```bash
+test_case,test_step,device
+Two Readers,Search My Topic,first
+Two Readers,Search My Topic,second
+```
+In a YAML test case, write the step as `- Search My Topic: first`.
+
+All devices share one store. A value that one device keeps with `store_as=name` is `${name}` on each device. A step cannot store a name that is a value of a device.
+
+### Devices that wait
+While one device runs its steps, the other devices wait. A device server can end a session that gets no command, so Optics sends a small command to each device that waits.
+
+- OPTICS_DEVICE_IDLE_S: Environment variable. Time in seconds without a command before Optics sends one to a device that waits (default 240).
+- OPTICS_SERVE_CLIENT_IDLE_S: Environment variable, for `optics serve` only. When the client of a start call with a `devices` block sends no request for this time in seconds (default 900, `0` for no limit), Optics stops these commands, so the device server can take the devices back. The next request of the client starts them again.
+
 ## Best Practices ✅
 - Enable only what you need: Disabled sources reduce overhead
 - Use appropriate OCR: EasyOCR for accuracy, Pytesseract for speed
