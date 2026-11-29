@@ -58,6 +58,11 @@ class IdleDevices:
                 if lock is not None:
                     self._since[identifier] = time.monotonic()
 
+    def forget(self, identifier: str) -> None:
+        """Stop to keep ``identifier`` open, after the command it is being sent now."""
+        with self._locks.get(identifier) or nullcontext():
+            self._drivers.pop(identifier, None)
+
     def stop(self) -> None:
         self._stopped.set()
         deadline = time.monotonic() + self._idle_s
@@ -68,6 +73,8 @@ class IdleDevices:
         answers = True
         while answers and not self._stopped.wait(self._idle_s / 4):
             with self._locks[identifier]:
+                if identifier not in self._drivers:
+                    return
                 if identifier != self._in_use and time.monotonic() - self._since[identifier] >= self._idle_s:
                     self._since[identifier] = time.monotonic()
                     answers = self._answers(identifier)
