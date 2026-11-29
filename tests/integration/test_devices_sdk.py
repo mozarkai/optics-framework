@@ -5,12 +5,10 @@ import time
 
 import pytest
 import yaml
-from appium import webdriver as appium_webdriver
 from selenium.common.exceptions import WebDriverException
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.optics import Optics
-from tests.units.fake_appium import AppiumServer
 from tests.units.popup_helpers import rule_dict
 
 pytestmark = pytest.mark.black_box
@@ -68,17 +66,6 @@ def test_a_script_drives_two_browsers_with_their_own_values_and_one_store(riders
     assert (typed, chosen) == (
         ["rider@example.com", "driver@example.com", "Welcome, rider@example.com, ${unknown}"],
         ("rider@example.com", "driver@example.com"))
-
-
-@pytest.fixture
-def servers(monkeypatch):
-    """The Appium server of PH1 and of PH2."""
-    servers = {name: AppiumServer() for name in ("PH1", "PH2")}
-
-    def remote(server_url, options=None, **rest):
-        return servers[options.to_capabilities()["appium:udid"]].remote(server_url, options=options, **rest)
-    monkeypatch.setattr(appium_webdriver, "Remote", remote)
-    return servers
 
 
 def _until(condition, seconds=10.0):

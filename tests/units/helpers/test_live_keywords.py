@@ -26,7 +26,7 @@ def _launch_stub(url, timeout="30"):
     raise AssertionError("should never be called")
 
 
-def _controller(keyword_map):
+def _controller(keyword_map, session):
     ctrl = LiveController.__new__(LiveController)
     ctrl.keyword_map = keyword_map
     ctrl._action_keyword = None
@@ -34,51 +34,53 @@ def _controller(keyword_map):
     ctrl.saved = True
     ctrl._focus = Focus()
     ctrl._elements_loaded = True
-    ctrl.session = SimpleNamespace(elements=ElementData())
+    ctrl.session = session
     return ctrl
 
 
-def test_a_live_keyword_sees_the_suite_name_of_its_locator():
+def test_a_live_keyword_sees_the_suite_name_of_its_locator(driverless_session):
     seen = []
-    ctrl = _controller({"press_element": lambda element: seen.append(test_context.element_names.get({}).get(element))})
-    ctrl.session = SimpleNamespace(elements=ElementData(elements={"login_button": ["//login"]}))
+    ctrl = _controller(
+        {"press_element": lambda element: seen.append(test_context.element_names.get({}).get(element))},
+        driverless_session(ElementData(elements={"login_button": ["//login"]})))
 
     assert ctrl.run_keyword("press_element ${login_button}").status is ActionStatus.PASS
     assert seen == ["login_button"]
 
 
-def test_an_agent_call_keeps_the_suite_name_when_other_params_follow():
+def test_an_agent_call_keeps_the_suite_name_when_other_params_follow(driverless_session):
     seen = []
-    ctrl = _controller({"press_element": lambda element, timeout: seen.append(test_context.element_names.get({}).get(element))})
-    ctrl.session = SimpleNamespace(elements=ElementData(elements={"login_button": ["//login"]}))
+    ctrl = _controller(
+        {"press_element": lambda element, timeout: seen.append(test_context.element_names.get({}).get(element))},
+        driverless_session(ElementData(elements={"login_button": ["//login"]})))
 
     ctrl._agent_call("press_element", {"element": "${login_button}", "timeout": "5"})
 
     assert seen == ["login_button"]
 
 
-def test_a_live_keyword_gets_its_raw_params_unresolved():
+def test_a_live_keyword_gets_its_raw_params_unresolved(driverless_session):
     seen = []
 
     @raw_params(0, 1)
     def evaluate(expression, target=None):
         seen.append((expression, target))
 
-    ctrl = _controller({"evaluate": evaluate})
+    ctrl = _controller({"evaluate": evaluate}, driverless_session())
 
     assert ctrl.run_keyword("evaluate ${total} target=${result}").status is ActionStatus.PASS
     assert seen == [("${total}", "${result}")]
 
 
-def test_an_undefined_live_element_fails_as_e0901():
-    result = _controller({"press_element": lambda element: None}).run_keyword("press_element ${missing}")
+def test_an_undefined_live_element_fails_as_e0901(driverless_session):
+    result = _controller({"press_element": lambda element: None}, driverless_session()).run_keyword("press_element ${missing}")
 
     assert result.status is ActionStatus.FAIL
     assert result.error.code is Code.E0901
 
 
-def test_type_error_surfaces_as_friendly_signature_hint():
-    ctrl = _controller({"launch_app": _launch_stub})
+def test_type_error_surfaces_as_friendly_signature_hint(driverless_session):
+    ctrl = _controller({"launch_app": _launch_stub}, driverless_session())
 
     result = ctrl.run_keyword("launch_app one two three")
 
@@ -89,8 +91,8 @@ def test_type_error_surfaces_as_friendly_signature_hint():
     )
 
 
-def test_unknown_keyword_suggests_closest_match():
-    ctrl = _controller({"launch_app": _Recorder()})
+def test_unknown_keyword_suggests_closest_match(driverless_session):
+    ctrl = _controller({"launch_app": _Recorder()}, driverless_session())
 
     result = ctrl.run_keyword("launche_app now")
 

@@ -101,6 +101,7 @@ def whole_var_name(param: Any) -> str | None:
     return ref.name.strip() if ref and ref.start == 0 and ref.end == len(text) else None
 
 
+STORE_AS = "store_as"
 STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
@@ -180,6 +181,13 @@ def split_store_as(params: list) -> tuple[list, str | None]:
         else:
             rest.append(param)
     return rest, name
+
+
+def store_name(written: str) -> str:
+    """The name ``store_as`` keeps a value under, written bare or as ``${name}``."""
+    name = whole_var_name(written) or written.strip()
+    require_store_name(name)
+    return name
 
 
 def require_store_name(name: str) -> None:
