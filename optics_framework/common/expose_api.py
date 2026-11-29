@@ -773,12 +773,11 @@ class _NamedParamsContext(NamedTuple):
     provided_param_names: List[str]
     all_param_names: List[str]
     param_defaults: Dict[str, Any]
-    param_is_list: Dict[str, bool]
     keyword_only: dict[str, str]
 
 
 def _keyword_execution_params(
-    session_id: str, keyword: str, param_list: List[str], keyword_only: dict[str, str] | None = None
+    session_id: str, keyword: str, param_list: List[Any], keyword_only: dict[str, str] | None = None
 ) -> ExecutionParams:
     """Build ExecutionParams for a single keyword run."""
     return ExecutionParams(
@@ -839,11 +838,9 @@ def _build_named_param_context(
     normalized_param_lists: List[List[str]] = []
     provided_param_names: List[str] = []
     param_defaults: Dict[str, Any] = {}
-    param_is_list: Dict[str, bool] = {}
     for param_name in all_param_names:
         param = sig.parameters[param_name]
         is_list_param = _is_list_type(param.annotation)
-        param_is_list[param_name] = is_list_param
         if param_name in params:
             normalized_param_lists.append(
                 _normalize_param_value(param_name, params[param_name], is_list_param)
@@ -858,7 +855,6 @@ def _build_named_param_context(
         provided_param_names=provided_param_names,
         all_param_names=all_param_names,
         param_defaults=param_defaults,
-        param_is_list=param_is_list,
         keyword_only={name: _one_value(name, params[name]) for name in _keyword_only_names(method) if name in params},
     )
 
@@ -873,21 +869,10 @@ def _build_positional_normalized(
 def _combo_to_positional_named(
     combo: tuple,
     ctx: _NamedParamsContext,
-) -> List[str]:
-    """Map one named-param combo to positional args in method order, up to the last given one, so the rest keep their defaults."""
-    combo_dict = dict(zip(ctx.provided_param_names, combo))
-    given = [i for i, name in enumerate(ctx.all_param_names) if name in combo_dict]
-    out: List[str] = []
-    for param_name in ctx.all_param_names[: given[-1] + 1 if given else 0]:
-        if param_name in combo_dict:
-            out.append(combo_dict[param_name])
-        elif param_name in ctx.param_defaults:
-            default_val = ctx.param_defaults[param_name]
-            if ctx.param_is_list.get(param_name, False) and isinstance(default_val, list):
-                out.append(json.dumps(default_val))
-            else:
-                out.append(default_val if isinstance(default_val, str) else str(default_val))
-    return out
+) -> List[Any]:
+    """One named-param combo as positional args in method order; a param the caller left out keeps the keyword's own default."""
+    values = {**ctx.param_defaults, **dict(zip(ctx.provided_param_names, combo))}
+    return [values[name] for name in ctx.all_param_names]
 
 
 async def _try_combos_named(
