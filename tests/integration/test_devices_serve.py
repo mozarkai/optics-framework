@@ -1,9 +1,11 @@
 """One start call of ``optics serve`` or of the MCP server that carries a devices block."""
+import asyncio
 import json
 import re
 import threading
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
@@ -85,6 +87,10 @@ def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(
     ended = client.delete(f"/v1/sessions/{ids['PH1']}/stop").status_code
     after = (_step(client, ids["PH1"], "Get Text", "#email").status_code, _run(client, ids["PH2"], "Get Text", "#email"))
     on_group_screen, group_screen = _stream(client, group)
+    on_group_settings = client.put(f"/v1/sessions/{group}/appium_settings", json={"settings": {"a": 1}})
+    events_of_group = expose_api.stream_events(group)
+    with pytest.raises(HTTPException) as on_group_events:
+        asyncio.run(events_of_group)
     last, screen = _workspace(client, ids["PH2"])
     on_group_screen.join(timeout=30)
 
@@ -95,7 +101,8 @@ def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(
         "PH2": {"greeting": ["Welcome, rider@example.com"], "mail": ["driver@example.com"], "email": ["driver@example.com"]}}
     assert (on_group.status_code, on_group.json()["detail"]["code"], "PH1, PH2" in on_group.json()["detail"]["message"]) == (400, "E0501", True)
     assert (held.status_code, held.json()["detail"]["code"], events) == (400, "E0403", ["at the password"])
-    assert [(reply.status_code, "E0501" in reply.text) for reply in group_screen] == [(400, True)]
+    assert [(reply.status_code, "E0501" in reply.text) for reply in [*group_screen, on_group_settings]] == [(400, True)] * 2
+    assert (on_group_events.value.status_code, on_group_events.value.detail["code"]) == (400, "E0501")
     assert (bool(screen["screenshot"]), "Email" in json.dumps(screen["elements"])) == (True, True)
     assert (ended, after, last, expose_api.session_manager.sessions) == (200, (404, "driver@example.com"), 200, {})
 
