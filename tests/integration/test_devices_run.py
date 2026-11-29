@@ -53,6 +53,33 @@ def test_a_dry_run_runs_a_module_once_for_each_step_that_names_it_and_names_the_
     assert (result.returncode, re.findall(r'PASS +module "(\w+)" on (\w+)', result.stdout)) == (0, steps)
 
 
+FROM_A_VARIABLE = SOURCES + "devices:\n  $from: $RUN_DEVICES\n  PH3:\n" + BROWSER
+A_BROWSER = {"driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}]}
+
+
+def test_a_devices_block_takes_its_devices_from_a_variable_and_from_the_file(project, cli, monkeypatch):
+    steps = [("Greet", "PH1"), ("Wave", "PH2"), ("Greet", "PH3")]
+    folder = project(steps)
+    (folder / "config.yaml").write_text(FROM_A_VARIABLE)
+    monkeypatch.setenv("RUN_DEVICES", json.dumps({"PH1": A_BROWSER, "PH2": A_BROWSER}))
+    result = cli("dry_run", str(folder), "--output", "plain")
+    assert (result.returncode, re.findall(r'PASS +module "(\w+)" on (\w+)', result.stdout)) == (0, steps)
+
+
+@pytest.mark.parametrize(("command", "config", "value", "problem"), [
+    ("dry_run", SOURCES + "devices: {$from: $RUN_DEVICES}\n", '{"PH1": {"values": {"pin": "1234"}}}',
+     "The config takes its devices from $RUN_DEVICES, but no device of that value holds driver_sources."),
+    ("generate", FROM_A_VARIABLE, json.dumps({"PH1": A_BROWSER}),
+     "config.yaml takes its devices from $from. Write the devices out in config.yaml to generate code."),
+], ids=["a variable that holds no device", "generated code needs the devices in the file"])
+def test_devices_from_a_variable_that_cannot_be_used_stop_the_command(project, cli, monkeypatch, command, config, value, problem):
+    folder = project([("Greet", "PH1")])
+    (folder / "config.yaml").write_text(config)
+    monkeypatch.setenv("RUN_DEVICES", value)
+    result = cli(command, str(folder))
+    assert (result.returncode != 0, problem in _shown(result)) == (True, True)
+
+
 @pytest.mark.parametrize("command", ["dry_run", "generate"])
 @pytest.mark.parametrize(("config", "steps", "problem"), [
     (DEVICES, [("Greet", "PH1"), ("Wave", "PH3")], "Ride: step 'Wave' names device PH3, and config.yaml has PH1, PH2."),
