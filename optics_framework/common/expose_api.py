@@ -957,7 +957,7 @@ def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
 
 
 def _with_held_values(session: Session, method: Callable[..., Any], params: _Params) -> _Params:
-    """``params`` with each ``${name}`` the session holds replaced, as in a step of a project; any other ``${...}`` stays."""
+    """``params`` with each ``${name}`` the session holds replaced; any other ``${...}`` stays, as do the params of a keyword that reads ``${name}`` itself."""
     elements = session.elements
     if getattr(method, "_substitutes_own_vars", False):
         return params
@@ -978,6 +978,14 @@ def _one_device(session: Session) -> None:
         raise OpticsError(Code.E0501, message=(
             f"Session {session.session_id} has devices {', '.join(session.devices)}: "
             "send this to the session of one of them, as the start call listed them."))
+
+
+def _refuse_devices_call(session: Session) -> None:
+    """``_one_device`` for an endpoint that maps no error itself."""
+    try:
+        _one_device(session)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
 
 async def _execute_keyword_with_fallback(
@@ -1243,6 +1251,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    _refuse_devices_call(session)
     driver = session.driver.active_instance if session.driver else None
     update = getattr(driver, "update_appium_settings", None)
     if update is None:
@@ -1422,6 +1431,7 @@ async def stream_events(session_id: str):
     if not session:
         internal_logger.error(f"Session not found for event streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    _refuse_devices_call(session)
     internal_logger.info(f"Starting event stream for session {session_id}")
     return EventSourceResponse(event_generator(session))
 
@@ -1440,10 +1450,7 @@ async def stream_workspace(
     if not session:
         internal_logger.error(f"Session not found for workspace streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    try:
-        _one_device(session)
-    except OpticsError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    _refuse_devices_call(session)
 
     # Enforce minimum interval to prevent tight loops
     interval_seconds = max(0.5, interval_ms / 1000.0)
