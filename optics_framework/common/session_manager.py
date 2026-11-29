@@ -4,7 +4,7 @@ import tempfile
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Callable, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
@@ -65,14 +65,16 @@ def _release(session_id: str, session_dir: Optional[str]) -> None:
     get_event_manager_registry().remove_session(session_id)
 
 
-def _device_session(session_id: str, identifier: str, config: Config, shared: tuple) -> "Session":
+def _device_session(group: "Session", identifier: str, config: Config, shared: tuple) -> "Session":
     """The session of one device of a run: it reads the run's store through its own values and sends no report."""
     modules, store, *rest = shared
     own = store.for_device(identifier, {device: entry.values for device, entry in config.devices.items()})
     try:
-        return Session(f"{session_id}-{identifier}", config.for_device(identifier), None, modules, own, *rest, reports=False)
+        device = Session(f"{group.session_id}-{identifier}", config.for_device(identifier), None, modules, own, *rest, reports=False)
     except OpticsError as error:
         raise OpticsError(error.code, message=f"Device {identifier} did not start", cause=error) from error
+    device.group, device.device = group, identifier
+    return device
 
 
 def _end(session: "Session") -> None:
@@ -153,6 +155,8 @@ class Session:
                  reports: bool = True):
         self.session_id = session_id
         self.devices: Dict[str, "Session"] = {}
+        self.group: "Session" = self
+        self.device: Optional[str] = None
         self.idle = IdleDevices()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
@@ -160,6 +164,11 @@ class Session:
         except BaseException:
             _release(session_id, self._session_dir)
             raise
+
+    def on_device(self, call: Callable[..., Any], *args: Any) -> Any:
+        """``call(*args)``, with no keep-alive command sent to this session's device beside it."""
+        with self.group.idle.busy(self.device):
+            return call(*args)
 
     def connect(self, connected: Callable[[], None] = lambda: None) -> None:
         """Start the session of each device of the run, one after the other; the first that cannot start stops the rest.
@@ -254,7 +263,7 @@ class SessionManager(SessionHandler):
         session = self.sessions[session_id] = Session(session_id, own_config, test_cases, *shared)
         try:
             for identifier in devices:
-                session.devices[identifier] = _device_session(session_id, identifier, config, shared)
+                session.devices[identifier] = _device_session(session, identifier, config, shared)
             session.idle.watch({
                 identifier: device.driver.instances if device.driver else () for identifier, device in session.devices.items()})
         except BaseException:
@@ -263,17 +272,31 @@ class SessionManager(SessionHandler):
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
-        """Retrieves a session by ID, or None if not found."""
-        return self.sessions.get(session_id)
+        """The session with this ID: one that ``create_session`` made, or the session of one of its devices."""
+        found = self.sessions.get(session_id)
+        if found is not None:
+            return found
+        # Copies: a session starts or ends in another thread while this one looks.
+        devices = (device for group in list(self.sessions.values()) for device in list(group.devices.values()))  # NOSONAR
+        return next((device for device in devices if device.session_id == session_id), None)
 
     def terminate_session(self, session_id: str) -> None:
-        """Terminates a session and cleans up resources."""
-        session: Session | None = self.sessions.pop(session_id, None)
+        """Ends a session and what it holds. The ID of one device ends that device, and the last device ends the rest."""
+        session = self.get_session(session_id)
         if session is None:
             _release(session_id, None)
             return
-        session.idle.stop()
-        for ended in [*session.devices.values(), session]:
+        group = session.group
+        if session is not group and len(group.devices) > 1:
+            group.idle.forget(session.device)
+            del group.devices[session.device]
+            _end(session)
+            return
+        # A second call for the same session finds it gone from here on.
+        if self.sessions.pop(group.session_id, None) is None:
+            return
+        group.idle.stop()
+        for ended in [*group.devices.values(), group]:
             _end(ended)
 
     def terminate_all(self) -> None:
