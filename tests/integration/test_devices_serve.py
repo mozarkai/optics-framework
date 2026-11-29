@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
 from optics_framework.common import expose_api
+from optics_framework.common.eventSDK import EventSDK
 from tests.integration.test_devices_sdk import KEEP_ALIVE, PHONES, RATE_US, RIDE, RIDERS, STORE, _until
 from tests.units.popup_helpers import rule_dict
 
@@ -60,7 +61,9 @@ def _start(client, body):
     return started.json()["session_id"], {device: entry["session_id"] for device, entry in started.json()["devices"].items()}
 
 
-def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(client):
+def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(client, monkeypatch):
+    events = []
+    monkeypatch.setattr(EventSDK, "capture_event", lambda self, event, **_: events.append(event))
     riders = {"elements_sources": BROWSER["elements_sources"], "devices": {**RIDERS["devices"], "PH1": {
         **RIDERS["devices"]["PH1"], "values": {"email": "rider@example.com", "home": "$HOME"}}}}
     group, ids = _start(client, riders)
@@ -69,8 +72,9 @@ def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(
         _run(client, session_id, "Enter Text", "#email", "${email}")
     _run(client, ids["PH1"], "Enter Text", "#password", "${home}")
     as_written = _run(client, ids["PH1"], "Get Text", "#password")
-    _run(client, ids["PH1"], "Enter Text", "#password", "secret")
-    _run(client, ids["PH1"], "Press Element", "Sign in")
+    _run(client, ids["PH1"], "Press Element", element="#password", event_name="at the password")
+    _run(client, ids["PH1"], "Enter Text", element="#password", text="secret", index="0")
+    _run(client, ids["PH1"], "Press Element", element="Sign in")
     _run(client, ids["PH1"], "Get Text", element="#welcome p", store_as="${greeting}")
     _run(client, ids["PH2"], "Get Text", "#email", "store_as=mail")
     _run(client, ids["PH2"], "Enter Text", element="#password", text="${greeting}, ${home}, ${mail}")
@@ -90,7 +94,7 @@ def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(
         "PH1": {"greeting": ["Welcome, rider@example.com"], "mail": ["driver@example.com"], "email": ["rider@example.com"], "home": ["$HOME"]},
         "PH2": {"greeting": ["Welcome, rider@example.com"], "mail": ["driver@example.com"], "email": ["driver@example.com"]}}
     assert (on_group.status_code, on_group.json()["detail"]["code"], "PH1, PH2" in on_group.json()["detail"]["message"]) == (400, "E0501", True)
-    assert (held.status_code, held.json()["detail"]["code"]) == (400, "E0403")
+    assert (held.status_code, held.json()["detail"]["code"], events) == (400, "E0403", ["at the password"])
     assert [(reply.status_code, "E0501" in reply.text) for reply in group_screen] == [(400, True)]
     assert (bool(screen["screenshot"]), "Email" in json.dumps(screen["elements"])) == (True, True)
     assert (ended, after, last, expose_api.session_manager.sessions) == (200, (404, "driver@example.com"), 200, {})

@@ -29,7 +29,7 @@ class ExecutionParams(BaseModel):
     session_id: str = Field(default_factory=lambda: str(uuid4()))
     mode: str
     keyword: Optional[str] = None
-    params: List[str] = Field(default_factory=list)
+    params: List[Any] = Field(default_factory=list)
     keyword_only: dict[str, str] = Field(default_factory=dict)
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
@@ -129,7 +129,7 @@ class DryRunExecutor(Executor):
         return runner.result_printer.test_state
 
 
-def _deserialize_single_param(param_value: str, param_type: Any) -> Any:
+def _deserialize_single_param(param_value: Any, param_type: Any) -> Any:
     """Deserialize one param when its type is a list; otherwise return as-is."""
     if param_type is None or not _is_list_type(param_type):
         return param_value
@@ -140,14 +140,14 @@ def _deserialize_single_param(param_value: str, param_type: Any) -> Any:
         return param_value
 
 
-def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[Any]:
+def _deserialize_params(method: Callable[..., Any], params: List[Any]) -> List[Any]:
     """
     Deserialize parameters based on method signature.
     JSON-encoded lists are deserialized back to Python lists.
 
     Args:
         method: The keyword method
-        params: List of string parameters
+        params: The keyword's params, in order
 
     Returns:
         List of deserialized parameters
@@ -163,7 +163,7 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
-    def __init__(self, keyword: str, params: List[str], event_manager: EventManager, keyword_only: dict[str, str] | None = None):
+    def __init__(self, keyword: str, params: List[Any], event_manager: EventManager, keyword_only: dict[str, str] | None = None):
         self.keyword = keyword
         self.params = params
         self.keyword_only = keyword_only or {}
