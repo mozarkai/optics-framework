@@ -2,15 +2,10 @@
 import asyncio
 import threading
 
+from optics_framework.common.config_handler import Config
 from optics_framework.common.events import EventManager
 from optics_framework.common.execution import KeywordExecutor
-
-
-class _Session:
-    session_id = "sess-1"
-
-    def __init__(self):
-        self.keyword_lock = asyncio.Lock()
+from optics_framework.common.session_manager import SessionManager
 
 
 class _Runner:
@@ -37,7 +32,8 @@ class _BlockingKeyword:
 def test_keyword_execution_uses_a_thread_and_serializes_per_session():
     async def run():
         main_thread_id = threading.get_ident()
-        session = _Session()
+        sessions = SessionManager()
+        session = sessions.get_session(sessions.create_session(Config(), None, None, None, None))
         keyword = _BlockingKeyword()
         runner = _Runner({"block": keyword.block})
         first = asyncio.create_task(
@@ -55,5 +51,6 @@ def test_keyword_execution_uses_a_thread_and_serializes_per_session():
         keyword.release_first.set()
         assert await asyncio.gather(first, second) == ["first", "second"]
         assert all(thread_id != main_thread_id for thread_id in keyword.thread_ids)
+        sessions.terminate_all()
 
     asyncio.run(run())
