@@ -105,9 +105,9 @@ def test_a_start_call_without_the_block_replies_as_before_and_keeps_values_too(c
     _run(client, session_id, "Get Text", "#email", "store_as=mail")
     _run(client, session_id, "Enter Text", "#password", "${mail} ${nobody} $${mail}")
     typed = _run(client, session_id, "Get Text", "#password")
-    _run(client, session_id, "Evaluate", "${shown}", "'${mail}' + '!'")
+    _run(client, session_id, "Evaluate", "'${mail}' + '!'", "store_as=shown")
     environment = [_step(client, session_id, "Read Data", *params) for params in [
-        ("store_as=kept", "${home}", "ENV:SERVER_SECRET"), ("${home}", "${source}")]]
+        ("ENV:SERVER_SECRET", "store_as=kept"), ("${source}",)]]
     variables = client.get(f"/v1/sessions/{session_id}/variables").json()["variables"]
     stopped, screen = _workspace(client, session_id)
 

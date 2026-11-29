@@ -16,12 +16,14 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
 import inspect
+import functools
 from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common import test_context
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 TEXT_ONLY_PREFIX = "text_only:"
@@ -96,11 +98,17 @@ def whole_var_name(param: Any) -> str | None:
     return ref.name.strip() if ref and ref.start == 0 and ref.end == len(text) else None
 
 
+STORE_AS = "store_as"
 STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
 def raw_param_indices(method: Any) -> set[int]:
     return set(getattr(method, "_raw_param_indices", ()))
+
+
+def raw_param_names(method: Any) -> set[str]:
+    """Named params the keyword reads as written, such as the name ``store_as`` keeps a value under."""
+    return {STORE_AS} if getattr(method, "_stores_result", False) else set()
 
 
 class ElementStore(Protocol):
@@ -115,8 +123,11 @@ class ElementStore(Protocol):
 def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
-    raw = raw_param_indices(method)
-    return {i for i, p in enumerate(params) if i not in raw and isinstance(p, str) and "${" in p}
+    raw, names = raw_param_indices(method), raw_param_names(method)
+    return {
+        i for i, p in enumerate(params)
+        if i not in raw and isinstance(p, str) and "${" in p and p.split("=", 1)[0].strip() not in names
+    }
 
 
 def substitute_inline(method: Any, params: list, elements: ElementStore) -> list:
@@ -186,16 +197,13 @@ def split_store_as(params: list | Mapping[str, Any]) -> tuple[Any, str | None]:
 
 def store_name(written: str) -> str:
     """The name ``store_as`` keeps a value under, written bare or as ``${name}``."""
-    return whole_var_name(written) or written.strip()
-
-
-def require_store_name(name: str) -> None:
+    name = whole_var_name(written) or written.strip()
     if not name:
         raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
+    return name
 
 
 def store_result(elements: ElementStore, name: str, result: Any) -> str:
-    require_store_name(name)
     if result is None:
         raise OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
     value = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
@@ -204,13 +212,32 @@ def store_result(elements: ElementStore, name: str, result: Any) -> str:
     return value
 
 
-def call_and_store(elements: ElementStore, method: Callable, args: list, kwargs: dict, store_as: str | None) -> tuple[Any, dict[str, str]]:
-    """Returns the keyword's result and, masked for reports, what store_as kept."""
-    with holding_logs_for_secret(store_as):
-        returned = method(*args, **kwargs)
-        if store_as is None:
-            return returned, {}
-        return returned, {store_as: mask_secrets(store_result(elements, store_as, returned))}
+def stores_result(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Give the keyword a ``store_as`` param that keeps what it returns as ``${name}`` in its session's store."""
+    @functools.wraps(func)
+    def wrapper(self: Any, *args: Any, store_as: str | None = None, **kwargs: Any) -> Any:
+        kept = test_context.stored.get()
+        inner = test_context.stored.set(None)  # a step this keyword runs inside it reports its own keeps
+        try:
+            if store_as is None:
+                return func(self, *args, **kwargs)
+            name = store_name(store_as)
+            with holding_logs_for_secret(name):
+                returned = func(self, *args, **kwargs)
+                value = store_result(self.session.elements, name, returned)
+        finally:
+            test_context.stored.reset(inner)
+        if kept is not None:
+            kept[name] = mask_secrets(value)
+        return returned
+
+    signature = inspect.signature(func)
+    params = list(signature.parameters.values())
+    at = next((i for i, p in enumerate(params) if p.kind is inspect.Parameter.VAR_KEYWORD), len(params))
+    option = inspect.Parameter(STORE_AS, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=str | None)
+    wrapper.__signature__ = signature.replace(parameters=[*params[:at], option, *params[at:]])  # type: ignore[attr-defined]
+    wrapper._stores_result = True  # type: ignore[attr-defined]
+    return wrapper
 
 
 # (start x, start y, end x, end y) as fractions of the screen; "down" brings later content into view.

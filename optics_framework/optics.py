@@ -32,7 +32,6 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import Session, SessionManager
-from optics_framework.api.flow_control import substitutes_own_vars
 from optics_framework.api.keywords import Keywords, build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
@@ -104,8 +103,7 @@ def _normalize_fallback_values(name: str, val: Any) -> List[str]:
 
 
 def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn;
-    ``store_as`` keeps what the keyword returns as ``${name}``."""
+    """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
     @wraps(func)
     def wrapper(self, *args, **kwargs):
         target = self._target()
@@ -113,26 +111,19 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
             return func(self, *args, **kwargs)
         bound = inspect.signature(func).bind(self, *args, **kwargs)
         bound.apply_defaults()
-        store_as = bound.arguments.pop("store_as", None)
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
-        held = None if getattr(func, "_substitutes_own_vars", False) else target.session.elements
         fallback_lists = {
             k: _normalize_fallback_values(k, call_args[k])
             for k in _extract_fallback_keys(func)
             if call_args.get(k) is not None
         }
-        if held is not None:
-            fallback_lists = {k: utils.with_known_values(held, values) for k, values in fallback_lists.items()}
+        fallback_lists = {k: utils.with_known_values(target.session.elements, values) for k, values in fallback_lists.items()}
         keys = list(fallback_lists)
 
         def attempt(combo: tuple[str, ...]) -> Any:
             return func(self, **{**call_args, **dict(zip(keys, combo))})
 
-        candidates = [fallback_lists[k] for k in keys]
-        if store_as is None:
-            return fallback.run(candidates, attempt, func.__name__)
-        return utils.call_and_store(
-            target.session.elements, fallback.run, [candidates, attempt, func.__name__], {}, utils.store_name(store_as))[0]
+        return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
 
     return wrapper
 
@@ -672,6 +663,7 @@ class Optics:
             app_identifier=cast(Optional[str], app_identifier),
             app_activity=cast(Optional[str], app_activity),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Launch Other App")
@@ -698,7 +690,7 @@ class Optics:
         """Get the current Appium session ID for the active driver."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.get_driver_session_id()
+        return self.app_management.get_driver_session_id(store_as=store_as)
 
     @keyword("Close and Terminate App")
     def close_and_terminate_app(self) -> None:
@@ -730,7 +722,7 @@ class Optics:
         """Get the application version."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.get_app_version(app_package=app_package)
+        return self.app_management.get_app_version(app_package=app_package, store_as=store_as)
 
     ### ActionKeyword Methods ###
     @keyword("Press Element")
@@ -1074,7 +1066,7 @@ class Optics:
         """Get text from an element."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_text(cast(str, element))
+        return self.action_keyword.get_text(cast(str, element), store_as=store_as)
 
     @keyword("Select Dropdown Option")
     @fallback_params
@@ -1127,6 +1119,7 @@ class Optics:
         return self.action_keyword.execute_script(
             script_or_json=cast(str, script_or_json),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     ### Verifier Methods ###
@@ -1167,6 +1160,7 @@ class Optics:
             timeout_str=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Assert Visibility")
@@ -1187,6 +1181,7 @@ class Optics:
             timeout_str=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Validate Screen")
@@ -1207,6 +1202,7 @@ class Optics:
             timeout=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Assert Equality")
@@ -1225,6 +1221,7 @@ class Optics:
             output=cast(str, output),
             expression=cast(str, expression),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Is Element")
@@ -1288,14 +1285,14 @@ class Optics:
         """
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.get_interactive_elements(filter_config, compact=compact)
+        return self.verifier.get_interactive_elements(filter_config, compact=compact, store_as=store_as)
 
     @keyword("Capture Screenshot")
-    def capture_screenshot(self):
+    def capture_screenshot(self, store_as: Optional[str] = None):
         """Capture a screenshot of the current screen."""
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_screenshot()
+        return self.verifier.capture_screenshot(store_as=store_as)
 
     @keyword("Capture Pagesource")
     @fallback_params
@@ -1303,7 +1300,7 @@ class Optics:
         """Capture the page source and timestamp of the current screen."""
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_pagesource()
+        return self.verifier.capture_pagesource(store_as=store_as)
 
     @keyword("Get Screen Elements")
     @fallback_params
@@ -1311,7 +1308,7 @@ class Optics:
         """Capture a screenshot and retrieve interactive elements for API response."""
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.get_screen_elements()
+        return self.verifier.get_screen_elements(store_as=store_as)
 
     @keyword("Invoke API")
     @fallback_params
@@ -1319,50 +1316,48 @@ class Optics:
         """Invoke a REST API endpoint."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.invoke_api(cast(str, api))
+        return self.flow_control.invoke_api(cast(str, api), store_as=store_as)
 
     @keyword("Read Data")
     @fallback_params
-    @substitutes_own_vars
-    def read_data(
-        self, element: fallback_str, source: fallback_str, query: fallback_str = "", store_as: Optional[str] = None
-    ) -> Any:
+    def read_data(self, source: fallback_str, query: str = "", store_as: Optional[str] = None) -> str:
         """Read data from a specified source."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.read_data(
-            cast(str, element), cast(str, source), cast(str, query)
-        )
+        return self.flow_control.read_data(cast(str, source), query, store_as=store_as)
 
     @keyword("Run Loop")
-    def run_loop(self, target: str, *args: str) -> Any:
+    def run_loop(self, target: str, *args: str, store_as: Optional[str] = None) -> Any:
         """Run a loop over a target module, by count or with variables."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.run_loop(target, *args)
+        return self.flow_control.run_loop(target, *args, store_as=store_as)
 
     @keyword("Condition")
-    def condition(self, *args: str) -> Any:
+    def condition(self, *args: str, store_as: Optional[str] = None) -> Any:
         """Evaluate conditions and execute corresponding targets."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.condition(*args)
+        return self.flow_control.condition(*args, store_as=store_as)
 
     @keyword("Evaluate")
-    def evaluate(self, param1: str, param2: str) -> Any:
-        """Evaluate an expression and store the result in session elements."""
+    def evaluate(self, expression: str, store_as: Optional[str] = None) -> Any:
+        """Evaluate an expression."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.evaluate(param1, param2)
+        return self.flow_control.evaluate(expression, store_as=store_as)
 
     @keyword("Date Evaluate")
+    @fallback_params
     def date_evaluate(
-        self, param1: str, param2: str, param3: str, param4: str = "%d %B"
+        self, date: fallback_str, expression: fallback_str, output_format: fallback_str = "%d %B", store_as: Optional[str] = None
     ) -> str:
-        """Evaluate a date expression and store the result in session elements."""
+        """Evaluate a date expression."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.date_evaluate(param1, param2, param3, param4)
+        return self.flow_control.date_evaluate(
+            cast(str, date), cast(str, expression), cast(str, output_format), store_as=store_as
+        )
 
     @keyword("Quit")
     def quit(self) -> None:
