@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from optics_framework.common.runner.data_reader import YAMLDataReader
 from optics_framework.helper.generate import (
     PytestGenerator,
     RobotGenerator,
-    YAMLDataReader,
     generate_test_file,
 )
 

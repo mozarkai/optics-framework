@@ -14,12 +14,7 @@ import json
 
 from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
-from optics_framework.common.runner.data_reader import (
-    CSVDataReader as RunnerCSVReader,
-    is_elements_header,
-    named_locators,
-    parse_module_step,
-)
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
 
@@ -154,78 +149,6 @@ TestCases = Dict[str, List[str]]
 Modules = Dict[str, List[Tuple[str, List[str]]]]
 Elements = Dict[str, str | List[str]]
 Config = Dict
-
-
-class DataReader(ABC):
-    """Abstract base class for reading test data."""
-
-    @abstractmethod
-    def read_test_cases(self, source: str) -> TestCases:
-        pass
-
-    @abstractmethod
-    def read_modules(self, source: str) -> Modules:
-        pass
-
-    @abstractmethod
-    def read_elements(self, source: str) -> Elements:
-        pass
-
-    @abstractmethod
-    def read_config(self, source: str) -> Config:
-        pass
-
-
-class CSVDataReader(DataReader):
-    """Reader for CSV-based test data."""
-
-    def read_test_cases(self, source: str) -> TestCases:
-        return RunnerCSVReader().read_test_cases(source)
-
-    def read_modules(self, source: str) -> Modules:
-        return RunnerCSVReader().read_modules(source)
-
-    def read_elements(self, source: str) -> Elements:
-        """Each element's locators in column order, as a list when there are several: a keyword tries each in turn."""
-        return {
-            name: ids if len(ids) > 1 else next(iter(ids), "")
-            for name, ids in named_locators(RunnerCSVReader().read_file(source)).items()
-        }
-
-    def read_config(self, source: str) -> Config:
-        return load_project_yaml(source) or {}
-
-
-class YAMLDataReader(DataReader):
-    """Reader for YAML-based test data."""
-
-    def read_test_cases(self, source: str) -> TestCases:
-        data = load_project_yaml(source) or {}
-        test_cases = {}
-        test_cases_list = data.get(TestCaseKey, [])
-        if isinstance(test_cases_list, list):
-            for item in test_cases_list:
-                if isinstance(item, dict):
-                    test_cases.update(item)
-        elif isinstance(test_cases_list, dict):
-            test_cases = test_cases_list
-        return test_cases
-
-    def read_modules(self, source: str) -> Modules:
-        data = load_project_yaml(source) or {}
-        modules_list = data.get("Modules") or []
-        if isinstance(modules_list, dict):
-            modules_list = [modules_list]
-        items = [entry for item in modules_list if isinstance(item, dict) for entry in item.items()]
-        names = {str(name).strip() for name, _ in items}
-        return {name: [parse_module_step(step, names) for step in steps] for name, steps in items}
-
-    def read_elements(self, source: str) -> Elements:
-        data = load_project_yaml(source) or {}
-        return data.get("Elements", {})
-
-    def read_config(self, source: str) -> Config:
-        return load_project_yaml(source) or {}
 
 
 class TestFrameworkGenerator(ABC):
@@ -690,26 +613,23 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
     return files
 
 
+def _read_project_file(file_path: str, data_type: str) -> dict:
+    """One file's test cases, modules or elements as the runner reads them; an element with one locator is a string."""
+    reader = CSVDataReader() if file_path.endswith(".csv") else YAMLDataReader()
+    if data_type == "test_cases":
+        return reader.read_test_cases(file_path)  # NOSONAR
+    if data_type == "modules":
+        return reader.read_modules(file_path)
+    return {name: ids if len(ids) > 1 else ids[0] for name, ids in reader.read_elements(file_path).items()}
+
+
 def read_mixed_data(files: list[str], data_type: str) -> dict:
     """Read and merge data from multiple CSV and YAML files with conflict detection."""
     merged_data = {}
     conflict_sources = {}  # Track which file each key came from
 
     for file_path in files:
-        if file_path.endswith(".csv"):
-            reader = CSVDataReader()
-        else:
-            reader = YAMLDataReader()
-
-        if data_type == "test_cases":
-            data = reader.read_test_cases(file_path)
-        elif data_type == "modules":
-            data = reader.read_modules(file_path)
-        elif data_type == "elements":
-            data = reader.read_elements(file_path)
-        else:
-            continue
-
+        data = _read_project_file(file_path, data_type)
         # Check for conflicts and merge the data
         for key, value in data.items():
             if key in merged_data:
@@ -773,8 +693,7 @@ def generate_test_file(
     elements = read_mixed_data(all_files["elements"], "elements")
 
     # Config is always single YAML file
-    config_reader = YAMLDataReader()
-    config = config_reader.read_config(all_files["config"][0])
+    config = load_project_yaml(all_files["config"][0]) or {}
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
