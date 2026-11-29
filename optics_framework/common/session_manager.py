@@ -105,7 +105,8 @@ class SessionHandler(ABC):
                        templates: Optional[TemplateData] = None,
                        error_definitions: Optional[ErrorDefinitions] = None,
                        open_devices: bool = True,
-                       devices: Sequence[str] = ()) -> str:
+                       devices: Sequence[str] = (),
+                       left_after_s: float = 0) -> str:
         pass
 
     @abstractmethod
@@ -256,8 +257,11 @@ class SessionManager(SessionHandler):
                        templates: Optional[TemplateData] = None,
                        error_definitions: Optional[ErrorDefinitions] = None,
                        open_devices: bool = True,
-                       devices: Sequence[str] = ()) -> str:
-        """Creates a session with a unique ID; with ``devices``, it holds one session for each of those identifiers."""
+                       devices: Sequence[str] = (),
+                       left_after_s: float = 0) -> str:
+        """Creates a session with a unique ID; with ``devices``, it holds one session for each of those identifiers.
+
+        With ``left_after_s``, a device that waits is not kept open while the caller sent no call for that long."""
         session_id = str(uuid.uuid4())
         store = ElementData() if devices and elements is None else elements
         shared = (modules, store, apis, templates, error_definitions, open_devices)
@@ -267,7 +271,8 @@ class SessionManager(SessionHandler):
             for identifier in devices:
                 session.devices[identifier] = _device_session(session, identifier, config, shared)
             session.idle.watch({
-                identifier: device.driver.instances if device.driver else () for identifier, device in session.devices.items()})
+                identifier: device.driver.instances if device.driver else () for identifier, device in session.devices.items()
+            }, left_after_s)
         except BaseException:
             self.terminate_session(session_id)
             raise

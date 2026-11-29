@@ -22,11 +22,18 @@ class IdleDevices:
         self._since: dict[str, float] = {}
         self._in_use: Optional[str] = None
         self._idle_s = DEFAULT_IDLE_S
+        self._left_after_s = 0.0
+        # The keep-alive command moves _since, so the time of the caller's last call has its own clock.
+        self._asked = time.monotonic()
+        self._calling: set[Optional[str]] = set()
         self._stopped = threading.Event()
         self._threads: list[threading.Thread] = []
 
-    def watch(self, drivers: dict[str, Iterable[DriverInterface]]) -> None:
-        """Start to keep open the drivers of each device, by its identifier; a device alone never waits."""
+    def watch(self, drivers: dict[str, Iterable[DriverInterface]], left_after_s: float = 0) -> None:
+        """Start to keep open the drivers of each device, by its identifier; a device alone never waits.
+
+        With ``left_after_s``, no device is kept open while the caller sent no call for that long."""
+        self._left_after_s = left_after_s
         self._drivers = {identifier: list(found) for identifier, found in drivers.items()}
         self._locks = {identifier: threading.Lock() for identifier in drivers}
         self._since = dict.fromkeys(drivers, time.monotonic())
@@ -52,11 +59,18 @@ class IdleDevices:
         """Use a device outside the turns of a run, such as a read of one that waits: its keep-alive command never runs beside it."""
         lock = self._locks.get(identifier)
         with lock or nullcontext():
+            self._calling.add(identifier)
             try:
                 yield
             finally:
+                self._calling.discard(identifier)
+                self._asked = time.monotonic()
                 if lock is not None:
-                    self._since[identifier] = time.monotonic()
+                    self._since[identifier] = self._asked
+
+    def asked(self) -> None:
+        """The caller sent a call that uses no device, such as a read of the store: it has not left."""
+        self._asked = time.monotonic()
 
     def forget(self, identifier: str) -> None:
         """Stop to keep ``identifier`` open, after the command it is being sent now."""
@@ -70,14 +84,26 @@ class IdleDevices:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     def _watch(self, identifier: str) -> None:
-        answers = True
+        answers, left = True, False
         while answers and not self._stopped.wait(self._idle_s / 4):
             with self._locks[identifier]:
                 if identifier not in self._drivers:
                     return
-                if identifier != self._in_use and time.monotonic() - self._since[identifier] >= self._idle_s:
+                was_left, left = left, self._left()
+                if left and not was_left:
+                    internal_logger.warning(
+                        "Device %s gets no keep-alive command until the next call: no call came for a session of its start call for %s s.",
+                        identifier, self._left_after_s)
+                if not left and self._waited(identifier):
                     self._since[identifier] = time.monotonic()
                     answers = self._answers(identifier)
+
+    def _left(self) -> bool:
+        """The caller set a limit, sent no call for that long, and none of its calls runs now."""
+        return bool(self._left_after_s) and not self._calling and time.monotonic() - self._asked >= self._left_after_s
+
+    def _waited(self, identifier: str) -> bool:
+        return identifier != self._in_use and time.monotonic() - self._since[identifier] >= self._idle_s
 
     def _answers(self, identifier: str) -> bool:
         try:
