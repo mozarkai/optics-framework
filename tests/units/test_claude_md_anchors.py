@@ -9,7 +9,7 @@ TOLERANCE = 3
 
 _PAIR = re.compile(
     r"`@?(?P<symbol>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^`]*\))?`"
-    r" \(`(?P<path>[\w./]+\.py):(?P<line>\d+)`"
+    r"(?: \(|, )`(?P<path>[\w./]+\.py):(?P<line>\d+)`"
 )
 
 
