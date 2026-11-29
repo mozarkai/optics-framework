@@ -441,7 +441,7 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page):
     assert run_project(project, use_printer=False) is True
 
 
-def test_serve_refuses_read_data_from_its_environment():
+def test_serve_keeps_a_keyword_value_and_never_returns_its_environment():
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api
 
@@ -452,15 +452,24 @@ def test_serve_refuses_read_data_from_its_environment():
         })
         assert started.status_code == 200, started.text
         session_id = started.json()["session_id"]
+
+        def run(keyword, params):
+            return client.post(f"/v1/sessions/{session_id}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
+
         try:
-            refused = client.post(f"/v1/sessions/{session_id}/action", json={
-                "mode": "keyword", "keyword": "Read Data", "params": ["ENV:PATH"],
-            })
+            kept = [run("Evaluate", ["1 + 2", "store_as=count"]), run("Evaluate", {"expression": "${count} + 1", "store_as": "next"})]
+            used = run("Evaluate", ["${next} * 2"])
+            variables = client.get(f"/v1/sessions/{session_id}/variables").json()["variables"]
+            refused = [run("Read Data", params) for params in (
+                ["ENV:PATH"], ["store_as=path", "ENV:PATH"], {"file_path": "ENV:PATH", "store_as": "path"})]
+            after = client.get(f"/v1/sessions/{session_id}/variables").json()["variables"]
         finally:
             client.delete(f"/v1/sessions/{session_id}/stop")
 
-    assert refused.status_code == 400, refused.text
-    assert os.environ["PATH"] not in refused.text
+    assert [r.json()["data"]["result"] for r in [*kept, used]] == [3, 4, 8]
+    assert variables == after == {"count": ["3"], "next": ["4"]}
+    assert [r.status_code for r in refused] == [400, 400, 400]
+    assert not any(os.environ["PATH"] in r.text for r in refused)
 
 
 def test_a_launched_browser_does_not_announce_automation():

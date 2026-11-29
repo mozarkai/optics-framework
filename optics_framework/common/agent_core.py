@@ -499,9 +499,12 @@ def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None)
 
 
 def _without_store_as(params: Mapping[str, Value]) -> tuple[Mapping[str, Value], dict[str, str]]:
-    """``params`` without ``store_as``, and that param for the step to keep as the runner reads it."""
-    rest, name = utils.split_store_as(params)
-    return rest, {} if name is None else {"store_as": name}
+    """``params`` without ``store_as``, which names a value instead of carrying one, and that param as a bare name."""
+    rest = {name: value for name, value in params.items() if name != utils.STORE_AS}
+    if utils.STORE_AS not in params:
+        return rest, {}
+    written = params[utils.STORE_AS]
+    return rest, {utils.STORE_AS: utils.store_name(written if isinstance(written, str) else "")}
 
 
 def _keyword_call(

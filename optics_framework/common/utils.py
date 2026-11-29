@@ -11,7 +11,7 @@ import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
@@ -99,7 +99,6 @@ def whole_var_name(param: Any) -> str | None:
 
 
 STORE_AS = "store_as"
-STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
 def raw_param_indices(method: Any) -> set[int]:
@@ -175,24 +174,6 @@ def _with_known_inline(elements: ElementStore, text: str) -> str:
 def unescape_vars(method: Any, params: list) -> list:
     targets = _inline_targets(method, params)
     return [p.replace("$${", "${") if i in targets else p for i, p in enumerate(params)]
-
-
-def split_store_as(params: list | Mapping[str, Any]) -> tuple[Any, str | None]:
-    """``params`` without ``store_as``, and the name it gives: a ``store_as=name`` item of a list, the key of a map."""
-    if isinstance(params, Mapping):
-        named = {name: value for name, value in params.items() if name != "store_as"}
-        written = params.get("store_as")
-        if written is None:
-            return named, None
-        return named, store_name(written if isinstance(written, str) else "")
-    rest, name = [], None
-    for param in params:
-        match = STORE_AS_PATTERN.match(param) if isinstance(param, str) else None
-        if match:
-            name = store_name(match.group(1))
-        else:
-            rest.append(param)
-    return rest, name
 
 
 def store_name(written: str) -> str:
