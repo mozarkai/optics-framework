@@ -465,7 +465,9 @@ _SHOWN_PROBLEMS = 10
 
 
 def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) -> List[str]:
-    """One line for each step that names no device of the ``devices`` block of config.yaml."""
+    """One line for each step that names no device of the ``devices`` block of config.yaml, and one for those past the first few; none without a block."""
+    if not devices:
+        return []
     problems = []
     for case, steps in test_cases.items():
         for step in steps:
@@ -473,6 +475,8 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
             if device not in devices:
                 names = f"names device {device}" if device else "names no device"
                 problems.append(f"{case}: step '{step}' {names}, and config.yaml has {', '.join(devices)}.")
+    if len(problems) > _SHOWN_PROBLEMS:
+        problems[_SHOWN_PROBLEMS:] = [f"and {len(problems) - _SHOWN_PROBLEMS} more steps."]
     return problems
 
 
@@ -948,11 +952,7 @@ class BaseRunner:
         self.test_cases_data = {case: [str(step) for step in steps] for case, steps in self.test_cases_data.items()}
 
     def _exit_wrong_devices(self) -> None:
-        if not self.config.devices:
-            return
         problems = device_problems(self.filtered_test_cases, self.config.devices)
-        if len(problems) > _SHOWN_PROBLEMS:
-            problems[_SHOWN_PROBLEMS:] = [f"and {len(problems) - _SHOWN_PROBLEMS} more steps."]
         if problems:
             abort_with_panel(problems, Code.E0503.value)
 

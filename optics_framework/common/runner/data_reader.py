@@ -437,7 +437,7 @@ class CSVDataReader(DataReader):
         return result
 
 
-def _test_case_step(step: Any, where: str) -> str:
+def test_case_step(step: Any, where: str) -> str:
     """A YAML test case step: a module name, or one ``module: device`` pair."""
     if isinstance(step, str):
         return step.strip()
@@ -485,7 +485,7 @@ class YAMLDataReader(DataReader):
                 name = name.strip()
                 if not name or not steps:
                     continue
-                named = (_test_case_step(step, f"{file_path}: test case '{name}'") for step in steps)
+                named = (test_case_step(step, f"{file_path}: test case '{name}'") for step in steps)
                 test_cases[name] = [step for step in named if step]
         return test_cases
 
