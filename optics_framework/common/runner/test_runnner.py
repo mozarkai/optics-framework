@@ -184,7 +184,7 @@ class Runner:
                 continue
             label = "_".join(filter(None, (f"failure_{test_case}", identifier)))
             try:
-                with self.session.idle.read(identifier):
+                with self.session.idle.busy(identifier):
                     strategy_manager = self._strategy_manager(screen)
                     self._save_screenshot(strategy_manager, label, output_dir, time_stamp)
                     if not strategy_manager.pagesource_strategies:
@@ -794,7 +794,7 @@ class TestRunner(Runner):
                 internal_logger.debug("End-of-run artifact capture skipped: driver session unavailable.")
                 continue
             try:
-                with self.session.idle.read(identifier):
+                with self.session.idle.busy(identifier):
                     page_source, timestamp = self._save_end_of_run(identifier, self._strategy_manager(screen))
                 stamp = stamp or timestamp
                 detected += self._detect_errors(page_source, identifier)
