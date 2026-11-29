@@ -212,6 +212,9 @@ def stores_result(func: Callable[..., Any]) -> Callable[..., Any]:
             test_context.stored.reset(inner)
         if kept is not None:
             kept[name] = mask_secrets(value)
+        in_step = test_context.step_stores.get()
+        if in_step is not None:
+            in_step.add(name)
         return returned
 
     signature = inspect.signature(func)

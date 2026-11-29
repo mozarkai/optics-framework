@@ -633,11 +633,12 @@ class LiveController:
             result.recorded = True
         return result
 
-    def _keep_stores(self, stored: dict[str, Optional[List[str]]]) -> None:
-        """Note the names that recorded steps stored into, and what the store held under each before the first of them."""
+    def _keep_stores(self, stored: dict[str, Optional[List[str]]], written: set[str] | None = None) -> None:
+        """Note what the store held under each name before the recorded steps, and the names that they write: ``written``, else each one."""
         for name, held in stored.items():
-            self._stored_names.add(name)
             self._unsaved_stores.setdefault(name, held)
+            if written is None or name in written:
+                self._stored_names.add(name)
 
     def _put_back(self, stored: dict[str, Optional[List[str]]]) -> None:
         """Give the store what it held under each name before the steps that are now dropped."""
@@ -710,8 +711,8 @@ class LiveController:
         """Try the fallback combinations in order; return the first success, with what its ``store_as`` replaced."""
         self.ensure_elements_loaded()
         held = dict(self.session.group.elements.elements)
-        kept: dict[str, str] = {}
-        keeping = test_context.stored.set(kept)
+        kept: set[str] = set()
+        keeping = test_context.step_stores.set(kept)
         try:
             value, strategy = fallback.run(param_candidates, partial(self._run_single_combo, method), f"'{func_name}'")
         # Surfaced to the user, never crashes the controller.
@@ -728,7 +729,7 @@ class LiveController:
                 error=exc,
             )
         finally:
-            test_context.stored.reset(keeping)
+            test_context.step_stores.reset(keeping)
         return ActionResult(
             raw=raw,
             keyword=func_name,
@@ -1451,7 +1452,10 @@ class LiveController:
             self._agent_elements.add(new)
             if name in result.secrets:
                 self._secret_names.add(new)
-        self._keep_stores(self._run_stores)
+        # Curation can drop the step that stored a value and keep one that reads it: /save then writes that value as an element.
+        self._keep_stores(self._run_stores, {
+            utils.store_name(token.partition("=")[2]) for _keyword, tokens in steps for token in tokens
+            if token.startswith(f"{utils.STORE_AS}=")})
         if steps:
             self.recorded.extend(steps)
             self.saved = False
