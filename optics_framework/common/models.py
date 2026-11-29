@@ -200,6 +200,13 @@ class DeviceValues(MutableMapping[str, List[str]]):
         self._refuse_held(name)
         del self.shared[name]
 
+    def update(self, other=(), /, **named) -> None:
+        """Write every name, or none of them when one is a device's value."""
+        values = dict(other, **named)
+        for name in values:
+            self._refuse_held(name)
+        self.shared.update(values)
+
     def __iter__(self) -> Iterator[str]:
         return iter({**self.shared, **self.own})
 
