@@ -12,6 +12,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
     ApiData,
     ApiDefinition,
+    DeviceStep,
     ExpectedResultDefinition,
     PopupRule,
     parse_popup_rules,
@@ -383,11 +384,8 @@ def yaml_items(written: object) -> list:
 
 
 def yaml_steps(written: object) -> list[str]:
-    """A YAML test case's or module's steps, written as a list or as one string; empty items are dropped."""
-    items = [written] if isinstance(written, str) else written
-    if not isinstance(items, list):
-        return []
-    return [str(step).strip() for step in items if step is not None and str(step).strip()]
+    """A YAML module's steps, written as a list or as one string; empty items are dropped."""
+    return [step for item in yaml_items(written) if (step := str(item).strip())]
 
 
 def modules_from_rows(rows: list) -> dict:
@@ -494,7 +492,8 @@ class CSVDataReader(DataReader):
             test_case = row.get("test_case", "").strip()
             steps = test_steps(row)
             if test_case and steps:
-                test_cases.setdefault(test_case, []).extend(steps)
+                device = row.get("device", "").strip()
+                test_cases.setdefault(test_case, []).extend(DeviceStep(step, device) if device else step for step in steps)
         return test_cases
 
     def read_modules(
@@ -554,6 +553,18 @@ class CSVDataReader(DataReader):
                     "severity": row.get("severity", "").strip(),
                 }
         return result
+
+
+def _test_case_step(step: Any, where: str) -> str:
+    """A YAML test case step: a module name, or one ``module: device`` pair."""
+    if not isinstance(step, (dict, list)):
+        return str(step).strip()
+    if isinstance(step, dict) and len(step) == 1:
+        module, device = next(iter(step.items()))
+        if all(isinstance(part, str) and part.strip() for part in (module, device)):
+            return DeviceStep(module.strip(), device.strip())
+    raise OpticsError(
+        Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
 
 
 class YAMLDataReader(DataReader):
