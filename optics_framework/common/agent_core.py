@@ -883,7 +883,7 @@ class AgentSession:
     def expand_refs(self, keyword: str, params: Mapping[str, Value]) -> dict[str, Value]:
         """``params`` of a keyword called by its own name, each ref as its locator; a held ``${name}`` keeps to its slots."""
         expanded = _expand(params, self.refs)[0]
-        _check_var_slots([Call(keyword, expanded)], self.recorder.existing)
+        _check_var_slots([Call(keyword, _without_store_as(expanded)[0])], self.recorder.existing)
         return expanded
 
     def repeats(self, key: tuple[str, str, str] | None) -> int:

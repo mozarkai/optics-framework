@@ -556,8 +556,11 @@ async def _sweep() -> None:
     def together(slot: _Slot) -> list[_Slot]:
         return [other for other in _STATES.values() if other.group == slot.group] if slot.group else [slot]
 
-    idle = [sid for sid, slot in _STATES.items() if slot.owner != caller and all(map(waits, together(slot)))]
-    for sid in idle:
+    def idle(slot: _Slot) -> bool:
+        return slot.owner != caller and all(map(waits, together(slot)))
+
+    # Ending a session waits for its driver, so each pick reads the sessions again: a call that came in that time has its session in use.
+    while (sid := next((sid for sid, slot in _STATES.items() if idle(slot)), None)) is not None:
         internal_logger.info("Ending MCP session %s after %d s idle", sid, lease)
         await _end(sid, why=f"It ended after {lease} s idle.")
 
