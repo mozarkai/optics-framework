@@ -131,9 +131,9 @@ def test_a_module_listed_twice_in_a_test_case_runs_twice(tmp_path):
 @pytest.mark.parametrize("command", ["execute", "dry_run"])
 def test_a_module_ends_with_the_result_of_its_keywords(tmp_path, cli, command):
     _project(tmp_path, "TC One,Pass\nTC One,Late Break\nTC One,Pass\n", modules=_MODULES + (
-        "Late Break,Evaluate,${first},1\n"
+        "Late Break,Evaluate,1,store_as=first\n"
         "Late Break,Not A Keyword,,\n"
-        "Late Break,Evaluate,${last},1\n"
+        "Late Break,Evaluate,1,store_as=last\n"
     ))
     cli(command, str(tmp_path), "--output", "none")
     cases, _ = _report(tmp_path)
