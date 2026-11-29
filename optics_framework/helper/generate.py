@@ -13,7 +13,7 @@ import pandas as pd
 import json
 
 from optics_framework.common import safe_fs
-from optics_framework.common.config_handler import is_devices_block, load_project_yaml
+from optics_framework.common.config_handler import is_devices_block, load_project_yaml, refers_to_environment
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.common.utils import STORE_AS, store_name
@@ -224,8 +224,20 @@ def _start_values(modules: Modules, elements: Elements, config: Config, popup: D
     return {name: values for name, values in _element_values(elements).items() if name in stored and name not in held}
 
 
-def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
-    """The devices block of the generated file. The SDK adds no element under a name that a device holds, so a device that lacks such a value gets the project's element of that name as its value."""
+def _written_sections(elements: Elements, config: Config) -> tuple[Dict[str, Any], bool]:
+    """The copy of config.yaml in the generated pytest file, and whether it holds an environment reference."""
+    sections = {key: config.get(key) or empty for key, empty in _CONFIG_SECTIONS.items()}
+    devices = _devices(config)
+    from_env = refers_to_environment({**sections, "devices": devices})
+    if devices:
+        sections["devices"] = _written_devices(elements, config, from_env)
+    return sections, from_env
+
+
+def _written_devices(elements: Elements, config: Config, escape: bool) -> Dict[str, Any]:
+    """The devices block of the generated file. The SDK adds no element under a name that a device holds, so a device that lacks such a value gets the project's element of that name as its value.
+
+    With ``escape``, the generated file expands environment references, so an element's ``$`` is written as ``$$``."""
     held = _device_values(config)
     defaults = {name: values for name, values in _element_values(elements).items() if name in held}
     many = sorted(name for name, values in defaults.items() if len(values) > 1)
@@ -233,9 +245,9 @@ def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
         raise ValueError(
             f"Cannot generate: {', '.join(many)} is a value of a device and an element with more than one value. "
             "A device value is one text, so give the element one value or another name.")
+    written = {name: values[0].replace("$", "$$") if escape else values[0] for name, values in defaults.items()}
     return {
-        identifier: {**entry, "values": {**{name: values[0] for name, values in defaults.items()}, **(entry.get("values") or {})}}
-        if defaults else entry
+        identifier: {**entry, "values": {**written, **(entry.get("values") or {})}} if written else entry
         for identifier, entry in _devices(config).items()
     }
 
@@ -276,6 +288,7 @@ import pytest
 from optics_framework.optics import Optics
 from optics_framework.common.utils import load_config
 """
+_PYTEST_ENV_IMPORT = "from optics_framework.common.config_handler import resolve_config_file\n"
 _PYTEST_SETUP = """@pytest.fixture(scope='module')
 def optics():
     optics = Optics()
@@ -305,7 +318,8 @@ class PytestGenerator(TestFrameworkGenerator):
         elements: Elements,
         config: Config,
     ) -> str:
-        names = _Identifiers(_PYTEST_RESERVED)
+        sections, from_env = _written_sections(elements, config)
+        names = _Identifiers(_PYTEST_RESERVED | ({"resolve_config_file"} if from_env else set()))
         self._by_name = _read_by_name(modules, config)
         popup = _popup_modules(modules, elements, config)
         added = [(name, data, setup) for name, data, setup in (
@@ -313,8 +327,8 @@ class PytestGenerator(TestFrameworkGenerator):
             ("START_VALUES", _start_values(modules, elements, config, popup), _PYTEST_START_SETUP),
         ) if data]
         code_parts = [
-            _PYTEST_HEADER,
-            self._generate_config(config, _written_devices(elements, config)),
+            _PYTEST_HEADER + (_PYTEST_ENV_IMPORT if from_env else ""),
+            self._generate_config(sections, from_env),
             self._generate_elements(elements),
             *(f"{name} = {_python_literal(data)}\n" for name, data, _ in added),
             _PYTEST_SETUP.format(added="".join(setup for *_, setup in added)),
@@ -336,7 +350,8 @@ class PytestGenerator(TestFrameworkGenerator):
             )
         return "\n".join(code_parts)
 
-    def _generate_config(self, config: Config, devices: Dict[str, Any]) -> str:
+    def _generate_config(self, sections: Dict[str, Any], from_env: bool) -> str:
+        """The config of the generated file; with ``from_env`` it reads config.yaml's environment references when it runs."""
         return "\n".join(
             [
                 "# Get project path and setup execution output path",
@@ -345,14 +360,17 @@ class PytestGenerator(TestFrameworkGenerator):
                 "os.makedirs(EXECUTION_OUTPUT_PATH, exist_ok=True)",
                 "",
                 "CONFIG = {",
-                *(f"    {key!r}: {_python_literal(config.get(key) or empty)}," for key, empty in _CONFIG_SECTIONS.items()),
-                *([f"    'devices': {_python_literal(devices)},"] if devices else []),
+                *(f"    {key!r}: {_python_literal(value)}," for key, value in sections.items()),
                 "    'execution_output_path': EXECUTION_OUTPUT_PATH,",
                 "    'project_path': PROJECT_PATH,",
                 "    'event_attributes_json': os.environ.get('MOZARK_ATTRIBUTES_JSON'),",
                 "}\n",
                 "# Override with environment values if available",
                 "CONFIG = load_config(CONFIG)",
+                *([
+                    "# Read the environment references of config.yaml; a section that the override replaced stays as given",
+                    f"CONFIG.update(resolve_config_file({{key: CONFIG[key] for key in {{{', '.join(map(repr, sections))}}} - load_config({{}}).keys()}}, None))",
+                ] if from_env else []),
                 "",
             ]
         )
@@ -402,6 +420,12 @@ class PytestGenerator(TestFrameworkGenerator):
         return "\n".join(lines) + "\n"
 
 
+_ROBOT_ENV_SETUP = (
+    "    ${config}=    BuiltIn.Evaluate    optics_framework.common.config_handler.resolve_config_file($config, None)"
+    "    modules=optics_framework.common.config_handler"
+)
+
+
 def _robot_add_elements(source: str) -> List[str]:
     """The setup lines that add each element of ``source``, a Robot dictionary of name to values."""
     return [
@@ -428,11 +452,12 @@ class RobotGenerator(TestFrameworkGenerator):
         keys = {name: names.module(name) for name in elements}
         popup = _popup_modules(modules, elements, config)
         start = _start_values(modules, elements, config, popup)
+        from_env = refers_to_environment(self._transform_config_structure(config, _devices(config)))
         code_parts = [
             self._generate_header(),
-            self._generate_variables(elements, keys, config, popup, start),
+            self._generate_variables(elements, keys, config, popup, start, from_env),
             self._generate_test_cases(test_cases, bool(_devices(config))),
-            self._generate_keywords(modules, keys, popup, start),
+            self._generate_keywords(modules, keys, popup, start, from_env),
         ]
         return "\n".join(code_parts)
 
@@ -467,7 +492,8 @@ class RobotGenerator(TestFrameworkGenerator):
         return transformed
 
     def _generate_variables(
-        self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any], start: Dict[str, List[str]],
+        self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any],
+        start: Dict[str, List[str]], from_env: bool,
     ) -> str:
         lists = {name: f"LOCATORS_{n}" for n, name in enumerate(
             (name for name, value in elements.items() if isinstance(value, list)), 1)}
@@ -484,7 +510,8 @@ class RobotGenerator(TestFrameworkGenerator):
                 cell = ""
             lines.append(f"...    {keys[name]}={cell}")
         lines.append("")
-        config_json = json.dumps(_plain(self._transform_config_structure(config, _written_devices(elements, config))), separators=(',', ':'))
+        devices = _written_devices(elements, config, from_env)
+        config_json = json.dumps(_plain(self._transform_config_structure(config, devices)), separators=(',', ':'))
         lines.extend([f"${{OPTICS_CONFIG_JSON}}=    {_robot_cell(config_json)}", ""])
         for name, data in (("OPTICS_POPUP_JSON", popup), ("OPTICS_START_JSON", start)):
             if data:
@@ -520,11 +547,14 @@ class RobotGenerator(TestFrameworkGenerator):
         # The name part is an identifier, so the first "=" is the one Robot would split on.
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
-    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any], start: Dict[str, List[str]]) -> str:
+    def _generate_keywords(
+        self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any], start: Dict[str, List[str]], from_env: bool,
+    ) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
             "    ${config}=    BuiltIn.Evaluate    json.loads($OPTICS_CONFIG_JSON)    modules=json",
+            *([_ROBOT_ENV_SETUP] if from_env else []),
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._popup_setup() if popup else []),

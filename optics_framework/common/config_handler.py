@@ -99,13 +99,19 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     return node.value if isinstance(node, yaml.SequenceNode) else []
 
 
-def resolve_config_file(data: dict, base_dir: str) -> dict:
+def resolve_config_file(data: dict, base_dir: str | None) -> dict:
     """Expand environment references and resolve ``./`` paths against ``base_dir`` in a parsed config file.
 
+    With no ``base_dir``, as in generated code that holds a copy of the file, a path stays as written.
     ``element_sources`` is read as ``elements_sources``; when both are set, ``elements_sources`` wins."""
     resolved = _resolve_fields(_Resolver(base_dir), data)
     _register_secret_values(resolved)
     return resolved
+
+
+def refers_to_environment(data: dict) -> bool:
+    """True when a parsed config file holds a ``$`` in a field that ``resolve_config_file`` reads."""
+    return "$" in json.dumps({key: value for key, value in data.items() if key not in _VERBATIM_FIELDS}, default=str)
 
 
 def is_devices_block(value: Any) -> bool:
@@ -147,7 +153,7 @@ def _resolve_device(resolver: "_Resolver", entry: Any) -> Any:
 class _Resolver:
     """Resolves one config file; a container that YAML aliases share is resolved once and stays shared."""
 
-    def __init__(self, base_dir: str) -> None:
+    def __init__(self, base_dir: str | None) -> None:
         self.base_dir = base_dir
         self.done: dict[tuple[int, bool, frozenset[str]], Any] = {}
 
@@ -167,7 +173,7 @@ class _Resolver:
         if not isinstance(value, str):
             return value
         value = expand_env(value)
-        if not value.startswith(_RELATIVE_PREFIXES):
+        if self.base_dir is None or not value.startswith(_RELATIVE_PREFIXES):
             return value
         path = os.path.abspath(os.path.join(self.base_dir, value))
         if must_exist and not os.path.exists(path):
