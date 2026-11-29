@@ -1,4 +1,4 @@
-"""How a step's written params become a keyword's arguments: ``${name}`` values, ``key=value`` params and ``store_as``."""
+"""How a step's written params become a keyword's arguments: ``${name}`` values and ``key=value`` params."""
 import inspect
 import re
 from collections.abc import Iterable
@@ -20,8 +20,17 @@ def readable_signature(method: Callable) -> Optional[inspect.Signature]:
         return None
 
 
+def refuse_store_as(name: str, method: Callable, written: Iterable[Any]) -> None:
+    """Refuse ``store_as`` on a keyword that returns no value, instead of reading it as another param."""
+    if getattr(method, "_stores_result", False):
+        return
+    if any(isinstance(p, str) and is_keyword_param(p) and p.split("=", 1)[0].strip() == utils.STORE_AS for p in written):
+        raise OpticsError(Code.E0403, message=f"{name} returns no value, so it takes no store_as")
+
+
 def bind_params(name: str, method: Callable, positional: List[Any], keywords: Dict[str, Any]) -> None:
     """Refuse params the keyword cannot take, before it runs, instead of a TypeError from inside it."""
+    refuse_store_as(name, method, positional)
     signature = readable_signature(method)
     if signature is None:
         return
@@ -64,23 +73,44 @@ def split_params_by_signature(
     ``Enter Text,text=Name,Ava`` locates ``text=Name`` instead of typing "Name". When the signature cannot be read the historical behaviour
     is kept (every ``key=value`` is a keyword argument).
     """
+    named = named_params(method, param_strings)
+    positional = [param.strip() for i, param in enumerate(param_strings) if i not in named]
+    keywords = {key: param_strings[i].split("=", 1)[1].strip() for i, key in named.items()}
+    return positional, keywords
+
+
+def named_params(method: Callable, param_strings: List[Any]) -> Dict[int, str]:
+    """The place and name of each ``key=value`` param that binds by name; the others bind by position."""
     signature = readable_signature(method)
     names = list(signature.parameters) if signature else []
     valid: Optional[set] = set(names) if signature else None
-    positional: List[str] = []
-    keywords: Dict[str, str] = {}
-    named = {p.split("=", 1)[0].strip() for p in param_strings if is_keyword_param(p)}
-    locator_first = names[:1] == ["element"] and "element" not in named
+    written = {p.split("=", 1)[0].strip() for p in param_strings if isinstance(p, str) and is_keyword_param(p)}
+    locator_first = names[:1] == ["element"] and "element" not in written
+    named: Dict[int, str] = {}
     for i, param in enumerate(param_strings):
-        if is_keyword_param(param):
-            key, value = param.split("=", 1)
-            key = key.strip()
-            element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
-            if (valid is None or key in valid) and not element_slot:
-                keywords[key] = value.strip()
-                continue
-        positional.append(param.strip())
-    return positional, keywords
+        if not (isinstance(param, str) and is_keyword_param(param)):
+            continue
+        key = param.split("=", 1)[0].strip()
+        element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
+        if (valid is None or key in valid) and not element_slot:
+            named[i] = key
+    return named
+
+
+def _raw_names(method: Callable) -> set[str]:
+    """The names of the params the keyword reads as written."""
+    raw = utils.raw_param_indices(method)
+    signature = readable_signature(method)
+    names = {name for place, name in enumerate(signature.parameters) if place in raw} if signature else set()
+    return names | utils.raw_param_names(method)
+
+
+def written_raw(method: Callable, params: List[Any]) -> set[int]:
+    """The places of the written params the keyword reads as written; its raw positions count the positional params only."""
+    raw, raw_names = utils.raw_param_indices(method), _raw_names(method)
+    named = named_params(method, params)
+    positional = (i for i in range(len(params)) if i not in named)
+    return {i for place, i in enumerate(positional) if place in raw} | {i for i, key in named.items() if key in raw_names}
 
 
 def name_locators(params: Iterable[str], locators: Callable[[str], list[str] | None]) -> None:
@@ -94,10 +124,11 @@ def name_locators(params: Iterable[str], locators: Callable[[str], list[str] | N
 
 def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
     """Each param's values for the fallback ladder: every value of a whole ``${name}`` param, else the param itself."""
-    raw = utils.raw_param_indices(method)
+    named = named_params(method, params)
+    raw = written_raw(method, params)
     candidates = []
     for i, param in enumerate(params):
-        name = None if i in raw else utils.whole_var_name(param)
+        name = None if i in named or i in raw else utils.whole_var_name(param)
         values = [param] if name is None else elements.get_element(name)
         if not values:
             raise undefined(str(name))
@@ -117,11 +148,10 @@ def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData
             raise undefined(name)
         return value
 
-    params = utils.substitute_inline(method, list(combo), elements)
+    written = list(combo)
+    params = utils.substitute_inline(method, written, elements, written_raw(method, written))
     positional, named = split_params_by_signature(method, params)
-    raw = utils.raw_param_indices(method)
-    signature = readable_signature(method)
-    raw_names = {p.name for i, p in enumerate(signature.parameters.values()) if i in raw} if signature else set()
+    raw, raw_names = utils.raw_param_indices(method), _raw_names(method)
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
     return args, {key: value if key in raw_names else resolve(value) for key, value in named.items()}
 

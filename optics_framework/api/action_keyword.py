@@ -280,6 +280,7 @@ class ActionKeyword:
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection
         )
+        self.session = builder.session
         session_config = builder.session_config
         self.capture_output_dir = session_config.capture_dir
         self._own_popup_run = PopupRun()
@@ -1355,6 +1356,7 @@ class ActionKeyword:
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 
+    @utils.stores_result
     def get_text(self, element: str, index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
                  aoi_width: str = "100", aoi_height: str = "100") -> Optional[str]:
         """
@@ -1429,6 +1431,7 @@ class ActionKeyword:
 
         return script, args
 
+    @utils.stores_result
     def execute_script(self, script_or_json: str, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript/script in the current context.

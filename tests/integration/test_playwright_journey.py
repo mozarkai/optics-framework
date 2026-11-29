@@ -454,7 +454,7 @@ def test_serve_refuses_read_data_from_its_environment():
         session_id = started.json()["session_id"]
         try:
             refused = client.post(f"/v1/sessions/{session_id}/action", json={
-                "mode": "keyword", "keyword": "Read Data", "params": ["${data}", "ENV:PATH"],
+                "mode": "keyword", "keyword": "Read Data", "params": ["ENV:PATH"],
             })
         finally:
             client.delete(f"/v1/sessions/{session_id}/stop")

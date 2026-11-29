@@ -575,6 +575,7 @@ class Optics:
         app_identifier: Optional[fallback_str] = None,
         app_activity: Optional[fallback_str] = None,
         event_name: Optional[fallback_str] = None,
+        store_as: Optional[str] = None,
     ) -> Optional[str]:
         """Launch the application."""
         if not self.app_management:
@@ -583,6 +584,7 @@ class Optics:
             app_identifier=cast(Optional[str], app_identifier),
             app_activity=cast(Optional[str], app_activity),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Launch Other App")
@@ -605,11 +607,11 @@ class Optics:
 
     @keyword("Get Driver Session Id")
     @fallback_params
-    def get_driver_session_id(self) -> Optional[str]:
+    def get_driver_session_id(self, store_as: Optional[str] = None) -> Optional[str]:
         """Get the current Appium session ID for the active driver."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.get_driver_session_id()
+        return self.app_management.get_driver_session_id(store_as=store_as)
 
     @keyword("Close and Terminate App")
     def close_and_terminate_app(self) -> None:
@@ -636,11 +638,11 @@ class Optics:
         )
 
     @keyword("Get App Version")
-    def get_app_version(self, app_package: Optional[str] = None) -> Optional[str]:
+    def get_app_version(self, app_package: Optional[str] = None, store_as: Optional[str] = None) -> Optional[str]:
         """Get the application version."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.get_app_version(app_package=app_package)
+        return self.app_management.get_app_version(app_package=app_package, store_as=store_as)
 
     ### ActionKeyword Methods ###
     @keyword("Press Element")
@@ -980,11 +982,11 @@ class Optics:
 
     @keyword("Get Text")
     @fallback_params
-    def get_text(self, element: fallback_str) -> Optional[str]:
+    def get_text(self, element: fallback_str, store_as: Optional[str] = None) -> Optional[str]:
         """Get text from an element."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_text(cast(str, element))
+        return self.action_keyword.get_text(cast(str, element), store_as=store_as)
 
     @keyword("Select Dropdown Option")
     @fallback_params
@@ -1019,6 +1021,7 @@ class Optics:
         self,
         script_or_json: fallback_str,
         event_name: Optional[fallback_str] = None,
+        store_as: Optional[str] = None,
     ) -> Any:
         """
         Execute JavaScript/script in the current context.
@@ -1036,6 +1039,7 @@ class Optics:
         return self.action_keyword.execute_script(
             script_or_json=cast(str, script_or_json),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     ### Verifier Methods ###
@@ -1066,6 +1070,7 @@ class Optics:
         timeout: fallback_str = "60",
         rule: fallback_str = "any",
         event_name: Optional[fallback_str] = None,
+        store_as: Optional[str] = None,
     ) -> bool:
         """Assert the presence of elements."""
         if not self.verifier:
@@ -1075,6 +1080,7 @@ class Optics:
             timeout_str=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Assert Visibility")
@@ -1085,6 +1091,7 @@ class Optics:
         timeout: fallback_str = "60",
         rule: fallback_str = "any",
         event_name: Optional[fallback_str] = None,
+        store_as: Optional[str] = None,
     ) -> bool:
         """Assert that elements are actually rendered/visible on screen right now."""
         if not self.verifier:
@@ -1094,6 +1101,7 @@ class Optics:
             timeout_str=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Validate Screen")
@@ -1104,6 +1112,7 @@ class Optics:
         timeout: fallback_str = "30",
         rule: fallback_str = "any",
         event_name: Optional[fallback_str] = None,
+        store_as: Optional[str] = None,
     ) -> bool:
         """Validate a screen by checking element presence."""
         if not self.verifier:
@@ -1113,6 +1122,7 @@ class Optics:
             timeout=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Assert Equality")
@@ -1122,6 +1132,7 @@ class Optics:
         output: fallback_str,
         expression: fallback_str,
         event_name: Optional[fallback_str] = None,
+        store_as: Optional[str] = None,
     ) -> bool:
         """Compare two values (or ${variable} references) for equality."""
         if not self.verifier:
@@ -1130,6 +1141,7 @@ class Optics:
             output=cast(str, output),
             expression=cast(str, expression),
             event_name=cast(Optional[str], event_name),
+            store_as=store_as,
         )
 
     @keyword("Is Element")
@@ -1171,7 +1183,9 @@ class Optics:
         )
 
     @keyword("Get Interactive Elements")
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
+    def get_interactive_elements(
+        self, filter_config: Optional[List[str]] = None, compact: bool = False, store_as: Optional[str] = None
+    ) -> List:
         """
         Get interactive elements on the screen.
 
@@ -1190,78 +1204,77 @@ class Optics:
         """
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.get_interactive_elements(filter_config, compact=compact)
+        return self.verifier.get_interactive_elements(filter_config, compact=compact, store_as=store_as)
 
     @keyword("Capture Screenshot")
-    def capture_screenshot(self):
+    def capture_screenshot(self, store_as: Optional[str] = None):
         """Capture a screenshot of the current screen."""
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_screenshot()
+        return self.verifier.capture_screenshot(store_as=store_as)
 
     @keyword("Capture Pagesource")
-    def capture_pagesource(self) -> dict:
+    def capture_pagesource(self, store_as: Optional[str] = None) -> dict:
         """Capture the page source and timestamp of the current screen."""
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_pagesource()
+        return self.verifier.capture_pagesource(store_as=store_as)
 
     @keyword("Get Screen Elements")
-    def get_screen_elements(self) -> dict:
+    def get_screen_elements(self, store_as: Optional[str] = None) -> dict:
         """Capture a screenshot and retrieve interactive elements for API response."""
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.get_screen_elements()
+        return self.verifier.get_screen_elements(store_as=store_as)
 
     @keyword("Invoke API")
     @fallback_params
-    def invoke_api(self, api: fallback_str) -> Any:
+    def invoke_api(self, api: fallback_str, store_as: Optional[str] = None) -> Any:
         """Invoke a REST API endpoint."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.invoke_api(cast(str, api))
+        return self.flow_control.invoke_api(cast(str, api), store_as=store_as)
 
     @keyword("Read Data")
     @fallback_params
-    def read_data(
-        self, element: fallback_str, source: fallback_str, query: fallback_str = ""
-    ) -> Any:
+    def read_data(self, source: fallback_str, query: str = "", store_as: Optional[str] = None) -> str:
         """Read data from a specified source."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.read_data(
-            cast(str, element), cast(str, source), cast(str, query)
-        )
+        return self.flow_control.read_data(cast(str, source), query, store_as=store_as)
 
     @keyword("Run Loop")
-    def run_loop(self, target: str, *args: str) -> Any:
+    def run_loop(self, target: str, *args: str, store_as: Optional[str] = None) -> Any:
         """Run a loop over a target module, by count or with variables."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.run_loop(target, *args)
+        return self.flow_control.run_loop(target, *args, store_as=store_as)
 
     @keyword("Condition")
-    def condition(self, *args: str) -> Any:
+    def condition(self, *args: str, store_as: Optional[str] = None) -> Any:
         """Evaluate conditions and execute corresponding targets."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.condition(*args)
+        return self.flow_control.condition(*args, store_as=store_as)
 
     @keyword("Evaluate")
-    def evaluate(self, param1: str, param2: str) -> Any:
-        """Evaluate an expression and store the result in session elements."""
+    def evaluate(self, expression: str, store_as: Optional[str] = None) -> Any:
+        """Evaluate an expression."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.evaluate(param1, param2)
+        return self.flow_control.evaluate(expression, store_as=store_as)
 
     @keyword("Date Evaluate")
+    @fallback_params
     def date_evaluate(
-        self, param1: str, param2: str, param3: str, param4: str = "%d %B"
+        self, date: fallback_str, expression: fallback_str, output_format: fallback_str = "%d %B", store_as: Optional[str] = None
     ) -> str:
-        """Evaluate a date expression and store the result in session elements."""
+        """Evaluate a date expression."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.date_evaluate(param1, param2, param3, param4)
+        return self.flow_control.date_evaluate(
+            cast(str, date), cast(str, expression), cast(str, output_format), store_as=store_as
+        )
 
     @keyword("Quit")
     def quit(self) -> None:

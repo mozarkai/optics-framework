@@ -57,7 +57,7 @@ def test_api_token_and_otp_flow(mock_api_server, optics):
 
 
 def test_date_evaluate_adds_day(optics):
-    assert optics.date_evaluate('tomorrow', '2025-08-14', '+1 day') == '15 August'
+    assert optics.date_evaluate('2025-08-14', '+1 day') == '15 August'
 
 
 def test_setup_with_a_popup_rule_that_cannot_work():
