@@ -83,10 +83,10 @@ RIDE_MODULES = (
     "module_name,module_step,param_1,param_2,param_3\n"
     f"Open Store,Launch App,{STORE}\n"
     "Sign In,Enter Text,Email,${email}\nSign In,Enter Text,#password,${password}\nSign In,Press Element,Sign in\n"
-    "Remember,Evaluate,${first_rider},'${email}'\n"
+    "Remember,Evaluate,'${email}',store_as=first_rider\n"
     "Is Alone,Assert Presence,${email},5\nIs Alone,Is Element,${other},invisible,1\n"
     "Recall,Assert Equality,${first_rider},rider@example.com\n"
-    "Rename,Evaluate,${email},'someone'\n"
+    "Rename,Evaluate,'someone',store_as=email\n"
     "Leave,Close And Terminate App\n"
 )
 RIDE = [
