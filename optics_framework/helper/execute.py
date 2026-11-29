@@ -1161,15 +1161,13 @@ _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 @contextmanager
 def _stops(handler):
     """Ctrl-C and SIGTERM call ``handler`` in the main thread for as long as the block runs."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS}
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS} if in_main_thread else {}
     try:
         yield
     finally:
-        for stop, handler in previous.items():
-            signal.signal(stop, handler)
+        for stop, earlier in previous.items():
+            signal.signal(stop, earlier)
 
 
 def _run_until_stopped(coroutine):
