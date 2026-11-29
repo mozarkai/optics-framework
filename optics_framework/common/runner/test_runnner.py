@@ -813,19 +813,22 @@ class TestRunner(Runner):
             return None, None
         try:
             page_source, timestamp = strategy_manager.capture_pagesource()
-            if output_dir is None:
-                return page_source, timestamp
-            if identifier is not None:
-                # One log of unnamed entries cannot say which device showed a page.
-                utils.save_page_source_file(mask_secrets(page_source), name, output_dir, time_stamp)
-                return page_source, timestamp
-            save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
-            save(mask_secrets(page_source), timestamp, output_dir)
-            internal_logger.debug("End-of-run page source saved.")
-            return page_source, timestamp
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
             return None, None
+        if output_dir is None:
+            return page_source, timestamp
+        try:
+            if identifier is not None:
+                # One log of unnamed entries cannot say which device showed a page.
+                utils.save_page_source_file(mask_secrets(page_source), name, output_dir, time_stamp)
+            else:
+                save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
+                save(mask_secrets(page_source), timestamp, output_dir)
+                internal_logger.debug("End-of-run page source saved.")
+        except OSError as e:
+            internal_logger.warning("End-of-run page source not saved: %s", e)
+        return page_source, timestamp
 
     def _detect_errors(self, page_source: Optional[str], identifier: Optional[str]) -> list[dict]:
         """The user-defined errors that a final page source shows, each with the device that shows it."""
