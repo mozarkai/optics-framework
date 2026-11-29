@@ -40,6 +40,7 @@ _TEMPLATE_DOMAINS = {
     "mobile_web": "mobile",
     "browser": "web",
     "browser_profile": "web",
+    "two_browsers": "web",
     "ble_camera": "bluetooth",
     "ble_usb": "bluetooth",
     "mac_local": "desktop",
@@ -47,8 +48,8 @@ _TEMPLATE_DOMAINS = {
     "windows_cloud": "desktop",
 }
 
-# The config editor has no TV platform, so its answers would replace these with a phone's settings.
-_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv"}
+# The config editor has no TV platform and no devices block, so its answers would replace these with one phone's or browser's settings.
+_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "two_browsers"}
 
 
 def run_quickstart() -> None:

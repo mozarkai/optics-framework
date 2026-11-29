@@ -2,6 +2,7 @@
 import importlib.util
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -67,3 +68,11 @@ def test_generate_refuses_an_element_with_two_values_that_is_also_a_device_value
     result = cli("generate", str(tmp_path))
     shown = " ".join((result.stdout + result.stderr).replace("│", " ").split())
     assert (result.returncode != 0, "user is a value of a device and an element with more than one value" in shown) == (True, True)
+
+
+def test_the_two_browser_sample_is_a_project_that_a_dry_run_and_generate_accept(tmp_path, cli):
+    made = cli("init", "demo", "--path", str(tmp_path), "--template", "two_browsers")
+    checked = cli("dry_run", str(tmp_path / "demo"), "--output", "plain")
+    written = [cli("generate", str(tmp_path / "demo"), "--framework", framework).returncode for framework in ("pytest", "robot")]
+    assert (made.returncode, checked.returncode, re.findall(r'PASS +module "[^"]+" on (\w+)', checked.stdout), written) == (
+        0, 0, ["first", "second", "first", "second"], [0, 0])
