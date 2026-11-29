@@ -30,7 +30,7 @@ _PHYSICAL_THING = {
 # Only a phone has a udid: an Appium desktop or TV is the machine at the server's url.
 _PHONE_PLATFORMS = frozenset({"android", "ios"})
 _BASE_KEY = "$from"
-_DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
 
@@ -350,7 +350,7 @@ class Config(BaseModel):
     def _device_identifiers(cls, devices: Dict[str, DeviceEntry]) -> Dict[str, DeviceEntry]:
         seen: Dict[str, str] = {}
         for identifier in devices:
-            if not _DEVICE_IDENTIFIER.fullmatch(identifier):
+            if not DEVICE_IDENTIFIER.fullmatch(identifier):
                 raise ValueError(f"'{identifier}' is not a device identifier; use letters, digits, '-' and '_'")
             twin = seen.setdefault(identifier.casefold().replace("-", ""), identifier)
             if twin != identifier:
