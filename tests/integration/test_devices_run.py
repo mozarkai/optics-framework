@@ -176,7 +176,9 @@ def test_a_dry_run_reads_the_values_of_the_device_of_each_step(tmp_path, cli, co
     (("Ride", "Rename", "PH1"), "'email' is a value of device PH1"),
     (("Ride", "Remember", "PH1"), "'first_rider' is a value of device PH2"),
 ], ids=["a value of the step's device", "a value of another device"])
-def test_a_step_cannot_store_a_name_that_a_device_value_holds(tmp_path, cli, command, step, refusal):
+def test_a_step_cannot_store_a_name_that_a_device_value_holds(tmp_path, cli, request, command, step, refusal):
+    if command == "execute":
+        request.getfixturevalue("chromium")
     config = RIDERS.replace("other: rider@example.com", "other: rider@example.com, first_rider: nobody")
     result = cli(command, str(_ride(tmp_path, rows=[step], config=config)), "--output", "plain")
     assert (result.returncode != 0, refusal in result.stdout) == (True, True)
