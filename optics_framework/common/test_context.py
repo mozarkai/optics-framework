@@ -7,6 +7,8 @@ current_test_case: ContextVar[str] = ContextVar("current_test_case", default=Non
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 # The runner's own record of the run's popups; without a runner (a library or live session) a keyword layer keeps its own.
 popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
+# What the keyword that runs now keeps through store_as, masked, for its report line.
+stored: ContextVar[dict[str, str] | None] = ContextVar("stored", default=None)
 
 
 @contextmanager

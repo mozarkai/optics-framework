@@ -15,6 +15,8 @@ def _column(index: int, param: KeywordParameter) -> str:
 def describe(info: KeywordInfo) -> str:
     """One keyword as a suite writes it: its name, its params in CSV column order, then its docstring."""
     columns = [_column(i, p) for i, p in enumerate(info.parameters, 1)]
+    if info.returns:
+        columns.append("  store_as=<name>")
     return "\n".join([info.keyword, *columns, "", info.description])
 
 

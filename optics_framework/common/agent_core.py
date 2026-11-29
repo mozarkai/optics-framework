@@ -386,13 +386,15 @@ def runner_params(fn: Callable[..., Any] | None, values: Mapping[str, Any]) -> l
     """``values`` as a CSV step: positional while the runner reads each back as the same param, then ``name=value``."""
     if fn is None:
         return [str(v) for v in values.values()]
-    names = [p.name for p in keyword_params(fn)]
+    fn_params = {p.name: p for p in keyword_params(fn)}
+    names = list(fn_params)
     out: list[str] = []
     named = False
     for name in names:
         if name not in values:
             named = True
             continue
+        named = named or fn_params[name].kind is inspect.Parameter.KEYWORD_ONLY
         token = str(values[name])
         if not named:
             positional, _ = split_params_by_signature(fn, [*out, token])
@@ -697,7 +699,7 @@ class Recorder:
                     held = secret_element(self.elements, self.secrets, hint, value, self.existing)
                     self._notes.append((n, (
                         f"replace {REDACTED} for {held} before running: "
-                        f"write it as @:value or set it with Read Data,{_var(held)},ENV:NAME"
+                        f"write it as @:value or set it with Read Data,ENV:NAME,store_as={held}"
                     )))
                     values[name] = _var(held)
                 else:

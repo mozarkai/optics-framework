@@ -256,7 +256,7 @@ class KeywordInfo(BaseModel):
     keyword_slug: str
     description: str
     parameters: List[KeywordParameter]
-    # Lets a client offer store_as only where there is a value to keep.
+    # The keyword takes store_as: it returns a value worth keeping.
     returns: bool = True
     deprecated: bool = False
 
@@ -494,7 +494,7 @@ def _get_keyword_parameters(sig: inspect.Signature) -> List[KeywordParameter]:
     """Extract parameter info from a method signature."""
     params = []
     for pname, param in sig.parameters.items():
-        if pname == "self":
+        if pname == "self" or param.kind is param.KEYWORD_ONLY:
             continue
         param_type = (
             str(param.annotation)
@@ -530,7 +530,7 @@ def _extract_keywords_from_class(cls) -> List[KeywordInfo]:
                 keyword_slug=meth_name,
                 description=doc,
                 parameters=params,
-                returns=sig.return_annotation not in (None, type(None), "None"),
+                returns=getattr(meth, "_stores_result", False),
                 deprecated=".. deprecated::" in doc,
             )
         )
@@ -911,16 +911,12 @@ async def _try_combos_positional(
 
 
 def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
-    """Refuse ``Read Data`` ``ENV:NAME``: the server has no caller authentication, so
+    """Refuse ``Read Data`` ``ENV:NAME`` in any param: the server has no caller authentication, so
     honouring it would return any server environment variable to whoever asks."""
     if keyword_slug != "read_data":
         return
-    if isinstance(params, dict):
-        file_path = params.get("file_path")
-    else:
-        file_path = params[1] if len(params) > 1 else None
-    candidates = file_path if isinstance(file_path, list) else [file_path]
-    if any(reads_environment(item) for item in candidates):
+    values = params.values() if isinstance(params, dict) else params
+    if any(reads_environment(item) for value in values for item in (value if isinstance(value, list) else [value])):
         raise OpticsError(Code.E0501, "Read Data ENV: is only available to project runs, not API callers")
 
 
@@ -952,8 +948,6 @@ def _with_held_values(session: Session, method: Callable[..., Any], params: _Par
 def _step_params(session: Session, method: Callable[..., Any], params: _Params) -> Tuple[_Params, Optional[str]]:
     """The params a step runs with, the session's values put in, and the name its ``store_as`` gives."""
     params, store_as = utils.split_store_as(params)
-    if store_as is not None:
-        utils.require_store_name(store_as)
     return _with_held_values(session, method, params), store_as
 
 
