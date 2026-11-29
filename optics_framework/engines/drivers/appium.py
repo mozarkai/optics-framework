@@ -1,4 +1,5 @@
 import functools
+import ipaddress
 import json
 import re
 import shlex
@@ -249,6 +250,19 @@ def _command_executor_and_config(
         parts.query, AppiumClientConfig(remote_server_addr=base_url, timeout=timeout)
     )
     return connection, None
+
+
+def _server_address(server_url: str) -> str:
+    """The server's address in one form: this machine under one name, the port always given, no credentials."""
+    parts = urlsplit(server_url)
+    host = parts.hostname or ""
+    try:
+        address = ipaddress.ip_address(host)
+        local = address.is_loopback or address.is_unspecified
+    except ValueError:
+        local = host == "localhost"
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, "")
+    return urlunsplit(parts._replace(netloc=f"{'localhost' if local else host}:{port}", path=parts.path.rstrip("/")))
 
 
 def _on_tv(method: Callable[..., Any]) -> Callable[..., Any]:
@@ -683,7 +697,7 @@ class Appium(DriverInterface):
         self._launch_starts_app = True
         platform = self._active_platform()
         phone = self._get_android_device_serial() if platform == ANDROID else self._get_ios_device_udid()
-        return (self.appium_server_url, str(phone)) if phone and platform in MOBILE else None
+        return (_server_address(self.appium_server_url), str(phone)) if phone and platform in MOBILE else None
 
     def keep_alive(self) -> None:
         if self.driver is not None:
