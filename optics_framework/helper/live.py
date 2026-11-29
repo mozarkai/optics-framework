@@ -1,8 +1,9 @@
 """Interactive live session controller for the ``optics live`` command.
 
-This module holds the non-UI half of the live experience. It keeps a single
+This module holds the non-UI half of the live experience. It keeps one
 framework :class:`~optics_framework.common.session_manager.Session` alive for
-the whole session, resolves and executes individual keywords against it (reusing
+the whole session (one for each device of a ``devices`` block), resolves and
+executes individual keywords against it (reusing
 the same ``KeywordRegistry`` and ``${element}`` resolution the batch runner uses),
 records executed actions, and persists them as framework-compatible CSV modules.
 
@@ -30,7 +31,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -186,6 +187,15 @@ class SaveConflictError(Exception):
         super().__init__(f"Already exists: {joined}")
 
 
+class UnsavedStepsError(Exception):
+    """Raised by :meth:`LiveController.select_device` while steps recorded on the selected device are not saved."""
+
+    def __init__(self, device: str, count: int):
+        self.device = device
+        self.count = count
+        super().__init__(f"{count} recorded step(s) on {device} are unsaved.")
+
+
 @dataclass
 class SaveResult:
     """Outcome of a successful :meth:`LiveController.save`."""
@@ -263,13 +273,34 @@ def _enabled_drivers(config: Config) -> List[str]:
     ]
 
 
+def _check_stack(config: Config, owner: str) -> None:
+    """Refuse a stack that live cannot drive: it needs exactly one enabled driver and an enabled elements source."""
+    drivers = _enabled_drivers(config)
+    if not drivers:
+        raise OpticsError(
+            Code.E0501, message=f"{owner}No enabled driver in config.yaml's driver_sources."
+        )
+    if len(drivers) > 1:
+        raise OpticsError(
+            Code.E0501,
+            message=(
+                f"{owner}optics live supports exactly one enabled driver; found: {', '.join(drivers)}. "
+                "Enable just one driver_source."
+            ),
+        )
+    if not _has_enabled(config.elements_sources):
+        raise OpticsError(
+            Code.E0501, message=f"{owner}No enabled source in config.yaml's elements_sources."
+        )
+
+
 def _compose_config(folder_path: Optional[str]) -> Config:
     """Load and validate the project's ``config.yaml`` for a live session.
 
-    ``optics live`` is driver-agnostic but config-driven: the project must declare
-    exactly one enabled driver (appium/selenium/playwright/…) plus at least one enabled
-    element source. There are no appium auto-defaults — the driver comes entirely from
-    the config, so the same flow works for android/web/iOS/TV.
+    ``optics live`` is driver-agnostic but config-driven: the project, or each device of
+    its ``devices`` block, must declare exactly one enabled driver (appium/selenium/playwright/…)
+    plus at least one enabled element source. There are no appium auto-defaults — the driver
+    comes entirely from the config, so the same flow works for android/web/iOS/TV.
     """
     config = _load_partial_config(folder_path) if folder_path else None
     if config is None:
@@ -281,28 +312,10 @@ def _compose_config(folder_path: Optional[str]) -> Config:
                 "(android=appium, browser=playwright)."
             ),
         )
-    if config.devices:
-        raise OpticsError(
-            Code.E0501,
-            message=f"config.yaml has a devices block ({', '.join(config.devices)}); optics live runs one device and cannot run a devices block yet.",
-        )
-    drivers = _enabled_drivers(config)
-    if not drivers:
-        raise OpticsError(
-            Code.E0501, message="No enabled driver in config.yaml's driver_sources."
-        )
-    if len(drivers) > 1:
-        raise OpticsError(
-            Code.E0501,
-            message=(
-                f"optics live supports exactly one enabled driver; found: {', '.join(drivers)}. "
-                "Enable just one driver_source."
-            ),
-        )
-    if not _has_enabled(config.elements_sources):
-        raise OpticsError(
-            Code.E0501, message="No enabled source in config.yaml's elements_sources."
-        )
+    for device in config.devices:
+        _check_stack(config.for_device(device), f"Device {device}: ")
+    if not config.devices:
+        _check_stack(config, "")
     config.popup_rules = merge_project_popup_rules(config.popup_rules, folder_path)
     return config
 
@@ -316,7 +329,10 @@ class LiveController:
 
     Unlike the batch runner (which builds a session, runs once, then tears it down),
     this controller keeps the session and its driver open across many keyword calls.
+    With a ``devices`` block every device is open, and the keywords act on the selected one.
     """
+
+    device: Optional[str] = None
 
     def __init__(self, folder_path: Optional[str] = None):
         # The folder is optional (defaults to cwd), but a config.yaml IS required:
@@ -349,6 +365,7 @@ class LiveController:
         self.templates: TemplateData = discover_templates(self.folder_path)
         self.manager = SessionManager()
         # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
+        devices = list(self.config.devices)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
@@ -356,6 +373,7 @@ class LiveController:
             ElementData(),
             ApiData(),
             self.templates,
+            devices=devices,
         )
         session = self.manager.get_session(self.session_id)
         if session is None:  # pragma: no cover - defensive
@@ -364,7 +382,14 @@ class LiveController:
 
         self.keyword_map: Dict[str, Callable[..., Any]] = {}
         self._action_keyword: Optional[ActionKeyword] = None
-        self._build_registry()
+        try:
+            if devices:
+                session.connect()
+                self.device, self.session = devices[0], session.devices[devices[0]]
+            self._build_registry()
+        except BaseException:
+            self.manager.terminate_session(self.session_id)
+            raise
 
         # Per-session log file. Lives under <project>/logs/ so it survives /quit
         # (unlike the tempdir holding screenshots, which is rebuildable). Attached
@@ -387,6 +412,10 @@ class LiveController:
         self._nl_available: Optional[bool] = None
         self._agent_elements: set[str] = set()
         self._secret_names: set[str] = set()
+        # A value that store_as kept is read again in each run, so /save does not write it as an element.
+        self._stored_names: set[str] = set()
+        # What the store held under a name before the steps not yet saved stored into it (None: nothing), for a discard.
+        self._unsaved_stores: dict[str, Optional[List[str]]] = {}
         self._focus = Focus()
 
     # -- Logging ------------------------------------------------------------------
@@ -515,7 +544,9 @@ class LiveController:
             return
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
-        elements = self.session.elements
+        # Every device reads the store of the session that holds them, so that is where a project's elements go.
+        group = self.session.group
+        elements = group.elements
         for path, lname in self._iter_element_files():
             try:
                 if "elements" not in identify_file_content(path):
@@ -524,7 +555,7 @@ class LiveController:
                 self._merge_elements(reader, path, elements)
             except Exception as exc:  # pragma: no cover - defensive
                 internal_logger.debug("Failed to load elements from %s: %s", path, exc)
-        self.session.elements = elements
+        group.elements = elements
         self._elements_loaded = True
 
     def element_names(self) -> List[str]:
@@ -545,7 +576,7 @@ class LiveController:
 
         Mirrors the batch runner's parameter handling: bare ``${element}`` positional
         arguments expand into fallback candidates tried in order, ``key=value`` tokens
-        become keyword arguments.
+        become keyword arguments, and ``store_as=name`` keeps the result as ``${name}``.
         """
         raw = raw.strip()
         start = time.time()
@@ -587,12 +618,25 @@ class LiveController:
         secret = self._typed_secret(func_name, typing)
         if secret:
             mask_typed_secret(secret)
-        result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
+        held = dict(self.session.group.elements.elements)
+        kept: dict[str, str] = {}
+        keeping = test_context.stored.set(kept)
+        try:
+            result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
+        finally:
+            test_context.stored.reset(keeping)
         if result.status is ActionStatus.PASS:
-            self.recorded.append((func_name, self._redact_typed_secret(method, func_name, params, typing, secret)))
-            self.saved = False
+            self._record(func_name, self._redact_typed_secret(method, func_name, params, typing, secret), {name: held.get(name) for name in kept})
             result.recorded = True
         return result
+
+    def _record(self, keyword: str, params: List[str], stored: dict[str, Optional[List[str]]]) -> None:
+        """Keep a passed step and, for each name its ``store_as`` kept, what the store held under it before the step."""
+        for name, held in stored.items():
+            self._stored_names.add(name)
+            self._unsaved_stores.setdefault(name, held)
+        self.recorded.append((keyword, params))
+        self.saved = False
 
     def _match_keyword(self, tokens: List[str]) -> Tuple[Optional[str], List[str]]:
         """Resolve the leading tokens to a keyword in ``self.keyword_map``.
@@ -642,7 +686,7 @@ class LiveController:
         refuse_store_as(method.__name__, method, combo)
         with keyword_outcome.capture() as outcome:
             positional, keywords = step_arguments(method, combo, self._session_elements(), _undefined_element)
-            value = method(*positional, **keywords)
+            value = self.session.on_device(method, *positional, **keywords)
         if outcome.silent is not None:
             raise OpticsError(Code.E0401, message=outcome.silent)
         return value, outcome.strategy
@@ -728,12 +772,12 @@ class LiveController:
         if into is None or not secret:
             return params
         elements = self._session_elements().elements
-        name = secret_element(elements, self._secret_names, secret_hint(into), secret, {n.lower() for n in elements})
+        name = secret_element(elements, self._secret_names, secret_hint(into), secret, self._taken_names())
         self._agent_elements.add(name)
         return runner_params(method, {**bound, TYPED_VALUE_PARAMS[func_name]: "${" + name + "}"})
 
     def _screen(self) -> Snapshot:
-        return RefTable().snapshot(read_screen(self._action_keyword) or [])
+        return RefTable().snapshot(self.session.on_device(read_screen, self._action_keyword) or [])
 
     def _session_elements(self) -> ElementData:
         self.ensure_elements_loaded()
@@ -818,6 +862,7 @@ class LiveController:
 
         # One module per /save; clear the buffer for the next one.
         self.recorded = []
+        self._unsaved_stores = {}
         self.saved = True
         return SaveResult(
             modules_path=modules_path,
@@ -878,15 +923,15 @@ class LiveController:
         self._write_rows(path, list(header), rows)
 
     def _append_test_case_csv(self, path: str, test_case: str, module_name: str) -> None:
-        """Append a ``(test_case, module_name)`` step, skipping an exact duplicate row."""
+        """Append the step, for the selected device of a devices block, keeping the file's columns; an exact duplicate is skipped."""
         rows = self._read_rows(path)
-        existing_pairs = {
-            ((row.get("test_case") or "").strip(), (row.get("test_step") or "").strip())
-            for row in rows
-        }
-        if (test_case, module_name) not in existing_pairs:
-            rows.append({"test_case": test_case, "test_step": module_name})
-        self._write_rows(path, ["test_case", "test_step"], rows)
+        step = {"test_case": test_case, "test_step": module_name, **({"device": self.device} if self.device else {})}
+        if not any(all((row.get(column) or "").strip() == cell for column, cell in step.items()) for row in rows):
+            rows.append(step)
+        header = dict.fromkeys(["test_case", "test_step"])
+        for row in rows:
+            header.update(dict.fromkeys(key for key in row if key))
+        self._write_rows(path, list(header), rows)
 
     @staticmethod
     def _ensure_elements_stub(path: str) -> None:
@@ -955,9 +1000,6 @@ class LiveController:
         intact. A missing trailing newline on the last row is repaired before
         appending so the first new row doesn't glue onto it.
         """
-        elements = self.session.elements
-        if not elements.elements:
-            return
         present = self._existing_element_names(path)
         rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
         if not rows:
@@ -972,9 +1014,56 @@ class LiveController:
 
     # -- Devices ------------------------------------------------------------------
 
+    def _stack(self) -> Config:
+        """The config that names the driver in use: the selected device's, or the project's without a devices block."""
+        return self.session.config if self.device else self.config
+
+    def select_device(self, identifier: str, *, discard: bool = False) -> None:
+        """The keywords after this one act on ``identifier``, a device of the config's devices block.
+
+        A recording belongs to one device: with steps not yet saved this raises
+        :class:`UnsavedStepsError`, unless ``discard`` drops them.
+        """
+        devices = self.session.group.devices
+        if identifier not in devices:
+            raise OpticsError(Code.E0501, message=(
+                f"config.yaml has devices {', '.join(devices)}, and no device {identifier}." if devices
+                else f"config.yaml has no devices block, so it has no device {identifier}."))
+        if identifier == self.device:
+            return
+        if self.recorded and not discard:
+            raise UnsavedStepsError(str(self.device), len(self.recorded))
+        self._discard_recording()
+        self.device, self.session = identifier, devices[identifier]
+        self._build_registry()
+        self.driver_type = self._enabled_driver_name()
+        self.active_target_label = self._get_target_id_from_config()
+        self._nl_agent = self._nl_available = None
+        self._focus = Focus()
+
+    def _discard_recording(self) -> None:
+        """Drop the steps not saved, and put back what the store held before they stored into it."""
+        held = self.session.group.elements.elements
+        for name, before in self._unsaved_stores.items():
+            if before is None:
+                del held[name]
+                self._stored_names.discard(name)
+            else:
+                held[name] = before
+        self.recorded, self._unsaved_stores, self.saved = [], {}, True
+
+    def devices(self) -> List[str]:
+        """The devices of the config's devices block; none without one."""
+        return list(self.session.group.devices)
+
+    def _taken_names(self) -> set[str]:
+        """Names a new element cannot have, in lower case: those of the store, and the values of each device."""
+        held = (name for entry in self.config.devices.values() for name in entry.values)
+        return {name.lower() for name in [*self._session_elements().elements, *held]}
+
     def _enabled_driver_caps(self) -> Optional[Dict[str, Any]]:
         """Capabilities dict of the (single) enabled driver source, if any."""
-        for item in self.config.driver_sources:
+        for item in self._stack().driver_sources:
             for _name, details in item.items():
                 if details.enabled:
                     return details.capabilities
@@ -986,7 +1075,7 @@ class LiveController:
         ``_compose_config`` guarantees exactly one is enabled; ``unknown`` is a defensive
         fallback that should not occur in practice.
         """
-        drivers = _enabled_drivers(self.config)
+        drivers = _enabled_drivers(self._stack())
         return drivers[0] if drivers else "unknown"
 
     def _get_target_id_from_config(self) -> Optional[str]:
@@ -1012,21 +1101,22 @@ class LiveController:
     def active_target(self) -> str:
         """Human-readable label of the live target for the status bar.
 
-        e.g. ``appium:emulator-5554``, ``playwright:chromium``, ``selenium:chrome``.
+        e.g. ``appium:emulator-5554``, ``playwright:chromium``, ``selenium:chrome``;
+        with a devices block the selected device comes first, ``PH1 · appium:emulator-5554``.
         """
         label = self.active_target_label
-        if label:
-            return f"{self.driver_type}:{label}"
-        return self.driver_type or "unknown"
+        target = f"{self.driver_type}:{label}" if label else self.driver_type or "unknown"
+        return f"{self.device} · {target}" if self.device else target
 
     def supports_device_switching(self) -> bool:
         """True for Appium sessions (Android or iOS) — devices are targeted by ``udid``.
 
         The ``/device`` picker lists all connected Android (``adb``) and iOS
         (``idevice_id``) devices, and switching rebuilds the session with the chosen
-        ``udid``. Non-Appium drivers (selenium/playwright) have no device concept.
+        ``udid``. Non-Appium drivers (selenium/playwright) have no device concept, and
+        a devices block names the phone of each device itself.
         """
-        return self.driver_type == "appium"
+        return self.driver_type == "appium" and self.device is None
 
     def supports_adb_hotplug(self) -> bool:
         """True only for Android Appium — gates the ``adb`` hot-plug auto-init monitor.
@@ -1034,7 +1124,7 @@ class LiveController:
         Hot-plug auto-init polls ``adb`` and only makes sense for Android; iOS devices
         are still listed/switchable via :meth:`list_devices` and ``/device``.
         """
-        if self.driver_type != "appium":
+        if not self.supports_device_switching():
             return False
         caps = self._enabled_driver_caps() or {}
         return str(caps.get("platformName", "")).lower() == "android"
@@ -1144,7 +1234,7 @@ class LiveController:
         """
         if self._action_keyword is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0303, message="Screenshot capture unavailable")
-        image = self._action_keyword.strategy_manager.capture_screenshot()
+        image = self.session.on_device(self._action_keyword.strategy_manager.capture_screenshot)
         output_dir = os.path.join(self.folder_path, "screenshots")
         os.makedirs(output_dir, exist_ok=True)
         name = "live_capture"
@@ -1162,7 +1252,7 @@ class LiveController:
         """
         if self._action_keyword is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0303, message="Screenshot capture unavailable")
-        return self._action_keyword.strategy_manager.capture_screenshot_bytes()
+        return self.session.on_device(self._action_keyword.strategy_manager.capture_screenshot_bytes)
 
     # -- Natural-language mode ----------------------------------------------------
 
@@ -1186,7 +1276,7 @@ class LiveController:
         if self._action_keyword is None:  # pragma: no cover - defensive
             return None
         try:
-            result = self._action_keyword.strategy_manager.capture_pagesource()
+            result = self.session.on_device(self._action_keyword.strategy_manager.capture_pagesource)
         except OpticsError as exc:
             internal_logger.debug("Page source unavailable: %s", exc)
             return None
@@ -1197,7 +1287,7 @@ class LiveController:
 
     def screen_elements(self, png: bytes) -> Optional[List[dict]]:
         """Compact interactive elements for the current screen, with bounds scaled against ``png``."""
-        return read_screen(self._action_keyword, png)
+        return self.session.on_device(read_screen, self._action_keyword, png)
 
     def _get_nl_agent(self) -> NaturalLanguageAgent:
         """Build (and cache) the NL agent. Raises OpticsError if no LLM is usable."""
@@ -1331,8 +1421,9 @@ class LiveController:
         session = self._session_elements().elements if result.elements else {}
         for name, values in result.elements.items():
             new = name
-            if name.lower() in {n.lower() for n in session}:
-                new = element_name(Row("", name, "", ()), {n.lower() for n in [*session, *result.elements]})
+            taken = self._taken_names()
+            if name.lower() in taken:
+                new = element_name(Row("", name, "", ()), taken | {n.lower() for n in result.elements})
                 steps = [(keyword, [t.replace(f"${{{name}}}", f"${{{new}}}") for t in tokens]) for keyword, tokens in steps]
             session[new] = values
             self._agent_elements.add(new)
@@ -1344,8 +1435,8 @@ class LiveController:
 
     def _elements_to_save(self, present: set[str], only: set[str] | None = None) -> Iterator[tuple[str, str]]:
         """Session element rows not in ``present`` (and in ``only`` when given), with secrets redacted."""
-        for name, values in self.session.elements.elements.items():
-            if name.strip().lower() not in present and (only is None or name in only):
+        for name, values in self.session.group.elements.elements.items():
+            if name.strip().lower() not in present and name not in self._stored_names and (only is None or name in only):
                 yield from ((name, REDACTED if name in self._secret_names else value) for value in values)
 
     # -- Teardown -----------------------------------------------------------------
