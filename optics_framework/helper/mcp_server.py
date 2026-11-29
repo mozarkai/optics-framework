@@ -214,19 +214,12 @@ _TOOLS = {
 }
 
 
-def _env_number(name: str, default: float) -> float:
-    try:
-        return max(float(os.environ.get(name, "") or default), 0.0)
-    except ValueError:
-        return default
-
-
 def _call_timeout_s() -> float:
-    return _env_number(ENV_CALL_TIMEOUT_S, _DEFAULT_CALL_TIMEOUT_S) or _DEFAULT_CALL_TIMEOUT_S
+    return expose_api.env_number(ENV_CALL_TIMEOUT_S, _DEFAULT_CALL_TIMEOUT_S) or _DEFAULT_CALL_TIMEOUT_S
 
 
 def _idle_lease_s() -> int:
-    return int(_env_number(ENV_SESSION_IDLE_S, _DEFAULT_IDLE_S))
+    return int(expose_api.env_number(ENV_SESSION_IDLE_S, _DEFAULT_IDLE_S))
 
 
 def _require_fastmcp() -> None:
@@ -1087,7 +1080,7 @@ async def _shown(sid: str, name: str, device: _Device) -> Any:
 async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
     """Create the session of each device, then open the app each gives; one that cannot start says where ``setup`` is."""
     try:
-        response = await expose_api.create_session(config)
+        response = await expose_api.start_session(config)
     except HTTPException as exc:
         code, message = error_parts(exc)
         hint = error_hint(exc)

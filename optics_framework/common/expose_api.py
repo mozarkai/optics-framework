@@ -13,7 +13,7 @@ import warnings
 import hashlib
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
-from fastapi import FastAPI, HTTPException, Query, Body
+from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
@@ -56,7 +56,14 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
         await asyncio.to_thread(session_manager.terminate_all)
 
 
-app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
+def _note_client(request: Request) -> None:
+    """A request that names a session shows that its client is there, so the devices of its start call stay open."""
+    session = session_manager.get_session(request.path_params.get("session_id", ""))
+    if session is not None:
+        session.group.idle.asked()
+
+
+app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown, dependencies=[Depends(_note_client)])
 
 # Store last workspace hash per session for change detection
 workspace_hashes: Dict[str, str] = {}
@@ -554,6 +561,8 @@ _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 ENV_AI_SELF_HEAL = "OPTICS_AI_SELF_HEAL"
 ENV_LLM_PROVIDER = "OPTICS_LLM_PROVIDER"
 ENV_LLM_MODEL = "OPTICS_LLM_MODEL"
+ENV_CLIENT_IDLE_S = "OPTICS_SERVE_CLIENT_IDLE_S"
+DEFAULT_CLIENT_IDLE_S = 900.0
 DEFAULT_LLM_PROVIDER = "gemini"
 
 
@@ -658,7 +667,24 @@ async def create_session(config: SessionConfig):
     device to its session ID: send a step to that ID. The sessions share one store of ``${name}``
     values, and modules, popup rules, APIs and templates sent to one of them reach all. Stopping the
     ID of one device ends that device; the ID of the reply itself, or the last device, ends the rest.
+
+    A device that waits for its turn is kept open. When no request comes for a session of the start
+    call for ``OPTICS_SERVE_CLIENT_IDLE_S`` seconds (default 900, ``0`` for no limit), that stops until
+    the next request, so the device's server can end a session that its client left.
     """
+    return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
+
+
+def env_number(name: str, default: float) -> float:
+    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
+    try:
+        return max(float(os.environ.get(name, "") or default), 0.0)
+    except ValueError:
+        return default
+
+
+async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
+    """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
     try:
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
@@ -702,6 +728,7 @@ async def create_session(config: SessionConfig):
             apis=apis,
             templates=templates,
             devices=list(devices),
+            left_after_s=client_idle_s,
         )
         launch: Optional[asyncio.Future] = None
         try:

@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import threading
+import time
 
 import pytest
 from fastapi import HTTPException
@@ -198,6 +199,34 @@ def test_a_phone_that_waits_is_kept_open_until_its_session_ends(servers, monkeyp
         client.delete(f"/v1/sessions/{ids['PH2']}/stop")
     closed = {name: len(server.commands("quit")) for name, server in servers.items()}
     assert (during, waits, other_waits, reads["PH1"][ended:], closed) == ([True, []], True, True, [], {"PH1": 1, "PH2": 1})
+
+
+def test_phones_that_the_client_left_get_no_keep_alive_command_until_its_next_call(servers, monkeypatch):
+    monkeypatch.setenv("OPTICS_DEVICE_IDLE_S", "0.4")
+    monkeypatch.setenv("OPTICS_SERVE_CLIENT_IDLE_S", "1.2")
+    kept = {name: [] for name in servers}
+
+    def window(name):
+        if threading.current_thread().name == KEEP_ALIVE:
+            kept[name].append(time.monotonic())
+    for name, server in servers.items():
+        server.answers["get_window_size"] = lambda name=name: window(name)
+    through = []
+
+    def press(_keycode):
+        # The first key press lasts longer than the client's limit, and PH2 gets its commands all through it.
+        if not through:
+            through.append(_until(lambda before=len(kept["PH2"]): len(kept["PH2"]) >= before + 5))
+    servers["PH1"].answers["press_keycode"] = press
+    with TestClient(expose_api.app) as client:
+        group, ids = _start(client, PHONES)
+        _run(client, ids["PH1"], "Press Keycode", "4")
+        left = _until(lambda: time.monotonic() - max(kept["PH1"] + kept["PH2"]) > 1.6)
+        at_return = len(kept["PH2"])
+        _run(client, ids["PH1"], "Press Keycode", "4")
+        back = _until(lambda: len(kept["PH2"]) > at_return)
+        client.delete(f"/v1/sessions/{group}/stop")
+    assert (through, left, back) == ([True], True, True)
 
 
 def test_rules_and_modules_sent_to_one_session_of_a_start_call_reach_every_phone(servers):
