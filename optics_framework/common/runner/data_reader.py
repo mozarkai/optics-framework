@@ -341,6 +341,22 @@ def test_steps(row: dict) -> list[str]:
     return [step for name in names if (step := row.get(name, "").strip())]
 
 
+def named_entries(section: object) -> list[tuple[str, object]]:
+    """The (name, value) pairs of a YAML section written as one mapping or as a list of one-key mappings."""
+    items = [section] if isinstance(section, dict) else section
+    if not isinstance(items, list):
+        return []
+    return [entry for item in items if isinstance(item, dict) for entry in item.items()]
+
+
+def yaml_steps(written: object) -> list[str]:
+    """A YAML test case's or module's steps, written as a list or as one string; empty items are dropped."""
+    items = [written] if isinstance(written, str) else written
+    if not isinstance(items, list):
+        return []
+    return [str(step).strip() for step in items if step is not None and str(step).strip()]
+
+
 def modules_from_rows(rows: list) -> dict:
     """Module name to its (module_step, params) steps, from ``module_name,module_step,param_n`` rows."""
     modules: dict = {}
@@ -486,15 +502,11 @@ class YAMLDataReader(DataReader):
         :return: A dictionary where keys are test case names and values are lists of test steps.
         :rtype: dict
         """
-        data = self.read_file(file_path)
         test_cases = {}
-        test_cases_data = data.get("Test Cases", [])
-        for test_case in test_cases_data:
-            for name, steps in test_case.items():
-                name = name.strip()
-                if not name or not steps:
-                    continue
-                test_cases[name] = [step.strip() for step in steps if step.strip()]
+        for name, written in named_entries(self.read_file(file_path).get("Test Cases")):
+            name, steps = str(name).strip(), yaml_steps(written)
+            if name and steps:
+                test_cases[name] = steps
         return test_cases
 
     def _process_module_steps(
@@ -529,44 +541,24 @@ class YAMLDataReader(DataReader):
         :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
         :rtype: dict
         """
-        data = self.read_file(file_path)
-        modules = {}
-        modules_data = data.get("Modules", [])
+        entries = named_entries(self.read_file(file_path).get("Modules"))
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
-        known_modules = set(module_names or ()) | {
-            str(name).strip()
-            for module in modules_data
-            for name in module
-            if str(name).strip()
-        }
-
-        for module in modules_data:
-            for name, steps in module.items():
-                name = name.strip()
-                if not name or not steps:
-                    internal_logger.warning(
-                        f"Warning: Module '{name}' is empty or invalid"
-                    )
-                    continue
-                modules[name] = self._process_module_steps(steps, known_modules)
-
+        known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
+        modules = {}
+        for name, written in entries:
+            name, steps = str(name).strip(), yaml_steps(written)
+            if not name or not steps:
+                internal_logger.warning(f"Warning: Module '{name}' is empty or invalid")
+                continue
+            modules[name] = self._process_module_steps(steps, known_modules)
         return modules
 
     def read_module_names(self, file_path: str) -> Set[str]:
         """Read only the module keys, so the project-wide names pass does not parse, and
         warn about, every step that the parse pass reads again."""
-        data = self.read_file(file_path)
-        modules_data = data.get("Modules", [])
-        if not isinstance(modules_data, list):
-            return set()
-        return {
-            str(name).strip()
-            for module in modules_data
-            if isinstance(module, dict)
-            for name in module
-            if str(name).strip()
-        }
+        entries = named_entries(self.read_file(file_path).get("Modules"))
+        return {str(name).strip() for name, _ in entries if str(name).strip()}
 
     def read_elements(self, file_path: Optional[str]) -> dict:
         """
