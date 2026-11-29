@@ -190,12 +190,14 @@ def test_a_phone_that_waits_is_kept_open_until_its_session_ends(servers, monkeyp
 def test_rules_and_modules_sent_to_one_session_of_a_start_call_reach_every_phone(servers):
     servers["PH1"].page, servers["PH2"].page = RIDE, RATE_US
     servers["PH2"].answers["tap"] = lambda _positions: setattr(servers["PH2"], "page", RIDE)
+    module = "module_name,module_step,param_1,param_2\nread code,Get Text,${code},store_as=seen\n"
     with TestClient(expose_api.app) as client:
-        group, ids = _start(client, PHONES)
+        group, ids = _start(client, {**PHONES, "devices": {**PHONES["devices"], "PH1": {**PHONE, "values": {"pin": "1234"}}}})
         rules = client.put(f"/v1/sessions/{ids['PH1']}/popup_rules", json={"popup_rules": [rule_dict()]})
         modules = client.put(f"/v1/sessions/{group}/modules", json={
-            "modules_csv": "module_name,module_step,param_1,param_2\nread code,Get Text,${code},store_as=seen\n",
-            "elements_csv": "Element_Name,Element_ID\ncode,id:code\n"})
+            "modules_csv": module, "elements_csv": "Element_Name,Element_ID\ncode,id:code\n"})
+        refused = client.put(f"/v1/sessions/{ids['PH2']}/modules", json={
+            "modules_csv": module, "elements_csv": "Element_Name,Element_ID\ncode,id:gone\npin,id:pin\n"})
         _run(client, ids["PH2"], "Execute Module", "read code")
         seen = client.get(f"/v1/sessions/{group}/variables").json()["variables"]["seen"]
         client.delete(f"/v1/sessions/{group}/stop")
@@ -203,6 +205,7 @@ def test_rules_and_modules_sent_to_one_session_of_a_start_call_reach_every_phone
     closed = {name: len(server.commands("quit")) for name, server in servers.items()}
     assert (rules.status_code, modules.status_code, seen, taps, closed, expose_api.session_manager.sessions) == (
         200, 200, ["4711"], {"PH1": [], "PH2": [("tap", [(300, 350)])]}, {"PH1": 1, "PH2": 1}, {})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "E0403")
 
 
 async def test_one_mcp_start_call_opens_two_browsers_that_share_one_store(monkeypatch):
