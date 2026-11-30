@@ -222,6 +222,27 @@ class NLAgentConfig(BaseModel):
     escalation_model: str = ""
 
 
+_WCAG_TAGS = {
+    "wcag2a": ("wcag2a",),
+    "wcag2aa": ("wcag2a", "wcag2aa"),
+    "wcag21a": ("wcag2a", "wcag21a"),
+    "wcag21aa": ("wcag2a", "wcag2aa", "wcag21a", "wcag21aa"),
+    "wcag22aa": ("wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"),
+}
+Impact = Literal["minor", "moderate", "serious", "critical"]
+
+
+class AccessibilityConfig(BaseModel):
+    """The axe-core audit of each web page a batch run visits; ``fail_on`` fails the run at that impact or worse."""
+    model_config = ConfigDict(extra="forbid")
+    standard: Literal["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] = "wcag21aa"
+    fail_on: Optional[Impact] = None
+
+    @property
+    def tags(self) -> list[str]:
+        return list(_WCAG_TAGS[self.standard])
+
+
 class Config(BaseModel):
     """Default configuration structure."""
     console: bool = True
@@ -249,6 +270,14 @@ class Config(BaseModel):
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)
     permissions: Permissions = Field(default_factory=dict)
+    accessibility: Optional[AccessibilityConfig] = None
+
+    @field_validator("accessibility", mode="before")
+    @classmethod
+    def _accessibility_switch(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            return {} if value else None
+        return value
 
     @field_validator("popup_rules")
     @classmethod

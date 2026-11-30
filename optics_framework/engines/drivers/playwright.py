@@ -14,6 +14,7 @@ from playwright.async_api import (
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
+from optics_framework.common import accessibility
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import OpticsError, Code, plain
@@ -845,6 +846,20 @@ class Playwright(DriverInterface):
 
     def get_driver_session_id(self):
         return None
+
+    def current_url(self) -> str:
+        return self.page.url if self.page else ""
+
+    def audit_accessibility(self, tags: list[str]) -> dict[str, Any]:
+        self.wait_for_page_settled()
+        return self.run(self._audit_accessibility_async(tags), timeout_s=self._call_budget_s(accessibility.AUDIT_TIMEOUT_S))
+
+    async def _audit_accessibility_async(self, tags: list[str]) -> dict[str, Any]:
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        if not await self.page.evaluate(accessibility.AXE_LOADED_JS):
+            await self.page.evaluate(accessibility.axe_source())
+        return await self.page.evaluate(accessibility.AUDIT_JS, tags)
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """

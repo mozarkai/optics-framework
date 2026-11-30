@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
@@ -135,6 +136,33 @@ PHONE_CONFIG = CONFIG.replace("headless: true\n", "headless: true\n        devic
 def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, config, page, button):
     project = _project(tmp_path, [f"Launch App,{(FIXTURE / page).as_uri()}", f"Press Element,{button}"], config=config)
     assert run_project(project, use_printer=False) is False
+
+
+@pytest.mark.parametrize(("settings", "passed"), [
+    ("", True),
+    ("accessibility: true\n", True),
+    ("accessibility:\n  fail_on: critical\n", False),
+], ids=["off", "report", "gate"])
+def test_accessibility_audit_scores_each_page_the_run_visits(tmp_path, settings, passed):
+    project = _project(tmp_path, [f"Launch App,{(FIXTURE / 'inaccessible.html').as_uri()}"], config=CONFIG + settings)
+
+    assert run_project(project, use_printer=False) is passed
+    output = tmp_path / "execution_output"
+    gate_cases = ET.parse(output / "junit_output.xml").findall(".//testcase[@name='Accessibility']/failure")
+    assert len(gate_cases) == (0 if passed else 1)
+    if not settings:
+        assert not (output / "accessibility.json").exists()
+        return
+    report = json.loads((output / "accessibility.json").read_text())
+    pages = {pathlib.PurePosixPath(page["url"]).name: page for page in report["pages"]}
+    assert pages["index.html"]["score"] == 100
+    offers = pages["inaccessible.html"]
+    assert {(v["rule"], v["impact"], tuple(v["criteria"])) for v in offers["violations"]} == {
+        ("image-alt", "critical", ("1.1.1",)),
+        ("color-contrast", "serious", ("1.4.3",)),
+    }
+    assert 0 < offers["score"] < 100
+    assert "banner.png" in (output / "accessibility.html").read_text()
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):

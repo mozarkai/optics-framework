@@ -26,6 +26,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("report", (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
         "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream",
+        "common.accessibility", "common.accessibility_report",
     )),
     ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen")),
     ("locator pipeline", (

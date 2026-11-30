@@ -55,6 +55,7 @@ from optics_framework.common.events import (
 from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates, written_raw
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.accessibility import ACCESSIBILITY_CASE, start_audit
 from optics_framework.common import fallback, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
@@ -255,6 +256,7 @@ class TestRunner(Runner):
         self.event_manager = event_manager
         self._clear_failure()
         self.popup_run = PopupRun()
+        self.accessibility = start_audit(self.config.accessibility, session.driver)
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -631,6 +633,8 @@ class TestRunner(Runner):
             healed=heal_extra(heal, self._steps_with_refs(heal, keyword_node.params)) if heal else None,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
+        if self.accessibility:
+            self.accessibility.visit()
         return True
 
     def _steps_with_refs(self, heal: dict[str, Any], params: List[str]) -> list[dict[str, Any]]:
@@ -728,6 +732,8 @@ class TestRunner(Runner):
                 "End-of-run artifact capture skipped: driver session unavailable."
             )
             return
+        if self.accessibility:
+            self.accessibility.visit()
         try:
             config = self.session.config
             strategy_manager = self._strategy_manager()
@@ -809,18 +815,35 @@ class TestRunner(Runner):
             with open(out_path, "w", encoding="utf-8") as f:
                 json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
             internal_logger.debug("Detected errors written to %s", out_path)
-            detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
-            self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
-            self.result_printer.print_tree_log(detection)
-            handler = get_junit_handler_registry().get_handler(self.session_id)
-            if handler:
-                handler.add_detected_errors(self.session_id, matched)
-            await self._send_event(
-                EntityType.TEST_CASE, TestCaseNode(name=ON_SCREEN_ERROR_CASE, id=detection.id), EventStatus.FAIL,
-                reason="; ".join(describe_detected_error(m) for m in matched),
+            await self._fail_found_case(
+                ON_SCREEN_ERROR_CASE, "OnScreenError", [(describe_detected_error(m), m["error_code"]) for m in matched],
             )
         except Exception as e:
             internal_logger.warning("Error detection scan failed: %s", e)
+
+    async def _fail_found_case(self, name: str, kind: str, failures: list[tuple[str, Optional[str]]]) -> None:
+        """Fail the run with a test case of its own for what it found on screen, so the report names it."""
+        found = TestCaseResult(id=str(uuid.uuid4()), name=name, elapsed="0.00s", status="FAIL")
+        self.result_printer.test_state[name] = found
+        self.result_printer.print_tree_log(found)
+        handler = get_junit_handler_registry().get_handler(self.session_id)
+        if handler:
+            handler.add_failing_case(self.session_id, name, kind, failures)
+        await self._send_event(
+            EntityType.TEST_CASE, TestCaseNode(name=name, id=found.id), EventStatus.FAIL,
+            reason="; ".join(message for message, _ in failures),
+        )
+
+    async def _finish_accessibility(self) -> None:
+        if not (self.accessibility and self.accessibility.pages):
+            return
+        try:
+            self.accessibility.write(self.config.execution_output_path, self.config.name or self.session_id)
+        except OSError as e:
+            internal_logger.warning("Accessibility report not written: %s", e)
+        breaches = self.accessibility.breaches()
+        if breaches:
+            await self._fail_found_case(ACCESSIBILITY_CASE, "Accessibility", [(line, None) for line in breaches])
 
     async def _process_module(
         self,
@@ -1170,6 +1193,7 @@ class TestRunner(Runner):
         finally:
             test_context.popup_run.reset(popup_binding)
             self._write_failed_steps_elements()
+            await self._finish_accessibility()
             for line in self.popup_run.summary_lines():
                 execution_logger.info(line)
         self.result_printer.stop_live()
@@ -1226,6 +1250,8 @@ class PytestRunner(Runner):
         self._clear_failure()
         self._stop: Optional[BaseException] = None
         self.popup_run = PopupRun()
+        if self.config.accessibility:
+            internal_logger.warning("The accessibility audit runs only with the default runner, so this pytest run skips it.")
         PytestRunner.instance = self
 
     def resolve_param(self, param: str) -> str:

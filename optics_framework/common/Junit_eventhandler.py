@@ -196,6 +196,7 @@ class JUnitEventHandler(EventSubscriber):
         self.suite_name = suite_name
         self.testsuites = ET.Element("testsuites")
         self.session_suites: Dict[str, ET.Element] = {}
+        self.found_cases: List[tuple[ET.Element, ET.Element]] = []
         self.testcase_cases: Dict[str, ET.Element] = {}
         self.start_times: Dict[str, float] = {}
         self.module_names: Dict[str, str] = {}
@@ -347,7 +348,15 @@ class JUnitEventHandler(EventSubscriber):
                 int(testsuite.get("skipped", "0")) + 1))
 
     def add_detected_errors(self, session_id: str, detected: list) -> None:
-        """Insert a synthetic testcase with <failure> elements for detected on-screen errors.
+        self.add_failing_case(
+            session_id, ON_SCREEN_ERROR_CASE, "OnScreenError",
+            [(describe_detected_error(err), err["error_code"]) for err in detected],
+        )
+
+    def add_failing_case(
+        self, session_id: str, name: str, kind: str, failures: list[tuple[str, Optional[str]]],
+    ) -> None:
+        """Insert a synthetic testcase with one <failure> per ``(message, code)`` for what the run found on its own.
 
         Using a real testcase (rather than <properties>) means standard CI tools
         (Jenkins, GitLab CI, GitHub Actions) will surface the failures and mark
@@ -357,23 +366,23 @@ class JUnitEventHandler(EventSubscriber):
         the session suite is created here if needed and those events attach to
         it once they are processed.
         """
-        if not detected:
+        if not failures:
             return
         session_suite = self._session_suite(session_id)
         testcase = ET.SubElement(
             session_suite, "testcase",
-            name=ON_SCREEN_ERROR_CASE,
+            name=name,
             classname=self._classname(session_id),
             kind=CaseKind.TEST.value,
             time="0",
             status=EventStatus.FAIL.value,
         )
-        for err in detected:
-            msg = describe_detected_error(err)
-            failure = ET.SubElement(testcase, "failure", message=msg, type="OnScreenError", code=err["error_code"])
-            failure.text = msg
+        for message, code in failures:
+            failure = ET.SubElement(testcase, "failure", message=message, type=kind, **({"code": code} if code else {}))
+            failure.text = message
+        self.found_cases.append((session_suite, testcase))
         session_suite.set("tests", str(int(session_suite.get("tests", "0")) + 1))
-        session_suite.set("failures", str(int(session_suite.get("failures", "0")) + len(detected)))
+        session_suite.set("failures", str(int(session_suite.get("failures", "0")) + len(failures)))
 
     def _flush_json(self):
         if self.json_output_path is None:
@@ -404,15 +413,14 @@ class JUnitEventHandler(EventSubscriber):
 
     def close(self):
         self._mark_unfinished()
-        self._move_detection_last()
+        self._move_found_cases_last()
         self.flush()
 
-    def _move_detection_last(self) -> None:
-        """Put the on-screen error test case after the test cases, which may still have been queued when it was added."""
-        for suite in self.session_suites.values():
-            for testcase in suite.findall(f"testcase[@name='{ON_SCREEN_ERROR_CASE}']"):
-                suite.remove(testcase)
-                suite.append(testcase)
+    def _move_found_cases_last(self) -> None:
+        """Put the cases ``add_failing_case`` added after the test cases, which may still have been queued then."""
+        for suite, testcase in self.found_cases:
+            suite.remove(testcase)
+            suite.append(testcase)
 
     def _mark_unfinished(self) -> None:
         for session_id, suite in self.session_suites.items():
