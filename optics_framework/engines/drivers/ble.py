@@ -565,14 +565,19 @@ class BLEDriver(DriverInterface):
 
     def _search_opened(self, method: str, box: Optional[tuple[float, float]], name: str) -> bool:
         """Open the search; false when a phone's screen stayed as it was, since keys typed into the app in front can open any page of it."""
+        # A computer's search box leaves most of the screen as it was, so only a phone is checked.
         with _mapped():
             self._leave_for_search(method)
-        start = self._read()
+        start = (self._read_texts() or self._read_texts()) if self.platform.touch else []
         with _mapped():
             self._open_search(method, box)
-        opened = self._read()
-        # A computer's search box leaves most of the screen as it was.
-        if not (self.platform.touch and start and opened and _texts(start)) or _overlap(start, opened) < SAME_SCREEN:
+        if not self.platform.touch:
+            return True
+        opened = self._read_texts() or self._read_texts()
+        if not start or not opened:
+            internal_logger.info(f"The camera did not read the screen around {method}, so '{name}' was not typed")
+            return False
+        if _overlap(start, opened) < SAME_SCREEN:
             return True
         if method == "launcher_key":
             # The home screen always opens the system search, so a tap on what this screen shows could hit the app.
