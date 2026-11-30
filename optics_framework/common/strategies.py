@@ -44,12 +44,17 @@ def one_capture_per_source() -> Iterator[None]:
             _held_frames.reset(token)
 
 
-@contextmanager
-def changing_screen() -> Iterator[None]:
-    """Around an action: the frames held before it are dropped, and every capture inside it is new."""
+def drop_held_frames() -> None:
+    """The screen has moved on: the next capture of each source is new."""
     held = _held_frames.get()
     if held:
         held.clear()
+
+
+@contextmanager
+def changing_screen() -> Iterator[None]:
+    """Around an action: the frames held before it are dropped, and every capture inside it is new."""
+    drop_held_frames()
     token = _held_frames.set(None)
     try:
         yield
@@ -966,6 +971,13 @@ class StrategyManager:
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    def only_vision_finds(self, element: str) -> bool:
+        """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
+        _, text_only = utils.parse_text_only_prefix(element)
+        element_type = utils.determine_element_type(element)
+        able = [s for s in self._locate_strategies(text_only) if s.supports(element_type, s.element_source)]
+        return bool(able) and all(_is_vision(s) for s in able)
 
     def _locate_strategies(self, text_only: bool) -> list:
         if not text_only:
