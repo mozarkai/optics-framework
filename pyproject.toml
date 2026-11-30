@@ -54,6 +54,7 @@ packaging = ">=24"
 appium-python-client = { version = ">=6.1.2,<7.0", optional = true }
 selenium = { version = ">=4.10,<5.0", optional = true }
 playwright = { version = ">=1.40,<2.0", optional = true }
+websockets = { version = ">=13.0,<17.0", optional = true }
 airhand = { version = ">=0.1.7,<0.2", optional = true }
 easyocr = { version = ">=1.7,<2.0", optional = true }
 pytesseract = { version = ">=0.3.10,<0.4.0", optional = true }
@@ -75,7 +76,7 @@ fastmcp = { version = ">=3.4.4,<5.0.0", optional = true }
 # and the config key you enable are the same word.
 appium = ["appium-python-client"]
 selenium = ["selenium"]
-playwright = ["playwright"]
+playwright = ["playwright", "websockets"]
 ble = ["airhand"]
 easyocr = ["easyocr"]
 pytesseract = ["pytesseract", "pillow"]
@@ -88,14 +89,14 @@ anthropic = ["anthropic"]
 mcp = ["fastmcp"]
 # Convenience bundles.
 mobile = ["appium-python-client"]
-web = ["selenium", "playwright"]
+web = ["selenium", "playwright", "websockets"]
 vision = [
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth",
 ]
 llm = ["google-genai", "openai", "anthropic"]
 all = [
-	"appium-python-client", "selenium", "playwright", "airhand",
+	"appium-python-client", "selenium", "playwright", "websockets", "airhand",
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth", "google-genai", "openai", "anthropic",
 ]

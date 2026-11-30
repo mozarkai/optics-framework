@@ -53,6 +53,7 @@ KEYWORD_CLASSES = ("ActionKeyword", "AppManagement", "Verifier")
 RESOURCE_KEYWORDS = frozenset({"capture_screenshot", "capture_pagesource", "get_screen_elements"})
 HIDDEN_KEYWORDS = RESOURCE_KEYWORDS | {
     "start_appium_session", "initialise_setup", "get_driver_session_id", "get_interactive_elements",
+    "execute_main_script",
 }
 COORDINATE_TAPS = frozenset({"press_by_coordinates", "press_by_percentage"})
 COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}

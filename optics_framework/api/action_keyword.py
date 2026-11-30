@@ -3,6 +3,7 @@ import itertools
 import shlex
 import time
 import json
+import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
@@ -13,6 +14,7 @@ from optics_framework.common.strategies import (
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import keyword_outcome, test_context, utils
+from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.agent_core import bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
@@ -297,6 +299,7 @@ class ActionKeyword:
         )
         self.session = builder.session
         session_config = builder.session_config
+        self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._own_popup_run = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
@@ -817,6 +820,57 @@ class ActionKeyword:
             element, "press_element", act, (repeat, offset_x, offset_y),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
+
+    def upload_file(self, element: str, paths: str, index: str = "0", event_name: Optional[str] = None) -> None:
+        """
+        Give files to a file field, or to the file chooser that an element opens when pressed.
+
+        :param element: The file field, its label, or the element that opens the file chooser.
+        :param paths: One file, or several files split by ``|``, from the project folder.
+        :param index: Index of the element if multiple matches are found.
+        :param event_name: The event triggering the upload.
+        """
+        refuse_server_read(self._config, "Upload File")
+        files = [str(pathlib.Path(self._config.project_path or "", pathlib.Path(p.strip()).expanduser())) for p in paths.split("|")]
+        missing = [f for f in files if not pathlib.Path(f).is_file()]
+        if missing:
+            raise OpticsError(Code.E0501, f"No file at {', '.join(missing)}")
+
+        def act(located: Any) -> None:
+            self.driver.upload_files(located, files)
+            if event_name:
+                self.session.event_sdk.capture_event(event_name)
+
+        self._locate_and_act(element, "upload_file", act, (paths,), index=index)
+
+    def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
+        """
+        Answer the alert, confirm and prompt dialogs that come next. Until this keyword runs, dialogs are dismissed.
+
+        :param answer: ``accept`` or ``dismiss``.
+        :param text: The text a prompt dialog gets when it is accepted.
+        """
+        choice = answer.strip().lower()
+        if choice not in ("accept", "dismiss"):
+            raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
+        self.driver.handle_dialogs(choice == "accept", text)
+
+    @utils.stores_result
+    def get_dialog_message(self) -> Optional[str]:
+        """The message of the last dialog that came, or None."""
+        return self.driver.dialog_message()
+
+    @utils.stores_result
+    def wait_for_download(self, file_name: Optional[str] = None, timeout: str = "30") -> str:
+        """
+        Wait for a download and save it in the execution output's downloads folder.
+
+        :param file_name: A part of the file name to wait for; any download when left out.
+        :param timeout: Seconds to wait.
+        :return: The path of the saved file.
+        """
+        folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
+        return self.driver.wait_for_download(file_name, float(timeout), str(folder))
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """
@@ -1453,6 +1507,17 @@ class ActionKeyword:
             internal_logger.debug(f'Not valid JSON, using as script directly: {e}')
 
         return script, args
+
+    @utils.stores_result
+    def execute_main_script(self, script: str) -> Any:
+        """
+        Run JavaScript in the main process of an Electron app that the Playwright driver started.
+
+        :param script: An expression, or the body of an async function that uses ``return``; ``electron`` is in scope.
+        :return: The value of the script.
+        """
+        refuse_server_read(self._config, "Execute Main Script")
+        return self.driver.execute_main_script(script)
 
     @utils.stores_result
     def execute_script(self, script_or_json: str, event_name: Optional[str] = None) -> Any:

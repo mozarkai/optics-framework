@@ -332,6 +332,9 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
             f"{name}: a remote session reads the camera the server sets in WEBCAM_SCREENSHOT_URL",
             hint="Leave out camera_index and url to use the server's camera, or use a stdio MCP server on the machine the camera is plugged into.",
         )
+    if name == "playwright" and {"app", "args", "env"} & capabilities.keys():
+        # The server would start a program of its own disk, with arguments and environment the caller picks.
+        raise OpticsError(Code.E0501, f"{name}: an Electron app works only through a local stdio MCP server or a project's config.yaml")
     if "profile" in capabilities:
         # A host profile carries the server owner's sign-ins, so only a local stdio client may use one.
         raise OpticsError(Code.E0501, f"{name}: a browser profile works only through a local stdio MCP server")

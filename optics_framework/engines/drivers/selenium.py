@@ -1,7 +1,8 @@
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException
+from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
+from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
@@ -253,6 +254,23 @@ class SeleniumDriver(DriverInterface):
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
+
+    def upload_files(self, element: Any, paths: list[str]) -> None:
+        field = None if isinstance(element, tuple) else self.require_webdriver().execute_script(
+            "const el = arguments[0]; return el.type === 'file' ? el : el.control || null;", element,
+        )
+        if field is None or field.get_attribute("type") != "file":
+            raise OpticsError(Code.E0105, "Selenium cannot answer a file chooser: name the file field or its label")
+        driver = self.require_webdriver()
+        try:
+            with driver.file_detector_context(LocalFileDetector):
+                field.send_keys("\n".join(paths))
+        except WebDriverException as e:
+            # A Grid takes the files uploaded; a lone driver server has no upload command and reads the paths itself.
+            if "unknown command" not in (e.msg or ""):
+                raise
+            with driver.file_detector_context(UselessFileDetector):
+                field.send_keys("\n".join(paths))
 
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         """

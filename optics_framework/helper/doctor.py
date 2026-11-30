@@ -164,8 +164,8 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
     return rows
 
 
-def check_web(playwright_remote: bool = False) -> list[Check]:
-    return [_playwright_row(playwright_remote), _selenium_row()]
+def check_web(playwright_browser: str | None = None) -> list[Check]:
+    return [_playwright_row(playwright_browser), _selenium_row()]
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
@@ -275,15 +275,15 @@ def _appium_row(host: str, port: int) -> Check:
     return Check(_APPIUM_SERVER, "ok", f"reachable at {host}:{port}")
 
 
-def _playwright_row(remote: bool = False) -> Check:
+def _playwright_row(browser: str | None = None) -> Check:
     try:
         version("playwright")
     except PackageNotFoundError:
         return Check(_PLAYWRIGHT_BROWSER, "warn",
                      "Playwright package not installed",
                      "optics setup --install playwright")
-    if remote:
-        return Check(_PLAYWRIGHT_BROWSER, "ok", "remote browser configured; no local download needed")
+    if browser:
+        return Check(_PLAYWRIGHT_BROWSER, "ok", f"{browser} configured; no local download needed")
     if _playwright_chromium_downloaded():
         return Check(_PLAYWRIGHT_BROWSER, "ok", "Chromium download found")
     return Check(_PLAYWRIGHT_BROWSER, "warn",
@@ -428,7 +428,7 @@ def validate_project(folder: str) -> list[Check]:
 
     for driver, cfg in sorted(drivers.items()):
         rows.append(_source_row(driver, sources))
-        rows.append(_settings_row(driver, cfg))
+        rows.append(_settings_row(driver, cfg, folder))
 
     if all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
@@ -487,13 +487,16 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
                  "Enable at least one matching entry under elements_sources.")
 
 
-def _settings_row(driver: str, cfg: dict) -> Check:
+def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
     caps = cfg.get("capabilities") or {}
     problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
     if driver in ("appium", "selenium") and not cfg.get("url"):
         problems, fatal = ["url is missing", *problems], True
-    if driver == "playwright" and not caps.get("browser"):
+    if driver == "playwright" and caps.get("app"):
+        problems = _electron_problems(caps["app"], folder)
+        fatal = bool(problems)
+    elif driver == "playwright" and not caps.get("browser"):
         problems.append("capabilities.browser missing (chromium is the default)")
     if driver == "ble":
         problems.extend(_ble_problems(caps))
@@ -502,6 +505,16 @@ def _settings_row(driver: str, cfg: dict) -> Check:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
                  "Edit config.yaml in this project folder.")
+
+
+def _electron_problems(app: Any, folder: str) -> list[str]:
+    from optics_framework.engines.drivers.electron_app import executable
+
+    try:
+        command = executable(Path(folder, Path(str(app)).expanduser()))
+    except OpticsError as exc:
+        return [exc.message]
+    return [] if Path(command[0]).is_file() else [f"no Electron at {command[0]}"]
 
 
 def _ble_problems(caps: Any) -> list[str]:
@@ -749,13 +762,16 @@ def _appium_target(folder: str) -> tuple[str, int] | None:
     return _split_host_port(cfg.get("url")) if cfg is not None else None
 
 
-def _playwright_is_remote(folder: str | None) -> bool:
-    """Whether an enabled playwright driver entry carries a url, so the browser is remote."""
+def _playwright_browser(folder: str | None) -> str | None:
+    """The browser an enabled playwright entry brings, so no Chromium download is needed: a remote one or an Electron app."""
     data, _ = _load_project_yaml(folder) if folder else (None, None)
-    if data is None:
-        return False
-    cfg = _enabled_entries(data.get("driver_sources")).get("playwright")
-    return isinstance(cfg, dict) and bool(cfg.get("url"))
+    cfg = _enabled_entries(data.get("driver_sources")).get("playwright") if data is not None else None
+    if not isinstance(cfg, dict):
+        return None
+    if cfg.get("url"):
+        return "remote browser"
+    caps = cfg.get("capabilities")
+    return "Electron app" if isinstance(caps, dict) and caps.get("app") else None
 
 
 def _split_host_port(url: object) -> tuple[str, int] | None:
@@ -875,7 +891,7 @@ def diagnose(folder: str | None = None) -> Diagnosis:
         ("Engines", check_engines()),
         ("Mobile", check_mobile(host, port)),
         ("Desktop", check_desktop(host, port, target=target)),
-        ("Web", check_web(_playwright_is_remote(folder))),
+        ("Web", check_web(_playwright_browser(folder))),
     ]
     ble_caps = _ble_caps(folder)
     usb_rows = check_usb_screen(_usb_caps(folder), ble_caps)

@@ -206,7 +206,7 @@ _RESULT_CHARS = 2000
 _FACT_CHARS = 700
 _JPEG_EDGE = 1024
 _JPEG_QUALITY = 70
-_DESTRUCTIVE_KEYWORDS = frozenset({"force_terminate_app", "close_and_terminate_app", "execute_script"})
+_DESTRUCTIVE_KEYWORDS = frozenset({"force_terminate_app", "close_and_terminate_app", "execute_script", "execute_main_script", "close_window"})
 _TOOLS = {
     "tap": ("tap", 'tap(target="e7", expect_present=["Welcome"])'),
     "type": ("type_text", 'type_text(target="e3", text="a@b.c")'),
