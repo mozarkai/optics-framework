@@ -203,6 +203,59 @@ def _row(text, x, y):
     return {"text": text, "bounds": {"x1": x, "y1": y, "x2": x + 30 * len(text), "y2": y + 40}}
 
 
+class NavigationStack:
+    """An iOS app three pages deep that goes back on Cmd+[ or a drag from the left edge, where the app lets them."""
+
+    def __init__(self, fake, pops_on, blank=()):
+        self.fake, self.pops_on, self.blank, self.pages, self.seen, self.reads = fake, pops_on, blank, ["Settings", "General", "About"], 0, 0
+
+    def read(self):
+        for command, *args in self.fake.commands[self.seen:]:
+            key = (command, args) == ("key", ["cmd+["])
+            edge = command == "swipe" and float(args[0]) == 0
+            if (key and "key" in self.pops_on or edge and "edge" in self.pops_on) and len(self.pages) > 1:
+                self.pages.pop()
+        self.seen = len(self.fake.commands)
+        self.reads += 1
+        if self.reads in self.blank:
+            return []
+        page, back = self.pages[-1], self.pages[-2:-1]
+        return [_row("12:00", 40, 30), *[_row(label, 40, 150) for label in back], _row(page, 500, 150), _row(f"{page} list", 40, 1200)]
+
+
+@pytest.mark.parametrize("pops_on, blank, sent, page", [
+    (("key", "edge"), (), ["key"], "General"),
+    (("edge",), (), ["key", "swipe"], "General"),
+    ((), (), ["key", "swipe"], None),
+    (("edge",), (1,), ["key"], "About"),
+    (("edge",), (2, 3), ["key"], "About"),
+], ids=[
+    "a stock stack goes back on Cmd+[ once", "an app that ignores Cmd+[ goes back on an edge drag", "a sheet stays",
+    "a blank first read sends Cmd+[ unchecked", "blank reads after Cmd+[ send nothing more",
+])
+def test_go_back_on_ios_tries_cmd_bracket_then_an_edge_drag(plugged, pops_on, blank, sent, page):
+    fake = plugged()
+    phone = NavigationStack(fake, pops_on, blank)
+    driver = make_driver(fake, "ios")
+    driver.attach_screen(phone.read)
+    if page:
+        driver.go_back()
+    else:
+        with pytest.raises(OpticsError) as raised:
+            driver.go_back()
+        assert raised.value.code == Code.E0405
+    assert [command[0] for command in fake.commands if command[0] in ("key", "swipe")] == sent
+    assert phone.pages[-1] == (page or "About")
+
+
+def test_go_back_on_ios_without_a_camera_sends_cmd_bracket(plugged):
+    fake = plugged()
+    driver = make_driver(fake, "ios")
+    driver.go_back()
+    driver.press_keycode("back")
+    assert fake.commands == [("key", "cmd+["), ("key", "cmd+[")]
+
+
 class Launcher:
     """A phone whose launcher reacts to the dongle as one kind of real launcher does."""
 

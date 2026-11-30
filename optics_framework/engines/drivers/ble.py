@@ -67,11 +67,21 @@ NEW_SCREEN = 0.5
 SAME_SCREEN = 0.8
 # Scrolls of about 0.65 screens each; an app list of 300 apps is about 12.
 LIST_SCROLLS = 15
+# A drag from the left edge goes back on iOS, unless it starts over a horizontal scroll view such as a tab pager; the navigation bar holds none.
+EDGE_DRAG = ("edge", "a drag from the left edge")
+EDGE_DRAG_Y = 0.10
+EDGE_DRAG_LENGTH = 0.45
+# A back replaces the title in the top band; a key the app ignored leaves it there.
+TOP_BAND = 0.15
+# The back control at the top left names the page it goes back to, so it stays when a back works.
+BACK_LABEL = 0.3
+BACK_SETTLE_S = 0.5
 
 
 @dataclass(frozen=True)
 class Platform:
-    back: Optional[tuple[str, str]]
+    # The (dongle method, argument) pairs that go back, tried in order; only a ladder of two or more reads the screen.
+    back: tuple[tuple[str, str], ...]
     launcher: Optional[str]
     touch: bool
     media_home: bool
@@ -97,7 +107,7 @@ class Platform:
 
 PLATFORMS: dict[str, Platform] = {
     "android": Platform(
-        ("media", "back"),
+        (("media", "back"),),
         None,
         touch=True,
         media_home=True,
@@ -110,7 +120,7 @@ PLATFORMS: dict[str, Platform] = {
         brightness_steps=10,
     ),
     "ios": Platform(
-        None,
+        (("key", "cmd+["), EDGE_DRAG),
         "cmd+space",
         touch=True,
         media_home=True,
@@ -120,9 +130,9 @@ PLATFORMS: dict[str, Platform] = {
         wheel=IOS_WHEEL,
         brightness_steps=16,
     ),
-    "macos": Platform(("key", "cmd+["), "cmd+space", touch=False, media_home=False, select_all="cmd+a", wheel=DESKTOP_WHEEL),
-    "windows": Platform(("key", "alt+left"), "ctrl+escape", touch=False, media_home=False, wheel=DESKTOP_WHEEL),
-    "linux": Platform(("key", "alt+left"), None, touch=False, media_home=False, wheel=DESKTOP_WHEEL),
+    "macos": Platform((("key", "cmd+["),), "cmd+space", touch=False, media_home=False, select_all="cmd+a", wheel=DESKTOP_WHEEL),
+    "windows": Platform((("key", "alt+left"),), "ctrl+escape", touch=False, media_home=False, wheel=DESKTOP_WHEEL),
+    "linux": Platform((("key", "alt+left"),), None, touch=False, media_home=False, wheel=DESKTOP_WHEEL),
 }
 
 
@@ -276,8 +286,6 @@ class BLEDriver(DriverInterface):
         return lost or (isinstance(exc, OpticsError) and exc.code == Code.E0106)
 
     def supports(self, capability: str) -> bool:
-        if capability == "go_back":
-            return self.platform.back is not None
         if capability == "point_at":
             return not self.platform.finger
         opens_apps = bool(self.capabilities.launch_methods)
@@ -385,9 +393,32 @@ class BLEDriver(DriverInterface):
             self._dongle.key("backspace")
 
     def go_back(self, event_name: Optional[str] = None) -> None:
-        self._require("go_back")
         self._begin_action(event_name)
-        kind, name = self.platform.back
+        methods = self.platform.back
+        before = self._read_texts() if len(methods) > 1 and self._read_screen else None
+        if not before:
+            self._send_back(methods[0])
+            if len(methods) > 1:
+                internal_logger.warning(f"Sent {methods[0][1]} to go back; the screen was not read, so the back is not checked")
+            return
+        for method in methods:
+            self._send_back(method)
+            time.sleep(BACK_SETTLE_S)
+            after = self._read_texts() or self._read_texts()
+            if not after:
+                internal_logger.warning(f"Sent {method[1]} to go back; the screen was not read after it, so the back is not checked")
+                return
+            if _went_back(before, after, self.capabilities.frame):
+                return
+            internal_logger.info(f"{method[1]} did not go back")
+        raise OpticsError(Code.E0405, message=f"Nothing went back: tried {' and '.join(method[1] for method in methods)}",
+                          hint="Tap the app's own back control, usually at the top left of the screen.")
+
+    def _send_back(self, method: tuple[str, str]) -> None:
+        if method == EDGE_DRAG:
+            self._drag((0.0, EDGE_DRAG_Y), (EDGE_DRAG_LENGTH, EDGE_DRAG_Y), SWIPE_MS)
+            return
+        kind, name = method
         with _mapped():
             getattr(self._dongle, kind)(name)
 
@@ -542,6 +573,9 @@ class BLEDriver(DriverInterface):
                 raise
             internal_logger.warning(f"The camera did not read the screen: {exc}")
             return None
+
+    def _read_texts(self) -> list[dict]:
+        return [row for row in self._read() or [] if _key(row.get("text", ""))]
 
     def _type_query(self, method: str, name: str, box: Optional[tuple[float, float]]) -> None:
         if method in DRAWER_METHODS:
@@ -740,9 +774,29 @@ def _search_box_at(rows: list[dict], height: int) -> Optional[tuple[float, float
 
 def _overlap(a: list[dict], b: list[dict]) -> float:
     """The share of the texts on either screen that both screens show."""
-    first, second = ({_key(row.get("text", "")) for row in rows} - {""} for rows in (a, b))
+    first, second = _texts(a), _texts(b)
     both = first | second
     return len(first & second) / len(both) if both else 1.0
+
+
+def _texts(rows: list[dict]) -> set[str]:
+    return {_key(row.get("text", "")) for row in rows} - {""}
+
+
+def _top_texts(rows: list[dict], frame: Frame) -> set[str]:
+    return _texts([
+        row for row in rows
+        if STATUS_BAR * frame.height <= (_box(row)[1] + _box(row)[3]) / 2 < TOP_BAND * frame.height
+        and (_box(row)[0] + _box(row)[2]) / 2 >= BACK_LABEL * frame.width
+    ])
+
+
+def _went_back(before: list[dict], after: list[dict], frame: Frame) -> bool:
+    """Most of the top band's texts are gone; the whole screen counts when the top band has none."""
+    shown, still = _top_texts(before, frame), _top_texts(after, frame)
+    if not shown:
+        shown, still = _texts(before), _texts(after)
+    return len(shown & still) < len(shown) / 2
 
 
 def _near(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
