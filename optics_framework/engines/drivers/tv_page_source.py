@@ -13,11 +13,14 @@ from typing import Any
 
 from lxml import etree  # type: ignore[import-untyped]
 
-# ES5 for webOS 4 (Chrome 53) and Tizen 5.5 (Chrome 69). Each node is [tag, attributes, text, box, focused, children].
-# A node that is not drawn keeps its tag and attributes, since XPath still counts it in the app, but has no text or box.
+# ES5 for webOS 4 (Chrome 53) and Tizen 5.5 (Chrome 69). Each node is [tag, attributes, box, focused, content], its
+# content the text and child nodes in document order. A node that is not drawn keeps its tag and attributes, since
+# XPath still counts it in the app, but has no text or box. An svg is left out with its subtree: Chromedriver's XPath
+# cannot name an SVG element by its tag, so no path through one would find its node in the app.
+# Whitespace collapses as XPath's normalize-space() collapses it, so a text read here matches the same text in the app.
 SNAPSHOT_JS = r"""
 var SKIP = {HEAD: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, LINK: 1, META: 1, svg: 1};
-var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, MAX_TEXT = 300;
+var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, ELEMENT = 1, TEXT = 3;
 var active = document.activeElement;
 function keeps(el) { return !SKIP[el.tagName] && XML_NAME.test(el.tagName); }
 function attributes(el) {
@@ -28,17 +31,16 @@ function attributes(el) {
   }
   return out;
 }
-function ownText(el) {
-  var text = '';
-  for (var i = 0; i < el.childNodes.length; i++) if (el.childNodes[i].nodeType === 3) text += el.childNodes[i].nodeValue;
-  return text.replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
-}
-function snap(el, hidden) {
-  hidden = hidden || !el.getClientRects().length && getComputedStyle(el).display !== 'contents';
-  var children = [], r = hidden ? null : el.getBoundingClientRect();
-  for (var child = el.firstElementChild; child; child = child.nextElementSibling) if (keeps(child)) children.push(snap(child, hidden));
+function snap(el, unlaid) {
+  unlaid = unlaid || !el.getClientRects().length && getComputedStyle(el).display !== 'contents';
+  var shown = !unlaid && getComputedStyle(el).visibility === 'visible';
+  var content = [], r = shown ? el.getBoundingClientRect() : null;
+  for (var node = el.firstChild; node; node = node.nextSibling) {
+    if (node.nodeType === TEXT && shown) content.push(node.nodeValue.replace(/[ \t\r\n]+/g, ' '));
+    else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid));
+  }
   var box = r && r.width && r.height ? [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)] : null;
-  return [el.tagName.toLowerCase(), attributes(el), hidden ? '' : ownText(el), box, el === active, children];
+  return [el.tagName.toLowerCase(), attributes(el), box, el === active, content];
 }
 return JSON.stringify(snap(document.documentElement, false));
 """
@@ -52,17 +54,30 @@ def _xml_text(value: str) -> str:
 
 
 def _element(node: list[Any]) -> Any:
-    tag, attributes, text, box, focused, children = node
+    tag, attributes, box, focused, content = node
     element = etree.Element(tag)
+    # A value XML cannot hold as it is would name a node the app does not have, so it is left out, not altered.
     for name, value in attributes.items():
-        element.set(name, _xml_text(value))
+        if _xml_text(value) == value:
+            element.set(name, value)
     if box:
         element.set("bounds", "[{},{}][{},{}]".format(*box))
     if focused:
         element.set("focused", FOCUSED)
-    element.text = _xml_text(text) or None
-    element.extend(_element(child) for child in children)
+    for part in content:
+        if isinstance(part, str):
+            _add_text(element, _xml_text(part))
+        else:
+            element.append(_element(part))
     return element
+
+
+def _add_text(element: Any, text: str) -> None:
+    """Text after a child is that child's tail, so it keeps its place in the node's text."""
+    if len(element):
+        element[-1].tail = (element[-1].tail or "") + text
+    else:
+        element.text = (element.text or "") + text
 
 
 def page_source(execute_script: Callable[..., Any]) -> str:
