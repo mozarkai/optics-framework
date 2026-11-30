@@ -63,8 +63,8 @@ class AppiumPageSource(ElementSourceInterface):
         """
         time_stamp = utils.get_timestamp()
 
-        driver = self._require_webdriver()
-        page_source = driver.page_source
+        self._require_webdriver()
+        page_source = utils.appium_page_source(self.driver)
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
         if self.tree is not None:
             self.root = self.tree.getroot()

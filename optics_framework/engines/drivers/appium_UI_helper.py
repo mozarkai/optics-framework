@@ -17,6 +17,9 @@ XPATH_MAYBE_UNIQUE_ATTRIBUTES = ["label", "text", "value"]
 # An input's text/value is what was typed into it, so its locator names it by its hint instead.
 XPATH_INPUT_MAYBE_UNIQUE_ATTRIBUTES = ["label", "hint", "placeholderValue"]
 
+# What names a TV page node that has no text of its own.
+DOM_LABEL_ATTRIBUTES = ("aria-label", "placeholder", "title", "alt")
+
 # The only attributes get_xpath ever probes, so the only ones worth indexing.
 XPATH_INDEXED_ATTRIBUTES = (*XPATH_UNIQUE_ATTRIBUTES, *XPATH_MAYBE_UNIQUE_ATTRIBUTES, "hint", "placeholderValue")
 _OBFUSCATED_ID_RE = re.compile(r"\d+_resource_name_obfuscated")
@@ -107,7 +110,7 @@ class UIHelper:
         Fetch the current UI tree (page source) from the Appium driver.
         """
         time_stamp = utils.get_timestamp()
-        page_source = self.driver.driver.page_source
+        page_source = self.driver.page_source()
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
         self.root = self.tree.getroot()
         internal_logger.debug(f"Page source fetched at: {time_stamp}")
@@ -120,7 +123,7 @@ class UIHelper:
         Update instance's root and tree attributes when there's a change in page UI.
         """
         time_stamp = utils.get_timestamp()
-        page_source = self.driver.driver.page_source
+        page_source = self.driver.page_source()
         new_hash = utils.compute_hash(page_source)
 
         if self.prev_hash == new_hash:
@@ -984,8 +987,7 @@ class UIHelper:
 
             text, used_key = self._extract_display_text(node.attrib)
             if not text:
-                # If no text-like attribute, use tag name
-                text, used_key = node.tag, None
+                text, used_key = self._dom_label(node)
 
             xpath = self.get_xpath(node, index)
             extra = self._build_extra_metadata(node.attrib, used_key, node.tag)
@@ -995,6 +997,18 @@ class UIHelper:
             )
 
         return results
+
+    @staticmethod
+    def _dom_label(node: etree.Element) -> Tuple[str, Optional[str]]:
+        """A TV page node's words: its own text, else the attribute that names it, else its tag."""
+        own_text = (node.text or "").strip()
+        if own_text:
+            return own_text, None
+        for attr in DOM_LABEL_ATTRIBUTES:
+            value = (node.get(attr) or "").strip()
+            if value:
+                return value, attr
+        return node.tag, None
 
     def _extract_bounds(self, node: etree.Element) -> Optional[Dict[str, int]]:
         """
