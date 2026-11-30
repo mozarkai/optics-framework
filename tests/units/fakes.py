@@ -104,19 +104,25 @@ class SessionGone(Exception):
 
 class Phone:
     """An app's nodes under popup layers. A lookup sees past no layer that ``hides``; any layer takes a tap on the app.
-    A scroll down brings the ``below`` nodes into view. Once ``gone``, the session has ended and every lookup fails."""
+    A scroll down brings the ``below`` nodes into view, once ``far`` scrolls have passed. Once ``gone``, the session has ended and every lookup fails.
+    The first ``drawing`` screenshots show nothing, as a screen that is still loading."""
 
-    def __init__(self, app, *layers, below=()):
+    def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.gone = False
+        self.drawing, self.captures, self.far = drawing, 0, far
 
     def scroll(self, direction):
         self.swipes.append(direction)
-        if direction == "down":
+        if direction == "down" and self.far:
+            self.far -= 1
+        elif direction == "down":
             self.app, self.below = self.app + self.below, []
 
     def shown(self):
+        if self.captures <= self.drawing and self.drawing:
+            return []
         nodes = [node for layer in self.layers for node in layer.nodes]
         return nodes if any(layer.hides for layer in self.layers) else nodes + self.app
 
@@ -218,6 +224,7 @@ class PhoneSource(ElementSourceInterface):
         self.phone, self.driver = phone, driver
 
     def capture(self):
+        self.phone.captures += 1
         frame = np.full((100, 100, 3), 255, dtype=np.uint8)
         for node in self.phone.shown():
             cv2.putText(frame, node.text, node.at, cv2.FONT_HERSHEY_PLAIN, 0.5, (0, 0, 0))
@@ -248,6 +255,25 @@ class PhoneSource(ElementSourceInterface):
         return [{"text": node.text, "xpath": f"//*[@text='{node.text}']", "extra": {"class": node.kind},
                  "bounds": dict(zip(("x1", "y1", "x2", "y2"), (*_box(node)[0], *_box(node)[1])))}
                 for node in self.phone.shown() if not node.ocr]
+
+
+class PhoneCamera(PhoneSource):
+    """A camera pointed at ``phone``: it captures the screen and reads nothing else."""
+
+    def locate(self, element, index=None):
+        raise NotImplementedError
+
+    def check_elements(self, elements, visible=False):
+        raise NotImplementedError
+
+    def assert_elements(self, elements, timeout=30, rule="any"):
+        raise NotImplementedError
+
+    def get_page_source(self):
+        raise NotImplementedError
+
+    def get_interactive_elements(self, filter_config=None, compact=False):
+        raise NotImplementedError
 
 
 class PhoneOCR(TextInterface):
@@ -299,10 +325,10 @@ class PhoneBuilder:
     """The builder a session gives the API classes, over ``phone``'s driver and element source. An ``llm`` that is an
     exception is what building the LLM raises."""
 
-    def __init__(self, phone, config, llm=None, ocr=False, images=False):
+    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False):
         driver = PhoneDriver(phone)
         self.session_config, self.event_sdk, self.session = config, None, None
-        self._driver, self._source = InstanceFallback([driver]), InstanceFallback([PhoneSource(phone, driver)])
+        self._driver, self._source = InstanceFallback([driver]), InstanceFallback([(PhoneCamera if camera else PhoneSource)(phone, driver)])
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
         self._ocr = InstanceFallback([PhoneOCR(phone)]) if ocr else None
         self._images = InstanceFallback([PhoneImages(phone)]) if images else None
@@ -335,10 +361,10 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False):
     """The keywords of a session on ``phone``, built by build_keywords as every entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images), modules=ModuleData(modules=modules or {}),
+    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera), modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     return build_keywords(session)
 

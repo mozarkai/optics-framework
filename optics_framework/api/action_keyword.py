@@ -1,4 +1,5 @@
 import collections
+import itertools
 import shlex
 import time
 import json
@@ -6,7 +7,9 @@ from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
-from optics_framework.common.strategies import NoLocatorSource, StrategyManager, boxed_frame, changing_screen, one_capture_per_source
+from optics_framework.common.strategies import (
+    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
+)
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import keyword_outcome, test_context, utils
@@ -37,6 +40,12 @@ _DROPDOWN_SWIPE_OVERLAP_FACTOR = 0.5
 # Per-check timeout for assert_visibility while polling for the option, matching the budget
 # scroll_until_element_appears/swipe_until_element_appears use for the same purpose.
 _DROPDOWN_OPTION_CHECK_TIMEOUT = "3"
+# A camera frame is a moment of a screen that may still be drawing, where a source that reads the app waits for it.
+LOCATE_WAIT_S = 5.0
+LOCATE_POLL_S = 0.5
+# Most of an until-loop's time must go to moving: a camera read takes about a second.
+UNTIL_LOOK_S = "1"
+UNTIL_SETTLE_S = 1.0
 
 
 def _parse_aoi_param(param: Any, default_value: float) -> float:
@@ -102,6 +111,12 @@ def _save_annotated_for_result(
 
 def _is_covered(located: Any, allow_covered: bool) -> bool:
     return isinstance(located, ScreenPoint) and located.covered and not allow_covered
+
+
+def _missed(error: OpticsError):
+    """A lookup that found nothing: its first read raises ``error``, as the strategy layer's own lookup does."""
+    yield from ()
+    raise error
 
 
 def _not_located(element: Any, error: Optional[OpticsError]) -> OpticsError:
@@ -525,22 +540,40 @@ class ActionKeyword:
 
         def attempt() -> Any:
             with one_capture_per_source():
-                screenshot_np = self._capture_screenshot_safe()
-                if is_aoi_used and screenshot_np is not None and self.capture_output_dir is not None:
-                    _maybe_save_aoi_screenshot(
-                        screenshot_np, aoi_x, aoi_y, aoi_width, aoi_height,
-                        self.capture_output_dir, func_name,
-                    )
-                self._save_screenshot_if_available(screenshot_np, f"pre_{func_name}")
-                results = _locate_element(
-                    self.strategy_manager, element,
-                    aoi_x, aoi_y, aoi_width, aoi_height, lookup_index, is_aoi_used,
-                )
+                results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
 
         return self._popup_step(func_name, element, attempt)
+
+    def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool) -> Tuple[Any, Any]:
+        """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or time runs out."""
+        deadline = time.monotonic() + LOCATE_WAIT_S
+        while True:
+            screenshot_np = self._capture_screenshot_safe()
+            self._save_look(screenshot_np, func_name, area, is_aoi_used)
+            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
+            try:
+                return itertools.chain([next(results)], results), screenshot_np
+            except OpticsError as miss:
+                if not self._look_again(miss, element, deadline):
+                    return _missed(miss), screenshot_np
+
+    def _save_look(self, screenshot_np: Any, func_name: str, area: Tuple[float, float, float, float], is_aoi_used: bool) -> None:
+        if is_aoi_used and screenshot_np is not None and self.capture_output_dir is not None:
+            _maybe_save_aoi_screenshot(screenshot_np, *area, self.capture_output_dir, func_name)
+        self._save_screenshot_if_available(screenshot_np, f"pre_{func_name}")
+
+    def _look_again(self, miss: OpticsError, element: Any, deadline: float) -> bool:
+        """Wait for a new frame when only the camera can find ``element``, it saw nothing and time is left."""
+        if miss.code != Code.E0201 or time.monotonic() >= deadline:
+            return False
+        if not isinstance(element, str) or not self.strategy_manager.only_vision_finds(element):
+            return False
+        time.sleep(LOCATE_POLL_S)
+        drop_held_frames()
+        return True
 
     def _popup_step(self, func_name: str, element: Any, attempt: Callable[[], Any], begin: bool = True) -> Any:
         """``attempt`` as one step under the popup guard: the before-every-step rules run before each pass, and a pass
@@ -1087,24 +1120,10 @@ class ActionKeyword:
         :param timeout: Timeout until element search is performed.
         :param event_name: The event triggering the swipe.
         """
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe_until_element_appears")
-        start_time = time.time()
-        found = False
-        while time.time() - start_time < int(timeout):
-            try:
-                result = self.verifier.assert_presence(
-                    element, timeout_str="3", rule="any")
-                if result:
-                    found = True
-                    break
-            except OpticsError as e:
-                if e.code != Code.E0201:
-                    raise
-            self.driver.swipe_percentage(10, 50, direction, 25, event_name=event_name)
-            time.sleep(3)
-        if not found:
-            raise OpticsError(Code.E0201, message=f"{element_label(element)} did not appear after swiping {direction} for {timeout}s.")
+        self._move_until_shown(
+            element, timeout, f"swiping {direction}", "swipe_until_element_appears",
+            lambda: self.driver.swipe_percentage(10, 50, direction, 25, event_name=event_name),
+        )
 
     def swipe_from_element(self, element: str, direction: str, swipe_length: str, aoi_x: str = "0", aoi_y: str = "0",
                            aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None,
@@ -1162,23 +1181,26 @@ class ActionKeyword:
         :param timeout: Timeout for the scroll operation.
         :param event_name: The event triggering the scroll.
         """
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "scroll_until_element_appears")
-        deadline = time.time() + int(timeout)
-        # The screen is checked after every scroll, the last one included.
+        self._move_until_shown(
+            element, timeout, f"scrolling {direction}", "scroll_until_element_appears",
+            lambda: self.driver.scroll(direction, 1000, event_name=event_name),
+        )
+
+    def _move_until_shown(self, element: str, timeout: str, moving: str, func_name: str, move: Callable[[], None]) -> None:
+        """Move the screen until ``element`` shows, checking after every move, the last one included."""
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), func_name)
+        deadline = time.monotonic() + int(timeout)
         while True:
             try:
-                if self.verifier.assert_presence(element, timeout_str="3", rule="any"):
+                if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
-                if e.code != Code.E0201:
+                if e.code != Code.E0201 or isinstance(e, NoLocatorSource):
                     raise
-                if isinstance(e, NoLocatorSource):
-                    raise
-            if time.time() >= deadline:
-                raise OpticsError(Code.E0201, message=f"{element_label(element)} did not appear after scrolling {direction} for {timeout}s.")
-            self.driver.scroll(direction, 1000, event_name=event_name)
-            time.sleep(3)
+            if time.monotonic() >= deadline:
+                raise OpticsError(Code.E0201, message=f"{element_label(element)} did not appear after {moving} for {timeout}s.")
+            move()
+            time.sleep(UNTIL_SETTLE_S)
 
     def scroll_from_element(self, element: str, direction: str, scroll_length: str, aoi_x: str = "0", aoi_y: str = "0",
                             aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None,
