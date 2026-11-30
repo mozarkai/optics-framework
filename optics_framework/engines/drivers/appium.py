@@ -1,4 +1,5 @@
 import functools
+import ipaddress
 import json
 import re
 import shlex
@@ -251,6 +252,19 @@ def _command_executor_and_config(
     return connection, None
 
 
+def _server_address(server_url: str) -> str:
+    """The server's address in one form: this machine under one name, the port always given, no credentials."""
+    parts = urlsplit(server_url)
+    host = parts.hostname or ""
+    try:
+        address = ipaddress.ip_address(host)
+        local = address.is_loopback or address.is_unspecified
+    except ValueError:
+        local = host == "localhost"
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, "")
+    return urlunsplit(parts._replace(netloc=f"{'localhost' if local else host}:{port}", path=parts.path.rstrip("/")))
+
+
 def _on_tv(method: Callable[..., Any]) -> Callable[..., Any]:
     """Runs the TV web app's method of the same name when the session is a TV."""
     @functools.wraps(method)
@@ -368,6 +382,8 @@ class Appium(DriverInterface):
         self.initialized: bool = True
         self._known_web_contexts: dict[tuple[str, str], tuple[str, int]] = {}
         self._frozen_web_contexts: set[tuple[str, str, str]] = set()
+        self._launch_starts_app = False
+        self._connect_kept_app = False
         self._tv: tuple[str, TvWebApp] | None = None
         self._ios_web_context: str | None = None
         self._attached_tabs: list[str] = []
@@ -600,7 +616,9 @@ class Appium(DriverInterface):
         driver = self._require_driver()
         if activity:
             # In front before launch_app checks it, so the check never reopens the package's default activity.
-            driver.execute_script("mobile: startActivity", {"intent": f"{package}/{activity}", "wait": wait})
+            # The device's shell reads the intent, and would take "$Inner" in a class name for a variable.
+            intent = f"{package}/{activity}".replace("$", "\\$")
+            driver.execute_script("mobile: startActivity", {"intent": intent, "wait": wait})
             if not wait:
                 self._settled_front(driver, package)
         else:
@@ -670,6 +688,20 @@ class Appium(DriverInterface):
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
         return isinstance(exc, InvalidSessionIdException) or is_webdriver_server_unreachable(exc)
+
+    def connect(self) -> Optional[tuple[str, str]]:
+        caps = self.capabilities or {}
+        session_id = self.start_session()
+        # The start of a session that Optics attaches to, or that opens in a web page, leaves the app as it runs.
+        self._connect_kept_app = session_id == session_to_attach(caps) or _starts_in_web(caps)
+        self._launch_starts_app = True
+        platform = self._active_platform()
+        phone = self._get_android_device_serial() if platform == ANDROID else self._get_ios_device_udid()
+        return (_server_address(self.appium_server_url), str(phone)) if phone and platform in MOBILE else None
+
+    def keep_alive(self) -> None:
+        if self.driver is not None:
+            self.driver.get_window_size()
 
     def _is_session_alive(self) -> bool:
         if self.driver is None:
@@ -1121,6 +1153,7 @@ class Appium(DriverInterface):
         """Launch the app, or open a URL or deep link in the app that handles it, starting a session if none is alive."""
         session_id = self.get_session_id()
         alive = self._is_session_alive()
+        starts_app = self._is_first_launch_after_connect(alive, event_name)
         if app_identifier and self._is_deeplink(app_identifier):
             if not alive:
                 session_id = self.start_session(event_name=event_name)
@@ -1133,6 +1166,8 @@ class Appium(DriverInterface):
                 event_name=event_name,
             )
             self._show_started_app(app_identifier or self._own_app())
+        elif starts_app:
+            self._first_launch(app_identifier, app_activity)
         else:
             # With no app named, bring back the session's own app: launch_other_app may have put another in front.
             self._bring_to_front(app_identifier or self._own_app())
@@ -1143,6 +1178,48 @@ class Appium(DriverInterface):
     def _own_app(self) -> Optional[str]:
         """The app the session names; a TV has no other app to come back from, and its driver takes no activate command."""
         return None if self.is_web_ui() else session_app(self._session_capabilities())
+
+    def _is_first_launch_after_connect(self, alive: bool, event_name: Optional[str]) -> bool:
+        """True once, on the session that ``connect`` started: this launch does what the start of a session does for
+        its app, so it also captures the event that the start of a session captures."""
+        first = alive and self._launch_starts_app
+        self._launch_starts_app = False
+        if first and event_name:
+            self.event_sdk.capture_event(event_name)
+        return first
+
+    def _first_launch(self, app_identifier: Optional[str], app_activity: Optional[str]) -> None:
+        app = app_identifier or self._own_app()
+        if self._connect_kept_app:
+            self._show_started_app(app)
+        elif app:
+            self._start_app_again(app, app_activity)
+
+    def _start_app_again(self, app: str, app_activity: Optional[str]) -> None:
+        """Open the app as the start of a session does: stopped first when forceAppLaunch is on, then at its activity."""
+        caps = self._session_capabilities()
+        android = self._active_platform() == ANDROID
+        if android and not caps.get("skipUnlock", caps.get("appium:skipUnlock")):
+            self._unlock_screen()
+        if caps.get("forceAppLaunch", caps.get("appium:forceAppLaunch")):
+            self.force_terminate_app(app)
+        activity = app_activity or self._own_activity(app, caps)
+        if activity and android:
+            self._start_held_app(app, activity, caps.get("appWaitForLaunch", caps.get("appium:appWaitForLaunch", True)))
+            self._show_started_app(app)
+        else:
+            self._bring_to_front(app)
+
+    def _unlock_screen(self) -> None:
+        """The start of an Android session unlocks the screen, and the phone can lock while it waits for its first step."""
+        driver = self._require_driver()
+        if driver.execute_script("mobile: isLocked"):
+            driver.execute_script("mobile: unlock")
+
+    def _own_activity(self, app: str, caps: dict[str, Any]) -> Optional[str]:
+        if app != self._own_app():
+            return None
+        return caps.get(self.CAP_APP_ACTIVITY) or caps.get(self.CAP_APPIUM_APP_ACTIVITY)
 
     def _show_started_app(self, app: Optional[str]) -> None:
         """An attached session, or autoLaunch off, can leave another app in front of the one the session names."""
@@ -1169,6 +1246,8 @@ class Appium(DriverInterface):
     ) -> None:
         """Launch application or deep link."""
 
+        # This step is the one that starts a session in a project that does not connect first.
+        self._launch_starts_app = False
         # If no driver, start session but avoid double-counting the event
         if self.driver is None:
             self.start_session(event_name=event_name)

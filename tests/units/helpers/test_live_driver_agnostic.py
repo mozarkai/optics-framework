@@ -59,6 +59,23 @@ popup_rules:
         assert "popup_rules['Rate Us'].action.type" in error
         assert "'swipe'" in error
 
+    def test_optics_live_names_the_device_whose_stack_it_cannot_drive(self, capsys):
+        d = _project("""
+elements_sources:
+  - playwright_find_element: {enabled: true}
+devices:
+  PH1:
+    driver_sources:
+      - playwright: {enabled: true}
+  PH2:
+    driver_sources:
+      - playwright: {enabled: true}
+      - selenium: {enabled: true}
+""")
+        with pytest.raises(SystemExit):
+            live_mod.live_main(d)
+        assert "Device PH2: optics live supports exactly one enabled driver; found: playwright, selenium." in " ".join(capsys.readouterr().err.split())
+
 
 def _shell(driver: str, caps: dict) -> LiveController:
     """A LiveController shell with just enough state for the driver-type helpers."""

@@ -7,13 +7,16 @@ import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
-from typing import Optional, Tuple, List, Dict, Set, Any, NoReturn
+from contextlib import contextmanager
+from typing import Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, field_validator
 from pathlib import Path
 from optics_framework.api import ActionKeyword, AppManagement, Verifier
-from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, resolve_config_file
+from optics_framework.common.config_handler import (
+    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+)
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
@@ -29,6 +32,7 @@ from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.models import (
     CaseKind,
+    DeviceStep,
     TestCaseNode,
     ModuleNode,
     KeywordNode,
@@ -198,9 +202,11 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
 
 def _is_config_file(yaml_data: dict) -> bool:
     """Check if YAML data represents a configuration file."""
-    return (isinstance(yaml_data, dict) and
-            "driver_sources" in yaml_data and
-            ("element_sources" in yaml_data or "elements_sources" in yaml_data))
+    if not isinstance(yaml_data, dict):
+        return False
+    if is_devices_block(yaml_data.get("devices")):
+        return True
+    return "driver_sources" in yaml_data and ("element_sources" in yaml_data or "elements_sources" in yaml_data)
 
 
 def _process_csv_file(file_path: str, file_collections: dict):
@@ -455,6 +461,25 @@ def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[T
     return test_suite.test_cases_head
 
 
+_SHOWN_PROBLEMS = 10
+
+
+def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) -> List[str]:
+    """One line for each step that names no device of the ``devices`` block of config.yaml, and one for those past the first few; none without a block."""
+    if not devices:
+        return []
+    problems = []
+    for case, steps in test_cases.items():
+        for step in steps:
+            device = getattr(step, "device", None)
+            if device not in devices:
+                names = f"names device {device}" if device else "names no device"
+                problems.append(f"{case}: step '{step}' {names}, and config.yaml has {', '.join(devices)}.")
+    if len(problems) > _SHOWN_PROBLEMS:
+        problems[_SHOWN_PROBLEMS:] = [f"and {len(problems) - _SHOWN_PROBLEMS} more steps."]
+    return problems
+
+
 def populate_module_nodes(
     tc_node: TestCaseNode, modules: List[Any], modules_data: ModuleData
 ) -> None:
@@ -466,7 +491,7 @@ def populate_module_nodes(
     :param modules_data: ModuleData object containing module definitions.
     """
     for module_name in modules:
-        module_node = ModuleNode(name=module_name)
+        module_node = ModuleNode(name=module_name, device=getattr(module_name, "device", None))
         tc_node.add_module(module_node)
 
         # Get the module definition (list of keywords) from ModuleData
@@ -654,6 +679,48 @@ def _is_local_server(url: str) -> bool:
     return urlparse(url).hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # nosec B104 - a host name compared, not bound
 
 
+def _first_start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem | None:
+    """What ``_preflight`` finds for the project, or for the first device of the run that cannot start, named."""
+    config = getattr(runner, "config", None)
+    if not (config and config.devices):
+        return _preflight(config, folder_path)
+    for identifier in runner.named_devices():
+        problem = _preflight(config.for_device(identifier), folder_path)
+        if problem is not None:
+            return StartProblem(lines=[f"Device {identifier}: {problem.lines[0]}", *problem.lines[1:]], code=problem.code)
+    return None
+
+
+def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
+    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
+    asked: list[int] = []
+
+    def hold(signum: int, frame) -> None:
+        # The server finishes a session that is starting, and only a session that Optics knows can be ended.
+        if asked:
+            _stop_run(signum, frame)
+        asked.append(signum)
+        internal_logger.warning("The run stops when the session that is starting is ready. Stop again to not wait for it.")
+
+    def stop_if_asked() -> None:
+        if asked:
+            _stop_run(asked[0], None)
+
+    with _stops(hold):
+        try:
+            runner.manager.sessions[runner.session_id].connect(stop_if_asked)
+        except BaseException as error:
+            if isinstance(error, OpticsError) and not asked:
+                return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
+                                    code=error.code.value)
+            runner.report_no_start()
+            # Inside the block, where a second stop is ignored: the cleanup ends the sessions that did start.
+            runner.cleanup()
+            stop_if_asked()
+            raise
+    return None
+
+
 def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProblem | None:
     """Probe the Appium server and, for Android, adb + an attached device."""
     url = details.url or _APPIUM_DEFAULT_URL
@@ -729,6 +796,8 @@ class RunnerArgs(BaseModel):
 class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
+    opens_devices = True
+
     def __init__(self, args: RunnerArgs):
         self.folder_path = args.folder_path
         self.runner = args.runner
@@ -773,7 +842,9 @@ class BaseRunner:
         # Ensure logging is configured before any test execution
         initialize_handlers(self.config)
 
+        self._ignore_devices_without_a_block()
         self._filter_and_build_execution_queue()
+        self._exit_wrong_devices()
         self._setup_session()
 
     def _init_data_readers(self):
@@ -784,7 +855,10 @@ class BaseRunner:
         self.test_cases_data: Dict[str, Any] = {}
         for file_path in test_case_files:
             reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
-            test_cases = reader.read_test_cases(file_path)
+            try:
+                test_cases = reader.read_test_cases(file_path)
+            except OpticsError as e:
+                abort_with_panel([e.message], e.code.value)
             self.test_cases_data = merge_dicts(
                 self.test_cases_data, test_cases, "test_cases"
             )
@@ -867,6 +941,21 @@ class BaseRunner:
             self.filtered_test_cases, self.modules_data
         )
 
+    def _ignore_devices_without_a_block(self) -> None:
+        """A project with no devices block runs on its one device, as before: there a device column means nothing."""
+        named = {step.device for steps in self.test_cases_data.values() for step in steps if isinstance(step, DeviceStep)}
+        if self.config.devices or not named:
+            return
+        internal_logger.warning(
+            "config.yaml has no devices block, so the device of a step (%s) is ignored and every step runs on the one device.",
+            ", ".join(sorted(named)))
+        self.test_cases_data = {case: [str(step) for step in steps] for case, steps in self.test_cases_data.items()}
+
+    def _exit_wrong_devices(self) -> None:
+        problems = device_problems(self.filtered_test_cases, self.config.devices)
+        if problems:
+            abort_with_panel(problems, Code.E0503.value)
+
     def _exit_no_test_cases(self) -> None:
         """Exit with actionable guidance when the project has no test cases."""
         message = (
@@ -896,8 +985,8 @@ class BaseRunner:
         ], error.code.value, status=3)
 
     def _setup_session(self):
-        if not self._has_enabled_driver() and self._needs_driver():
-            config_path = os.path.join(self.folder_path, "config.yaml")
+        config_path = os.path.join(self.folder_path, "config.yaml")
+        if not (self.config.devices or self._has_enabled_driver()) and self._needs_driver():
             abort_with_panel([
                 f"No driver enabled in {config_path}.",
                 f"Run `optics configure {self.folder_path}`, then re-run.",
@@ -912,6 +1001,8 @@ class BaseRunner:
                 self.api_data,
                 self.templates_data,
                 self.error_definitions_data,
+                open_devices=self.opens_devices,
+                devices=self.named_devices(),
             )
         except OpticsError as error:
             abort_with_panel([
@@ -920,6 +1011,11 @@ class BaseRunner:
                 f"Check the setup with:  optics doctor {self.folder_path}",
             ], error.code.value)
         self.engine: ExecutionEngine = ExecutionEngine(self.manager)
+
+    def named_devices(self) -> List[str]:
+        """The devices that the selected test cases name, in the order of config.yaml."""
+        named = {getattr(step, "device", None) for steps in self.filtered_test_cases.values() for step in steps}
+        return [identifier for identifier in self.config.devices if identifier in named]
 
     def _has_enabled_driver(self) -> bool:
         return any(
@@ -968,12 +1064,14 @@ class BaseRunner:
         finally:
             self.cleanup()
 
-    def report_start_failure(self, problem: StartProblem) -> None:
-        """Report every queued test case as an error: the run could not start."""
+    def report_no_start(self, problem: StartProblem | None = None) -> None:
+        """Report every queued test case of a run that ends before its first step: as an error when the run could not
+        start, and as not run when a stop ended it."""
         handler = get_junit_handler_registry().get_handler(self.session_id)
         if handler is not None:
             handler.plan_run(
-                self.session_id, run_plan(self.execution_queue), start_error=problem.reason, start_code=problem.code,
+                self.session_id, run_plan(self.execution_queue),
+                start_error=problem and problem.reason, start_code=problem.code if problem else "",
             )
 
     def cleanup(self):
@@ -991,6 +1089,8 @@ class ExecuteRunner(BaseRunner):
 
 
 class DryRunRunner(BaseRunner):
+    opens_devices = False
+
     async def execute(self):
         """Perform dry run of test cases."""
         return await self.run("dry_run")
@@ -1045,10 +1145,10 @@ def run_project(
         output=output, include=include, exclude=exclude,
     )
     runner_instance = ExecuteRunner(args)
-    problem = _preflight(getattr(runner_instance, "config", None), folder_path)
+    problem = _first_start_problem(runner_instance, folder_path) or _connect_problem(runner_instance)
     if problem is not None:
         show_start_panel(problem.lines, problem.code)
-        runner_instance.report_start_failure(problem)
+        runner_instance.report_no_start(problem)
         runner_instance.cleanup()
         return False
     results = _run_until_stopped(runner_instance.execute())
@@ -1058,16 +1158,23 @@ def run_project(
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
-def _run_until_stopped(coroutine):
-    """Run ``coroutine``; Ctrl-C and SIGTERM stop it at once, through the session cleanup that writes the JUnit report."""
-    if threading.current_thread() is not threading.main_thread():
-        return asyncio.run(coroutine)
-    previous = {stop: signal.signal(stop, _stop_run) for stop in _STOP_SIGNALS}
+@contextmanager
+def _stops(handler):
+    """Ctrl-C and SIGTERM call ``handler`` in the main thread for as long as the block runs."""
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS} if in_main_thread else {}
     try:
-        return asyncio.run(coroutine)
+        yield
     finally:
-        for stop, handler in previous.items():
-            signal.signal(stop, handler)
+        for stop, earlier in previous.items():
+            signal.signal(stop, earlier)
+
+
+def _run_until_stopped(coroutine):
+    """Run ``coroutine``; Ctrl-C and SIGTERM raise in it at once, so the cleanup that writes the JUnit report and ends
+    the sessions runs."""
+    with _stops(_stop_run):
+        return asyncio.run(coroutine)
 
 
 def _stop_run(signum: int, _frame) -> NoReturn:

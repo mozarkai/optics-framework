@@ -17,7 +17,7 @@ from optics_framework.common.logging_config import LoggerContext, internal_logge
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
 from optics_framework.common.utils import _is_list_type
-from optics_framework.api.keywords import build_keywords
+from optics_framework.api.keywords import build_keywords, keyword_shapes
 from optics_framework.common.events import EntityType, Event, EventManager, EventStatus, get_event_manager
 
 NO_TEST_CASES_LOADED = "No test cases loaded"
@@ -29,7 +29,7 @@ class ExecutionParams(BaseModel):
     session_id: str = Field(default_factory=lambda: str(uuid4()))
     mode: str
     keyword: Optional[str] = None
-    params: List[str] = Field(default_factory=list)
+    params: List[Any] = Field(default_factory=list)
     keyword_only: dict[str, str] = Field(default_factory=dict)
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
@@ -129,7 +129,7 @@ class DryRunExecutor(Executor):
         return runner.result_printer.test_state
 
 
-def _deserialize_single_param(param_value: str, param_type: Any) -> Any:
+def _deserialize_single_param(param_value: Any, param_type: Any) -> Any:
     """Deserialize one param when its type is a list; otherwise return as-is."""
     if param_type is None or not _is_list_type(param_type):
         return param_value
@@ -140,14 +140,14 @@ def _deserialize_single_param(param_value: str, param_type: Any) -> Any:
         return param_value
 
 
-def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[Any]:
+def _deserialize_params(method: Callable[..., Any], params: List[Any]) -> List[Any]:
     """
     Deserialize parameters based on method signature.
     JSON-encoded lists are deserialized back to Python lists.
 
     Args:
         method: The keyword method
-        params: List of string parameters
+        params: The keyword's params, in order
 
     Returns:
         List of deserialized parameters
@@ -163,7 +163,7 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
-    def __init__(self, keyword: str, params: List[str], event_manager: EventManager, keyword_only: dict[str, str] | None = None):
+    def __init__(self, keyword: str, params: List[Any], event_manager: EventManager, keyword_only: dict[str, str] | None = None):
         self.keyword = keyword
         self.params = params
         self.keyword_only = keyword_only or {}
@@ -184,7 +184,7 @@ class KeywordExecutor(Executor):
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
-                    result = await asyncio.to_thread(method, *deserialized_params, **self.keyword_only)
+                    result = await asyncio.to_thread(session.on_device, method, *deserialized_params, **self.keyword_only)
                     heal_info = pop_heal(runner.keyword_map)
             except Exception as e:
                 await event_manager.publish_event(Event(
@@ -235,20 +235,27 @@ class RunnerFactory:
         session: Session,
         runner_type: str,
         use_printer: bool,
-        event_manager: EventManager
+        event_manager: EventManager,
+        dry_run: bool = False,
     ) -> Runner:
+        if dry_run:
+            keyword_map = keyword_shapes()
+        else:
+            keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
 
-        keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
-
+        devices = {
+            identifier: (device, keyword_map if dry_run else build_keywords(device, device=device.driver is not None).keyword_map)
+            for identifier, device in session.devices.items()
+        }
         if runner_type == "test_runner":
             result_printer = TreeResultPrinter.get_instance(
                 TerminalWidthProvider()) if use_printer else NullResultPrinter()
             runner = TestRunner(
-                session, keyword_map, result_printer, event_manager=event_manager
+                session, keyword_map, result_printer, event_manager=event_manager, devices=devices,
             )
         elif runner_type == "pytest":
             runner = PytestRunner(
-                session, keyword_map, event_manager=event_manager
+                session, keyword_map, event_manager=event_manager, devices=devices,
             )
         elif runner_type == "keyword_runner":
             runner = KeywordRunner(keyword_map)
@@ -394,7 +401,7 @@ class ExecutionEngine:
 
         with LoggerContext(params.session_id):
             runner = RunnerFactory.create_runner(
-                session, runner_type, use_printer, event_manager=event_manager
+                session, runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
             )
             if hasattr(runner, "result_printer") and runner.result_printer and use_printer:
                 internal_logger.debug("Starting result printer live display")

@@ -1,5 +1,6 @@
 from uuid import uuid4
 from enum import Enum
+from collections.abc import Iterator, MutableMapping
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
@@ -25,6 +26,19 @@ class CaseKind(str, Enum):
     SUITE_TEARDOWN = "suite_teardown"
 
 
+class DeviceStep(str):
+    """A test case step that names the device it runs on."""
+    device: str
+
+    def __new__(cls, step: str, device: str) -> "DeviceStep":
+        named = super().__new__(cls, step)
+        named.device = device
+        return named
+
+    def __getnewargs__(self) -> tuple[str, str]:
+        return str(self), self.device
+
+
 # Node Base Class
 class Node(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
@@ -47,6 +61,7 @@ class KeywordNode(Node):
 
 class ModuleNode(Node):
     keywords_head: Optional[KeywordNode] = None
+    device: Optional[str] = None
     next: Optional['ModuleNode'] = None
 
     def add_keyword(self, keyword: 'KeywordNode'):
@@ -166,6 +181,45 @@ class ModuleData(BaseModel):
         return self.modules.get(name)
 
 
+class DeviceValues(MutableMapping[str, List[str]]):
+    """The shared store as one device reads it: its own values first, and no write to a name that a device's values hold."""
+
+    def __init__(self, own: Dict[str, str], held: Dict[str, str], shared: MutableMapping[str, List[str]]) -> None:
+        self.own = {name: [value] for name, value in own.items()}
+        self.held = held
+        self.shared = shared
+
+    def __getitem__(self, name: str) -> List[str]:
+        return self.own[name] if name in self.own else self.shared[name]
+
+    def __setitem__(self, name: str, values: List[str]) -> None:
+        self._refuse_held(name)
+        self.shared[name] = values
+
+    def __delitem__(self, name: str) -> None:
+        self._refuse_held(name)
+        del self.shared[name]
+
+    def update(self, other=(), /, **named) -> None:
+        """Write every name, or none of them when one is a device's value."""
+        values = dict(other, **named)
+        for name in values:
+            self._refuse_held(name)
+        self.shared.update(values)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter({**self.shared, **self.own})
+
+    def __len__(self) -> int:
+        return len(self.shared.keys() | self.own.keys())
+
+    def _refuse_held(self, name: str) -> None:
+        if name in self.held:
+            raise OpticsError(
+                Code.E0403,
+                message=f"'{name}' is a value of device {self.held[name]} in config.yaml, so a step cannot store it.")
+
+
 class ElementData(BaseModel):
     """Structure for elements.
 
@@ -186,9 +240,14 @@ class ElementData(BaseModel):
             value: locator or representation string (xpath, image path, text, etc.)
         """
         register_marked_secret(value)
-        if name not in self.elements:
-            self.elements[name] = []
-        self.elements[name].append(value)
+        self.elements[name] = [*self.elements.get(name, ()), value]
+
+    def for_device(self, device: str, values: Dict[str, Dict[str, str]]) -> "ElementData":
+        """This store as ``device`` reads it; ``values`` holds the values of each device of the run."""
+        held = {name: holder for holder in [*values, device] for name in values[holder]}
+        for value in values[device].values():
+            register_marked_secret(value)
+        return ElementData.model_construct(elements=DeviceValues(values[device], held, self.elements), secrets=self.secrets)
 
     def remove_element(self, name: str):
         """Remove all values for a key."""
@@ -420,6 +479,8 @@ def _invalid_field(problem: Any, data: Any, path: str) -> str:
         else:
             path = str(key)
     reason = problem["msg"].removeprefix("Value error, ")
+    if not path:
+        return reason
     value = problem.get("input")
     shown = problem["type"] != "missing" and isinstance(value, (str, int, float, bool))
     return f"{path}: {reason} (got {value!r})" if shown else f"{path}: {reason}"

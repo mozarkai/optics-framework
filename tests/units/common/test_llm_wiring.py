@@ -37,8 +37,9 @@ class _FakeStrategyManager:
         return given(self._elements_result)
 
 
-def _ps_controller(strategy_result):
+def _ps_controller(strategy_result, session):
     ctrl = LiveController.__new__(LiveController)
+    ctrl.session = session
     ctrl._action_keyword = types.SimpleNamespace(
         strategy_manager=_FakeStrategyManager(strategy_result)
     )
@@ -54,8 +55,8 @@ _PS_XML = (
 
 
 class TestControllerPageSource:
-    def test_returns_stripped_source(self):
-        ctrl = _ps_controller((_PS_XML, "ts"))
+    def test_returns_stripped_source(self, driverless_session):
+        ctrl = _ps_controller((_PS_XML, "ts"), driverless_session())
         out = ctrl.page_source()
         assert out
         assert "search_edit_text" in out

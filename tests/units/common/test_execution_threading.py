@@ -6,13 +6,6 @@ from optics_framework.common.events import EventManager
 from optics_framework.common.execution import KeywordExecutor
 
 
-class _Session:
-    session_id = "sess-1"
-
-    def __init__(self):
-        self.keyword_lock = asyncio.Lock()
-
-
 class _Runner:
     def __init__(self, keyword_map):
         self.keyword_map = keyword_map
@@ -34,10 +27,10 @@ class _BlockingKeyword:
         return marker
 
 
-def test_keyword_execution_uses_a_thread_and_serializes_per_session():
+def test_keyword_execution_uses_a_thread_and_serializes_per_session(driverless_session):
     async def run():
         main_thread_id = threading.get_ident()
-        session = _Session()
+        session = driverless_session()
         keyword = _BlockingKeyword()
         runner = _Runner({"block": keyword.block})
         first = asyncio.create_task(

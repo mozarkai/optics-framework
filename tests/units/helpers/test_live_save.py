@@ -1,6 +1,5 @@
 import csv
 import os
-from types import SimpleNamespace
 
 import pytest
 
@@ -10,7 +9,7 @@ from optics_framework.helper.live import LiveController, SaveConflictError
 
 
 class _Controller(LiveController):
-    def __init__(self, folder: str, elements: ElementData | None = None):
+    def __init__(self, folder: str, session):
         self.folder_path = folder
         self._artifacts_dir = os.path.join(folder, "no_artifacts")  # absent -> no snapshot
         self.recorded = []
@@ -20,12 +19,13 @@ class _Controller(LiveController):
         self._elements_loaded = True
         self._agent_elements = set()
         self._secret_names = set()
-        self.session = SimpleNamespace(elements=elements if elements is not None else ElementData())
+        self._stored_names = set()
+        self.session = session
 
 
 @pytest.fixture
-def c(tmp_path):
-    return _Controller(str(tmp_path))
+def c(tmp_path, driverless_session):
+    return _Controller(str(tmp_path), driverless_session())
 
 
 def _rows(path: str) -> list[dict]:
@@ -64,12 +64,12 @@ def _seed_elements_csv(tmp_path, content: str) -> str:
     return str(elements_path)
 
 
-def test_resave_appends_no_duplicate_element_rows(tmp_path):
+def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
     elements_path = _seed_elements_csv(tmp_path, "Element_Name,Element_ID\nHeading,//h1\n")
-    c = _Controller(str(tmp_path), ElementData(elements={
+    c = _Controller(str(tmp_path), driverless_session(ElementData(elements={
         "Heading": ["//h1"],
         "Submit_Button": ["//button[@type='submit']"],
-    }))
+    })))
     c.recorded = [("launch_app", [])]
     first = c.save("TC", "mod")
 

@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api
-from optics_framework.common.agent_core import RESOURCE_KEYWORDS
+from optics_framework.common.agent_core import RESOURCE_KEYWORDS, AgentSession
 from optics_framework.common.logging_config import (
     internal_logger,
     logging_manager,
@@ -32,8 +33,8 @@ def owned(monkeypatch):
 
     def own(*sids: str) -> None:
         for sid in sids:
-            agent = SimpleNamespace(expand_refs=lambda params: params, refs=SimpleNamespace(latest=None))
-            slot = mcp_server._Slot(agent, _no_screenshot, owner="client")
+            screen = _Desktop([])
+            slot = mcp_server._Slot(AgentSession(screen.read, screen.run, {}), _no_screenshot, owner="client")
             monkeypatch.setitem(mcp_server._STATES, sid, slot)
 
     return own
@@ -316,6 +317,20 @@ def test_send_feedback_is_a_core_tool_unless_the_user_opts_out(monkeypatch, vari
         async with Client(mcp_server.build_server()) as client:
             return {tool.name for tool in await client.list_tools()}
     assert ("send_feedback" in asyncio.run(names())) is listed
+
+
+def test_the_idle_lease_ends_the_devices_of_one_start_call_only_when_each_of_them_waits(monkeypatch):
+    monkeypatch.setenv("OPTICS_MCP_SESSION_IDLE_S", "60")
+    now = time.monotonic()
+    screen = _Desktop([])
+    last_used = {"a-PH1": now - 3600, "a-PH2": now, "b-PH1": now - 3600, "b-PH2": now - 3600, "alone": now - 3600, "new": now}
+    for sid, used in last_used.items():
+        slot = mcp_server._Slot(AgentSession(screen.read, screen.run, {}), _no_screenshot, owner="client",
+                                group=sid.partition("-PH")[0] if "-PH" in sid else "", last_used=used)
+        monkeypatch.setitem(mcp_server._STATES, sid, slot)
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "another client")
+    _calls(("observe", {}))
+    assert sorted(mcp_server._STATES) == ["a-PH1", "a-PH2", "new"]
 
 
 def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkeypatch):

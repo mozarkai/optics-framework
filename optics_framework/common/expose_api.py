@@ -13,9 +13,9 @@ import warnings
 import hashlib
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
-from fastapi import FastAPI, HTTPException, Query, Body
+from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
 from fastapi import status
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
@@ -23,16 +23,19 @@ from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
-from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
+from optics_framework.common.logging_config import (
+    internal_logger, reconfigure_logging, redact_secret_values, use_secrets,
+)
 from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import Config, DependencyConfig, env_names
+from optics_framework.common.config_handler import DependencyConfig, config_from, env_names, is_devices_block
 from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
+from optics_framework.common import utils
 from optics_framework.common.runner.step_params import is_keyword_param, refuse_store_as
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, redact_url
 from optics_framework.api import Verifier
@@ -53,7 +56,14 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
         await asyncio.to_thread(session_manager.terminate_all)
 
 
-app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
+def _note_client(request: Request) -> None:
+    """A request that names a session shows that its client is there, so the devices of its start call stay open."""
+    session = session_manager.get_session(request.path_params.get("session_id", ""))
+    if session is not None:
+        session.group.idle.asked()
+
+
+app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown, dependencies=[Depends(_note_client)])
 
 # Store last workspace hash per session for change detection
 workspace_hashes: Dict[str, str] = {}
@@ -175,6 +185,13 @@ class TemplateUploadRequest(BaseModel):
     image_base64: str
 
 
+class StartedDevice(BaseModel):
+    """The session of one device of a start call's ``devices`` block."""
+
+    session_id: str
+    driver_id: Optional[str] = None
+
+
 class SessionResponse(BaseModel):
     """
     Response model for session creation.
@@ -183,6 +200,16 @@ class SessionResponse(BaseModel):
     session_id: str
     driver_id: Optional[str] = None
     status: str = STATUS_CREATED
+    devices: Optional[Dict[str, StartedDevice]] = None
+
+    # No return type: with one, the OpenAPI schema of the reply is a plain object without its fields.
+    @model_serializer(mode="wrap")
+    def _as_before_without_devices(self, handler):
+        """A start call without a devices block gets the reply it always got, with no ``devices`` key."""
+        data = handler(self)
+        if self.devices is None:
+            del data["devices"]
+        return data
 
 
 class ExecutionResponse(BaseModel):
@@ -357,6 +384,22 @@ def _loggable(sources: dict[str, list[dict[str, DependencyConfig]]]) -> dict:
         for kind, entries in sources.items()
     }
 
+_SourceList = List[str | Dict[str, Any]]
+SOURCE_KINDS = (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION)
+
+
+class DeviceSources(BaseModel):
+    """One device of a start call's ``devices`` block: its own sources, as a config.yaml entry lists them, and its values."""
+    model_config = ConfigDict(extra="forbid")
+
+    driver_sources: _SourceList
+    elements_sources: Optional[_SourceList] = None
+    text_detection: Optional[_SourceList] = None
+    image_detection: Optional[_SourceList] = None
+    permissions: Optional[Dict[str, Literal["allow", "deny"]]] = None
+    values: Dict[str, str] = {}  # sent as they are: no $NAME in them is read from the server
+
+
 class SessionConfig(BaseModel):
     """
     Configuration for starting a new Optics session.
@@ -389,6 +432,12 @@ class SessionConfig(BaseModel):
     elements_csv: str = ""  # Element_Name,Element_ID rows those modules name
     permissions: Dict[str, Literal["allow", "deny"]] = {}  # Android only, applied as the session starts
     api_data: Optional[Dict[str, Any]] = None  # Inline API definitions only; file path not supported in REST
+    devices: Dict[str, DeviceSources] = {}  # one session for each device; the sessions share one store of ${name} values
+
+    @field_validator("devices", mode="before")
+    @classmethod
+    def _only_a_devices_block(cls, value: Any) -> Any:
+        return value if is_devices_block(value) else {}
 
     def _normalize_item(self, item: str | Dict[str, Any], top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
         """Normalize a single source item into {name: DependencyConfig}.
@@ -424,6 +473,13 @@ class SessionConfig(BaseModel):
             KEY_TEXT_DETECTION: text,
             KEY_IMAGE_DETECTION: image,
         }
+
+    def device_entries(self) -> Dict[str, Dict[str, Any]]:
+        """The ``devices`` block as ``Config`` takes it; each source passes the checks of a top-level source."""
+        entries = {identifier: device.model_dump(exclude_none=True) for identifier, device in self.devices.items()}
+        for entry in entries.values():
+            entry.update({kind: [self._normalize_item(item) for item in entry[kind]] for kind in SOURCE_KINDS if kind in entry})
+        return entries
 
 
 def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
@@ -505,6 +561,8 @@ _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 ENV_AI_SELF_HEAL = "OPTICS_AI_SELF_HEAL"
 ENV_LLM_PROVIDER = "OPTICS_LLM_PROVIDER"
 ENV_LLM_MODEL = "OPTICS_LLM_MODEL"
+ENV_CLIENT_IDLE_S = "OPTICS_SERVE_CLIENT_IDLE_S"
+DEFAULT_CLIENT_IDLE_S = 900.0
 DEFAULT_LLM_PROVIDER = "gemini"
 
 
@@ -573,6 +631,24 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     await asyncio.to_thread(session_manager.terminate_session, session_id)
 
 
+async def _launched(session_id: str) -> Optional[str]:
+    """Open the app of the session; returns the ID of its driver session."""
+    launched = await execute_keyword(session_id, ExecuteRequest(mode=MODE_KEYWORD, keyword=KEYWORD_LAUNCH_APP, params=[]))
+    return (launched.data or {}).get(KEY_RESULT)
+
+
+async def _open(session_id: str, devices: bool) -> SessionResponse:
+    """Open what the new session drives: its app, or each device of its devices block and the app of each."""
+    if not devices:
+        return SessionResponse(session_id=session_id, driver_id=await _launched(session_id))
+    session = cast(Session, session_manager.get_session(session_id))
+    await asyncio.to_thread(session.connect)
+    return SessionResponse(session_id=session_id, devices={
+        identifier: StartedDevice(session_id=device.session_id, driver_id=await _launched(device.session_id))
+        for identifier, device in session.devices.items()
+    })
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
@@ -586,7 +662,29 @@ async def create_session(config: SessionConfig):
     """
     Create a new Optics session with the provided configuration.
     Returns the session ID if successful.
+
+    With a ``devices`` block, one session starts for each device. The reply's ``devices`` maps each
+    device to its session ID: send a step to that ID. The sessions share one store of ``${name}``
+    values, and modules, popup rules, APIs and templates sent to one of them reach all. Stopping the
+    ID of one device ends that device; the ID of the reply itself, or the last device, ends the rest.
+
+    A device that waits for its turn is kept open. When no request comes for a session of the start
+    call for ``OPTICS_SERVE_CLIENT_IDLE_S`` seconds (default 900, ``0`` for no limit), that stops until
+    the next request, so the device's server can end a session that its client left.
     """
+    return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
+
+
+def env_number(name: str, default: float) -> float:
+    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
+    try:
+        return max(float(os.environ.get(name, "") or default), 0.0)
+    except ValueError:
+        return default
+
+
+async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
+    """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
     try:
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
@@ -599,21 +697,23 @@ async def create_session(config: SessionConfig):
 
         if config.project_path and not server_reads_allowed:
             raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
-        session_config = Config(
-            remote_caller=not server_reads_allowed,
-            driver_sources=driver_sources,
-            elements_sources=elements_sources,
-            text_detection=text_detection,
-            image_detection=image_detection,
-            llm_models=llm_models,
-            ai_self_heal=ai_self_heal,
-            project_path=config.project_path,
-            log_level=LOG_LEVEL_DEBUG,
-            save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
-            strict_element_match=bool(config.strict_element_match),
-            popup_rules=parse_popup_rules(config.popup_rules),
-            permissions=config.permissions,
-        )
+        devices = config.device_entries()
+        session_config = config_from({
+            "remote_caller": not server_reads_allowed,
+            "driver_sources": driver_sources,
+            "elements_sources": elements_sources,
+            "text_detection": text_detection,
+            "image_detection": image_detection,
+            "llm_models": llm_models,
+            "ai_self_heal": ai_self_heal,
+            "project_path": config.project_path,
+            "log_level": LOG_LEVEL_DEBUG,
+            "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
+            "strict_element_match": bool(config.strict_element_match),
+            "popup_rules": parse_popup_rules(config.popup_rules),
+            "permissions": config.permissions,
+            "devices": devices,
+        })
         templates = (
             discover_templates(config.project_path) if config.project_path else None
         )
@@ -627,31 +727,27 @@ async def create_session(config: SessionConfig):
             elements=elements,
             apis=apis,
             templates=templates,
+            devices=list(devices),
+            left_after_s=client_idle_s,
         )
         launch: Optional[asyncio.Future] = None
         try:
             reconfigure_logging(session_config)
+            of_devices = {
+                f"{identifier}.{kind}": sources
+                for identifier, entry in devices.items() for kind, sources in entry.items() if kind in SOURCE_KINDS
+            }
             internal_logger.info(
                 "Created session %s with sources: %s",
                 session_id,
-                _loggable(normalized)
+                _loggable({**normalized, **of_devices})
             )
-
-            launch_request = ExecuteRequest(
-                mode=MODE_KEYWORD,
-                keyword=KEYWORD_LAUNCH_APP,
-                params=[]
-            )
-            launch = asyncio.ensure_future(execute_keyword(session_id, launch_request))
-            driver_session = await asyncio.shield(launch)
+            launch = asyncio.ensure_future(_open(session_id, bool(devices)))
+            return await asyncio.shield(launch)
         except BaseException:
             # The caller never gets this id, so nothing else can end the session.
             await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
             raise
-        return SessionResponse(
-            session_id=session_id,
-            driver_id=(driver_session.data or {}).get(KEY_RESULT)
-        )
     except HTTPException:
         raise
     except OpticsError as e:
@@ -704,12 +800,11 @@ class _NamedParamsContext(NamedTuple):
     provided_param_names: List[str]
     all_param_names: List[str]
     param_defaults: Dict[str, Any]
-    param_is_list: Dict[str, bool]
     keyword_only: dict[str, str]
 
 
 def _keyword_execution_params(
-    session_id: str, keyword: str, param_list: List[str], keyword_only: dict[str, str] | None = None
+    session_id: str, keyword: str, param_list: List[Any], keyword_only: dict[str, str] | None = None
 ) -> ExecutionParams:
     """Build ExecutionParams for a single keyword run."""
     return ExecutionParams(
@@ -770,11 +865,9 @@ def _build_named_param_context(
     normalized_param_lists: List[List[str]] = []
     provided_param_names: List[str] = []
     param_defaults: Dict[str, Any] = {}
-    param_is_list: Dict[str, bool] = {}
     for param_name in all_param_names:
         param = sig.parameters[param_name]
         is_list_param = _is_list_type(param.annotation)
-        param_is_list[param_name] = is_list_param
         if param_name in params:
             normalized_param_lists.append(
                 _normalize_param_value(param_name, params[param_name], is_list_param)
@@ -789,7 +882,6 @@ def _build_named_param_context(
         provided_param_names=provided_param_names,
         all_param_names=all_param_names,
         param_defaults=param_defaults,
-        param_is_list=param_is_list,
         keyword_only={name: _one_value(name, params[name]) for name in _keyword_only_names(method) if name in params},
     )
 
@@ -804,21 +896,10 @@ def _build_positional_normalized(
 def _combo_to_positional_named(
     combo: tuple,
     ctx: _NamedParamsContext,
-) -> List[str]:
-    """Map one named-param combo to positional args in method order, up to the last given one, so the rest keep their defaults."""
-    combo_dict = dict(zip(ctx.provided_param_names, combo))
-    given = [i for i, name in enumerate(ctx.all_param_names) if name in combo_dict]
-    out: List[str] = []
-    for param_name in ctx.all_param_names[: given[-1] + 1 if given else 0]:
-        if param_name in combo_dict:
-            out.append(combo_dict[param_name])
-        elif param_name in ctx.param_defaults:
-            default_val = ctx.param_defaults[param_name]
-            if ctx.param_is_list.get(param_name, False) and isinstance(default_val, list):
-                out.append(json.dumps(default_val))
-            else:
-                out.append(default_val if isinstance(default_val, str) else str(default_val))
-    return out
+) -> List[Any]:
+    """One named-param combo as positional args in method order; a param the caller left out keeps the keyword's own default."""
+    values = {**ctx.param_defaults, **dict(zip(ctx.provided_param_names, combo))}
+    return [values[name] for name in ctx.all_param_names]
 
 
 async def _try_combos_named(
@@ -883,11 +964,62 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
         raise OpticsError(Code.E0501, "Read Data ENV: is only available to project runs, not API callers")
 
 
+_Params = List[str | List[str]] | Dict[str, str | List[str]]
+
+
+def _raw_places(method: Callable[..., Any]) -> set[int | str]:
+    """The params a keyword reads as written: their positions, and their names for a params map."""
+    raw = utils.raw_param_indices(method)
+    return raw | utils.raw_param_names(method) | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+
+
+def _written_as_is(value: Any, raw: set[int | str]) -> bool:
+    """Whether a list item is a ``name=value`` param that the keyword reads as written, such as ``store_as=total``."""
+    return isinstance(value, str) and value.partition("=")[0].strip() in raw
+
+
+def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
+    found = utils.with_known_values(elements, value if isinstance(value, list) else [value])
+    return found if isinstance(value, list) or len(found) != 1 else found[0]
+
+
+def _with_held_values(session: Session, method: Callable[..., Any], params: _Params) -> _Params:
+    """``params`` with each ``${name}`` the session holds replaced; any other ``${...}`` stays, as do the params of a keyword that reads ``${name}`` itself."""
+    elements = session.elements
+    if getattr(method, "_substitutes_own_vars", False):
+        return params
+    raw = _raw_places(method)
+    if isinstance(params, dict):
+        return {name: value if name in raw else _held(elements, value) for name, value in params.items()}
+    return [value if place in raw or _written_as_is(value, raw) else _held(elements, value) for place, value in enumerate(params)]
+
+
+def _sharing(session: Session) -> List[Session]:
+    """The sessions that share modules, rules, APIs and templates with ``session``: those of its start call."""
+    return [session.group, *session.group.devices.values()]
+
+
+def _one_device(session: Session) -> None:
+    """Refuse the ID a start call with a devices block gives the call itself: a step runs on one device."""
+    if session.devices:
+        raise OpticsError(Code.E0501, message=(
+            f"Session {session.session_id} has devices {', '.join(session.devices)}: "
+            "send this to the session of one of them, as the start call listed them."))
+
+
+def _refuse_devices_call(session: Session) -> None:
+    """``_one_device`` for an endpoint that maps no error itself."""
+    try:
+        _one_device(session)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+
+
 async def _execute_keyword_with_fallback(
     engine: ExecutionEngine,
     session_id: str,
     keyword: str,
-    params: List[str | List[str]] | Dict[str, str | List[str]],
+    params: _Params,
     method: Callable[..., Any],
 ) -> Any:
     """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
@@ -952,6 +1084,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     """
     Execute a keyword in the specified session.
     Supports both positional and named parameters with fallback support.
+    A ``${name}`` the session holds is replaced by its value; any other ``${...}`` is sent as written.
     ``store_as`` keeps the result as ``${name}``: a ``store_as=name`` item of a params list, or the
     ``store_as`` key of a params map; only a keyword that returns a value takes it.
     Optional template_images: names to base64 image data for vision-based keywords.
@@ -976,6 +1109,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             message=f"Starting keyword: {request.keyword}"
         ).model_dump())
 
+        _one_device(session)
         keywords = build_keywords(session)
         keywords.action_keyword._start_popup_run()
 
@@ -984,11 +1118,10 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
         if not method:
             raise keyword_not_found(request.keyword, keywords.keyword_map)
-        _reject_server_env_read(keyword_slug, request.params)
+        params = _with_held_values(session, method, request.params)
+        _reject_server_env_read(keyword_slug, params)
 
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
+        result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
@@ -1034,7 +1167,8 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         raw = _decode_template_base64(body.image_base64)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e
-    base_dir = session._session_dir
+    # The folder of the start call: it stays until the last of its devices ends.
+    base_dir = session.group._session_dir
     os.makedirs(base_dir, exist_ok=True)
     try:
         safe_stem = _safe_template_filename(body.name)
@@ -1042,7 +1176,8 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         raise HTTPException(status_code=400, detail=str(e)) from e
     path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
-    session.inline_templates[body.name] = path
+    for sharing in _sharing(session):
+        sharing.inline_templates[body.name] = path
     return {"name": body.name, "status": STATUS_OK}
 
 
@@ -1089,13 +1224,17 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    sharing = _sharing(session)
     try:
         modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
+        # Through a device where there is one: it refuses a name that a device's values hold.
+        store = sharing[-1].elements
+        if isinstance(store, ElementData):
+            store.elements.update(elements.elements)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    session.modules = modules
-    if isinstance(session.elements, ElementData):
-        session.elements.elements.update(elements.elements)
+    for member in sharing:
+        member.modules = modules
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
@@ -1115,10 +1254,12 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
-        session.config.popup_rules = parse_popup_rules(body.popup_rules)
+        rules = parse_popup_rules(body.popup_rules)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    return {"popup_rules": len(session.config.popup_rules)}
+    for sharing in _sharing(session):
+        sharing.config.popup_rules = rules
+    return {"popup_rules": len(rules)}
 
 
 @app.put(
@@ -1137,12 +1278,13 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    _refuse_devices_call(session)
     driver = session.driver.active_instance if session.driver else None
     update = getattr(driver, "update_appium_settings", None)
     if update is None:
         raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
     try:
-        await asyncio.to_thread(update, body.settings)
+        await asyncio.to_thread(session.on_device, update, body.settings)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
@@ -1172,7 +1314,8 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
             status_code=400,
             detail=f"{MSG_INVALID_API_DATA} {e}",
         ) from e
-    session.apis = api_data
+    for sharing in _sharing(session):
+        sharing.apis = api_data
 
 
 # Helper for DRY keyword execution endpoints
@@ -1315,6 +1458,7 @@ async def stream_events(session_id: str):
     if not session:
         internal_logger.error(f"Session not found for event streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    _refuse_devices_call(session)
     internal_logger.info(f"Starting event stream for session {session_id}")
     return EventSourceResponse(event_generator(session))
 
@@ -1333,6 +1477,7 @@ async def stream_workspace(
     if not session:
         internal_logger.error(f"Session not found for workspace streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    _refuse_devices_call(session)
 
     # Enforce minimum interval to prevent tight loops
     interval_seconds = max(0.5, interval_ms / 1000.0)
@@ -1360,10 +1505,10 @@ def _empty_workspace_data(include_source: bool) -> Dict[str, Any]:
     return data
 
 
-async def _capture_source_safe(verifier: Verifier) -> str:
+async def _capture_source_safe(session: Session, verifier: Verifier) -> str:
     """Capture pagesource, returning empty string on failure."""
     try:
-        source = await asyncio.to_thread(verifier.capture_pagesource)
+        source = await asyncio.to_thread(session.on_device, verifier.capture_pagesource)
         return source or ""
     except Exception as e:
         internal_logger.warning(f"Failed to capture pagesource: {e}")
@@ -1385,9 +1530,9 @@ async def _gather_workspace_data(
         # Capture one frame and derive both the returned image and the element bounds
         # from it, so bounds are scaled to the exact screenshot pixel space the client
         # renders (see Verifier._collect_interactive_elements).
-        screenshot_np = await asyncio.to_thread(verifier._safe_capture_screenshot_np)
+        screenshot_np = await asyncio.to_thread(session.on_device, verifier._safe_capture_screenshot_np)
         elements = await asyncio.to_thread(
-            verifier._collect_interactive_elements, filter_config, screenshot_np
+            session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
         )
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
@@ -1401,7 +1546,7 @@ async def _gather_workspace_data(
         }
 
         if include_source:
-            workspace_data[KEY_SOURCE] = await _capture_source_safe(verifier)
+            workspace_data[KEY_SOURCE] = await _capture_source_safe(session, verifier)
 
         return workspace_data
     except Exception as e:
@@ -1548,18 +1693,20 @@ async def delete_session(session_id: str):
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
-    if not session_manager.get_session(session_id):
+    session = session_manager.get_session(session_id)
+    if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     kill_request = ExecuteRequest(
         mode=MODE_KEYWORD,
         keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
         params=[]
     )
-    try:
-        await execute_keyword(session_id, kill_request)
-    except Exception as e:
-        internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
+    for ended in [device.session_id for device in session.devices.values()] or [session_id]:
+        try:
+            await execute_keyword(ended, kill_request)
+        except Exception as e:
+            internal_logger.warning(f"Could not close the app of session {ended}; terminating it anyway: {e}")
+        workspace_hashes.pop(ended, None)
     session_manager.terminate_session(session_id)
-    workspace_hashes.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
