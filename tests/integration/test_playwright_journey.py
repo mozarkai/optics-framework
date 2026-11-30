@@ -294,12 +294,18 @@ async def test_mcp_run_keyword_takes_one_misnamed_param_as_the_one_it_needs():
                 "run_keyword", {"keyword": "assert_text", "params": {"target": "e1", "value": "x"}},
                 raise_on_error=False,
             )
+            wrong_value = await client.call_tool(
+                "run_keyword", {"keyword": "press_element", "params": {"element": "e1", "repeat": "abc"}},
+                raise_on_error=False,
+            )
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
+    assert "docs/reference/keywords/actions.md#press-element" in wrong_value.content[0].text
     assert "result: 2" in ran.content[0].text
     assert two_wrong.is_error
     assert "Example: run_keyword" in two_wrong.content[0].text
+    assert "docs/reference/keywords/verification.md#assert-text" in two_wrong.content[0].text
 
 
 async def test_mcp_rows_show_what_a_field_holds_but_never_a_password():

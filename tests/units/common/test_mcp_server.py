@@ -108,7 +108,12 @@ def test_the_app_argument_names_the_app_of_a_desktop_session():
     ({"driver": "xa11y", "app": "Notes"}, "platformName"),
     ({"driver": "appium", "url": "http://127.0.0.1:9", "capabilities": {"platformName": "Android"}},
      "agent-skills/set-up-android/SKILL.md"),
-], ids=["unknown_driver_names_the_desktop_form", "no_appium_server_links_the_setup_steps"])
+    ({"driver": "playwright", "app": "about:blank", "url": "ws://127.0.0.1:9", "capabilities": {"protocol": "pigeon"}},
+     "optics-framework.org/docs/reference/config.md"),
+], ids=[
+    "unknown_driver_names_the_desktop_form", "no_appium_server_links_the_setup_steps",
+    "bad_setting_links_the_config_reference",
+])
 def test_a_session_that_cannot_start_says_what_to_do(args, shown):
     async def go():
         async with Client(mcp_server.build_server("full")) as client:

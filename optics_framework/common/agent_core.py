@@ -113,14 +113,14 @@ Run = Callable[[str, dict[str, Value]], Awaitable[tuple[Any, str | None]]]
 
 
 class Fail(Exception):
-    """A call that cannot go on; ``kind`` is an ``ADVICE`` key and ``message`` the error text as raised."""
+    """A call that cannot go on; ``kind`` is an ``ADVICE`` key, ``message`` the error text as raised, ``docs`` a page about it."""
 
     def __init__(
         self, kind: str, fact: str, *, code: str | None = None, message: str = "", rows: Snapshot | None = None,
-        hint: str | None = None,
+        hint: str | None = None, docs: str = "",
     ) -> None:
         super().__init__(fact)
-        self.kind, self.code, self.rows, self.hint = kind, code, rows, hint
+        self.kind, self.code, self.rows, self.hint, self.docs = kind, code, rows, hint, docs
         self.message = message or fact
 
 
