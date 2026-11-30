@@ -4,7 +4,8 @@ import json
 import pytest
 from lxml import etree
 
-from optics_framework.engines.drivers.appium_UI_helper import UIHelper
+from optics_framework.engines.drivers.appium_UI_helper import DOM_TEXT, UIHelper
+from optics_framework.engines.elementsources.appium_page_source import AppiumPageSource
 from optics_framework.engines.drivers.tv_page_source import page_source
 from tests.units.fake_appium import AppiumServer, started_driver
 
@@ -31,6 +32,10 @@ TV_PAGE = PROD_HEAD + """<body style="margin:0">
     f'<span>Movie {n}</span></div>' for n in range(1, 12)) + """</div>
   <input placeholder="Search titles">
   <div :data-v="1" @click="go">Play</div>
+  <button id="watch">Watch <span>now</span>!</button>
+  <div style="visibility:hidden"><p id="ghost">Ghost</p><p id="back" style="visibility:visible">Back</p></div>
+  <div id="edge" tabindex="0" style="position:absolute;left:-20px;top:900px;width:100px;height:40px">Edge</div>
+  <p hidden>Again</p><p id="again-1">Again</p><p id="again-2">Again</p>
 </section>
 </body></html>"""
 
@@ -47,6 +52,28 @@ def browser_page():
         page.focus("#tile-3")
         yield page
         browser.close()
+
+
+def live(page, xpath) -> list:
+    """The ids (else tags) of what ``xpath`` finds in the page itself."""
+    return page.evaluate(
+        """(xpath) => {
+             const hits = document.evaluate(xpath, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+             return Array.from({length: hits.snapshotLength}, (_, i) => hits.snapshotItem(i).id || hits.snapshotItem(i).tagName);
+           }""", xpath)
+
+
+def tv_helper(page) -> UIHelper:
+    helper = UIHelper.__new__(UIHelper)
+
+    def read():
+        source = page_source(run_script(page))
+        helper.tree = etree.ElementTree(etree.fromstring(source.encode("utf-8")))
+        helper.root = helper.tree.getroot()
+        return source, "ts"
+
+    helper.get_page_source = read
+    return helper
 
 
 def run_script(page):
@@ -72,7 +99,8 @@ def test_every_element_xpath_finds_its_own_node_in_the_dom(browser_page):
     helper.get_page_source = lambda: (page_source(run_script(browser_page)), "ts")
     elements = helper.get_interactive_elements()
 
-    assert {"Home", "Search", "Movie 1", "Movie 11", "Play", "Search titles"} <= {element["text"] for element in elements}
+    assert {"Home", "Search", "Movie 1", "Movie 11", "Play", "Search titles", "Watch now!", "Edge"} <= {
+        element["text"] for element in elements}
     for element in elements:
         found = browser_page.evaluate(
             """(xpath) => {
@@ -95,16 +123,65 @@ def test_the_focused_node_is_marked(browser_page):
     assert [node.get("id") for node in snapshot(browser_page).iterfind(".//*[@focused='true']")] == ["tile-3"]
 
 
-def test_names_and_characters_xml_cannot_hold_are_dropped(browser_page):
+def test_names_and_values_xml_cannot_hold_are_left_out_not_altered(browser_page):
     browser_page.evaluate("document.querySelectorAll('h2')[1].setAttribute('data-raw', 'a\\u0001b')")
     play = snapshot(browser_page).find(".//section/div[2]")
     assert play.text == "Play"
     assert set(play.attrib) == {"bounds"}
-    assert snapshot(browser_page).find(".//section[2]/h2").get("data-raw") == "ab"
+    assert snapshot(browser_page).find(".//section[2]/h2").get("data-raw") is None
+
+
+def test_text_around_a_child_keeps_its_place(browser_page):
+    xpath = "//button[normalize-space(.)='Watch now!']"
+    assert len(snapshot(browser_page).xpath(xpath)) == 1
+    assert live(browser_page, xpath) == ["watch"]
+
+
+def test_an_invisible_node_shows_nothing_but_a_child_made_visible_again_does(browser_page):
+    root = snapshot(browser_page)
+    ghost, back = root.find(".//p[@id='ghost']"), root.find(".//p[@id='back']")
+    assert (ghost.text, ghost.get("bounds")) == (None, None)
+    assert back.text == "Back"
+    assert back.get("bounds")
+
+
+def test_a_text_locator_names_a_node_the_app_has(browser_page):
+    helper = tv_helper(browser_page)
+    home = helper.get_locator_and_strategy("Home", strict=True)
+    assert home["strategy"] == DOM_TEXT
+    assert live(browser_page, helper.get_view_locator(home["strategy"], home["locator"])) == ["DIV"]
+    search = helper.get_locator_and_strategy("Search titles", strict=True)
+    assert search["strategy"] == "placeholder"
+    assert live(browser_page, helper.get_view_locator(search["strategy"], search["locator"])) == ["INPUT"]
+
+
+def test_the_nth_text_match_skips_a_hidden_copy_the_app_still_counts(browser_page):
+    helper = tv_helper(browser_page)
+    second = helper.get_locator_and_strategy_using_index("Again", 1, strict=True)
+    assert (second["strategy"], second["occurrence"]) == (DOM_TEXT, 2)
+    assert live(browser_page, helper.nth_view_locator(second["strategy"], second["locator"], second["occurrence"])) == ["again-2"]
+
+
+def test_presence_reads_a_tv_nodes_text_and_labels_but_not_what_is_hidden(browser_page):
+    source = AppiumPageSource.__new__(AppiumPageSource)
+    source.root = snapshot(browser_page)
+    source.tree = etree.ElementTree(source.root)
+    assert source._search_single_text("Home", strict=True)
+    assert source._search_single_text("Search titles", strict=True)
+    assert not source._search_single_text("Ghost")
+
+
+def test_the_compact_list_names_a_tv_pages_controls(browser_page):
+    entries = {entry["text"]: entry for entry in tv_helper(browser_page).get_interactive_elements(compact=True)}
+    assert entries["Watch now!"]["act"] == ["tap"]
+    assert entries["Search titles"]["act"] == ["input"]
+    assert entries["Movie 3"]["act"] == ["tap"]
+    assert entries["Edge"]["bounds"] == {"x1": -20, "y1": 900, "x2": 80, "y2": 940}
+    assert "Ghost" not in entries
 
 
 def test_a_tv_session_snapshots_the_dom_and_a_phone_reads_its_hierarchy(monkeypatch):
-    tv_node = ["html", {}, "", None, False, [["body", {}, "Home", [0, 0, 1920, 1080], True, []]]]
+    tv_node = ["html", {}, None, False, [["body", {}, [0, 0, 1920, 1080], True, ["Home"]]]]
     tv = started_driver(monkeypatch, AppiumServer({"page script": lambda *_: json.dumps(tv_node)}),
                         {"platformName": "TizenTV", "appium:automationName": "TizenTV"})
     assert tv.page_source() == '<html><body bounds="[0,0][1920,1080]" focused="true">Home</body></html>'
