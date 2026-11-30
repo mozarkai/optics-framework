@@ -18,6 +18,7 @@ from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.client_config import AppiumClientConfig
 from selenium.common import WebDriverException
 from selenium.common.exceptions import (
+    InvalidElementStateException,
     InvalidSelectorException,
     InvalidSessionIdException,
     NoSuchWindowException,
@@ -287,6 +288,8 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
 class Appium(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
+    # appium-xa11y-driver says this when text went out after the field lost keyboard focus.
+    TYPED_ELSEWHERE = "lost keyboard focus while the text was typed"
     NOT_INITIALIZED = "Appium driver is not initialized. Please start the session first."
     MOBILE_TYPE_COMMAND = "mobile: type"
     IOS_SPECIAL_KEYS = {
@@ -1440,7 +1443,14 @@ class Appium(DriverInterface):
             self._press_special_key_in(element, text)
         else:
             internal_logger.debug(f"Entering text into element: {element}")
-            self._field_for(element).send_keys(utils.strip_sensitive_prefix(str(text)))
+            field = self._field_for(element)
+            try:
+                field.send_keys(utils.strip_sensitive_prefix(str(text)))
+            except InvalidElementStateException as e:
+                # Text typed after the field lost focus can be in another control, so no fallback types it again.
+                if self._is_desktop() and self.TYPED_ELSEWHERE in (e.msg or ""):
+                    raise OpticsError(Code.E0405, message=e.msg, cause=e) from e
+                raise
 
     def _press_special_key_in(self, element: Any, key: SpecialKey) -> None:
         keycode = self.KEYCODE_MAP.get(key)
