@@ -1,0 +1,12 @@
+module_name,module_step,param_1,param_2
+Open Notes,Launch App
+Write A Note,Enter Text,Note,Buy milk
+Write A Note,Press Element,Save
+Write A Note,Assert Presence,Saved: Buy milk
+Check The App,Execute Main Script,electron.app.getName(),store_as=name
+Check The App,Assert Equality,${name},quick-notes
+Clear The Notes,Handle Dialogs,accept
+Clear The Notes,Press Element,Clear all
+Clear The Notes,Get Dialog Message,store_as=message
+Clear The Notes,Assert Equality,${message},Clear all notes?
+Close Notes,Close And Terminate App

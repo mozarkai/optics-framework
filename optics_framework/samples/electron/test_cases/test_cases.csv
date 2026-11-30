@@ -1,0 +1,6 @@
+test_case,test_step
+Electron Suite Setup,Open Notes
+Write And Clear A Note,Write A Note
+Write And Clear A Note,Check The App
+Write And Clear A Note,Clear The Notes
+Electron Suite Teardown,Close Notes
