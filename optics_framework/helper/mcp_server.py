@@ -196,12 +196,12 @@ ENV_CALL_TIMEOUT_S = "OPTICS_MCP_CALL_TIMEOUT_S"
 TOOLSETS = ("core", "full")
 _DEFAULT_IDLE_S = 900
 _DEFAULT_CALL_TIMEOUT_S = 100.0
-# The terminate reply carries a recording up to this size, since an agent reads replies but seldom resources.
-_INLINE_ROWS = 120
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 _RESULT_KEY = expose_api.KEY_RESULT
 _LOOP_LIMIT = 3
 _MAX_TEXT_CHARS = 8000
+# The terminate reply carries a recording that fits whole, since an agent reads replies but seldom resources; the rest is room for its last line.
+_INLINE_MAX_CHARS = _MAX_TEXT_CHARS - 200
 _RESULT_CHARS = 2000
 _FACT_CHARS = 700
 _JPEG_EDGE = 1024
@@ -606,13 +606,11 @@ def _ended_lines(sid: str, steps: dict[str, Any]) -> list[str]:
     lines = [f"session {sid} terminated. {_steps_line(sid, steps)}"]
     if not steps["steps"]:
         return lines
-    lines.append(f"To make them a suite, read optics://project-format and follow {_skill('write-a-suite')}")
-    recorded = [steps["modules_csv"].strip(), steps["elements_csv"].strip()]
-    if sum(part.count("\n") + 1 for part in recorded) <= _INLINE_ROWS:
-        lines += ["Build the suite from these rows. Use only keywords this session ran, and keep each "
-                  "recorded locator: never replace one with Press By Percentage.", *recorded]
-        lines += [f"Note: {note}" for note in steps["notes"]]
-    return lines
+    lines += [f"To make them a suite, read optics://project-format and follow {_skill('write-a-suite')}",
+              "Build the suite only from the recorded rows. Use only keywords this session ran, and keep each "
+              "recorded locator: never replace one with Press By Percentage."]
+    recording = [steps["modules_csv"].strip(), steps["elements_csv"].strip(), *(f"Note: {note}" for note in steps["notes"])]
+    return [*lines, *recording] if len("\n".join([*lines, *recording])) <= _INLINE_MAX_CHARS else lines
 
 
 def _only_session() -> str:
