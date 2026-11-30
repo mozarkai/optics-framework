@@ -13,7 +13,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.screen_snapshot import read_screen
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.engines.elementsources import camera_screenshot, webcam as webcam_module
+from optics_framework.engines.elementsources import camera_screenshot, screen_finder, webcam as webcam_module
 from optics_framework.engines.elementsources.camera_screenshot import CameraScreenshot
 
 SCREEN_W, SCREEN_H = 180, 390
@@ -31,6 +31,12 @@ def _content() -> np.ndarray:
 
 CONTENT = _content()
 DARK = np.where(CONTENT == 215, 0, 255 - CONTENT).astype(np.uint8)
+GESTURE_BAR = CONTENT.copy()
+GESTURE_BAR[-30:] = 0
+# Icons of uneven height above the bar leave its side no straight edge.
+RAGGED_BAR = GESTURE_BAR.copy()
+for column in range(0, SCREEN_W, 12):
+    RAGGED_BAR[-30 - (column * 37) % 40:-30, column:column + 12] = 0
 BACKGROUND = cv2.GaussianBlur(
     np.random.default_rng(1).integers(0, 160, (CAMERA[1], CAMERA[0], 3)).astype(np.uint8), (0, 0), 3
 )
@@ -42,14 +48,25 @@ def _placement(angle: float, centre: tuple[float, float]) -> np.ndarray:
     return np.vstack([turn, [0, 0, 1]])
 
 
-def _scene(level: float, placement: np.ndarray | None, screen_on: bool = True, content=CONTENT, pointer=None) -> np.ndarray:
+
+def _tilted(degrees: float) -> np.ndarray:
+    """The screen turned ``degrees`` about its long side, as a pinhole camera centred on the frame sees it."""
+    focal = 0.9 * CAMERA[0]
+    rotation = cv2.Rodrigues(np.array([0.0, np.radians(degrees), 0.0]))[0] @ cv2.Rodrigues(np.array([0.0, 0.0, np.radians(6)]))[0]
+    lens = np.array([[focal, 0, CAMERA[0] / 2], [0, focal, CAMERA[1] / 2], [0, 0, 1]])
+    centred = np.array([[1, 0, -SCREEN_W / 2], [0, 1, -SCREEN_H / 2], [0, 0, 1]])
+    return lens @ np.column_stack([rotation[:, 0], rotation[:, 1], [0, 0, focal / 1.15]]) @ centred
+
+def _scene(
+    level: float, placement: np.ndarray | None, screen_on: bool = True, content=CONTENT, pointer=None, glow: float = 0.0,
+) -> np.ndarray:
     frame = BACKGROUND.astype(np.float32)
     if placement is not None:
         bezel = 14
         body = np.full((SCREEN_H + 2 * bezel, SCREEN_W + 2 * bezel), 255, np.uint8)
         shift = np.array([[1, 0, -bezel], [0, 1, -bezel], [0, 0, 1]], np.float64)
         cover = cv2.warpPerspective(body, placement @ shift, CAMERA) > 0
-        frame[cover] = 25
+        frame[cover] = 25 + glow * (level if screen_on else 0)
         shown = content.copy()
         if pointer is not None:
             cv2.circle(shown, (round(pointer[0]), round(pointer[1])), 4, (150, 150, 150), -1)
@@ -136,15 +153,58 @@ class _NoBrightnessKeys(_Phone):
         self.keys.append(keycode)
 
 
+class _GlossyOled(_Phone):
+    """No pointer, a black gesture bar, and a case that reflects the screen's light."""
+
+    def __init__(self, capture_dir: str | None):
+        super().__init__(capture_dir)
+        self.content = GESTURE_BAR
+
+    def supports(self, capability: str) -> bool:
+        return capability != "point_at"
+
+    def frame(self) -> np.ndarray:
+        return _scene(self.level, self.placement, self.screen_on, self.content, glow=40)
+
+
 class _KeysRefused(_Phone):
     def press_keycode(self, keycode: str, event_name=None) -> None:
         raise ValueError(f"no key {keycode}")
 
 
-@pytest.mark.parametrize("phone", [_Phone, _NoBrightnessKeys, _KeysRefused], indirect=True)
-def test_finding_the_screen_by_brightness_leaves_the_phone_at_its_configured_level(camera, phone):
-    assert _shows_the_screen(_source(camera, phone, "brightness").capture())
+@pytest.mark.parametrize(
+    ("phone", "find_screen"),
+    [(_Phone, "brightness"), (_NoBrightnessKeys, "brightness"), (_KeysRefused, "brightness"), (_GlossyOled, "auto")],
+    indirect=["phone"],
+)
+def test_finding_the_screen_by_brightness_leaves_the_phone_at_its_configured_level(camera, phone, find_screen):
+    assert _shows_the_screen(_source(camera, phone, find_screen).capture(), phone.content)
     assert phone.level == CONFIGURED_LEVEL
+
+
+
+def _glossy_oled_signals(content: np.ndarray, degrees: float) -> tuple[tuple[np.ndarray, np.ndarray], np.ndarray]:
+    phone = _GlossyOled(None)
+    phone.content, phone.placement = content, _tilted(degrees)
+    phone.level = 0.3
+    dim = phone.frame().astype(np.float32)
+    phone.level = 1.0
+    return screen_finder.brightness_signals(dim, phone.frame().astype(np.float32)), phone.placement
+
+
+@pytest.mark.parametrize(("content", "degrees"), [(GESTURE_BAR, 10), (RAGGED_BAR, 0)])
+def test_a_black_gesture_bar_is_placed_where_the_camera_sees_it(content, degrees):
+    signals, placement = _glossy_oled_signals(content, degrees)
+    corners, placed = screen_finder.find_screen(*signals, SCREEN_W / SCREEN_H, dark_side=2)
+    screen = np.float32([[[0, 0], [SCREEN_W, 0], [SCREEN_W, SCREEN_H], [0, SCREEN_H]]])
+    assert placed == "bottom"
+    assert np.abs(corners - cv2.perspectiveTransform(screen, placement)[0]).max() < 2
+
+
+def test_a_gesture_bar_with_no_edge_is_not_placed_through_a_tilt():
+    signals, _ = _glossy_oled_signals(RAGGED_BAR, 10)
+    with pytest.raises(screen_finder.ScreenNotFound, match="at an angle"):
+        screen_finder.find_screen(*signals, SCREEN_W / SCREEN_H, dark_side=2)
 
 
 def test_a_screen_that_stays_off_names_the_cause(camera, phone, monkeypatch):

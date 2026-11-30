@@ -14,7 +14,17 @@ ASPECT_TOLERANCE = 0.04
 COARSE_ASPECT_TOLERANCE = 0.3
 MIN_SCREEN_AREA = 0.01
 MIN_SOLIDITY = 0.8
-FIT_ROUNDS = 3
+# Light the screen throws on a glossy case or the desk grows the lit area past the screen by a few percent.
+EDGE_SEARCH = 0.06
+FIT_ROUNDS = 5
+# An OLED screen's black strip, such as Android's gesture bar, changes with no brightness key, so its edge is found on
+# content inside it; that side is placed from the other three and the screen's size, at most this share further out.
+MAX_PLACED_SHIFT = 0.12
+# A side with no edge depends on the camera's focal length, which for a webcam lies in this range as a share of the
+# frame's larger side; it is placed only when it lands within MAX_PLACED_SPREAD of its length across the whole range.
+FOCAL_RANGE = (0.5, 2.0)
+FOCAL_SAMPLES = 9
+MAX_PLACED_SPREAD = 0.02
 WORK_SIZE = 960
 RING = (1.04, 1.18)
 RING_MIN_TEXTURE = 6.0
@@ -90,16 +100,45 @@ def frame_signals(frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return gray, gray
 
 
-def find_screen(region: np.ndarray, edge: np.ndarray, aspect: float) -> np.ndarray:
-    """The screen's corners (top-left, top-right, bottom-right, bottom-left); ``aspect`` is its width / height."""
+def find_screen(region: np.ndarray, edge: np.ndarray, aspect: float, dark_side: int | None = None) -> tuple[np.ndarray, str | None]:
+    """The screen's corners (top-left, top-right, bottom-right, bottom-left), and the side placed by ``aspect``, its width / height.
+
+    ``dark_side`` is the camera side (0 top, 1 right, 2 bottom, 3 left) of the device's bottom, where an OLED strip may be
+    black; ``None`` places no side.
+    """
     scale = min(1.0, WORK_SIZE / max(region.shape))
     small = cv2.resize(region, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else region
     quad, hull = _coarse_quad(_normalised(small), aspect)
-    full = _normalised(cv2.GaussianBlur(edge, (0, 0), 1.0))
-    lines = [_edge_line(full, _hull_line(hull, quad, side) / scale, quad / scale, side, HULL_GATE / scale) for side in range(4)]
-    corners = np.array([_intersect(lines[(i - 1) % 4], lines[i]) for i in range(4)], dtype=np.float32)
-    _check_shape(corners, aspect, region.shape)
-    return corners
+    lines, dark = _side_lines(_normalised(cv2.GaussianBlur(edge, (0, 0), 1.0)), hull, quad, scale)
+    if len(dark) > 1 or (dark and dark_side is None):
+        raise dark[0][1]
+    if dark:
+        dark_side, failure = dark[0]
+    else:
+        corners = _corners(lines)
+        try:
+            _check_shape(corners, aspect, region.shape)
+            return corners, None
+        except ScreenNotFound as exc:
+            if dark_side is None:
+                raise
+            failure = exc
+    corners = _place_dark_side(lines, dark_side, quad.mean(axis=0) / scale, aspect, region.shape)
+    if corners is None:
+        raise failure
+    return corners, SIDE_NAMES[dark_side]
+
+
+def _side_lines(signal: np.ndarray, hull: np.ndarray, quad: np.ndarray, scale: float) -> tuple[list, list[tuple[int, ScreenNotFound]]]:
+    """Each side's edge line, ``None`` where no edge was measured, and why each of those was not."""
+    lines, dark = [], []
+    for side in range(4):
+        try:
+            lines.append(_edge_line(signal, _hull_line(hull, quad, side) / scale, quad / scale, side, HULL_GATE / scale))
+        except ScreenNotFound as exc:
+            lines.append(None)
+            dark.append((side, exc))
+    return lines, dark
 
 
 def _normalised(signal: np.ndarray) -> np.ndarray:
@@ -202,12 +241,12 @@ def _edge_line(signal: np.ndarray, line: np.ndarray, quad: np.ndarray, side: int
     inward = np.array([direction[1], -direction[0]], dtype=np.float32)
     if np.dot(quad.mean(axis=0) - a, inward) < 0:
         inward = -inward
-    depth = max(6.0, 0.015 * length, 2 * gate)
+    depth = max(6.0, EDGE_SEARCH * length, 2 * gate)
+    gate = depth
     for _ in range(FIT_ROUNDS):
         edge = _edge_points(signal, point, direction, inward, length, depth, a)
         # Rounded corners and notches leave the line; only points on it count.
         edge = edge[np.abs((edge - point) @ inward) <= gate]
-        gate = MAX_RESIDUAL
         if len(edge) < MIN_SIDE_SUPPORT * SIDE_SAMPLES:
             raise ScreenNotFound(
                 f"the {SIDE_NAMES[side]} edge of the screen is too dark to measure; show a bright screen"
@@ -215,7 +254,10 @@ def _edge_line(signal: np.ndarray, line: np.ndarray, quad: np.ndarray, side: int
         vx, vy, x0, y0 = cv2.fitLine(edge.reshape(-1, 1, 2), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
         point, fitted = np.array([x0, y0], np.float32), np.array([vx, vy], np.float32)
         direction = fitted if np.dot(fitted, direction) > 0 else -fitted
+        turned = np.array([direction[1], -direction[0]], dtype=np.float32)
+        inward = turned if np.dot(turned, inward) > 0 else -turned
         depth = max(4.0, depth / 2)
+        gate = max(MAX_RESIDUAL, depth / 4)
     straight = np.abs((edge - point) @ np.array([direction[1], -direction[0]])) <= MAX_RESIDUAL
     if straight.sum() < MIN_SIDE_SUPPORT * SIDE_SAMPLES:
         raise ScreenNotFound(f"the {SIDE_NAMES[side]} edge of the screen is not a straight line; show a bright screen")
@@ -268,6 +310,111 @@ def _intersect(first: np.ndarray, second: np.ndarray) -> np.ndarray:
     return p + t * r
 
 
+def _corners(lines: list[np.ndarray]) -> np.ndarray:
+    return np.array([_intersect(lines[(i - 1) % 4], lines[i]) for i in range(4)], dtype=np.float32)
+
+
+def _place_dark_side(lines: list, side: int, centre: np.ndarray, aspect: float, shape: tuple) -> np.ndarray | None:
+    """The corners with ``side`` placed by ``aspect``, or ``None``.
+
+    A side measured on content runs through the point where that content edge meets the opposite side, as all three are
+    parallel on the device; a side with no edge, through where a camera centred on the frame sees its opposite meet it.
+    """
+    axis = _axis(lines, side, centre, shape)
+    opposite = _homogeneous(lines[(side + 2) % 4], shape)
+    if lines[side] is not None:
+        return _placed_corners(lines, side, axis, np.cross(_homogeneous(lines[side], shape), opposite), aspect, shape)
+    beside = _beside_meet(lines, side, shape)
+    placed = [
+        _placed_corners(lines, side, axis, np.cross([beside[0], beside[1], (focal * max(shape)) ** 2 * beside[2]], opposite), aspect, shape)
+        for focal in np.geomspace(*FOCAL_RANGE, FOCAL_SAMPLES)
+    ]
+    fitting = [corners for corners in placed if corners is not None]
+    if not fitting:
+        return None
+    length = float(np.linalg.norm(fitting[0][side] - fitting[0][(side + 1) % 4]))
+    if len(fitting) < len(placed) or np.ptp(np.stack(fitting), axis=0).max() > MAX_PLACED_SPREAD * length:
+        raise ScreenNotFound(
+            f"the camera sees the screen at an angle, so its dark {SIDE_NAMES[side]} edge cannot be placed;"
+            " point the camera straight at the screen, or set deskew_corners"
+        )
+    return fitting[len(fitting) // 2]
+
+
+def _placed_corners(
+    lines: list, side: int, axis: np.ndarray, vanishing: np.ndarray, aspect: float, shape: tuple,
+) -> np.ndarray | None:
+    """The corners with ``side`` through ``vanishing``; a measured side moves only out, as its edge was found on content."""
+
+    def trial(distance: float) -> list:
+        return [_through(vanishing, axis[:2] + distance * axis[2:], shape) if i == side else line for i, line in enumerate(lines)]
+
+    distance = _aspect_distance(trial, side, aspect, shape)
+    if distance is None or not _moves_out(lines[side], axis, distance):
+        return None
+    corners = _corners(trial(distance))
+    try:
+        _check_shape(corners, aspect, shape)
+    except ScreenNotFound:
+        return None
+    return corners
+
+
+def _aspect_distance(trial, side: int, aspect: float, shape: tuple) -> float | None:
+    """How far into the screen's axis ``side`` lies for the corners of ``trial(distance)`` to take ``aspect``."""
+    widens = 1 if side % 2 else -1
+
+    def excess(distance: float) -> float:
+        return widens * float(np.log(_rectangle_aspect(_corners(trial(distance)), shape) / aspect))
+
+    low, high = 1.0, 2.0 * float(max(shape))
+    if excess(low) > 0 or excess(high) < 0:
+        return None
+    for _ in range(40):
+        middle = (low + high) / 2
+        low, high = (middle, high) if excess(middle) < 0 else (low, middle)
+    return high
+
+
+def _moves_out(measured: np.ndarray | None, axis: np.ndarray, distance: float) -> bool:
+    if measured is None:
+        return True
+    shift = distance - float(np.dot(_intersect(measured, axis) - axis[:2], axis[2:]))
+    return 0 < shift <= MAX_PLACED_SHIFT * distance
+
+
+def _beside_meet(lines: list, side: int, shape: tuple) -> np.ndarray:
+    """Where the two sides beside ``side`` meet (homogeneous, frame-centred)."""
+    return np.cross(_homogeneous(lines[(side + 1) % 4], shape), _homogeneous(lines[(side + 3) % 4], shape))
+
+
+def _axis(lines: list, side: int, centre: np.ndarray, shape: tuple) -> np.ndarray:
+    """The line (point, unit direction) from the opposite side's middle into the screen, along which ``side`` is placed."""
+    opposite = lines[(side + 2) % 4]
+    start = (_intersect(opposite, lines[(side + 1) % 4]) + _intersect(opposite, lines[(side + 3) % 4])) / 2
+    beside = _beside_meet(lines, side, shape)
+    direction = beside[:2] - (start - _frame_centre(shape)) * beside[2]
+    direction = direction / np.linalg.norm(direction)
+    if np.dot(direction, centre - start) < 0:
+        direction = -direction
+    return np.concatenate([start, direction])
+
+
+def _frame_centre(shape: tuple) -> np.ndarray:
+    return np.array([shape[1] / 2, shape[0] / 2])
+
+
+def _homogeneous(line: np.ndarray, shape: tuple) -> np.ndarray:
+    point = line[:2].astype(np.float64) - _frame_centre(shape)
+    return np.cross(np.append(point, 1.0), np.append(point + line[2:], 1.0))
+
+
+def _through(vanishing: np.ndarray, point: np.ndarray, shape: tuple) -> np.ndarray:
+    """The line (point, unit direction) through ``point`` and the homogeneous, frame-centred ``vanishing``."""
+    direction = vanishing[:2] - (point - _frame_centre(shape)) * vanishing[2]
+    return np.concatenate([point, direction / np.linalg.norm(direction)]).astype(np.float32)
+
+
 def _check_shape(corners: np.ndarray, aspect: float, shape: tuple, tolerance: float = ASPECT_TOLERANCE) -> None:
     if not cv2.isContourConvex(corners.reshape(-1, 1, 2)):
         raise ScreenNotFound("the screen's corners do not form a convex shape")
@@ -284,7 +431,7 @@ def _check_shape(corners: np.ndarray, aspect: float, shape: tuple, tolerance: fl
 
 def _rectangle_aspect(corners: np.ndarray, shape: tuple) -> float:
     """Width / height of the rectangle whose perspective image is ``corners`` (Zhang and He, whiteboard scanning)."""
-    centre = np.array([shape[1] / 2, shape[0] / 2])
+    centre = _frame_centre(shape)
     m1, m2, m4, m3 = (np.append(c - centre, 1.0) for c in corners.astype(np.float64))
     k2 = np.dot(np.cross(m1, m4), m3) / np.dot(np.cross(m2, m4), m3)
     k3 = np.dot(np.cross(m1, m4), m2) / np.dot(np.cross(m3, m4), m2)
