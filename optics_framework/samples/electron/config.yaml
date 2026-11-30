@@ -1,0 +1,13 @@
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        app: app
+
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+  - playwright_page_source:
+      enabled: true
+  - playwright_screenshot:
+      enabled: true
