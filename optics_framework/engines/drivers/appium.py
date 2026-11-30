@@ -77,6 +77,8 @@ _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
+_XA11Y_FOCUS_WINDOW = "xa11y: focusWindow"
+_XA11Y_CLOSE_WINDOW = "xa11y: closeWindow"
 _NUM_PAD_KEYS = {
     **{getattr(SpecialKey, f"NUM_PAD_{n}"): getattr(Keys, f"NUMPAD{n}") for n in range(10)},
     SpecialKey.NUM_PAD_PLUS: Keys.ADD, SpecialKey.NUM_PAD_MINUS: Keys.SUBTRACT,
@@ -1588,6 +1590,19 @@ class Appium(DriverInterface):
     def app_area(self) -> dict:
         """The rect that percentages are of: the viewport, or the app's active window."""
         return self.app_areas()[0]
+
+    @supported_on(*DESKTOP)
+    def window_titles(self) -> list[str]:
+        windows = self._require_driver().execute_script(_XA11Y_LIST_WINDOWS)
+        return [w.get("name") or "" for w in sorted(windows, key=lambda w: not w.get("active"))]
+
+    @supported_on(*DESKTOP)
+    def switch_window(self, title: str) -> None:
+        self._require_driver().execute_script(_XA11Y_FOCUS_WINDOW, {"name": title})
+
+    @supported_on(*DESKTOP)
+    def close_window(self, title: Optional[str] = None) -> None:
+        self._require_driver().execute_script(_XA11Y_CLOSE_WINDOW, {"name": title} if title else {})
 
     def _visible_part(self, element: Any) -> dict:
         """The part of the element in the app window that holds it; a long text view reaches far below the screen."""

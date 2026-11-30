@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tools</title></head>
+<body>
+  <h1>Tools</h1>
+  <button onclick="window.open('help.html')">Open help</button>
+  <button onclick="document.getElementById('answer').textContent = confirm('Delete the draft?') ? 'Deleted' : 'Kept'">Delete</button>
+  <p id="answer"></p>
+  <label>Attachment <input id="attachment" type="file" multiple onchange="document.getElementById('files').textContent = 'Attached: ' + [...this.files].map(f => f.name).join(', ')"></label>
+  <p id="files"></p>
+  <button onclick="const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['a,b\n1,2\n'])); a.download = 'draft.csv'; a.click()">Export</button>
+</body>
+</html>

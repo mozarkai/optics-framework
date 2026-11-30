@@ -322,6 +322,18 @@ class DriverInterface(ABC):
         """Show the pointer at ``point``, as fractions of the screen's width and height, without pressing; ``None`` moves it off the screen."""
         self._unsupported("point_at")
 
+    def window_titles(self) -> list[str]:
+        """The titles of the app's windows, or a browser's tabs, the one the session acts on first."""
+        self._unsupported("window_titles")
+
+    def switch_window(self, title: str) -> None:
+        """Act on the window whose title is exactly ``title`` from now on."""
+        self._unsupported("switch_window")
+
+    def close_window(self, title: Optional[str] = None) -> None:
+        """Close the window whose title is exactly ``title``, or the one the session acts on."""
+        self._unsupported("close_window")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 

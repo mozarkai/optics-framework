@@ -644,6 +644,33 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.app_management.get_app_version(app_package=app_package, store_as=store_as)
 
+    @keyword("Get Window Titles")
+    def get_window_titles(self, store_as: Optional[str] = None) -> list[str]:
+        """Get the titles of the app's windows, or the browser's tabs, the one in use first."""
+        if not self.app_management:
+            raise ValueError(INVALID_SETUP)
+        return self.app_management.get_window_titles(store_as=store_as)
+
+    @keyword("Switch Window")
+    @fallback_params
+    def switch_window(
+        self, title: fallback_str, timeout: fallback_str = "10", event_name: Optional[fallback_str] = None
+    ) -> None:
+        """Act on another window or tab, waiting up to ``timeout`` seconds for it to open."""
+        if not self.app_management:
+            raise ValueError(INVALID_SETUP)
+        self.app_management.switch_window(
+            title=cast(str, title), timeout=cast(str, timeout), event_name=cast(Optional[str], event_name)
+        )
+
+    @keyword("Close Window")
+    @fallback_params
+    def close_window(self, title: Optional[fallback_str] = None, event_name: Optional[fallback_str] = None) -> None:
+        """Close a window or tab, or the one in use without ``title``."""
+        if not self.app_management:
+            raise ValueError(INVALID_SETUP)
+        self.app_management.close_window(title=cast(Optional[str], title), event_name=cast(Optional[str], event_name))
+
     ### ActionKeyword Methods ###
     @keyword("Press Element")
     @fallback_params

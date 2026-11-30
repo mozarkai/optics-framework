@@ -163,6 +163,19 @@ def test_opens_switches_and_stops_apps(editor, desktop, host):
     assert not runs(host, desktop.editor_name)
 
 
+def test_finds_switches_to_and_closes_a_window_by_its_title(calculator, desktop, host):
+    titles = calculator.get_window_titles()
+    assert any("calculator" in t.lower() for t in titles), titles
+
+    calculator.switch_window("calculator", "2")
+    with pytest.raises(OpticsError) as raised:
+        calculator.switch_window("No such window", "1")
+    assert raised.value.code == Code.E0201, raised.value
+
+    calculator.close_window("calculator")
+    eventually(lambda: not runs(host, desktop.calculator_name))
+
+
 def test_a_stop_in_a_session_that_timed_out_fails_with_e0401(host, desktop, tmp_path):
     config = driver_config(host, desktop.editor)
     config["driver_sources"][0]["appium"]["capabilities"]["newCommandTimeout"] = 2

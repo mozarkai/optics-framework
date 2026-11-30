@@ -481,6 +481,38 @@ class Playwright(DriverInterface):
                 return
             raise OpticsError(Code.E0102, str(e), cause=e)
 
+    def window_titles(self) -> list[str]:
+        return [title for _, title in self.run(self._titled_pages())]
+
+    def switch_window(self, title: str) -> None:
+        self.run(self._switch_window_async(title))
+
+    def close_window(self, title: Optional[str] = None) -> None:
+        self.run(self._close_window_async(title))
+
+    async def _titled_pages(self) -> list[tuple[Page, str]]:
+        """Each open page with its title, the one in use first."""
+        if self._context is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        pages = sorted((p for p in self._context.pages if not p.is_closed()), key=lambda p: p is not self.page)
+        return [(page, await page.title()) for page in pages]
+
+    async def _page_titled(self, title: str) -> Page:
+        page = next((page for page, t in await self._titled_pages() if t == title), None)
+        if page is None:
+            raise OpticsError(Code.E0201, f"No window is titled '{title}'")
+        return page
+
+    async def _switch_window_async(self, title: str) -> None:
+        self.page = await self._page_titled(title)
+        await self.page.bring_to_front()
+
+    async def _close_window_async(self, title: Optional[str]) -> None:
+        page = await self._page_titled(title) if title else self.page
+        if page is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        await page.close()
+
     def get_app_version(self) -> str:
         return "get_app_version not supported for Playwright"
 

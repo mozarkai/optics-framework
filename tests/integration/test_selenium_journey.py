@@ -173,3 +173,17 @@ async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monk
             )
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
+
+
+def test_a_journey_moves_between_windows(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        "Press Element,Open help",
+        "Switch Window,help",
+        "Assert Presence,Ask a question",
+        "Close Window",
+        "Assert Presence,Open help",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Tools""]"',
+    ])
+    assert run_project(project, use_printer=False) is True

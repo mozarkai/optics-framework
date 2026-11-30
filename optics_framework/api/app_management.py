@@ -1,10 +1,28 @@
+import time
 from typing import Optional
 from optics_framework.common import utils
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import StrategyManager
+
+_WINDOW_POLL_S = 0.25
+
+
+def _pick_window(titles: list[str], wanted: str) -> Optional[str]:
+    """The title that is ``wanted`` exactly, else the one title that holds it, ignoring case; None when no title does."""
+    for matches in ([t for t in titles if t == wanted], [t for t in titles if wanted.casefold() in t.casefold()]):
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise OpticsError(Code.E0403, f"{len(matches)} windows match '{wanted}': {', '.join(repr(t) for t in matches)}. Use a longer part of one title")
+    return None
+
+
+def _no_window(wanted: str, titles: list[str]) -> OpticsError:
+    return OpticsError(Code.E0201, f"No window title holds '{wanted}'. The windows are: {', '.join(repr(t) for t in titles) or 'none'}")
 
 
 class AppManagement:
@@ -113,3 +131,50 @@ class AppManagement:
         :return: The version of the application, or None if not available.
         """
         return self.driver.get_app_version(app_package=app_package) if app_package else self.driver.get_app_version()
+
+    @utils.stores_result
+    def get_window_titles(self) -> list[str]:
+        """
+        Gets the titles of the app's windows, or of the browser's tabs, the one in use first.
+
+        :return: The window titles.
+        """
+        return self.driver.window_titles()
+
+    def switch_window(self, title: str, timeout: str = "10", event_name: Optional[str] = None) -> None:
+        """
+        Acts on another window of the app, or another browser tab, from this step on.
+
+        The window title must be ``title``, or be the only title that holds it, ignoring case.
+        The step waits up to ``timeout`` seconds for the window to open. On a desktop app,
+        every window is already on the screen that the keywords read; the step brings this one to the front.
+
+        :param title: The title of the window, or a part of it.
+        :param timeout: The seconds to wait for the window.
+        :param event_name: The event triggering the switch, if any.
+        """
+        deadline = time.monotonic() + float(timeout)
+        while (found := _pick_window(titles := self.driver.window_titles(), title)) is None:
+            if time.monotonic() >= deadline:
+                raise _no_window(title, titles)
+            time.sleep(_WINDOW_POLL_S)
+        self.driver.switch_window(found)
+        if event_name:
+            self.session.event_sdk.capture_event(event_name)
+
+    def close_window(self, title: Optional[str] = None, event_name: Optional[str] = None) -> None:
+        """
+        Closes a window of the app, or a browser tab.
+
+        :param title: The title of the window, or a part of it, as Switch Window matches it. Without it, the window in use closes.
+        :param event_name: The event triggering the close, if any.
+        """
+        found = None
+        if title:
+            titles = self.driver.window_titles()
+            found = _pick_window(titles, title)
+            if found is None:
+                raise _no_window(title, titles)
+        self.driver.close_window(found)
+        if event_name:
+            self.session.event_sdk.capture_event(event_name)
