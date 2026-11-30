@@ -161,7 +161,8 @@ class Prepared:
 
     @property
     def exact(self) -> bool:
-        return any(not found.by_label for _, found in self.targets.values())
+        # A camera row is found by its own reading and its place among the matches: as exact as a camera can name it.
+        return any(not found.by_label or row.ocr for row, found in self.targets.values())
 
 
 @dataclass(frozen=True)
@@ -684,12 +685,17 @@ class Recorder:
         known = {*self.existing, *self.elements}
         return substitute_vars(value, lambda ref: ("" if ref.name.strip() in known else "$") + "${" + ref.name + "}")
 
-    def _element(self, row: Row, found: Ladder) -> str:
+    def _element(self, n: int, row: Row, found: Ladder) -> str:
         for name, values in [*self.existing.items(), *self.elements.items()]:
             if values and values[0] == found.save[0] and name not in self.secrets:
                 return name
         name = element_name(row, {*self.existing, *self.elements})
         self.elements[name] = list(found.save)
+        numbers = re.findall(r"\d+", found.save[-1]) if utils.determine_element_type(found.save[-1]) == "Text" else []
+        if numbers:
+            self._notes.append((n, (
+                f"{name} holds the number {' '.join(numbers)}: if it can change between runs, "
+                "keep only the words around it, or assert it as data")))
         return name
 
     def add(self, n: int, p: Prepared, secret: bool = False, hint: str = "") -> None:
@@ -698,7 +704,7 @@ class Recorder:
             values: dict[str, str] = {}
             for name, value in call.params.items():
                 if name in p.targets:
-                    values[name] = _var(self._element(*p.targets[name]))
+                    values[name] = _var(self._element(n, *p.targets[name]))
                 elif secret and name == VALUE_PARAMS.get(call.keyword):
                     held = secret_element(self.elements, self.secrets, hint, value, self.existing)
                     self._notes.append((n, (
