@@ -204,38 +204,43 @@ def _row(text, x, y):
 
 
 class NavigationStack:
-    """An iOS app three pages deep that goes back on Cmd+[ or a drag from the left edge, where the app lets them."""
+    """An iOS app three pages deep that goes back on Cmd+[, a drag from the left edge or a tap on its back control, where the app lets them."""
 
-    def __init__(self, fake, pops_on, blank=()):
-        self.fake, self.pops_on, self.blank, self.pages, self.seen, self.reads = fake, pops_on, blank, ["Settings", "General", "About"], 0, 0
+    def __init__(self, fake, pops_on, chevron, blank=()):
+        self.fake, self.pops_on, self.chevron, self.blank = fake, pops_on, chevron, blank
+        self.pages, self.seen, self.reads = ["Settings", "General", "About"], 0, 0
 
     def read(self):
         for command, *args in self.fake.commands[self.seen:]:
             key = (command, args) == ("key", ["cmd+["])
             edge = command == "swipe" and float(args[0]) == 0
-            if (key and "key" in self.pops_on or edge and "edge" in self.pops_on) and len(self.pages) > 1:
+            tap = command == "tap" and float(args[0]) * 1080 < 300 and 150 <= float(args[1]) * 2340 <= 190
+            if (key and "key" in self.pops_on or edge and "edge" in self.pops_on or tap and "tap" in self.pops_on) and len(self.pages) > 1:
                 self.pages.pop()
         self.seen = len(self.fake.commands)
         self.reads += 1
         if self.reads in self.blank:
             return []
         page, back = self.pages[-1], self.pages[-2:-1]
-        return [_row("12:00", 40, 30), *[_row(label, 40, 150) for label in back], _row(page, 500, 150), _row(f"{page} list", 40, 1200)]
+        labels = [f"< {label}" if self.chevron else label for label in back]
+        return [_row("12:00", 40, 30), *[_row(label, 40, 150) for label in labels], _row(page, 500, 150), _row(f"{page} list", 40, 1200)]
 
 
-@pytest.mark.parametrize("pops_on, blank, sent, page", [
-    (("key", "edge"), (), ["key"], "General"),
-    (("edge",), (), ["key", "swipe"], "General"),
-    ((), (), ["key", "swipe"], None),
-    (("edge",), (1,), ["key"], "About"),
-    (("edge",), (2, 3), ["key"], "About"),
+@pytest.mark.parametrize("pops_on, chevron, blank, sent, page", [
+    (("key", "edge"), True, (), ["key"], "General"),
+    (("edge",), True, (), ["key", "swipe"], "General"),
+    (("tap",), True, (), ["key", "swipe", "tap"], "General"),
+    (("tap",), False, (), ["key", "swipe"], None),
+    (("edge",), True, (1,), ["key"], "About"),
+    (("edge",), True, (2, 3), ["key"], "About"),
 ], ids=[
-    "a stock stack goes back on Cmd+[ once", "an app that ignores Cmd+[ goes back on an edge drag", "a sheet stays",
+    "a stock stack goes back on Cmd+[ once", "an app that ignores Cmd+[ goes back on an edge drag",
+    "an app that ignores both goes back on a tap of its chevron", "a top-left text with no chevron is never tapped",
     "a blank first read sends Cmd+[ unchecked", "blank reads after Cmd+[ send nothing more",
 ])
-def test_go_back_on_ios_tries_cmd_bracket_then_an_edge_drag(plugged, pops_on, blank, sent, page):
+def test_go_back_on_ios_tries_cmd_bracket_an_edge_drag_then_the_back_control(plugged, pops_on, chevron, blank, sent, page):
     fake = plugged()
-    phone = NavigationStack(fake, pops_on, blank)
+    phone = NavigationStack(fake, pops_on, chevron, blank)
     driver = make_driver(fake, "ios")
     driver.attach_screen(phone.read)
     if page:
@@ -244,8 +249,53 @@ def test_go_back_on_ios_tries_cmd_bracket_then_an_edge_drag(plugged, pops_on, bl
         with pytest.raises(OpticsError) as raised:
             driver.go_back()
         assert raised.value.code == Code.E0405
-    assert [command[0] for command in fake.commands if command[0] in ("key", "swipe")] == sent
+    assert [command[0] for command in fake.commands if command[0] in ("key", "swipe", "tap")] == sent
     assert phone.pages[-1] == (page or "About")
+
+
+class Springboard:
+    """An iPhone in an app that types what it gets into its own search, and opens a page of its own on Enter."""
+
+    def __init__(self, fake, home_works):
+        self.fake, self.home_works, self.seen, self.screen, self.query = fake, home_works, 0, "Amazon", ""
+
+    def _apply(self, command, args):
+        if command == "media" and args == ["home"] and self.home_works:
+            self.screen, self.query = "home", ""
+        elif (command, args) == ("key", ["cmd+space"]) and self.screen == "home":
+            self.screen = "spotlight"
+        elif command == "text":
+            self.query = json.loads(args[0])
+        elif (command, args) == ("key", ["enter"]) and self.query:
+            self.screen = "Amazon" if self.screen == "spotlight" else "Prime payment"
+
+    def read(self):
+        for command, *args in self.fake.commands[self.seen:]:
+            self._apply(command, args)
+        self.seen = len(self.fake.commands)
+        rows = {
+            "home": [_row("Amazon", 100, 1900), _row("Settings", 400, 1900), _row("Photos", 700, 1900)],
+            "spotlight": [_row(self.query or "Search", 40, 200), *([_row(self.query, 40, 400)] if self.query else [])],
+            "Amazon": [_row("Amazon", 40, 150), _row(self.query or "Search Amazon", 40, 300), _row("Deals", 40, 600),
+                       *([_row(self.query, 40, 450)] if self.query else [])],
+        }.get(self.screen, [_row(self.screen, 40, 150)])
+        return [_row("12:00", 40, 30), *rows]
+
+
+@pytest.mark.parametrize("home_works", [True, False], ids=["opens the app from the system search", "types nothing into an app that keeps the screen"])
+def test_launch_app_on_ios_types_only_into_the_system_search(plugged, home_works):
+    fake = plugged()
+    phone = Springboard(fake, home_works)
+    driver = make_driver(fake, "ios")
+    driver.attach_screen(phone.read)
+    if home_works:
+        driver.launch_app("Amazon")
+    else:
+        with pytest.raises(OpticsError) as raised:
+            driver.launch_app("Amazon")
+        assert raised.value.code == Code.E0405
+    assert phone.screen == "Amazon"
+    assert any(command[0] == "text" for command in fake.commands) == home_works
 
 
 def test_go_back_on_ios_without_a_camera_sends_cmd_bracket(plugged):
