@@ -187,3 +187,13 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
         'Assert Equality,${titles},"[""Tools""]"',
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
+    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        "Upload File,Attachment,notes.txt",
+        "Assert Presence,Attached: notes.txt",
+    ])
+    assert run_project(project, use_printer=False) is True

@@ -184,6 +184,8 @@ cython_debug/
 !optics_framework/samples/**/*.jpeg
 !optics_framework/samples/**/*.json
 !optics_framework/samples/metadata.json
+!tests/integration/electron_fixture/package.json
+!tests/integration/electron_fixture/package-lock.json
 
 # Runtime execution artifacts (never commit)
 execution_output/
@@ -192,3 +194,6 @@ MagicMock/
 # Local SonarQube scan — scanner workdir and any local token
 .sonar-local/
 .scannerwork/
+
+# Electron for the Electron journey: npm ci --prefix tests/integration/electron_fixture
+tests/integration/electron_fixture/node_modules/

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+  <title>Field Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside>
+    <input id="search" type="search" placeholder="Search notes" aria-label="Search notes">
+    <div role="tablist">
+      <button role="tab" id="tab-active" aria-selected="true">Active</button>
+      <button role="tab" id="tab-archived" aria-selected="false">Archived</button>
+    </div>
+    <p id="loading">Loading notes…</p>
+    <ul id="notes" aria-label="Notes"></ul>
+    <button id="new">New note</button>
+    <button id="settings">Settings</button>
+  </aside>
+  <main>
+    <form id="editor" hidden>
+      <label>Title <input id="title" required></label>
+      <label>Body <textarea id="body" rows="6"></textarea></label>
+      <label>Tag
+        <select id="tag">
+          <option value="">No tag</option>
+          <option>Work</option>
+          <option>Travel</option>
+          <option>Ideas</option>
+        </select>
+      </label>
+      <label><input id="archived" type="checkbox"> Archive</label>
+      <input id="files" type="file" multiple hidden aria-label="Files">
+      <button type="button" id="attach">Attach files</button>
+      <p id="attachments"></p>
+      <div class="actions">
+        <button type="submit">Save</button>
+        <button type="button" id="delete">Delete</button>
+        <button type="button" id="pop-out">Open in window</button>
+      </div>
+    </form>
+    <output id="status"></output>
+    <button id="export">Export CSV</button>
+    <p id="theme">Theme: light</p>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>

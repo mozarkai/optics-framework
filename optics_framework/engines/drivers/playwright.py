@@ -5,11 +5,14 @@ import pathlib
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urlsplit
 from playwright.async_api import (
     async_playwright,
+    Dialog,
+    Download,
     Page,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
@@ -23,6 +26,7 @@ from optics_framework.common.async_utils import run_async
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
+from optics_framework.engines.drivers.electron_app import ElectronApp
 
 
 _FIELD_SELECTOR = (
@@ -37,6 +41,7 @@ _FUNCTION_SOURCE_RE = re.compile(r"^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>
 _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
+_TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
 # The only field in the nearest container that holds one; none when that container holds several.
 _NEARBY_FIELD_JS = """(el, selector) => {
     for (let node = el; node; node = node.parentElement) {
@@ -45,6 +50,16 @@ _NEARBY_FIELD_JS = """(el, selector) => {
     }
     return null;
 }"""
+
+
+def _unused_path(target: pathlib.Path) -> pathlib.Path:
+    """``target``, or ``name (n).ext`` as browsers name a repeated download, so an earlier file stays."""
+    n = 0
+    path = target
+    while path.exists():
+        n += 1
+        path = target.with_name(f"{target.stem} ({n}){target.suffix}")
+    return path
 
 
 @dataclass(frozen=True, repr=False)
@@ -116,9 +131,9 @@ class Playwright(DriverInterface):
     }
 
     _CAPABILITIES = frozenset({
-        "action_timeout_ms", "browser", "channel", "connect_timeout_ms", "context", "device", "element_timeout_ms",
-        "headers", "headless", "navigation_timeout_ms", "navigation_wait_until", "profile", "protocol",
-        "settle_timeout_ms", "storage_state", "user_data_dir", "viewport",
+        "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
+        "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until", "profile",
+        "protocol", "settle_timeout_ms", "storage_state", "user_data_dir", "viewport",
     })
 
     _KEY_ALIASES = {
@@ -146,6 +161,10 @@ class Playwright(DriverInterface):
         self.page: Optional[Page] = None
         self._touch = False
         self._profile_copy: pathlib.Path | None = None
+        self._electron: ElectronApp | None = None
+        self._dialog_answer: tuple[bool, str | None] = (False, None)
+        self._dialog_message: str | None = None
+        self._downloads: list[Download] = []
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -266,9 +285,11 @@ class Playwright(DriverInterface):
             raise OpticsError(Code.E0501, f"{local_only} applies to a browser Optics launches, not to a remote one in url")
         self._pw = await async_playwright().start()
         browser_type = getattr(self._pw, self._setting("browser", "chromium"))
-        if remote:
+        if self._setting("app", None):
+            await self._open_electron(browser_type)
+        elif remote:
             await self._open_remote(browser_type, remote)
-        elif self._setting("profile", None) or self._setting("user_data_dir", None):
+        elif local_only:
             await self._open_persistent(browser_type)
         else:
             internal_logger.info("[Playwright] Launching browser")
@@ -281,11 +302,30 @@ class Playwright(DriverInterface):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
         self._context.on("page", self._on_page_opened)
         for page in self._context.pages:
-            page.on("close", self._on_page_closed)
+            self._watch(page)
 
     def _on_page_opened(self, page: Page):
-        page.on("close", self._on_page_closed)
+        self._watch(page)
         self.page = page
+
+    def _watch(self, page: Page):
+        page.on("close", self._on_page_closed)
+        page.on("dialog", self._on_dialog)
+        page.on("download", self._on_download)
+
+    def _on_download(self, download: Download):
+        self._downloads.append(download)
+
+    async def _on_dialog(self, dialog: Dialog):
+        accept, text = self._dialog_answer
+        # Dismissing "leave the page?" would keep a page open that a step closes.
+        accept = accept or dialog.type == "beforeunload"
+        self._dialog_message = dialog.message
+        internal_logger.info("[Playwright] %s %s dialog: %s", "Accepting" if accept else "Dismissing", dialog.type, dialog.message)
+        try:
+            await (dialog.accept(text) if accept else dialog.dismiss())
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] The dialog closed before it was answered: %s", e)
 
     async def _on_page_closed(self, page: Page):
         if page is not self.page or self._context is None:
@@ -335,6 +375,37 @@ class Playwright(DriverInterface):
         pages = self._context.pages
         self.page = pages[0] if pages else await self._context.new_page()
 
+    async def _open_electron(self, browser_type):
+        """Start the Electron app in ``app`` and drive its windows over CDP."""
+        clash = next((k for k in ("url", "profile", "device", "storage_state", "channel") if self._setting(k, None)), None)
+        if clash:
+            raise OpticsError(Code.E0501, f"{clash} applies to a browser, not to the Electron app in app")
+        if self._setting("browser", "chromium") != "chromium":
+            raise OpticsError(Code.E0501, "An Electron app is Chromium; set browser: chromium or leave it out")
+        user_data = self._setting("user_data_dir", None)
+        self._electron = ElectronApp(
+            self._project_file(self._setting("app", None)), list(self._setting("args", None) or []),
+            dict(self._setting("env", None) or {}), self._project_file(user_data) if user_data else None,
+        )
+        deadline = time.monotonic() + self._connect_timeout_ms() / 1000
+        endpoint = await asyncio.to_thread(self._electron.start, deadline)
+        self._browser = await browser_type.connect_over_cdp(endpoint, timeout=self._left_ms(deadline))
+        self._context = self._browser.contexts[0]
+        pages = self._context.pages
+        self.page = pages[0] if pages else await self._context.wait_for_event("page", timeout=self._left_ms(deadline))
+
+    @staticmethod
+    def _left_ms(deadline: float) -> float:
+        return max(1.0, (deadline - time.monotonic()) * 1000)
+
+    def _project_file(self, value: str) -> pathlib.Path:
+        """A path from config.yaml, from the project folder when it is relative."""
+        try:
+            project = self.event_sdk.config_handler.config.project_path or ""
+        except AttributeError:
+            project = ""
+        return pathlib.Path(project, pathlib.Path(str(value)).expanduser())
+
     def _context_options(self) -> dict:
         options = {"viewport": {"width": 1280, "height": 800}}
         device = self._setting("device", None)
@@ -358,11 +429,7 @@ class Playwright(DriverInterface):
         """The ``storage_state`` setting: a state object, or a file path read from the project folder."""
         state = self._setting("storage_state", None)
         if isinstance(state, str):
-            try:
-                project = self.event_sdk.config_handler.config.project_path or ""
-            except AttributeError:
-                project = ""
-            path = pathlib.Path(project, pathlib.Path(state).expanduser())
+            path = self._project_file(state)
             try:
                 state = json.loads(path.read_text())
             except (OSError, json.JSONDecodeError) as e:
@@ -512,6 +579,60 @@ class Playwright(DriverInterface):
         if page is None:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
         await page.close()
+
+    def handle_dialogs(self, accept: bool, text: Optional[str] = None) -> None:
+        self._dialog_answer = (accept, text)
+
+    def dialog_message(self) -> Optional[str]:
+        return self._dialog_message
+
+    def upload_files(self, element: Any, paths: list[str]) -> None:
+        self.run(self._upload_files_async(element, paths), timeout_s=self._call_budget_s(self.element_timeout_s()))
+
+    async def _upload_files_async(self, element: Any, paths: list[str]) -> None:
+        if not isinstance(element, tuple):
+            locator = self._as_locator(element)
+            if await locator.evaluate(_TAKES_FILES_JS):
+                await locator.set_input_files(paths)
+                return
+        async with self.page.expect_file_chooser(timeout=self.element_timeout_s() * 1000) as chooser:
+            await (self._press_at(*element) if isinstance(element, tuple) else locator.click())
+        await (await chooser.value).set_files(paths)
+
+    def wait_for_download(self, name: Optional[str], timeout_s: float, folder: str) -> str:
+        return self.run(self._wait_for_download_async(name, timeout_s, folder), timeout_s=self._call_budget_s(timeout_s))
+
+    async def _wait_for_download_async(self, name: Optional[str], timeout_s: float, folder: str) -> str:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        wanted = (name or "").casefold()
+        while (found := next((d for d in self._downloads if wanted in d.suggested_filename.casefold()), None)) is None:
+            if loop.time() >= deadline:
+                seen = ", ".join(d.suggested_filename for d in self._downloads) or "none"
+                raise OpticsError(Code.E0401, message=f"No download of '{name or 'any file'}' came within {timeout_s:g}s; other downloads: {seen}")
+            await asyncio.sleep(self.SETTLE_POLL_S)
+        # The page names the file, so only its last part is kept, inside the folder.
+        file_name = pathlib.PureWindowsPath(found.suggested_filename).name
+        if file_name in ("", ".", ".."):
+            self._downloads.remove(found)
+            raise OpticsError(Code.E0401, message=f"The download has no usable file name: '{found.suggested_filename}'")
+        try:
+            failure = await asyncio.wait_for(found.failure(), max(deadline - loop.time(), 0))
+        except TimeoutError as e:
+            raise OpticsError(Code.E0401, message=f"The download of '{file_name}' did not finish within {timeout_s:g}s") from e
+        if failure:
+            self._downloads.remove(found)
+            raise OpticsError(Code.E0401, message=f"The download of '{file_name}' failed: {failure}")
+        target = _unused_path(pathlib.Path(folder, file_name))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        await found.save_as(target)
+        self._downloads.remove(found)
+        return str(target)
+
+    def execute_main_script(self, script: str) -> Any:
+        if self._electron is None:
+            self._unsupported("execute_main_script")
+        return self.run(self._electron.evaluate(script))
 
     def get_app_version(self) -> str:
         return "get_app_version not supported for Playwright"
@@ -851,8 +972,9 @@ class Playwright(DriverInterface):
 
     async def _cleanup_resources(self):
         """Close the browser, ending any remote session but leaving an adopted context's tabs open, then stop Playwright."""
-        browser, pw, copy = self._browser or self._context, self._pw, self._profile_copy
-        self.page = self._context = self._browser = self._pw = self._profile_copy = None
+        browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
+        self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
+        self._downloads = []
         try:
             if browser is not None:
                 await browser.close()
@@ -861,6 +983,12 @@ class Playwright(DriverInterface):
         finally:
             if copy is not None:
                 shutil.rmtree(copy, ignore_errors=True)
+            if electron is not None:
+                # Closing the CDP connection leaves the app running.
+                try:
+                    await asyncio.to_thread(electron.stop)
+                except Exception as e:
+                    internal_logger.warning("[Playwright] Error stopping the Electron app: %s", e)
             # Also on cancellation: stopping Playwright ends its driver and any connection a stuck close left open.
             try:
                 if pw is not None:

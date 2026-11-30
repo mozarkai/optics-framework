@@ -334,6 +334,26 @@ class DriverInterface(ABC):
         """Close the window whose title is exactly ``title``, or the one the session acts on."""
         self._unsupported("close_window")
 
+    def execute_main_script(self, script: str) -> Any:
+        """Run JavaScript in the main process of an Electron app and return its value."""
+        self._unsupported("execute_main_script")
+
+    def handle_dialogs(self, accept: bool, text: Optional[str] = None) -> None:
+        """Accept or dismiss the alert, confirm and prompt dialogs that come next; ``text`` answers a prompt."""
+        self._unsupported("handle_dialogs")
+
+    def dialog_message(self) -> Optional[str]:
+        """The message of the last dialog the session answered, or None."""
+        self._unsupported("dialog_message")
+
+    def upload_files(self, element: Any, paths: list[str]) -> None:
+        """Give ``paths`` to the file field ``element`` is, or to the file chooser it opens."""
+        self._unsupported("upload_files")
+
+    def wait_for_download(self, name: Optional[str], timeout_s: float, folder: str) -> str:
+        """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
+        self._unsupported("wait_for_download")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 

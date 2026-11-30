@@ -414,6 +414,8 @@ async def test_stopping_mcp_closes_its_browsers():
     server = subprocess.Popen(
         [sys.executable, "-m", "optics_framework.helper.cli", "mcp", "--transport", "http", "--port", str(port)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        # A wide console keeps each log message on one line.
+        env={**os.environ, "COLUMNS": "400"},
     )
     try:
         for _ in range(100):
@@ -544,3 +546,26 @@ def test_a_journey_moves_between_windows(tmp_path):
         'Assert Equality,${titles},"[""Tools""]"',
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_journey_answers_dialogs_uploads_files_and_saves_a_download(tmp_path):
+    for name in ("notes.txt", "photo.txt"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'tools.html').as_uri()}",
+        "Press Element,Delete",
+        "Assert Presence,Kept",
+        "Handle Dialogs,accept",
+        "Press Element,Delete",
+        "Assert Presence,Deleted",
+        "Get Dialog Message,store_as=message",
+        "Assert Equality,${message},Delete the draft?",
+        "Upload File,Attachment,notes.txt|photo.txt",
+        'Assert Presence,"Attached: notes.txt, photo.txt"',
+        "Upload File,Choose photo,photo.txt",
+        "Assert Presence,Attached: photo.txt",
+        "Press Element,Export",
+        "Wait For Download,draft,10",
+    ])
+    assert run_project(project, use_printer=False) is True
+    assert (tmp_path / "execution_output" / "downloads" / "draft.csv").read_text() == "a,b\n1,2\n"

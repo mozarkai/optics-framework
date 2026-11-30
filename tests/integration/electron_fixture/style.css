@@ -1,0 +1,6 @@
+body { display: flex; gap: 24px; margin: 0; padding: 16px; font: 14px system-ui, sans-serif; }
+body[data-theme="dark"] { background: #1e1e1e; color: #eee; }
+aside { width: 240px; display: flex; flex-direction: column; gap: 8px; }
+main { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+form label { display: block; margin-bottom: 8px; }
+#notes button { padding: 4px; }

@@ -1069,6 +1069,46 @@ class Optics:
             store_as=store_as,
         )
 
+    @keyword("Execute Main Script")
+    def execute_main_script(self, script: str, store_as: Optional[str] = None) -> Any:
+        """Run JavaScript in the main process of an Electron app; ``electron`` is in scope."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.execute_main_script(script=script, store_as=store_as)
+
+    @keyword("Upload File")
+    @fallback_params
+    def upload_file(
+        self, element: fallback_str, paths: str, index: fallback_str = "0", event_name: Optional[fallback_str] = None
+    ) -> None:
+        """Give files, split by ``|``, to a file field or to the file chooser an element opens."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.upload_file(
+            element=cast(str, element), paths=paths, index=cast(str, index), event_name=cast(Optional[str], event_name)
+        )
+
+    @keyword("Handle Dialogs")
+    def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
+        """Accept or dismiss the dialogs that come next; ``text`` answers a prompt."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.handle_dialogs(answer=answer, text=text)
+
+    @keyword("Get Dialog Message")
+    def get_dialog_message(self, store_as: Optional[str] = None) -> Optional[str]:
+        """Get the message of the last dialog that came."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.get_dialog_message(store_as=store_as)
+
+    @keyword("Wait For Download")
+    def wait_for_download(self, file_name: Optional[str] = None, timeout: str = "30", store_as: Optional[str] = None) -> str:
+        """Wait for a download, save it in the execution output's downloads folder and return its path."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout, store_as=store_as)
+
     ### Verifier Methods ###
     @keyword("Validate Element")
     @fallback_params
