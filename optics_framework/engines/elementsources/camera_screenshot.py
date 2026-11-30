@@ -119,13 +119,14 @@ class CapabilitiesConfig(BaseModel):
         description=(
             "Find the screen's corners in the camera frame instead of deskew_corners: 'brightness' with the driver's"
             " brightness keys, 'frame' from one frame of a bright screen, 'pointer' from where the camera sees the"
-            " driver's pointer, whatever the screen shows; 'auto' tries brightness, then the pointer"
+            " driver's pointer, whatever the screen shows; 'auto' tries brightness, then the pointer, and without one"
+            " places a black side at the device's bottom, such as Android's gesture bar, from out_width / out_height"
         ),
     )
     camera_width: Optional[int] = Field(None, gt=0, description="Width the webcam captures at; the largest it gives when unset")
     camera_height: Optional[int] = Field(None, gt=0, description="Height the webcam captures at; the largest it gives when unset")
     rotation: Optional[Literal["clockwise", "counterclockwise"]] = Field(
-        None, description="Quarter turn applied after deskewing"
+        None, description="Quarter turn applied after deskewing; out_width and out_height are the screen as the camera sees it, before the turn"
     )
     header_size: Literal[4, 8] = Field(
         8, description="Size of the image length header in bytes (4 or 8)"
@@ -387,23 +388,32 @@ class CameraScreenshot(ElementSourceInterface):
         except screen_finder.ScreenNotFound as exc:
             raise self._blind(f"no screen found: {exc}", frame) from exc
 
-    def _lit_screen(self, frame: np.ndarray) -> tuple[str, np.ndarray]:
+    def _lit_screen(self, frame: np.ndarray, place_dark_side: bool = True) -> tuple[str, np.ndarray]:
         reasons = []
+        # The camera side of the device's bottom: rotation turns the frame upright.
+        dark_side = {None: 2, "clockwise": 1, "counterclockwise": 3}[self.rotation] if place_dark_side else None
         for name, signals in self._screen_signals(frame):
             try:
                 region, edge = signals()
-                return name, screen_finder.find_screen(region, edge, self.out_width / self.out_height)
+                corners, placed = screen_finder.find_screen(region, edge, self.out_width / self.out_height, dark_side)
+                if placed:
+                    name = f"{name}, its {placed} edge dark and placed by out_width / out_height"
+                return name, corners
             except screen_finder.ScreenNotFound as exc:
                 internal_logger.info(f"No screen found by {name}: {exc}")
                 reasons.append(str(exc))
         raise screen_finder.ScreenNotFound("; ".join(reasons))
 
     def _auto_corners(self, frame: np.ndarray) -> tuple[str, np.ndarray]:
-        """Brightness, then the pointer where the driver shows one: a screen dark to its edges has no lit rectangle."""
+        """Brightness, then the pointer where the driver shows one: a screen dark to its edges has no lit rectangle.
+
+        The pointer finds a dark side exactly, so only a driver without one has that side placed by the screen's size.
+        """
+        points = self.driver is not None and self.driver.supports("point_at")
         try:
-            return self._lit_screen(frame)
+            return self._lit_screen(frame, place_dark_side=not points)
         except screen_finder.ScreenNotFound as lit:
-            if self.driver is None or not self.driver.supports("point_at"):
+            if not points:
                 raise self._blind(f"no screen found: {lit}, and the driver shows no pointer", frame) from lit
             internal_logger.info(f"No lit screen found ({lit}); finding it with the driver's pointer")
             return self._pointer_corners(frame)
