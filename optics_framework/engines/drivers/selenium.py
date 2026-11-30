@@ -1,5 +1,5 @@
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException
+from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.common.keys import Keys
@@ -10,6 +10,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
+from optics_framework.common.error import Code, OpticsError
 
 
 class SeleniumDriver(DriverInterface):
@@ -200,6 +201,49 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to launch other app at {app_name}: {e}")
             raise RuntimeError(f"Selenium failed to launch other app: {e}")
+
+    def window_titles(self) -> list[str]:
+        return [title for _, title in self._titled_windows()]
+
+    def switch_window(self, title: str) -> None:
+        self.require_webdriver().switch_to.window(self._handle_titled(title))
+
+    def close_window(self, title: str | None = None) -> None:
+        driver = self.require_webdriver()
+        current = self._current_handle()
+        closing = self._handle_titled(title) if title else current
+        if closing is None:
+            raise OpticsError(Code.E0201, "The window in use is already closed")
+        driver.switch_to.window(closing)
+        driver.close()
+        if remaining := driver.window_handles:
+            driver.switch_to.window(current if current in remaining else remaining[-1])
+
+    def _current_handle(self) -> str | None:
+        try:
+            return self.require_webdriver().current_window_handle
+        except NoSuchWindowException:
+            return None
+
+    def _titled_windows(self) -> list[tuple[str, str]]:
+        """Each window handle with its title, the one in use first; reading a title switches to its window and back."""
+        driver = self.require_webdriver()
+        current = self._current_handle()
+        titled = []
+        try:
+            for handle in [*([current] if current else []), *(h for h in driver.window_handles if h != current)]:
+                driver.switch_to.window(handle)
+                titled.append((handle, driver.title))
+        finally:
+            if current:
+                driver.switch_to.window(current)
+        return titled
+
+    def _handle_titled(self, title: str) -> str:
+        handle = next((handle for handle, t in self._titled_windows() if t == title), None)
+        if handle is None:
+            raise OpticsError(Code.E0201, f"No window is titled '{title}'")
+        return handle
 
     def select_option(self, element, option: str, event_name: str | None = None) -> bool:
         if element.tag_name.lower() != "select":
