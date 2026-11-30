@@ -172,6 +172,13 @@ these keywords when authoring a suite to run headless via `optics execute`.
   These locators are what the refs hide from you, so use these rows rather
   than labels: a bare label can reach OCR when the suite runs.
 
+Start the suite from these two texts, not from an earlier suite:
+- Use only keywords that this session ran. A keyword that did not run live
+  is not tested.
+- Keep each recorded locator. Do not replace a text or an anchor with
+  `Press By Percentage`: a position tap hits what is there, also a banner.
+- Do what each note says, for example remove a number that changes between runs.
+
 Text typed into a secure or password field, or into a field whose label,
 caption, id or locator has a secret word such as password or PIN, is written as
 its own element with the value `<redacted>`. Before you run the suite, write the

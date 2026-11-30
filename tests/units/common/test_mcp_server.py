@@ -133,6 +133,7 @@ class _Desktop:
 
     def __init__(self, rows):
         self.rows, self.ran, self.ended, self.gate, self.effect = rows, [], [], None, None
+        self.strategy = "XPath"
 
     async def read(self, _png):
         return [dict(row, extra=dict(row["extra"])) for row in self.rows]
@@ -143,7 +144,7 @@ class _Desktop:
             await self.gate.wait()
         if self.effect:
             self.effect()
-        return None, "XPath"
+        return None, self.strategy
 
 
 def _row(text, cls, act=("tap",), area="", hint=""):
@@ -194,6 +195,28 @@ def test_what_the_agent_sees_says_what_to_do_next(desktop, call, shown):
     assert shown in _shown(reply)
 
 
+def _camera_row(text):
+    return {"text": text, "act": ["tap"], "bounds": [0, 0, 10, 10], "extra": {"class": "Text"}, "ocr": True, "ocr_index": 0}
+
+
+def _label_row(text):
+    return {"text": text, "act": ["tap"], "bounds": [0, 0, 10, 10], "extra": {"class": "button"}}
+
+
+@pytest.mark.parametrize(("row", "verified"), [
+    (_camera_row, "pass"),
+    (_label_row, "unknown"),
+], ids=["a_camera_row_is_named_as_exactly_as_a_camera_can", "a_bare_label_on_a_screen_with_locators_is_not"])
+def test_a_tap_that_ocr_found(desktop, row, verified):
+    desktop.rows, desktop.strategy = [row("Pay")], "OCR"
+    desktop.effect = lambda: desktop.rows.append(row("Paid"))
+
+    reply, = _calls(("tap", {"target": "Pay", "expect_present": ["Paid"]}))
+
+    assert f"verified: {verified}" in _shown(reply)
+    assert ("not by an exact locator" in _shown(reply)) == (verified == "unknown")
+
+
 def test_the_steps_of_an_ended_session_stay_readable_by_their_owner(desktop, monkeypatch):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:
@@ -210,6 +233,7 @@ def test_the_steps_of_an_ended_session_stay_readable_by_their_owner(desktop, mon
     assert desktop.ended == [S1]
     assert STEPS in _shown(ended)
     assert "agent-skills/write-a-suite/SKILL.md" in _shown(ended)
+    assert steps["modules_csv"].strip() in _shown(ended)
     assert [step["keyword"] for step in steps["steps"]] == ["Press Element"]
     assert "Press Element" in steps["modules_csv"]
 

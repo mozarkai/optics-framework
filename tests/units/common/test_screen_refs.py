@@ -1,6 +1,6 @@
 import pytest
 
-from optics_framework.common.agent_core import Action, Fail, prepare
+from optics_framework.common.agent_core import Action, Fail, Recorder, prepare
 from optics_framework.common.screen_snapshot import RefTable
 
 
@@ -77,6 +77,22 @@ def test_typing_targets_a_camera_read_label_but_not_a_known_label():
     action = Action("type", target=label.ref, text="wallpaper")
     with pytest.raises(Fail, match="not a text field"):
         prepare(action, refs, {"enter_text": enter_text})
+
+
+def test_a_recording_of_camera_taps_names_glyphs_and_flags_text_that_holds_a_number():
+    def press_element(element, repeat="1", offset_x="0", offset_y="0", index="0"):
+        return None
+
+    keywords = {"press_element": press_element}
+    refs = RefTable()
+    recorder = Recorder(keywords)
+    for n, row in enumerate(refs.snapshot(_read("<", "=", "See all 10539 properties", "3 BHK")).rows):
+        recorder.add(n, prepare(Action("tap", target=row.ref), refs, keywords))
+
+    _, elements = recorder.csv()
+    assert [line.split(",")[0] for line in elements.splitlines()[1:]] == [
+        "back_text", "menu_text", "see_all_properties_text", "bhk_text"]
+    assert [note.split()[0] for note in recorder.notes] == ["see_all_properties_text", "bhk_text"]
 
 
 def test_a_label_names_the_open_menu_item_before_list_cells_with_the_same_text():

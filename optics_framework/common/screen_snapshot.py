@@ -31,6 +31,11 @@ _XPATH = "xpath="
 _CONTEXT_ROWS = 2
 _CAPTION_MAX_WORDS = 3
 _NAME_MAX_WORDS = 4
+# What an icon read as one character does, so a recorded element is not named after its class alone.
+_GLYPH_WORDS = {
+    "<": "back", "‹": "back", "←": "back", ">": "next", "›": "next", "→": "next", "×": "close", "✕": "close",
+    "=": "menu", "≡": "menu", "☰": "menu", "+": "add", "♡": "like", "♥": "like",
+}
 
 Verified = Literal["pass", "fail", "unknown"]
 
@@ -731,8 +736,7 @@ def snake_words(text: str) -> list[str]:
 def element_name(row: Row, taken: set[str]) -> str:
     """A unique snake_case element name such as ``sign_in_button``; never a secret input's own label."""
     own = "" if _holds_secret(row) and row.name == row.label else row.name
-    words = [w for w in re.findall(r"[a-z0-9]+", own.lower()) if not w.isdigit()][:_NAME_MAX_WORDS]
-    words = words or snake_words(row.rid.rsplit("/", 1)[-1]) or snake_words(row.hint)
+    words = _name_words(row, own)
     suffix = snake_words(row.cls)
     if suffix and words[-len(suffix):] != suffix:
         words += suffix
@@ -741,6 +745,11 @@ def element_name(row: Row, taken: set[str]) -> str:
     while name in taken:
         name, n = f"{base}_{n}", n + 1
     return name
+
+
+def _name_words(row: Row, own: str) -> list[str]:
+    words = [w for w in re.findall(r"[a-z0-9]+", own.lower()) if not w.isdigit()][:_NAME_MAX_WORDS]
+    return words or _GLYPH_WORDS.get(own.strip(), "").split() or snake_words(row.rid.rsplit("/", 1)[-1]) or snake_words(row.hint)
 
 
 def clean_label(label: str, limit: int = 80, keep_lines: bool = False) -> str:

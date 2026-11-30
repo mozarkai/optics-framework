@@ -196,6 +196,8 @@ ENV_CALL_TIMEOUT_S = "OPTICS_MCP_CALL_TIMEOUT_S"
 TOOLSETS = ("core", "full")
 _DEFAULT_IDLE_S = 900
 _DEFAULT_CALL_TIMEOUT_S = 100.0
+# The terminate reply carries a recording up to this size, since an agent reads replies but seldom resources.
+_INLINE_ROWS = 120
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 _RESULT_KEY = expose_api.KEY_RESULT
 _LOOP_LIMIT = 3
@@ -602,8 +604,14 @@ def _steps_line(sid: str, steps: dict[str, Any]) -> str:
 
 def _ended_lines(sid: str, steps: dict[str, Any]) -> list[str]:
     lines = [f"session {sid} terminated. {_steps_line(sid, steps)}"]
-    if steps["steps"]:
-        lines.append(f"To make them a suite, read optics://project-format and follow {_skill('write-a-suite')}")
+    if not steps["steps"]:
+        return lines
+    lines.append(f"To make them a suite, read optics://project-format and follow {_skill('write-a-suite')}")
+    recorded = [steps["modules_csv"].strip(), steps["elements_csv"].strip()]
+    if sum(part.count("\n") + 1 for part in recorded) <= _INLINE_ROWS:
+        lines += ["Build the suite from these rows. Use only keywords this session ran, and keep each "
+                  "recorded locator: never replace one with Press By Percentage.", *recorded]
+        lines += [f"Note: {note}" for note in steps["notes"]]
     return lines
 
 
