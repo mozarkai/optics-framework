@@ -44,9 +44,9 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
-        exclude: '(__pycache__/|\.pyc$|^dist/)'
+        exclude: '(__pycache__/|\.pyc$|^dist/|^optics_framework/common/vendor/)'
       - id: end-of-file-fixer
-        exclude: '(__pycache__/|\.pyc$|^dist/)'
+        exclude: '(__pycache__/|\.pyc$|^dist/|^optics_framework/common/vendor/)'
       - id: check-yaml
         exclude: '(__pycache__/|\.pyc$|^dist/)'
       - id: check-json

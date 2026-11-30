@@ -77,7 +77,7 @@ def server_url():
         server.wait()
 
 
-def _project(tmp_path, server_url, steps):
+def _project(tmp_path, server_url, steps, settings=""):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
@@ -85,7 +85,7 @@ def _project(tmp_path, server_url, steps):
         "Close Store,Close And Terminate App",
     ]
     files = {
-        "config.yaml": CONFIG.format(url=server_url),
+        "config.yaml": CONFIG.format(url=server_url) + settings,
         "test_cases/test_cases.csv": TEST_CASES,
         "modules/modules.csv": "\n".join(modules) + "\n",
         "test_data/elements.csv": ELEMENTS,
@@ -120,6 +120,16 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
 def test_a_press_waits_for_content_rendered_after_a_click(tmp_path, server_url):
     project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap"])
     assert run_project(project, use_printer=False) is True
+
+
+def test_accessibility_audit_covers_pages_reached_by_a_click(tmp_path, server_url):
+    project = _project(tmp_path, server_url, SIGN_IN_TO_ORDERS, settings="accessibility: true\n")
+
+    assert run_project(project, use_printer=False) is True
+    report = json.loads((tmp_path / "execution_output" / "accessibility.json").read_text())
+    assert {pathlib.PurePosixPath(page["url"]).name: page["score"] for page in report["pages"]} == {
+        "index.html": 100, "orders.html": 100,
+    }
 
 
 def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):

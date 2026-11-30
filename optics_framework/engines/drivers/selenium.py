@@ -5,6 +5,7 @@ from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
+from optics_framework.common import accessibility
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
@@ -125,6 +126,15 @@ class SeleniumDriver(DriverInterface):
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         return self.driver
+
+    def current_url(self) -> str:
+        return self.driver.current_url if self.driver else ""
+
+    def audit_accessibility(self, tags: list[str]) -> dict[str, Any]:
+        driver = self.require_webdriver()
+        if not driver.execute_script(f"return {accessibility.AXE_LOADED_JS};"):
+            driver.execute_script(accessibility.axe_source())
+        return driver.execute_script(f"return ({accessibility.AUDIT_JS})(arguments[0]);", tags)
 
     def terminate(self, event_name: str | None = None) -> None:
         """End the current Selenium session."""

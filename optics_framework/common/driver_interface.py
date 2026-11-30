@@ -328,6 +328,14 @@ class DriverInterface(ABC):
     def answer_alert(self, button: str) -> None:
         self._unsupported("answer_alert")
 
+    def current_url(self) -> str:
+        """The address of the page in front; empty when no page is open."""
+        self._unsupported("current_url")
+
+    def audit_accessibility(self, tags: list[str]) -> dict[str, Any]:
+        """Run axe-core on the page in front for rules with ``tags``; returns ``accessibility.AUDIT_JS``'s result."""
+        self._unsupported("audit_accessibility")
+
     def select_option(self, element: Any, option: str, event_name: Optional[str] = None) -> bool:
         """Choose ``option`` in a native list control; False when ``element`` is not one, so it is opened like a dropdown."""
         return False
