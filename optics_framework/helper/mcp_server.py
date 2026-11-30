@@ -1367,6 +1367,24 @@ def _add_core_tools(mcp: "FastMCP", core: list[tuple[Callable[..., Any], Any, st
         mcp.add_tool(tool)
 
 
+def _end_all_sessions() -> None:
+    for sid, slot in _STATES.items():
+        _save(sid, slot, "The MCP server stopped.")
+    _prune_saved()
+    _STATES.clear()
+    _ENDED.clear()
+    expose_api.session_manager.terminate_all()
+    expose_api.server_reads_allowed = False
+
+
+def _leave_stdio(stopped_with: int | None) -> None:
+    # The listener can be stuck writing to an unread stderr while holding the stdout buffer lock, and after a
+    # signal the thread that reads stdin stays blocked while the client holds it open: a normal interpreter
+    # shutdown would wait on either for ever.
+    if not drain_console_logs() or stopped_with is not None:
+        os._exit(stopped_with or 0)
+
+
 def run_mcp_server(
     transport: str = "stdio", host: str = "127.0.0.1", port: int = 8090, toolset: str | None = None,
 ) -> None:
@@ -1383,7 +1401,10 @@ def run_mcp_server(
         transport,
         f", {host}:{port}" if transport != "stdio" else "",
     )
-    previous_handler = signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # asyncio's own Ctrl-C handler cancels the loop, which then waits for the stdin read that never returns.
+    stops = {signal.SIGTERM: 0, **({signal.SIGINT: 130} if transport == "stdio" else {})}
+    previous = {sig: signal.signal(sig, lambda *_, code=code: sys.exit(code)) for sig, code in stops.items()}
+    stopped_with: int | None = None
     try:
         if transport == "stdio":
             mcp.run(transport="stdio")
@@ -1393,16 +1414,13 @@ def run_mcp_server(
                 transport=transport, host=host, port=port,
                 host_origin_protection="auto", allowed_hosts=allowed_hosts() or None,
             )
+    except SystemExit as stop:
+        if transport != "stdio":
+            raise
+        stopped_with = stop.code if isinstance(stop.code, int) else 0
     finally:
-        signal.signal(signal.SIGTERM, previous_handler)
-        for sid, slot in _STATES.items():
-            _save(sid, slot, "The MCP server stopped.")
-        _prune_saved()
-        _STATES.clear()
-        _ENDED.clear()
-        expose_api.session_manager.terminate_all()
-        expose_api.server_reads_allowed = False
-    if transport == "stdio" and not drain_console_logs():
-        # The listener is stuck writing to an unread stderr while holding the stdout
-        # buffer lock, so a normal interpreter shutdown would hang or abort.
-        os._exit(0)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        _end_all_sessions()
+    if transport == "stdio":
+        _leave_stdio(stopped_with)
