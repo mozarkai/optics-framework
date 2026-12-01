@@ -37,7 +37,7 @@ from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common import utils
 from optics_framework.common.runner.step_params import is_keyword_param, refuse_store_as
-from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, redact_url
+from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
@@ -673,14 +673,6 @@ async def create_session(config: SessionConfig):
     the next request, so the device's server can end a session that its client left.
     """
     return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
-
-
-def env_number(name: str, default: float) -> float:
-    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
-    try:
-        return max(float(os.environ.get(name, "") or default), 0.0)
-    except ValueError:
-        return default
 
 
 async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
