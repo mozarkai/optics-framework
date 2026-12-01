@@ -1,3 +1,4 @@
+import time
 from uuid import uuid4
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
@@ -452,3 +453,43 @@ def merge_popup_rules(existing: List[PopupRule], new: List[PopupRule]) -> List[P
     replaced = {rule.name: rule for rule in new}
     kept = [replaced.pop(rule.name, rule) for rule in existing]
     return kept + list(replaced.values())
+
+
+class SessionStatus(str, Enum):
+    """Lifecycle status of a durable session record."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DETACHED = "detached"
+    TERMINATED = "terminated"
+
+
+class DriverBinding(BaseModel):
+    """Driver-tier pin and reattach metadata for a session."""
+
+    driver_type: str
+    endpoint: Optional[str] = None
+    reattach_handle: Optional[str] = None
+    capabilities: Dict[str, Any] = Field(default_factory=dict)
+    device_id: Optional[str] = None
+    migratable: bool = False
+
+
+class SessionState(BaseModel):
+    """Serializable session truth stored outside process-local runtime objects."""
+
+    session_id: str
+    config: Dict[str, Any] = Field(default_factory=dict)
+    elements: Dict[str, List[str]] = Field(default_factory=dict)
+    element_secrets: List[str] = Field(default_factory=list)
+    modules: Optional[Dict[str, List[tuple[str, List[str]]]]] = None
+    apis: Optional[ApiData] = None
+    inline_templates: Dict[str, str] = Field(default_factory=dict)
+    driver_binding: Optional[DriverBinding] = None
+    status: SessionStatus = SessionStatus.CREATING
+    owner_instance_id: Optional[str] = None
+    lease_expires_at: Optional[float] = None
+    busy: bool = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: float = Field(default_factory=time.time)
+    updated_at: float = Field(default_factory=time.time)

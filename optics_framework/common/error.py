@@ -84,6 +84,7 @@ class Code(StrEnum):
     E0704 = "E0704"
     W0705 = "W0705"
     E0706 = "E0706"
+    E0707 = "E0707"
 
     # General Issues
     E0801 = "E0801"
@@ -173,6 +174,8 @@ _SPECS = (
     (Code.E0704, Category.TEST, 504, "The test case timed out", None),
     (Code.W0705, Category.TEST, 200, "The test case was skipped", None),
     (Code.E0706, Category.TEST, 500, "Run stopped before the test case finished", None),
+    (Code.E0707, Category.TEST, 409, "The session cannot be moved right now",
+     "Wait for in-flight work to finish, route to the owning server, or detach the session first."),
     (Code.E0801, Category.GENERAL, 500, "Unexpected error", None),
     (Code.E0802, Category.GENERAL, 500, "Unhandled error", None),
     (Code.E0901, Category.LIVE, 404, "Named element not defined in this project",
