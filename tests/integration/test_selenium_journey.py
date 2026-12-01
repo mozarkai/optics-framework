@@ -1,9 +1,12 @@
 """Web journeys through a chromedriver WebDriver server against the local fixture site."""
 
+import functools
+import http.server
 import json
 import pathlib
 import socket
 import subprocess
+import threading
 import time
 
 import pytest
@@ -27,6 +30,7 @@ driver_sources:
       url: {url}
       capabilities:
         browserName: chrome
+        network_capture: true
         goog:chromeOptions:
           args: ["--headless=new"]
 elements_sources:
@@ -77,10 +81,28 @@ def server_url():
         server.wait()
 
 
-def _project(tmp_path, server_url, steps):
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture()
+def site():
+    handler = functools.partial(_QuietHandler, directory=str(FIXTURE))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _project(tmp_path, server_url, steps, url=STORE_URL):
     modules = [
         "module_name,module_step,param_1,param_2",
-        f"Open Store,Launch App,{STORE_URL}",
+        f"Open Store,Launch App,{url}",
         *(f"Journey,{step}" for step in steps),
         "Close Store,Close And Terminate App",
     ]
@@ -114,6 +136,15 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
         "Go Back",
         "Assert Presence,Optics Store",
     ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_wait_for_response_reads_the_body_and_stores_a_field(tmp_path, server_url, site):
+    project = _project(tmp_path, server_url, [
+        "Press Element,#load",
+        "Wait For Response,*/api/orders.json,status=200,json_path=$.items[0].id,store_as=order_id",
+        "Assert Equality,${order_id},7",
+    ], url=f"{site}/network.html")
     assert run_project(project, use_printer=False) is True
 
 

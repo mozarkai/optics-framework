@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+  <body>
+    <h1>Network</h1>
+    <button id="load">Load orders</button>
+    <p id="result">not loaded</p>
+    <script>
+      document.getElementById('load').addEventListener('click', async () => {
+        const response = await fetch('api/orders.json');
+        const data = await response.json();
+        document.getElementById('result').textContent = data.items[0].name;
+      });
+    </script>
+  </body>
+</html>

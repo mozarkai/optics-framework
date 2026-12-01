@@ -354,6 +354,10 @@ class DriverInterface(ABC):
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
 
+    def wait_for_response(self, url: str, status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        """Wait for the page's next response whose URL holds ``url`` and return its method, headers, body and status."""
+        self._unsupported("wait_for_response")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 

@@ -1,4 +1,5 @@
 from datetime import datetime
+import fnmatch
 import hashlib
 from fuzzywuzzy import fuzz
 import re
@@ -430,6 +431,13 @@ def web_xpath(xpath: str) -> str | None:
     """The branches of ``xpath`` a web page's DOM can answer, or ``None`` when every branch is native."""
     web = [branch.strip() for branch in _union_branches(xpath) if not is_native_xpath(branch)]
     return " | ".join(web) or None
+
+
+def url_matches(pattern: str, url: str) -> bool:
+    """A glob when ``pattern`` has ``*``, otherwise a part of the URL; a ``?`` is literal either way."""
+    if "*" in pattern:
+        return fnmatch.fnmatchcase(url, pattern)
+    return pattern in url
 
 
 def xpath_problem(xpath: str) -> Optional[str]:

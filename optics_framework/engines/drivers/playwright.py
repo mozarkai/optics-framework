@@ -14,6 +14,7 @@ from playwright.async_api import (
     Dialog,
     Download,
     Page,
+    Response,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
@@ -103,6 +104,7 @@ class Playwright(DriverInterface):
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
+    RESPONSE_BUFFER = 100
     _CAN_GO_BACK_SCRIPT = "() => window.navigation && 'canGoBack' in navigation ? navigation.canGoBack : history.length > 1"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
@@ -165,6 +167,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._responses: list[Response] = []
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -312,9 +315,15 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        page.on("response", self._on_response)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
+
+    def _on_response(self, response: Response):
+        self._responses.append(response)
+        if len(self._responses) > self.RESPONSE_BUFFER:
+            del self._responses[0]
 
     async def _on_dialog(self, dialog: Dialog):
         accept, text = self._dialog_answer
@@ -628,6 +637,50 @@ class Playwright(DriverInterface):
         await found.save_as(target)
         self._downloads.remove(found)
         return str(target)
+
+    def wait_for_response(self, url: str, status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        return self.run(self._wait_for_response_async(url, status, timeout_s), timeout_s=self._call_budget_s(timeout_s))
+
+    async def _wait_for_response_async(self, url: str, status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while True:
+            for response in list(self._responses):
+                if not utils.url_matches(url, response.url) or (status is not None and response.status != status):
+                    continue
+                self._responses.remove(response)
+                return await self._response_details(response)
+            if loop.time() >= deadline:
+                raise OpticsError(Code.E0401, message=self._missing_response_message(url, status, timeout_s))
+            await asyncio.sleep(self.SETTLE_POLL_S)
+
+    def _missing_response_message(self, url: str, status: Optional[int], timeout_s: float) -> str:
+        seen = list(dict.fromkeys(
+            response.status for response in self._responses if utils.url_matches(url, response.url)
+        ))
+        if seen:
+            return f"Responses to '{url}' came with status {', '.join(map(str, seen))}, not {status}, within {timeout_s:g}s."
+        return f"No response whose URL holds '{url}' came within {timeout_s:g}s."
+
+    async def _response_details(self, response: Response) -> dict[str, Any]:
+        try:
+            text = await response.text()
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] Could not read the body of %s: %s", response.url, e)
+            text = ""
+        body: Any = text
+        if "json" in response.headers.get("content-type", "").lower():
+            try:
+                body = json.loads(text)
+            except ValueError:
+                pass
+        return {
+            "url": response.url,
+            "method": response.request.method,
+            "status_code": response.status,
+            "headers": dict(response.headers),
+            "body": body,
+        }
 
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:
@@ -975,6 +1028,7 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._responses = []
         try:
             if browser is not None:
                 await browser.close()

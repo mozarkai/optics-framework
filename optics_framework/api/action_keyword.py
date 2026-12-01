@@ -6,14 +6,14 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from optics_framework.common.logging_config import internal_logger, mask_secrets, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import keyword_outcome, test_context, utils
+from optics_framework.common import expression, keyword_outcome, test_context, utils
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.agent_core import bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
@@ -54,6 +54,15 @@ def _parse_aoi_param(param: Any, default_value: float) -> float:
     if param is None or str(param).strip() in ('', 'None', 'none'):
         return default_value
     return float(param)
+
+
+def _response_status(status: Optional[str]) -> Optional[int]:
+    if status is None or not str(status).strip() or str(status).strip().lower() == "any":
+        return None
+    try:
+        return int(str(status).strip())
+    except ValueError:
+        raise OpticsError(Code.E0403, message=f"status must be a number, not '{status}'.") from None
 
 
 def _maybe_save_aoi_screenshot(
@@ -871,6 +880,46 @@ class ActionKeyword:
         """
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
+
+    @utils.stores_result
+    def wait_for_response(
+        self, url: str, status: Optional[str] = None, json_path: Optional[str] = None,
+        expected: Optional[str] = None, timeout: str = "30",
+    ) -> Any:
+        """
+        Wait for a response the page asked the server for, and check it.
+
+        :param url: A part of the response URL, or a glob with ``*``.
+        :param status: The HTTP status to wait for; any status when left out.
+        :param json_path: A JSONPath in the response body, such as ``$.items[0].id``; the step then returns that value.
+        :param expected: The value ``json_path`` must hold; the step fails when it does not.
+        :param timeout: Seconds to wait.
+        :return: ``url``, ``method``, ``status_code``, ``headers`` and ``body`` of the response,
+            or the value ``json_path`` names.
+        """
+        try:
+            seconds = float(timeout)
+        except ValueError:
+            raise OpticsError(Code.E0403, message=f"timeout must be a number of seconds, not '{timeout}'.") from None
+        if seconds <= 0:
+            raise OpticsError(Code.E0403, message="timeout must be more than 0 seconds.")
+        expected_status = _response_status(status)
+        response = self.driver.wait_for_response(url, expected_status, seconds)
+        if json_path is None:
+            if expected is not None:
+                raise OpticsError(Code.E0403, message="expected needs json_path, e.g. json_path=$.status.")
+            return response
+        value = expression.json_path(response["body"], json_path)
+        if value is None:
+            raise OpticsError(Code.E0401, message=f"The response body has no value at '{json_path}'.")
+        if expected is not None:
+            actual = json.dumps(value) if isinstance(value, (dict, list)) else str(value)
+            if actual.strip() != expected.strip():
+                raise OpticsError(
+                    Code.E0401,
+                    message=mask_secrets(f"Expected '{expected}' at '{json_path}', got '{actual}'."),
+                )
+        return value
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """

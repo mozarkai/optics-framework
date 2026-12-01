@@ -1264,13 +1264,7 @@ class FlowControl:
 
     def _extract_from_json(self, data: Any, path: str) -> Optional[Any]:
         """Extracts a value using a JSONPath expression, or the bare ``a.b`` form."""
-        expression = path if path.lstrip().startswith("$") else f"$.{path}"
-        try:
-            matches = jsonpath_parse(expression).find(data)
-        except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
-            internal_logger.warning(f"Invalid extract path '{path}': {e}")
-            return None
-        if not matches:
+        value = expression.json_path(data, path)
+        if value is None:
             internal_logger.warning(f"Extract path '{path}' matched nothing in the response.")
-            return None
-        return matches[0].value
+        return value

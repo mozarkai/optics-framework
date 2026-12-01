@@ -1109,6 +1109,18 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout, store_as=store_as)
 
+    @keyword("Wait For Response")
+    def wait_for_response(
+        self, url: str, status: Optional[str] = None, json_path: Optional[str] = None,
+        expected: Optional[str] = None, timeout: str = "30", store_as: Optional[str] = None,
+    ) -> Any:
+        """Wait for a response the page asked the server for, and check it."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.wait_for_response(
+            url=url, status=status, json_path=json_path, expected=expected, timeout=timeout, store_as=store_as,
+        )
+
     ### Verifier Methods ###
     @keyword("Validate Element")
     @fallback_params

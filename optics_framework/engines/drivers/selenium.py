@@ -1,3 +1,6 @@
+import json
+import time
+
 from selenium import webdriver
 from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
@@ -6,7 +9,7 @@ from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFi
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
-from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
+from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix, url_matches
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -20,7 +23,74 @@ class SeleniumDriver(DriverInterface):
     ACTION_NOT_SUPPORTED = "Action not supported in Selenium."
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
-    _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
+    _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms", "network_capture"})
+    RESPONSE_POLL_S = 0.1
+    _RESPONSE_RECORDER_JS = """
+if (window.__opticsResponses === undefined) {
+  window.__opticsResponses = [];
+  window.__opticsResponseId = 0;
+  const keep = (entry) => {
+    entry.id = window.__opticsResponseId++;
+    window.__opticsResponses.push(entry);
+    if (window.__opticsResponses.length > 100) window.__opticsResponses.shift();
+  };
+  const text = (body) => body && body.length > 1000000 ? body.slice(0, 1000000) : (body || '');
+  const headersOf = (raw) => {
+    const headers = {};
+    (raw || '').trim().split(/[\\r\\n]+/).forEach((line) => {
+      const at = line.indexOf(':');
+      if (at > 0) headers[line.slice(0, at).trim().toLowerCase()] = line.slice(at + 1).trim();
+    });
+    return headers;
+  };
+  const fetch = window.fetch;
+  if (fetch) {
+    window.fetch = function () {
+      return fetch.apply(this, arguments).then((response) => {
+        let copy;
+        try { copy = response.clone(); } catch (e) { return response; }
+        copy.text().then((body) => {
+          const headers = {};
+          response.headers.forEach((value, name) => { headers[name.toLowerCase()] = value; });
+          keep({
+            url: response.url,
+            method: (arguments[1] && arguments[1].method) || 'GET',
+            status: response.status,
+            headers: headers,
+            body: text(body),
+          });
+        }).catch(() => {});
+        return response;
+      });
+    };
+  }
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__opticsMethod = method;
+    return open.apply(this, arguments);
+  };
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () {
+    this.addEventListener('load', () => {
+      let body = '';
+      try {
+        if (this.responseType === 'json') body = JSON.stringify(this.response);
+        else if (this.responseType === '' || this.responseType === 'text') body = this.responseText;
+      } catch (e) {}
+      keep({
+        url: this.responseURL,
+        method: this.__opticsMethod || 'GET',
+        status: this.status,
+        headers: headersOf(this.getAllResponseHeaders()),
+        body: text(body),
+      });
+    });
+    return send.apply(this, arguments);
+  };
+  return true;
+}
+return false;
+"""
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
@@ -46,6 +116,8 @@ class SeleniumDriver(DriverInterface):
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
+        self.network_capture: bool = bool(self.capabilities.get("network_capture", False))
+        self._seen_responses: set[int] = set()
         self.initialized = True
 
     def start_session(
@@ -142,7 +214,84 @@ class SeleniumDriver(DriverInterface):
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
                 self.driver = None
+                self._seen_responses.clear()
                 self.event_sdk.send_all_events()
+
+    def wait_for_response(self, url: str, status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        if not self.network_capture:
+            raise OpticsError(
+                Code.E0501,
+                message="Wait For Response needs capabilities.network_capture: true on the selenium driver.",
+            )
+        driver = self.require_webdriver()
+        self._install_response_recorder()
+        deadline = time.monotonic() + timeout_s
+        seen_statuses: list[int] = []
+        while True:
+            response = self._matching_response(driver, url, status, seen_statuses)
+            if response is not None:
+                return response
+            if time.monotonic() >= deadline:
+                raise OpticsError(
+                    Code.E0401,
+                    message=self._missing_response_message(url, status, timeout_s, seen_statuses),
+                )
+            time.sleep(self.RESPONSE_POLL_S)
+
+    def _matching_response(
+        self, driver: webdriver.Remote, url: str, status: Optional[int], seen_statuses: list[int],
+    ) -> Optional[dict[str, Any]]:
+        for record in self._recorded_responses(driver):
+            response_id = record.get("id")
+            if response_id in self._seen_responses or not url_matches(url, record.get("url", "")):
+                continue
+            if status is not None and record.get("status") != status:
+                seen_statuses.append(record.get("status"))
+                continue
+            self._seen_responses.add(response_id)
+            return {
+                "url": record.get("url", ""),
+                "method": record.get("method", ""),
+                "status_code": record.get("status"),
+                "headers": record.get("headers") or {},
+                "body": self._response_body(record),
+            }
+        return None
+
+    def _recorded_responses(self, driver: webdriver.Remote) -> list[dict[str, Any]]:
+        try:
+            return driver.execute_script("return window.__opticsResponses || [];")
+        except WebDriverException as e:
+            internal_logger.debug("Could not read the recorded responses: %s", e)
+            return []
+
+    @staticmethod
+    def _missing_response_message(url: str, status: Optional[int], timeout_s: float, seen_statuses: list[int]) -> str:
+        seen = list(dict.fromkeys(seen_statuses))
+        if seen:
+            return f"Responses to '{url}' came with status {', '.join(map(str, seen))}, not {status}, within {timeout_s:g}s."
+        return f"No response whose URL holds '{url}' came within {timeout_s:g}s."
+
+    def _install_response_recorder(self) -> None:
+        if not self.network_capture:
+            return
+        try:
+            installed = self.require_webdriver().execute_script(self._RESPONSE_RECORDER_JS)
+        except WebDriverException as e:
+            internal_logger.debug("Could not install the response recorder: %s", e)
+            return
+        if installed:
+            self._seen_responses.clear()
+
+    @staticmethod
+    def _response_body(record: dict[str, Any]) -> Any:
+        body = record.get("body", "")
+        if "json" in (record.get("headers") or {}).get("content-type", "").lower():
+            try:
+                return json.loads(body)
+            except ValueError:
+                pass
+        return body
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """
@@ -179,6 +328,7 @@ class SeleniumDriver(DriverInterface):
             )
         try:
             self.driver.get(self.browser_url)
+            self._install_response_recorder()
             if event_name:
                 internal_logger.debug(
                     f"Launching app at {self.browser_url} with event: {event_name}")
@@ -194,6 +344,7 @@ class SeleniumDriver(DriverInterface):
             if self.driver is None:
                 raise RuntimeError(self.SETUP_NOT_INITIALIZED)
             self.driver.get(app_name)
+            self._install_response_recorder()
             if event_name:
                 internal_logger.debug(
                     f"Launching other app at {app_name} with event: {event_name}")

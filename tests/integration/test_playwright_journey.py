@@ -1,6 +1,8 @@
 """Web journeys against a local fixture site in headless Chromium."""
 
 import asyncio
+import functools
+import http.server
 import json
 import os
 import pathlib
@@ -8,6 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -59,10 +62,28 @@ def _require_chromium():
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
-def _project(tmp_path, steps, config=CONFIG):
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture()
+def site():
+    handler = functools.partial(_QuietHandler, directory=str(FIXTURE))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _project(tmp_path, steps, config=CONFIG, url=STORE_URL):
     modules = [
         "module_name,module_step,param_1,param_2",
-        f"Open Store,Launch App,{STORE_URL}",
+        f"Open Store,Launch App,{url}",
         *(f"Journey,{step}" for step in steps),
         "Close Store,Close And Terminate App",
     ]
@@ -109,6 +130,31 @@ def test_suite_replays_a_sign_in_journey(tmp_path):
         "Go Back",
         "Assert Presence,Sign in",
     ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_wait_for_response_reads_the_body_and_stores_a_field(tmp_path, site):
+    project = _project(tmp_path, [
+        "Press Element,#load",
+        "Wait For Response,*/api/orders.json,status=200,json_path=$.items[0].id,store_as=order_id",
+        "Assert Equality,${order_id},7",
+    ], url=f"{site}/network.html")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_wait_for_response_fails_when_the_status_never_matches(tmp_path, site):
+    project = _project(tmp_path, [
+        "Press Element,#load",
+        "Wait For Response,*/api/orders.json,status=500,timeout=2",
+    ], url=f"{site}/network.html")
+    assert run_project(project, use_printer=False) is False
+
+
+def test_wait_for_response_checks_a_json_value(tmp_path, site):
+    project = _project(tmp_path, [
+        "Press Element,#load",
+        "Wait For Response,orders.json,json_path=$.items[0].name,expected=Shoes",
+    ], url=f"{site}/network.html")
     assert run_project(project, use_printer=False) is True
 
 

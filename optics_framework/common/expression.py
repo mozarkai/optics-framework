@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pandas as pd
+from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -274,6 +275,16 @@ def check_condition(condition: str, value: Any) -> Any:
     """Evaluate a JSONPath assertion such as ``len($) > 0`` with ``$`` bound to ``value``, never pasted into the source."""
     source, _ = _rewrite(condition, {"$": _VALUE})
     return _Evaluator(condition, {_VALUE: value}, _CONDITION_FUNCTIONS, source).run()
+
+
+def json_path(data: Any, path: str) -> Any:
+    """The first value ``path`` names in ``data``, as a JSONPath or the bare ``a.b`` form; None when it names nothing."""
+    source = path if path.lstrip().startswith("$") else f"$.{path}"
+    try:
+        matches = jsonpath_parse(source).find(data)
+    except Exception:  # noqa: BLE001 - a path in a project file is data so an invalid one is a miss
+        return None
+    return matches[0].value if matches else None
 
 
 def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
