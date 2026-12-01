@@ -8,6 +8,10 @@ on:
   release:
     types: [published]
 
+concurrency:
+  group: docker-publish-${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   validate:
     if: github.event_name == 'pull_request'
