@@ -27,7 +27,7 @@ from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import BaseRunner, RunnerArgs, stops
+from optics_framework.helper.execute import BaseRunner, RunnerArgs, ignore_stops, stops
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
 from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
@@ -115,20 +115,25 @@ class _Pool:
         for device in self.project.devices:
             self.report.plan_run(device, [] if self.split else self.plan)
         try:
-            with self.view, stops(self._stop):
-                self._start()
-                self._serve()
-            self._leftovers()
-            self.report.close()
-            elapsed = time.monotonic() - started
-            page = write_report(PoolRun(
-                project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
-                split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
-                output_dir=self.output_dir))
-            self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
+            # The report is written under the pool's own handler too: a stop that comes while it is written, as a CI
+            # runner's Ctrl-Break 7.5 s after its Ctrl-C, finds no device left to end instead of cutting it short.
+            with stops(self._stop):
+                with self.view:
+                    self._start()
+                    self._serve()
+                self._leftovers()
+                self.report.close()
+                elapsed = time.monotonic() - started
+                page = write_report(PoolRun(
+                    project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
+                    split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
+                    output_dir=self.output_dir))
+                self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
         finally:
             self.loop.close()
         if self.stopping:
+            # The run ends as it was stopped, with its report written; one more stop would only change its exit code.
+            ignore_stops()
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
         return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
