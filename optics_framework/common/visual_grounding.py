@@ -89,8 +89,8 @@ def _invalid_response(reason: str) -> OpticsError:
     )
 
 
-def select_visual_match(response: Any) -> VisualMatch | None:
-    """Validate the single-target response; return None only for a valid not-found result."""
+def _response_box(response: Any) -> dict[str, Any] | None:
+    """Validate the response envelope and return its box, or None for a safe abstention."""
     if not isinstance(response, dict) or set(response) != {"found", "bbox"}:
         raise _invalid_response("expected only 'found' and 'bbox' fields")
     found, raw_box = response["found"], response["bbox"]
@@ -100,10 +100,13 @@ def select_visual_match(response: Any) -> VisualMatch | None:
         if raw_box is not None:
             raise _invalid_response("'bbox' must be null when 'found' is false")
         return None
-
     if not isinstance(raw_box, dict) or set(raw_box) != set(_BBOX_KEYS):
         raise _invalid_response("a found target needs x_min, y_min, x_max and y_max")
+    return raw_box
 
+
+def _normalized_box_coordinates(raw_box: dict[str, Any]) -> tuple[float, float, float, float]:
+    """Validate normalized coordinates and reject degenerate geometry."""
     coordinates: list[float] = []
     for key in _BBOX_KEYS:
         coordinate = raw_box[key]
@@ -113,11 +116,16 @@ def select_visual_match(response: Any) -> VisualMatch | None:
         if not math.isfinite(value) or not 0.0 <= value <= 1.0:
             raise _invalid_response(f"'{key}' must be finite and between 0 and 1")
         coordinates.append(value)
-
     left, top, right, bottom = coordinates
     if left >= right or top >= bottom:
         raise _invalid_response("bounding-box minimums must be below their maximums")
-    return VisualMatch((left, top, right, bottom))
+    return left, top, right, bottom
+
+
+def select_visual_match(response: Any) -> VisualMatch | None:
+    """Validate the single-target response; return None only for a valid not-found result."""
+    raw_box = _response_box(response)
+    return VisualMatch(_normalized_box_coordinates(raw_box)) if raw_box is not None else None
 
 
 def match_box_to_pixels(
