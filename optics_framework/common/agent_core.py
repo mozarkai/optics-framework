@@ -902,10 +902,38 @@ class AgentSession:
                 raise Fail("loop", f"ran {runs} times in a row without progress; not run again.")
         return key
 
+    def _element_values(self, name: str) -> Sequence[str] | None:
+        """Values for ``name`` from the session's named elements, then this run's recorded ones."""
+        for store in (self.elements, self.recorder.elements, self.recorder.existing):
+            if store and (values := store.get(name)):
+                return values
+        return None
+
+    def _resolved_params(self, call: Call) -> dict[str, Value]:
+        """Resolve a whole-parameter ``${name}`` in a VALUE_PARAMS write slot before the keyword runs."""
+        slot = VALUE_PARAMS.get(call.keyword, "")
+        params = dict(call.params)
+        raw = params.get(slot)
+        if not slot or not isinstance(raw, str):
+            return params
+        name = whole_var_name(raw)
+        if name is None:
+            return params
+        values = self._element_values(name)
+        if values is None:
+            known = sorted({**(self.elements or {}), **self.recorder.elements, **self.recorder.existing})
+            raise _invalid(f"${{{name}}} is not a named element; named elements: {', '.join(known) or 'none'}")
+        params[slot] = values[0]
+        return params
+
     async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None]:
         result, strategy, error = None, None, None
         for call in p.calls:
-            result, won, error = await self._run(call.keyword, call.params, p.tried)
+            try:
+                params = self._resolved_params(call)
+            except Fail as unresolved:
+                return None, None, unresolved
+            result, won, error = await self._run(call.keyword, params, p.tried)
             if error is not None:
                 break
             strategy = won or strategy
