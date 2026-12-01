@@ -37,7 +37,7 @@ class Node(BaseModel):
 # Linked List Nodes
 class KeywordNode(Node):
     params: List[str] = Field(default_factory=list)
-    method_ref: Optional[Callable] = None
+    method_ref: Optional[Callable] = Field(default=None, exclude=True)
     next: Optional['KeywordNode'] = None
 
     def model_post_init(self, _context: Any) -> None:
@@ -452,3 +452,39 @@ def merge_popup_rules(existing: List[PopupRule], new: List[PopupRule]) -> List[P
     replaced = {rule.name: rule for rule in new}
     kept = [replaced.pop(rule.name, rule) for rule in existing]
     return kept + list(replaced.values())
+
+
+class SessionStatus(str, Enum):
+    CREATING = "creating"
+    ACTIVE = "active"
+    DETACHED = "detached"
+    TERMINATED = "terminated"
+
+
+class DriverBinding(BaseModel):
+    """Concrete driver placement and reattach capability for a session."""
+
+    driver_name: Optional[str] = None
+    endpoint: Optional[str] = None
+    device_id: Optional[str] = None
+    migratable: bool = False
+    reattach_params: Dict[str, Any] = Field(default_factory=dict)
+
+
+class SessionState(BaseModel):
+    """Serializable session recipe and ownership state stored in SessionStore."""
+
+    session_id: str
+    status: SessionStatus = SessionStatus.ACTIVE
+    owner_instance_id: Optional[str] = None
+    busy: bool = False
+    config: Dict[str, Any] = Field(default_factory=dict)
+    test_cases: Optional[TestCaseNode] = None
+    modules: Optional[ModuleData] = None
+    elements: Optional[ElementData] = None
+    apis: Optional[ApiData] = None
+    templates: Optional[TemplateData] = None
+    error_definitions: Optional[ErrorDefinitions] = None
+    inline_templates_b64: Dict[str, str] = Field(default_factory=dict)
+    driver_binding: DriverBinding = Field(default_factory=DriverBinding)
+    metadata: Dict[str, Any] = Field(default_factory=dict)

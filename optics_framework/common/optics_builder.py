@@ -18,6 +18,53 @@ from optics_framework.common.factories import (
 T = TypeVar("T")  # Generic type for the build method
 
 
+def _match_driver_entry(
+    entries: List[Dict[str, Any]], idx: int, driver_name: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    for entry in entries:
+        entry_name = entry.get("driver_name")
+        if entry.get("index") == idx and (not driver_name or not entry_name or entry_name == driver_name):
+            return entry
+    if driver_name:
+        for entry in entries:
+            if entry.get("driver_name") == driver_name:
+                return entry
+    for entry in entries:
+        if entry.get("index") == idx:
+            return entry
+    return None
+
+
+def _is_keyed_driver_map(reattach_params: Dict[str, Any]) -> bool:
+    if not reattach_params or "capabilities" in reattach_params:
+        return False
+    return all(isinstance(v, dict) or v is None for v in reattach_params.values())
+
+
+def _select_reattach_params(
+    reattach_params: Optional[Dict[str, Any]],
+    idx: int,
+    driver_name: Optional[str],
+) -> tuple[Optional[Dict[str, Any]], bool]:
+    if reattach_params is None:
+        return {}, True
+    drivers_list = reattach_params.get("__drivers__")
+    if isinstance(drivers_list, list):
+        entry = _match_driver_entry(drivers_list, idx, driver_name)
+        if entry is None or not entry.get("migratable", True):
+            return None, False
+        return dict(entry.get("reattach_params") or {}), True
+    if driver_name and driver_name != "capabilities" and driver_name in reattach_params:
+        val = reattach_params[driver_name]
+        return (dict(val), True) if isinstance(val, dict) else (None, False)
+    if str(idx) in reattach_params:
+        val = reattach_params[str(idx)]
+        return (dict(val), True) if isinstance(val, dict) else (None, False)
+    if _is_keyed_driver_map(reattach_params):
+        return None, False
+    return dict(reattach_params), True
+
+
 class OpticsConfig(BaseModel):
     """Configuration for OpticsBuilder."""
 
@@ -111,14 +158,45 @@ class OpticsBuilder:
         return self
 
     # Instantiation methods
-    def instantiate_driver(self) -> InstanceFallback[DriverInterface]:
+    def _reattach_driver_instances(
+        self,
+        driver: InstanceFallback[DriverInterface],
+        normalized_config: List[Dict[Any, Any]],
+        reattach_params: Optional[Dict[str, Any]],
+        strict: bool,
+    ) -> None:
+        instances = getattr(driver, "instances", [driver])
+        reattached = 0
+        for idx, instance in enumerate(instances):
+            if not getattr(instance, "supports_session_migration", False):
+                continue
+            cfg_name = next(iter(normalized_config[idx].keys()), None) if idx < len(normalized_config) else None
+            driver_name = cfg_name or getattr(instance, "NAME", None) or type(instance).__name__.lower()
+            inst_params, should_reattach = _select_reattach_params(reattach_params, idx, driver_name)
+            if not should_reattach or inst_params is None:
+                continue
+            instance.reattach(inst_params, strict=strict)
+            reattached += 1
+        if strict and reattached == 0:
+            raise OpticsError(
+                Code.E0105,
+                message="No configured driver supports strict session reattachment.",
+            )
+
+    def instantiate_driver(
+        self,
+        reattach_params: Optional[Dict[str, Any]] = None,
+        strict: bool = False,
+    ) -> InstanceFallback[DriverInterface]:
         if not self.config.driver_config:
             raise OpticsError(Code.E0501, message="Driver configuration must be set")
         normalized_config = self.normalise_config(self.config.driver_config)
         driver: InstanceFallback[DriverInterface] = DeviceFactory.get_driver(
             normalized_config,
-            event_sdk=self.event_sdk
+            event_sdk=self.event_sdk,
         )
+        if reattach_params is not None or strict:
+            self._reattach_driver_instances(driver, normalized_config, reattach_params, strict)
         self._instances["driver"] = driver
         return driver
 

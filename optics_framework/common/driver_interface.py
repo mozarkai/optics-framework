@@ -4,7 +4,7 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import Any, NoReturn, Optional
+from typing import Any, Dict, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
@@ -383,3 +383,21 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    supports_session_migration: bool = False
+
+    def get_reattach_params(self) -> Dict[str, Any]:
+        """Return driver-defined parameters required to reattach to a live backend session."""
+        return {}
+
+    def detach(self) -> None:
+        """Drop the local client handle without terminating the backend session. Defaults to terminate()."""
+        self.terminate()
+
+    def reattach(self, reattach_params: Dict[str, Any], *, strict: bool = True) -> None:
+        """Reattach to an existing backend session using ``reattach_params``. Fails closed when ``strict=True``."""
+        if strict:
+            raise OpticsError(
+                Code.E0105,
+                message=f"Session reattachment is not supported by the {type(self).__name__} driver.",
+            )
