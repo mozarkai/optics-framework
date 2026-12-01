@@ -8,7 +8,6 @@ import signal
 import socket
 import subprocess
 import sys
-from html import escape
 from xml.etree import ElementTree
 
 import pytest
