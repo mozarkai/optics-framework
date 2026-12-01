@@ -39,7 +39,7 @@ RUN eval "$(python3 lock_pins.py)" \
 RUN eval "$(python3 lock_pins.py)" \
     && rm -f poetry.lock lock_pins.py \
     && if [ -n "$OPTICS_FRAMEWORK_GIT_REF" ]; then \
-        uv pip install --system --only-binary=:all: "optics-framework[mcp] @ git+${OPTICS_FRAMEWORK_GIT_REPOSITORY}@${OPTICS_FRAMEWORK_GIT_REF}"; \
+        uv pip install --system --only-binary=:all: --no-binary optics-framework "optics-framework[mcp] @ git+${OPTICS_FRAMEWORK_GIT_REPOSITORY}@${OPTICS_FRAMEWORK_GIT_REF}"; \
     else \
         uv pip install --system --only-binary=:all: "optics-framework[mcp]==${OPTICS_FRAMEWORK_VERSION}"; \
     fi \
