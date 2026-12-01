@@ -74,8 +74,9 @@ def split_params_by_signature(
     is kept (every ``key=value`` is a keyword argument).
     """
     named = named_params(method, param_strings)
-    positional = [param.strip() for i, param in enumerate(param_strings) if i not in named]
-    keywords = {key: param_strings[i].split("=", 1)[1].strip() for i, key in named.items()}
+    # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
+    positional = [param.strip(" ") for i, param in enumerate(param_strings) if i not in named]
+    keywords = {key: param_strings[i].split("=", 1)[1].strip(" ") for i, key in named.items()}
     return positional, keywords
 
 
