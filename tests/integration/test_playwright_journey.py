@@ -523,7 +523,7 @@ def test_zoomed_iphone_scrolls_past_a_sticky_header(tmp_path):
     page = tmp_path / "sticky.html"
     page.write_text("""<!doctype html>
         <div style="position:fixed;top:0;left:0;right:0;height:120px;background:gray;z-index:10"></div>
-        <div style="width:1200px;padding-top:3000px;padding-bottom:1000px">
+        <div style="width:1200px;padding-top:3000px;padding-bottom:3000px">
           <button id="buy" style="width:200px;height:60px"
               ontouchend="this.textContent='Tapped'">Buy</button>
         </div>
@@ -531,6 +531,7 @@ def test_zoomed_iphone_scrolls_past_a_sticky_header(tmp_path):
     driver = Playwright({"capabilities": {"browser": "webkit", "device": "iPhone 15", "headless": True}})
     try:
         driver.launch_app(page.as_uri())
+        driver.execute_script("() => window.scrollTo(0, document.body.scrollHeight)")
         button = driver.page.locator("#buy")
         driver.press_element(button)
         assert driver.get_text_element(button) == "Tapped"
