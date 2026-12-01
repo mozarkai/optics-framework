@@ -684,15 +684,22 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
             row = next(
                 (r for r in snap.all_rows if key in {_locator_key(x) for x in (r.rid, *_locator_rungs(r, snap)) if x}),
                 None,
-            )
-        if row is not None:
-            unknown = "input" not in row.act
-        else:
-            unknown = not key or utils.determine_element_type(raw) in ("XPath", "CSS")
+            ) or _input_labelled(raw, snap)
+        # A locator that names no row may still reach a secret field: a part of its label finds it.
+        unknown = row is None or "input" not in row.act
         # A value typed into no known input goes into the focused field, so any secret field on the screen counts.
         if unknown and any(_holds_secret(r) for r in snap.all_rows):
             return True
     return (row is not None and row.secret) or "SecureTextField" in raw or _names_secret(raw)
+
+
+def _input_labelled(raw: str, snap: Snapshot) -> Row | None:
+    """The one input whose whole label or name is the text locator ``raw``."""
+    if utils.determine_element_type(raw) != "Text":
+        return None
+    text = fold(raw.removeprefix("text="))
+    found = [r for r in snap.all_rows if "input" in r.act and text in (fold(r.label), fold(r.name or ""))]
+    return found[0] if len(found) == 1 else None
 
 
 def _text_rung(label: str) -> str:
