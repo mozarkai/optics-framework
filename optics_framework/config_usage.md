@@ -285,10 +285,12 @@ devices:
 ```
 ### Key settings to update:
 
+- Device name: Starts with a letter or a digit. Two names cannot differ only by case or by a `-`.
 - driver_sources: Each device needs its own enabled driver. Do not enable a driver at the top level when the file has a `devices` block.
 - elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
 - values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
-- Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble, usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device.
+- Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
+- $from: `devices: {$from: $RUN_DEVICES}` takes the devices from an environment variable that holds a JSON object of device entries. An entry in the file replaces the one of the same name. The JSON gives each entry as it is: write full paths in it, not `./` paths.
 
 ### Device of each step
 The `device` column of `test_cases.csv` sets the device that runs each step. Each step must name a device of the block.
