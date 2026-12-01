@@ -34,7 +34,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
-from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.session_liveness import DEAD_SESSION_MESSAGE, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -224,6 +224,7 @@ class Playwright(DriverInterface):
         self._pw = None
         self._browser = None
         self._context = None
+        self._reached_remote = False
         self.page: Optional[Page] = None
         self._touch = False
         self._profile_copy: pathlib.Path | None = None
@@ -728,6 +729,7 @@ class Playwright(DriverInterface):
                 self._browser = await connect(
                     expand_env(remote.url), headers=remote.expanded_headers(), timeout=self._connect_timeout_ms()
                 )
+            self._reached_remote = True
             if remote.context == "existing" and self._browser.contexts:
                 self._context = self._browser.contexts[0]
                 pages = self._context.pages
@@ -738,12 +740,18 @@ class Playwright(DriverInterface):
                 await self._open_new_context()
             return
         except PlaywrightError as e:
+            refused = "ECONNREFUSED" in str(e)
             message = remote.mask(str(e))
             if is_remote:
                 internal_logger.debug("[Playwright] Remote connect failed: %s", message)
+                if self._reached_remote and refused:
+                    raise OpticsError(Code.E0106, DEAD_SESSION_MESSAGE) from None
                 raise OpticsError(
                     Code.E0102, "Playwright could not connect to the remote browser; check the server logs for details."
                 ) from None
+        # As with WebDriver, a refusal ends a session only once there was one; before that the setup is wrong.
+        if self._reached_remote and refused:
+            raise OpticsError(Code.E0106, f"{DEAD_SESSION_MESSAGE} {message}")
         raise OpticsError(Code.E0102, message)
 
     async def _launch_other_app_async(self, app_name: str, event_name=None):
@@ -1827,6 +1835,7 @@ class Playwright(DriverInterface):
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
         cleared = await self._end_session()
+        self._reached_remote = False
         if cleared:
             internal_logger.info("[Playwright] Session terminated successfully")
         else:
