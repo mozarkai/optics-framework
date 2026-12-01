@@ -235,7 +235,10 @@ class TemplateMatchingHelper(ImageInterface):
         frame_gray = _gray(frame)
         template_gray = _gray(template)
         if confidence_level >= 1.0:
-            return self._search_exact(frame_gray, template_gray, index)
+            # Verify pixel equality against the original BGR arrays so a
+            # many-to-one grayscale conversion cannot falsely accept a
+            # near-identical patch.
+            return self._search_exact(frame, template, index)
         found = self._search(frame_gray, template_gray, confidence_level, index, (1.0,))
         if found is None:
             found = self._search(
@@ -246,20 +249,77 @@ class TemplateMatchingHelper(ImageInterface):
     def _search_exact(
         self, frame: np.ndarray, template: np.ndarray, index: int | None
     ) -> _MatchResult | _IndexMiss | None:
-        """Pixel-identical copies of ``template`` at its own size, in reading order."""
+        """Pixel-identical copies of ``template`` at its own size, in reading order.
+
+        ``frame`` and ``template`` are the original BGR arrays; pixel equality
+        is verified against them so a many-to-one grayscale conversion cannot
+        falsely accept a near-identical patch. Correlation is computed on
+        grayscale for candidate discovery only.
+
+        A constant template correlates at ~1.0 everywhere, so peak-based
+        discovery cannot locate its exact copies; that case compares pixels
+        directly instead.
+        """
         th, tw = template.shape[:2]
         if not _fits(template, frame):
             return None
-        res = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+        # A constant template yields a uniform correlation response, so peak
+        # suppression would discard valid positions. Compare pixels directly.
+        if np.std(template) == 0:
+            return self._search_exact_constant(frame, template, index)
+        frame_gray = _gray(frame)
+        template_gray = _gray(template)
+        res = cv2.matchTemplate(frame_gray, template_gray, cv2.TM_CCOEFF_NORMED)
         peaks = self._distinct_peaks(res, _EXACT_PEAK_FLOOR, tw, th)
-        # Exact copies score highest, so the cap cannot hide one behind a
-        # near-lookalike and lets verification stay bounded on repeated UI.
-        top = sorted(peaks, key=lambda p: -res[p[1], p[0]])[:_REFINE_CAP]
-        hits = []
-        for x, y in top:
-            hit = _Hit(x, y, tw, th, float(res[y, x]))
-            if _pixels_match(frame, template, hit):
-                hits.append(hit)
+        # Verify candidates in bounded batches. Indexed selection must not be
+        # truncated by the refinement cap: keep verifying batches until we have
+        # enough hits to satisfy the index, or exhaust all candidates.
+        hits: list[_Hit] = []
+        for batch_start in range(0, len(peaks), _REFINE_CAP):
+            for x, y in peaks[batch_start : batch_start + _REFINE_CAP]:
+                hit = _Hit(x, y, tw, th, float(res[y, x]))
+                if _pixels_match(frame, template, hit):
+                    hits.append(hit)
+            if index is not None and len(hits) > index:
+                break
+        hit = _pick(hits, index)
+        if not isinstance(hit, _Hit):
+            return hit
+        internal_logger.debug("Template matched exactly at (%d, %d).", hit.x, hit.y)
+        return True, (hit.x + tw // 2, hit.y + th // 2), ((hit.x, hit.y), (hit.x + tw, hit.y + th))
+
+    def _search_exact_constant(
+        self, frame: np.ndarray, template: np.ndarray, index: int | None
+    ) -> _MatchResult | _IndexMiss | None:
+        """Find exact copies of a constant template by direct pixel comparison.
+
+        Correlation is uniform for a constant template, so use an integral
+        image to find every window whose pixels all equal the template value,
+        then verify pixel equality and apply ``index``.
+        """
+        th, tw = template.shape[:2]
+        fh, fw = frame.shape[:2]
+        if th > fh or tw > fw:
+            return None
+        if frame.ndim == 3:
+            value = template.reshape(-1)[0]
+            match = np.all(frame == value, axis=-1).astype(np.uint8)
+        else:
+            value = template.reshape(-1)[0]
+            match = (frame == value).astype(np.uint8)
+        integral = cv2.integral(match)
+        ys = np.arange(fh - th + 1)
+        xs = np.arange(fw - tw + 1)
+        yy, xx = np.meshgrid(ys, xs, indexing="ij")
+        window_sums = (
+            integral[yy + th, xx + tw]
+            - integral[yy, xx + tw]
+            - integral[yy + th, xx]
+            + integral[yy, xx]
+        )
+        exact = window_sums == th * tw
+        ey, ex = np.nonzero(exact)
+        hits = [_Hit(int(x), int(y), tw, th, 1.0) for x, y in zip(ex, ey)]
         hit = _pick(hits, index)
         if not isinstance(hit, _Hit):
             return hit
