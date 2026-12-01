@@ -25,6 +25,10 @@ BOX_TOLERANCE = 12.0
 
 Box = tuple[tuple[int, int], tuple[int, int]]
 
+# One worker for every probe of the process: an OCR engine keeps state per thread (memory, sessions), so a thread per
+# step would pile that up, and speculative reads of several sessions take turns instead of competing for the CPU.
+_worker = futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="optics-ocr")
+
 
 class ScreenHit(NamedTuple):
     """Where OCR found the text, in the pixels of ``frame``."""
@@ -57,7 +61,6 @@ class OcrProbe:
         self._next_read_at = time.monotonic() + HEAD_START_S
         self._reads = 0
         self._pending: Optional[futures.Future] = None
-        self._worker = futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="optics-ocr")
         self.hit: Optional[ScreenHit] = None
 
     def wait(self, pause: float) -> bool:
@@ -78,15 +81,17 @@ class OcrProbe:
         return False
 
     def close(self) -> None:
-        """The lookup is over: a read still running is left to finish on its own and its result is dropped."""
-        self._worker.shutdown(wait=False, cancel_futures=True)
+        """The lookup is over: a read not started yet is cancelled; one already running finishes and is dropped."""
+        if self._pending is not None:
+            self._pending.cancel()
+            self._pending = None
 
     def _start_read(self) -> None:
         self._reads += 1
         self._next_read_at = time.monotonic() + READ_GAP_S
         frame = self._capture()
         if frame is not None:
-            self._pending = self._worker.submit(copy_context().run, self._recognise, frame)
+            self._pending = _worker.submit(copy_context().run, self._recognise, frame)
 
     @staticmethod
     def _outcome(future: futures.Future) -> Optional[ScreenHit]:

@@ -127,3 +127,21 @@ def test_a_recogniser_that_fails_is_a_miss(clock):
     assert _wait_until_given_up(probe, polls=200) is None
     probe.close()
     assert probe.hit is None
+
+
+def test_every_probe_reads_on_the_same_worker_thread(clock):
+    import threading
+
+    threads = []
+
+    def recognise(frame):
+        threads.append(threading.get_ident())
+        return ScreenHit(frame, (60, 50), BOX)
+
+    for _ in range(3):
+        probe = OcrProbe(lambda: _with_text(_frame()), recognise)
+        assert _wait_until_given_up(probe) is not None
+        probe.close()
+
+    assert len(threads) == 3
+    assert len(set(threads)) == 1
