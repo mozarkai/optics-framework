@@ -39,7 +39,43 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 `OPTICS_ALLOWED_HOSTS` lists the host names the server answers besides loopback names. Inside a container the server binds `0.0.0.0`, so without it a web page that rebinds its domain to `127.0.0.1` can reach the API.
 
-To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
+Leave the server without a credential only on a trusted loopback or an already-authenticated network. To require a token, set one of the variables below. Every request then needs `Authorization: Bearer <token>`, or it gets `401`. Only `/` and `/health` stay open, so container health checks keep working. Authentication failures use the same `Not authenticated` body; they do not say which part was wrong. A client that guesses another caller's session id gets the same `404` as a session that does not exist.
+
+One `OPTICS_API_TOKEN` is a single shared identity: everyone who has it can use every session. That matches a single operator or a CI job.
+
+```sh
+docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost \
+  -e OPTICS_API_TOKEN="$(openssl rand -hex 32)" --name optics-api-prod optics-api-prod
+```
+
+The value may also be `sha256:<64 hex>` from `hash_token` below, so the environment stores a hash and the client still sends the token.
+
+### A server a team can share
+
+`OPTICS_SHARED=1` will not start, and will not serve API routes, until a credential is set. Give each person a named key. The server stores only `sha256:<hex>`, never the token. Sessions belong to the caller that created them. Rate limits and the session cap are counted in memory, per caller, in this process: run `--workers 1` (the default). Several workers each keep their own counts and their own sessions.
+
+```sh
+python -c "from optics_framework.common.http_guard import new_token, hash_token; t=new_token(); print(t); print('alice:' + hash_token(t))"
+```
+
+Print the token once and give it to that person. Put only the `alice:sha256:...` line in the environment or a file. To rotate, replace the hash. To revoke, delete the line. A file is re-read on the next request, so a restart is not required. Removing a caller ends that caller's sessions. An optional `:<unix timestamp>` after the hash expires it; an expired key gets the same `401` as a wrong one.
+
+```sh
+# OPTICS_API_KEYS=alice:sha256:<hex>,bob:sha256:<hex>[:<unix expiry>]
+# or OPTICS_API_KEYS_FILE=/run/optics/keys
+docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost \
+  -e OPTICS_SHARED=1 \
+  -e OPTICS_API_KEYS_FILE=/run/optics/keys \
+  -e OPTICS_RATE_LIMIT=300 \
+  -e OPTICS_AUTH_RATE_LIMIT=30 \
+  -e OPTICS_MAX_SESSIONS_PER_CALLER=8 \
+  -v /path/to/keys:/run/optics/keys:ro \
+  --name optics-api-prod optics-api-prod
+```
+
+`OPTICS_RATE_LIMIT` is requests per caller per `OPTICS_RATE_WINDOW_S` (default 60). Past the limit the response is `429` with `Retry-After`. In shared mode the default is 300; otherwise it is off until set. `OPTICS_AUTH_RATE_LIMIT` (default 30 when authentication is on, `0` to disable) counts failed attempts per client address so one address cannot spend another caller's quota. A lockout ends when the window slides; it is not permanent. `OPTICS_MAX_SESSIONS_PER_CALLER` defaults to 8 in shared mode and is unlimited otherwise (`0` is unlimited). Health checks are not counted.
+
+`optics mcp` is a separate process. This credential set applies to `optics serve` only. Turning authentication on does not relax the host check, the CORS allowlist, or the rules that stop a remote caller from reading the server's files.
 
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
