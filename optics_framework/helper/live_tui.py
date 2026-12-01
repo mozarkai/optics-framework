@@ -82,6 +82,10 @@ Slash commands (work in both modes)
                  Save recorded actions as <module_name> in modules/modules.csv and a
                  <test_case> row in test_cases/test_cases.csv (appends if they exist;
                  clears the buffer so the next actions form the next module)
+  /export [folder]
+                 Write this session so far as an open-format (ATIF) agent trajectory,
+                 trajectory.json plus its screens, to <folder> (default traces/session_<time>/).
+                 Secrets are redacted; nothing is written until you run it.
   /device [id]   List/switch connected Android + iOS devices (Appium sessions only)
   /elements      Show named elements and their locators (read-only)
   /screenshot    Capture the device screen to a file
@@ -799,6 +803,7 @@ class LiveTUI:
             "/save": self._cmd_save,
             "/device": self._cmd_device,
             "/elements": self._cmd_elements,
+            "/export": self._cmd_export,
             "/screenshot": self._cmd_screenshot,
             "/help": self._cmd_help,
             "/quit": self._cmd_quit,
@@ -842,6 +847,14 @@ class LiveTUI:
         if result.artifacts_path:
             count = len(os.listdir(result.artifacts_path))
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
+
+    def _cmd_export(self, arg: str) -> None:
+        try:
+            result = self.controller.export_trajectory(arg or None)
+        except Exception as exc:  # noqa: BLE001
+            self._info(f"Export failed: {exc}")
+            return
+        self._info(f"Exported {result.steps} step(s) and {result.screens} screen(s) → {result.path}")
 
     def _cmd_device(self, arg: str) -> None:
         if not self.controller.supports_device_switching():

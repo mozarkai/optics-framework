@@ -26,6 +26,7 @@ from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
@@ -48,10 +49,20 @@ from optics_framework.common.agent_core import (
 )
 from optics_framework.common.screen_snapshot import REDACTED, RefTable, Row, Snapshot, element_name, read_screen
 from optics_framework.common.logging_config import (
+    SENSITIVE_PREFIX,
     TextLogFormatter,
     internal_logger,
     initialize_handlers,
 )
+from optics_framework.common.trajectory import (
+    NATURAL_LANGUAGE,
+    TYPED,
+    ExportResult,
+    TraceEntry,
+    now_iso,
+    write_trajectory,
+)
+from optics_framework.helper.version import VERSION
 from optics_framework.common.models import ElementData, ApiData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
@@ -371,6 +382,10 @@ class LiveController:
         self._elements_loaded = False
         self.recorded: List[Tuple[str, List[str]]] = []
         self.saved = True  # nothing recorded yet -> considered "saved"
+        # What /export writes: every keyword the session ran, passed or failed. Kept in memory; nothing leaves the machine until a person exports it.
+        self._trace: List[TraceEntry] = []
+        self._trace_secrets: set[str] = set()
+        self._thought: Optional[str] = None
         # The single enabled driver name (e.g. "appium", "selenium", "playwright"),
         # used to drive UI labels and gate device-discovery features.
         self.driver_type: str = self._enabled_driver_name()
@@ -587,6 +602,7 @@ class LiveController:
         if secret:
             mask_typed_secret(secret)
         result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
+        self._trace_keyword(result, secret)
         if result.status is ActionStatus.PASS:
             self.recorded.append((func_name, self._redact_typed_secret(method, func_name, params, typing, secret)))
             self.saved = False
@@ -1266,10 +1282,12 @@ class LiveController:
         if step.observation is None:
             # Decision phase: surface the model's thought before it acts.
             if step.thought:
+                self._thought = step.thought
                 on_step(NLStep(kind=NLStepKind.THINKING, text=step.thought))
             return
         if step.action == "keyword" and step.keyword:
             action_result = self._nl_action_result(step)
+            self._trace_keyword(action_result, "", NATURAL_LANGUAGE)
             on_step(NLStep(kind=NLStepKind.KEYWORD, text=action_result.raw, result=action_result))
         else:
             on_step(NLStep(kind=NLStepKind.NOTE, text=step.observation))
@@ -1298,6 +1316,7 @@ class LiveController:
         except OpticsError as exc:
             return NLSummary(instruction, NLRunStatus.FAIL, 0, time.time() - start, self._format_error(exc))
 
+        self._trace.append(TraceEntry(timestamp=now_iso(), instruction=instruction, origin=NATURAL_LANGUAGE))
         heal = self._action_keyword.ai_self_heal_enabled
         self._action_keyword.ai_self_heal_enabled = False
         try:
@@ -1324,6 +1343,54 @@ class LiveController:
             elapsed=time.time() - start,
             message=result.message,
         )
+
+    # -- Trajectory export --------------------------------------------------------
+
+    def _trace_keyword(self, result: ActionResult, secret: str, origin: str = TYPED) -> None:
+        """Keep a keyword that ran, passed or failed, with the screen after it, for ``/export``."""
+        self._trace_secrets.update(p for p in (secret, *(self._marked(p) for p in result.params)) if p)
+        thought, self._thought = self._thought, None
+        self._trace.append(
+            TraceEntry(
+                timestamp=now_iso(),
+                keyword=result.keyword,
+                params=list(result.params),
+                ok=result.status is ActionStatus.PASS,
+                result=None if result.value is None else str(result.value),
+                error=result.message,
+                elapsed=result.elapsed,
+                origin=origin,
+                thought=thought,
+                screen=self._trace_screen(len(self._trace) + 1),
+            )
+        )
+
+    @staticmethod
+    def _marked(param: str) -> str:
+        """The bare value of an ``@:``-marked param, which the session masks in its logs, else empty."""
+        return param[len(SENSITIVE_PREFIX):] if param.startswith(SENSITIVE_PREFIX) else ""
+
+    def _trace_screen(self, number: int) -> Optional[Path]:
+        """The screen after a keyword, saved beside the session's other screenshots; None when the device gives none."""
+        if self._action_keyword is None:
+            return None
+        try:
+            png = self.screenshot_png_bytes()
+        except Exception as exc:  # noqa: BLE001 - a step without a screen is still worth exporting
+            internal_logger.debug("No screen for trace step %s: %s", number, exc)
+            return None
+        folder = Path(self._artifacts_dir, "trace")
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"step_{number:04d}.png"
+        target.write_bytes(png)
+        return target
+
+    def export_trajectory(self, folder: Optional[str] = None) -> ExportResult:
+        """Write the session so far as an ATIF ``trajectory.json`` with its screens; ``folder`` defaults to ``traces/session_<stamp>/``."""
+        if not self._trace:
+            raise OpticsError(Code.E0501, message="Nothing to export: run a keyword first")
+        target = os.path.abspath(folder) if folder else os.path.join(self.folder_path, "traces", f"session_{self._session_stamp}")
+        return write_trajectory(self._trace, target, self.session_id, VERSION, self._trace_secrets)
 
     def _commit(self, result: AgentResult) -> None:
         """Keep a done run's steps and elements, renaming a new name that matches a session name but for case."""
