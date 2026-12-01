@@ -174,3 +174,42 @@ def test_full_screen_elements_keep_the_webview_to_scroll(tmp_path, emulator, ord
             if element.get("xpath", "").startswith("//android.webkit.WebView")
             and element["extra"].get("class") == "android.webkit.WebView"] == ["android.webkit.WebView"]
     assert any(element.get("loc") == "css=#email" for element in elements)
+
+
+SETTINGS = "com.android.settings"
+
+SETTINGS_ELEMENTS = '''\
+Element_Name,Element_ID,Element_ID_2
+apps,"predicate=label == ""Apps""","uiautomator=new UiSelector().resourceId(""android:id/title"").instance(2)"
+'''
+
+
+def test_platform_lookups_find_what_ids_cannot_tell_apart(tmp_path, emulator):
+    _adb(emulator, "shell", "am", "force-stop", SETTINGS)
+    modules = [
+        "module_name,module_step,param_1,param_2",
+        f"Open Settings,Launch App,{SETTINGS}",
+        'Journey,Assert Presence,"uiautomator=new UiSelector().textStartsWith(""Network"")",20',
+        # Every row title is android:id/title, so the third row is reached by its place.
+        # The iOS predicate is tried first and refused on Android, so the element's next value runs.
+        "Journey,Press Element,${apps}",
+        'Journey,Assert Presence,"uiautomator=new UiSelector().textStartsWith(""See all"")",10',
+        "Journey,Go Back",
+        # One lookup scrolls the list until the row shows; the press comes once the list stops.
+        'Journey,Assert Presence,"uiautomator=new UiScrollable(new UiSelector().scrollable(true))'
+        '.scrollIntoView(new UiSelector().text(""About emulated device""))",10',
+        'Journey,Press Element,"uiautomator=new UiSelector().text(""About emulated device"")"',
+        'Journey,Assert Presence,"uiautomator=new UiSelector().text(""Model"")",10',
+    ]
+    files = {
+        "config.yaml": CONFIG.format(url=APPIUM_URL, udid=emulator),
+        "test_cases/test_cases.csv": "test_case,test_step\nSuite Setup,Open Settings\nSettings,Journey\n",
+        "modules/modules.csv": "\n".join(modules) + "\n",
+        "test_data/elements.csv": SETTINGS_ELEMENTS,
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    assert run_project(str(tmp_path), use_printer=False) is True

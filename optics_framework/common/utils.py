@@ -27,6 +27,8 @@ OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's ex
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
+# A platform's own lookup, which a source for that platform runs as it is.
+NATIVE_PREFIXES = ("uiautomator=", "predicate=", "classchain=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
@@ -322,6 +324,8 @@ def determine_element_type(element):
         return "Text"
     if el.startswith(ID_PREFIX):
         return "XPath"
+    if el.startswith(NATIVE_PREFIXES):
+        return "Native"
     if el.endswith((".jpg", ".jpeg", ".png", ".bmp")):
         return "Image"
     if el.startswith("css="):

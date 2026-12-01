@@ -11,6 +11,15 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.engines.drivers.appium_platforms import ANDROID, IOS
+
+
+# Each platform lookup, the platform that runs it and how Appium names it.
+NATIVE_QUERIES = {
+    "uiautomator=": (ANDROID, AppiumBy.ANDROID_UIAUTOMATOR),
+    "predicate=": (IOS, AppiumBy.IOS_PREDICATE),
+    "classchain=": (IOS, AppiumBy.IOS_CLASS_CHAIN),
+}
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -94,13 +103,26 @@ class AppiumFindElement(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
+        if element_type == "Native":
+            return self._native_query(element) is not None
         return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
+
+    def _native_query(self, element: str) -> tuple[str, str] | None:
+        """The platform lookup ``element`` names, when the session runs on that platform."""
+        query = element.strip()
+        prefix = next(p for p in NATIVE_QUERIES if query.lower().startswith(p))
+        platform, by = NATIVE_QUERIES[prefix]
+        if self.driver is None or self.driver.native_ui_platform() != platform:
+            return None
+        return by, query[len(prefix):]
 
     def _web_ui(self) -> bool:
         return bool(getattr(self.driver, "is_web_ui", lambda: False)())
 
-    def _query(self, element: str, element_type: str) -> tuple[str, str]:
+    def _query(self, element: str, element_type: str) -> tuple[str, str] | None:
         """How the driver looks ``element`` up; on a TV the app's DOM holds the text."""
+        if element_type == "Native":
+            return self._native_query(element)
         if element_type == "CSS":
             return AppiumBy.CSS_SELECTOR, utils.without_prefix(element, "css=")
         if element_type == "Class":
@@ -127,7 +149,7 @@ class AppiumFindElement(ElementSourceInterface):
             return None
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
-        elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
+        elif self.can_locate(element):
             by, value = self._query(element, element_type)
             position = 0 if index is None else index
             try:

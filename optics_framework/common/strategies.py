@@ -239,8 +239,8 @@ class TextElementStrategy(LocatorStrategy):
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        # Supports Text, CSS and Class types since element sources handle CSS and Class selectors too
-        return element_type in ("Text", "CSS", "Class") and LocatorStrategy._is_method_implemented(element_source, "locate")
+        # Supports Text, CSS, Class and Native types since element sources handle those selectors too
+        return element_type in ("Text", "CSS", "Class", "Native") and LocatorStrategy._is_method_implemented(element_source, "locate")
 
 class TextDetectionStrategy(LocatorStrategy):
     """Strategy for locating text elements using text detection."""
@@ -367,8 +367,8 @@ class TextDetectionStrategy(LocatorStrategy):
             return False
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for a selector.
-        return utils.determine_element_type(element) != "CSS"
+        # The Verifier groups css= and platform lookups with text; OCR must not search the screen for a selector.
+        return utils.determine_element_type(element) not in ("CSS", "Native")
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None

@@ -3,6 +3,7 @@ from typing import Any, Optional, List, Tuple
 import numpy
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common import utils
 
 class ScreenPoint(tuple):
     """An ``(x, y)`` point from :meth:`ElementSourceInterface.locate` with whatever the source read about the element there."""
@@ -80,8 +81,8 @@ class ElementSourceInterface(ABC):
         pass
 
     def can_locate(self, element: str) -> bool:
-        """Whether this source can look ``element`` up."""
-        return True
+        """Whether this source can look ``element`` up; a platform lookup only by a source that knows it."""
+        return utils.determine_element_type(element) != "Native"
 
     def count(self, element: str) -> Optional[int]:
         """How many nodes ``element`` matches now; None when this source cannot tell."""
