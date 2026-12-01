@@ -3,6 +3,7 @@ import itertools
 import shlex
 import time
 import json
+import math
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
@@ -54,6 +55,9 @@ def _parse_aoi_param(param: Any, default_value: float) -> float:
     if param is None or str(param).strip() in ('', 'None', 'none'):
         return default_value
     return float(param)
+
+
+_NO_VALUE = object()  # marks a JSONPath that names nothing, so a JSON null stays a value
 
 
 def _response_status(status: Optional[str]) -> Optional[int]:
@@ -901,16 +905,16 @@ class ActionKeyword:
             seconds = float(timeout)
         except ValueError:
             raise OpticsError(Code.E0403, message=f"timeout must be a number of seconds, not '{timeout}'.") from None
-        if seconds <= 0:
-            raise OpticsError(Code.E0403, message="timeout must be more than 0 seconds.")
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise OpticsError(Code.E0403, message="timeout must be a finite number of seconds above 0.")
         expected_status = _response_status(status)
         response = self.driver.wait_for_response(url, expected_status, seconds)
         if json_path is None:
             if expected is not None:
                 raise OpticsError(Code.E0403, message="expected needs json_path, e.g. json_path=$.status.")
             return response
-        value = expression.json_path(response["body"], json_path)
-        if value is None:
+        value = expression.json_path(response["body"], json_path, default=_NO_VALUE)
+        if value is _NO_VALUE:
             raise OpticsError(Code.E0401, message=f"The response body has no value at '{json_path}'.")
         if expected is not None:
             actual = json.dumps(value) if isinstance(value, (dict, list)) else str(value)

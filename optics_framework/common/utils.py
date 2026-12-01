@@ -436,7 +436,7 @@ def web_xpath(xpath: str) -> str | None:
 def url_matches(pattern: str, url: str) -> bool:
     """A glob when ``pattern`` has ``*``, otherwise a part of the URL; a ``?`` is literal either way."""
     if "*" in pattern:
-        return fnmatch.fnmatchcase(url, pattern)
+        return fnmatch.fnmatchcase(url, pattern.replace("?", "[?]"))
     return pattern in url
 
 

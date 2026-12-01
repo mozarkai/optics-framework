@@ -29,12 +29,28 @@ class SeleniumDriver(DriverInterface):
 if (window.__opticsResponses === undefined) {
   window.__opticsResponses = [];
   window.__opticsResponseId = 0;
+  const LIMIT = 1000000;
   const keep = (entry) => {
     entry.id = window.__opticsResponseId++;
     window.__opticsResponses.push(entry);
     if (window.__opticsResponses.length > 100) window.__opticsResponses.shift();
   };
-  const text = (body) => body && body.length > 1000000 ? body.slice(0, 1000000) : (body || '');
+  const text = (body) => body && body.length > LIMIT ? body.slice(0, LIMIT) : (body || '');
+  const readBody = async (clone) => {
+    // Read the clone in chunks that stop at LIMIT, so a long body never fills the memory.
+    if (!clone.body) { try { return await clone.text(); } catch (e) { return ''; } }
+    const reader = clone.body.getReader();
+    let body = '';
+    try {
+      while (body.length <= LIMIT) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        body += new TextDecoder().decode(chunk.value, { stream: true });
+      }
+    } catch (e) {}
+    try { reader.releaseLock(); } catch (e) {}
+    return body.slice(0, LIMIT);
+  };
   const headersOf = (raw) => {
     const headers = {};
     (raw || '').trim().split(/[\\r\\n]+/).forEach((line) => {
@@ -45,19 +61,20 @@ if (window.__opticsResponses === undefined) {
   };
   const fetch = window.fetch;
   if (fetch) {
-    window.fetch = function () {
+    window.fetch = function (input, init) {
+      const method = (init && init.method) || (input && input.method) || 'GET';
       return fetch.apply(this, arguments).then((response) => {
         let copy;
         try { copy = response.clone(); } catch (e) { return response; }
-        copy.text().then((body) => {
+        readBody(copy).then((body) => {
           const headers = {};
           response.headers.forEach((value, name) => { headers[name.toLowerCase()] = value; });
           keep({
             url: response.url,
-            method: (arguments[1] && arguments[1].method) || 'GET',
+            method: method,
             status: response.status,
             headers: headers,
-            body: text(body),
+            body: body,
           });
         }).catch(() => {});
         return response;
@@ -67,25 +84,25 @@ if (window.__opticsResponses === undefined) {
   const open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
     this.__opticsMethod = method;
-    return open.apply(this, arguments);
-  };
-  const send = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.send = function () {
-    this.addEventListener('load', () => {
-      let body = '';
-      try {
-        if (this.responseType === 'json') body = JSON.stringify(this.response);
-        else if (this.responseType === '' || this.responseType === 'text') body = this.responseText;
-      } catch (e) {}
-      keep({
-        url: this.responseURL,
-        method: this.__opticsMethod || 'GET',
-        status: this.status,
-        headers: headersOf(this.getAllResponseHeaders()),
-        body: text(body),
+    // One listener per XHR object, so a reused XHR records each response once.
+    if (!this.__opticsRecord) {
+      this.__opticsRecord = true;
+      this.addEventListener('load', () => {
+        let body = '';
+        try {
+          if (this.responseType === 'json') body = JSON.stringify(this.response);
+          else if (this.responseType === '' || this.responseType === 'text') body = this.responseText;
+        } catch (e) {}
+        keep({
+          url: this.responseURL,
+          method: this.__opticsMethod || 'GET',
+          status: this.status,
+          headers: headersOf(this.getAllResponseHeaders()),
+          body: text(body),
+        });
       });
-    });
-    return send.apply(this, arguments);
+    }
+    return open.apply(this, arguments);
   };
   return true;
 }
@@ -117,7 +134,6 @@ return false;
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
         self.network_capture: bool = bool(self.capabilities.get("network_capture", False))
-        self._seen_responses: set[int] = set()
         self.initialized = True
 
     def start_session(
@@ -214,7 +230,6 @@ return false;
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
                 self.driver = None
-                self._seen_responses.clear()
                 self.event_sdk.send_all_events()
 
     def wait_for_response(self, url: str, status: Optional[int], timeout_s: float) -> dict[str, Any]:
@@ -243,12 +258,12 @@ return false;
     ) -> Optional[dict[str, Any]]:
         for record in self._recorded_responses(driver):
             response_id = record.get("id")
-            if response_id in self._seen_responses or not url_matches(url, record.get("url", "")):
+            if not url_matches(url, record.get("url", "")):
                 continue
             if status is not None and record.get("status") != status:
                 seen_statuses.append(record.get("status"))
                 continue
-            self._seen_responses.add(response_id)
+            self._mark_consumed(driver, response_id)
             return {
                 "url": record.get("url", ""),
                 "method": record.get("method", ""),
@@ -260,10 +275,22 @@ return false;
 
     def _recorded_responses(self, driver: webdriver.Remote) -> list[dict[str, Any]]:
         try:
-            return driver.execute_script("return window.__opticsResponses || [];")
+            # The consumed marks live in the page too, so each document keeps its own.
+            return driver.execute_script(
+                "return (window.__opticsResponses || []).filter((r) => !((window.__opticsConsumed || {})[r.id]));"
+            )
         except WebDriverException as e:
             internal_logger.debug("Could not read the recorded responses: %s", e)
             return []
+
+    def _mark_consumed(self, driver: webdriver.Remote, response_id: Any) -> None:
+        try:
+            driver.execute_script(
+                "window.__opticsConsumed = window.__opticsConsumed || {}; window.__opticsConsumed[arguments[0]] = true;",
+                response_id,
+            )
+        except WebDriverException as e:
+            internal_logger.debug("Could not mark the response as consumed: %s", e)
 
     @staticmethod
     def _missing_response_message(url: str, status: Optional[int], timeout_s: float, seen_statuses: list[int]) -> str:
@@ -281,7 +308,7 @@ return false;
             internal_logger.debug("Could not install the response recorder: %s", e)
             return
         if installed:
-            self._seen_responses.clear()
+            internal_logger.debug("Installed the response recorder in the page.")
 
     @staticmethod
     def _response_body(record: dict[str, Any]) -> Any:

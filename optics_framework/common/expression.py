@@ -277,14 +277,14 @@ def check_condition(condition: str, value: Any) -> Any:
     return _Evaluator(condition, {_VALUE: value}, _CONDITION_FUNCTIONS, source).run()
 
 
-def json_path(data: Any, path: str) -> Any:
-    """The first value ``path`` names in ``data``, as a JSONPath or the bare ``a.b`` form; None when it names nothing."""
+def json_path(data: Any, path: str, default: Any = None) -> Any:
+    """The first value ``path`` names in ``data``, as a JSONPath or the bare ``a.b`` form; ``default`` when it names nothing."""
     source = path if path.lstrip().startswith("$") else f"$.{path}"
     try:
         matches = jsonpath_parse(source).find(data)
     except Exception:  # noqa: BLE001 - a path in a project file is data so an invalid one is a miss
-        return None
-    return matches[0].value if matches else None
+        return default
+    return matches[0].value if matches else default
 
 
 def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:

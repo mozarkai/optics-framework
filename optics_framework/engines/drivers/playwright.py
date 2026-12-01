@@ -649,7 +649,13 @@ class Playwright(DriverInterface):
                 if not utils.url_matches(url, response.url) or (status is not None and response.status != status):
                     continue
                 self._responses.remove(response)
-                return await self._response_details(response)
+                try:
+                    return await asyncio.wait_for(self._response_details(response), max(deadline - loop.time(), 0))
+                except TimeoutError as e:
+                    raise OpticsError(
+                        Code.E0401,
+                        message=f"The body of the response to '{url}' did not arrive within {timeout_s:g}s.",
+                    ) from e
             if loop.time() >= deadline:
                 raise OpticsError(Code.E0401, message=self._missing_response_message(url, status, timeout_s))
             await asyncio.sleep(self.SETTLE_POLL_S)
