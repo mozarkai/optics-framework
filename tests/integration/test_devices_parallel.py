@@ -404,6 +404,7 @@ def test_refuses_bad_selection_or_missing_device_before_spawning_workers(tmp_pat
     assert conflict.returncode == 2
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot deliver SIGINT to a child process")
 def test_sigint_cancels_workers_and_writes_merged_junit(tmp_path):
     cfg = _playwright_devices_yaml(
         """

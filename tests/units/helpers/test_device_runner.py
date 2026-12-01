@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 import urllib.error
@@ -241,6 +242,8 @@ async def test_test_runner_dynamic_split_stops_dead_worker_so_healthy_finishes(m
                 get_image_detection=lambda: None,
             )
 
+    a_in_regular_test = threading.Event()
+
     def make_keywords(dev: str) -> dict:
         def step_ok(label: str) -> None:
             executed[dev].append(label)
@@ -248,6 +251,7 @@ async def test_test_runner_dynamic_split_stops_dead_worker_so_healthy_finishes(m
         def step_reg(label: str) -> None:
             executed[dev].append(label)
             if dev == "dev_a":
+                a_in_regular_test.set()
                 raise OpticsError(Code.E0106, message="session died")
 
         return {"step_ok": step_ok, "step_reg": step_reg}
@@ -257,7 +261,7 @@ async def test_test_runner_dynamic_split_stops_dead_worker_so_healthy_finishes(m
 
     with SplitQueueServer(["T1", "T2", "T3"]) as srv:
         monkeypatch.setenv("OPTICS_SPLIT_URL", srv.url)
-        monkeypatch.setenv("OPTICS_SPLIT_TOKEN", srv.token)
+        monkeypatch.setenv("OPTICS_SPLIT_TOKEN_FILE", str(srv.token_file))
 
         async def run_one(dev: str, head: TestCaseNode) -> TestRunner:
             out_dir = str(tmp_path / dev)
@@ -267,6 +271,8 @@ async def test_test_runner_dynamic_split_stops_dead_worker_so_healthy_finishes(m
             get_junit_handler_registry().setup_junit_for_session(sess.session_id, sess.config, device=dev)
             runner = TestRunner(sess, make_keywords(dev), NullResultPrinter(), em)
             try:
+                if dev == "dev_b":
+                    assert await asyncio.to_thread(a_in_regular_test.wait, 30)
                 await runner.run_all()
             finally:
                 while not em.event_queue.empty():

@@ -15,6 +15,7 @@ import secrets
 import signal
 import subprocess  # nosec B404 - fixed python -m optics_framework.helper.cli invocation, never a shell
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Optional
@@ -26,7 +27,7 @@ from rich.table import Table
 from rich.text import Text
 
 from optics_framework.common.config_handler import Config
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, plain
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.logging_config import internal_logger, mask_secrets
 from optics_framework.common.models import CaseKind, TestCaseNode
@@ -34,10 +35,9 @@ from optics_framework.common.runner.event_stream import EventStreamPrinter, Outp
 
 ENV_DEVICE_OUTPUT_DIR = "OPTICS_DEVICE_OUTPUT_DIR"  # nosec B105 - env var name, not a secret
 ENV_SPLIT_URL = "OPTICS_SPLIT_URL"  # nosec B105 - env var name, not a secret
-ENV_SPLIT_TOKEN = "OPTICS_SPLIT_TOKEN"  # nosec B105 - env var name, not a secret
+ENV_SPLIT_TOKEN_FILE = "OPTICS_SPLIT_TOKEN_FILE"  # nosec B105 - env var name, not a secret
 
 _JUNIT_FILENAME = "junit_output.xml"
-_STDERR_LOG_NAME = "worker_stderr.log"
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _BOX_BORDER_CHARS = "╭╮╰╯─│┌┐└┘├┤┬┴┼═║╔╗╚╝"
@@ -214,7 +214,8 @@ def _make_split_handler(server: "SplitQueueServer") -> type[BaseHTTPRequestHandl
             except (UnicodeDecodeError, json.JSONDecodeError):
                 body = {}
             device = str(body.get("device") or "")
-            self._send_json(200, {"test_case": server.claim(device)})
+            claim_id = str(body.get("claim_id") or "")
+            self._send_json(200, {"test_case": server.claim(device, claim_id)})
 
         def _send_json(self, code: int, payload: dict[str, Any]) -> None:
             data = json.dumps(payload).encode("utf-8")
@@ -236,8 +237,10 @@ class SplitQueueServer:
     def __init__(self, test_names: list[str]) -> None:
         self._queue: collections.deque[str] = collections.deque(test_names)
         self._claimed: dict[str, list[str]] = {}
+        self._issued: dict[tuple[str, str], Optional[str]] = {}
         self._lock = threading.Lock()
         self.token = secrets.token_urlsafe(24)
+        self.token_file: Optional[Path] = None
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -254,13 +257,22 @@ class SplitQueueServer:
             return False
         return hmac.compare_digest(header[len(prefix):], self.token)
 
-    def claim(self, device: str) -> Optional[str]:
+    def claim(self, device: str, claim_id: str = "") -> Optional[str]:
+        """Hand out the next test; a repeated ``claim_id`` returns the same answer, so a lost reply can be retried."""
         with self._lock:
-            if not self._queue:
-                return None
-            name = self._queue.popleft()
-            self._claimed.setdefault(device, []).append(name)
+            key = (device, claim_id)
+            if claim_id and key in self._issued:
+                return self._issued[key]
+            name = self._queue.popleft() if self._queue else None
+            if name is not None:
+                self._claimed.setdefault(device, []).append(name)
+            if claim_id:
+                self._issued[key] = name
             return name
+
+    def claimed_by(self, device: str) -> list[str]:
+        with self._lock:
+            return list(self._claimed.get(device, []))
 
     def unclaimed(self) -> list[str]:
         with self._lock:
@@ -268,6 +280,10 @@ class SplitQueueServer:
 
     def start(self) -> "SplitQueueServer":
         handler_cls = _make_split_handler(self)
+        fd, raw_path = tempfile.mkstemp(prefix="optics_split_", suffix=".key")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(self.token)
+        self.token_file = Path(raw_path)
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
@@ -282,6 +298,9 @@ class SplitQueueServer:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+        if self.token_file is not None:
+            self.token_file.unlink(missing_ok=True)
+            self.token_file = None
 
     def __enter__(self) -> "SplitQueueServer":
         return self.start()
@@ -396,9 +415,9 @@ class _MultiDeviceDisplay:
         self._print_tree_issues(unclaimed)
 
     def _apply_event(self, state: DeviceProgress, event: Event) -> None:
-        if event.entity_type is EntityType.TEST_CASE:
+        if event.entity_type == EntityType.TEST_CASE:
             self._apply_case_event(state, event)
-        elif event.entity_type is EntityType.EXECUTION and event.status in (EventStatus.FAIL, EventStatus.ERROR):
+        elif event.entity_type == EntityType.EXECUTION and event.status in (EventStatus.FAIL, EventStatus.ERROR):
             if event.message:
                 state.last_issue = event.message
             if event.status is EventStatus.ERROR:
@@ -507,6 +526,7 @@ def merge_junit_reports(
     suite_name: str,
     states: list[DeviceProgress],
     unclaimed: list[str],
+    claimed: Optional[dict[str, list[str]]] = None,
 ) -> tuple[Path, bool]:
     """Merge per-device ``junit_output.xml`` files into ``out_root/junit_output.xml``; returns ``(path, has_failures)``."""
     out_root.mkdir(parents=True, exist_ok=True)
@@ -519,12 +539,11 @@ def merge_junit_reports(
         for suite in suites:
             if int(suite.get("failures", "0") or 0) > 0 or int(suite.get("errors", "0") or 0) > 0:
                 has_failures = True
-            if any(
-                el.get("status") == "SKIPPED" or el.find("skipped") is not None
-                for el in suite.findall("testcase")
-            ):
-                has_failures = True
             merged.append(suite)
+        lost = _lost_claims(suites, (claimed or {}).get(state.device, []))
+        if lost:
+            has_failures = True
+            merged.append(_unfinished_suite(suite_name, state.device, lost))
 
     if unclaimed:
         merged.append(_unclaimed_suite(suite_name, unclaimed))
@@ -584,6 +603,25 @@ def _synthetic_device_suite(suite_name: str, state: DeviceProgress) -> ET.Elemen
     return suite
 
 
+def _lost_claims(suites: list[ET.Element], claimed: list[str]) -> list[str]:
+    """Test cases a device claimed from the split queue but never wrote a result for."""
+    reported = {tc.get("name") for suite in suites for tc in suite.findall("testcase")}
+    return [name for name in claimed if name not in reported]
+
+
+def _unfinished_suite(suite_name: str, device: str, names: list[str]) -> ET.Element:
+    label = f"{suite_name} [{device}] unfinished"
+    suite = ET.Element(
+        "testsuite", name=label, device=device, tests=str(len(names)), failures="0", errors=str(len(names)), skipped="0", time="0"
+    )
+    msg = f"Device {device} claimed this test case but ended without reporting a result."
+    for name in names:
+        tc = ET.SubElement(suite, "testcase", name=name, classname=label, time="0", status="ERROR")
+        err = ET.SubElement(tc, "error", message=msg, type="Error", code=Code.E0701.value)
+        err.text = msg
+    return suite
+
+
 def _unclaimed_suite(suite_name: str, unclaimed: list[str]) -> ET.Element:
     label = f"{suite_name} [unclaimed]"
     suite = ET.Element(
@@ -621,20 +659,13 @@ def _pump_stdout(
         display.on_event(device, line, event)
 
 
-def _pump_stderr(
-    proc: subprocess.Popen[str], stderr_log: Path, state: DeviceProgress
-) -> None:
+def _pump_stderr(proc: subprocess.Popen[str], state: DeviceProgress) -> None:
     if proc.stderr is None:
         return
-    stderr_log.parent.mkdir(parents=True, exist_ok=True)
-    with open(stderr_log, "w", encoding="utf-8") as fh:
-        for line in proc.stderr:
-            masked = mask_secrets(line)
-            fh.write(masked)
-            fh.flush()
-            state.stderr_lines.append(masked.rstrip("\r\n"))
-            if len(state.stderr_lines) > 200:
-                del state.stderr_lines[:100]
+    for line in proc.stderr:
+        state.stderr_lines.append(mask_secrets(line).rstrip("\r\n"))
+        if len(state.stderr_lines) > 200:
+            del state.stderr_lines[:100]
 
 
 def _build_worker_cmd(
@@ -677,9 +708,9 @@ def _run_one_worker(
     exclude: Optional[list[str]],
     extra_env: dict[str, str],
     display: _MultiDeviceDisplay,
-    proc_registry: tuple[threading.Lock, dict[str, subprocess.Popen[str]], threading.Event],
+    proc_registry: tuple[threading.RLock, dict[str, subprocess.Popen[str]], threading.Event, list[int]],
 ) -> int:
-    lock, active_procs, cancelled = proc_registry
+    lock, active_procs, cancelled, received_signal = proc_registry
     state = display.by_device[device]
     if cancelled.is_set():
         display.mark_stopped(device)
@@ -699,23 +730,29 @@ def _run_one_worker(
         ENV_DEVICE_OUTPUT_DIR: str(dev_out_dir),
         "PYTHONUNBUFFERED": "1",
     }
+    (dev_out_dir / _JUNIT_FILENAME).unlink(missing_ok=True)
     display.mark_started(device)
-    proc = subprocess.Popen(  # nosec B603 - fixed python module argv, shell=False
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-        env=env,
-    )
+    try:
+        proc = subprocess.Popen(  # nosec B603 - fixed python module argv, shell=False
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            env=env,
+        )
+    except OSError as e:
+        state.last_issue = f"Could not start the worker: {plain(e)}"
+        display.on_device_done(device, 1)
+        return 1
     with lock:
         if cancelled.is_set():
-            proc.send_signal(signal.SIGINT)
+            _stop_child(proc, received_signal[0] if received_signal else signal.SIGINT)
         active_procs[device] = proc
     out_t = threading.Thread(target=_pump_stdout, args=(proc, device, display), daemon=True)
-    err_t = threading.Thread(target=_pump_stderr, args=(proc, dev_out_dir / _STDERR_LOG_NAME, state), daemon=True)
+    err_t = threading.Thread(target=_pump_stderr, args=(proc, state), daemon=True)
     out_t.start()
     err_t.start()
     rc = proc.wait()
@@ -727,18 +764,26 @@ def _run_one_worker(
     return rc
 
 
+def _stop_child(proc: subprocess.Popen[str], sig_num: int) -> None:
+    """Send ``sig_num`` to a worker; Windows cannot deliver SIGINT to a child, so it terminates it."""
+    try:
+        if sys.platform == "win32":
+            proc.terminate()
+        else:
+            proc.send_signal(sig_num)
+    except OSError:
+        pass
+
+
 def _signal_children(
-    sig_num: int, lock: threading.Lock, active_procs: dict[str, subprocess.Popen[str]], cancelled: threading.Event
+    sig_num: int, lock: threading.RLock, active_procs: dict[str, subprocess.Popen[str]], cancelled: threading.Event
 ) -> None:
     cancelled.set()
     with lock:
         procs = list(active_procs.values())
     for proc in procs:
         if proc.poll() is None:
-            try:
-                proc.send_signal(sig_num)
-            except OSError:
-                pass
+            _stop_child(proc, sig_num)
 
 
 def _plan_worker_assignments(
@@ -781,7 +826,7 @@ def run_devices(
     mode = output_mode_for(output, use_printer)
     display = _MultiDeviceDisplay(mode, states)
 
-    proc_lock = threading.Lock()
+    proc_lock = threading.RLock()
     active_procs: dict[str, subprocess.Popen[str]] = {}
     cancelled = threading.Event()
     received_signal: list[int] = []
@@ -791,17 +836,17 @@ def run_devices(
             received_signal.append(signum)
         _signal_children(signum, proc_lock, active_procs, cancelled)
 
-    prev_handlers = _install_stop_handlers(_on_signal)
-    split_server = SplitQueueServer(test_names).start() if use_dynamic else None
-    extra_env = (
-        {ENV_SPLIT_URL: split_server.url, ENV_SPLIT_TOKEN: split_server.token}
-        if split_server is not None
-        else {}
-    )
+    prev_handlers: dict[int, Any] = {}
+    split_server: Optional[SplitQueueServer] = None
     results: list[int] = []
     unclaimed: list[str] = []
     has_report_failures = False
     try:
+        prev_handlers = _install_stop_handlers(_on_signal)
+        extra_env: dict[str, str] = {}
+        if use_dynamic:
+            split_server = SplitQueueServer(test_names).start()
+            extra_env = {ENV_SPLIT_URL: split_server.url, ENV_SPLIT_TOKEN_FILE: str(split_server.token_file)}
         display.start()
         concurrency = min(plan.jobs, max(len(assignments), 1))
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -817,7 +862,7 @@ def run_devices(
                     exclude=dev_exclude,
                     extra_env=extra_env,
                     display=display,
-                    proc_registry=(proc_lock, active_procs, cancelled),
+                    proc_registry=(proc_lock, active_procs, cancelled, received_signal),
                 )
                 for dev, dev_include, dev_exclude in assignments
             ]
@@ -825,11 +870,13 @@ def run_devices(
                 results.append(fut.result())
     finally:
         display.stop()
+        claimed: dict[str, list[str]] = {}
         if split_server is not None:
             unclaimed = split_server.unclaimed()
+            claimed = {state.device: split_server.claimed_by(state.device) for state in states}
             split_server.stop()
         _restore_stop_handlers(prev_handlers)
-        _xml_path, has_report_failures = merge_junit_reports(out_root, suite_name, states, unclaimed)
+        _xml_path, has_report_failures = merge_junit_reports(out_root, suite_name, states, unclaimed, claimed)
         display.print_summary(unclaimed)
 
     if received_signal:

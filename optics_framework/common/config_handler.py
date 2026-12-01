@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 import os
 import re
+from urllib.parse import urlsplit
 from collections.abc import Mapping
 from typing import Any, Dict, List, Literal, Optional
 
@@ -37,7 +38,8 @@ _DEVICE_ENTRY_KEYS = frozenset({
     *_SOURCE_LIST_FIELDS,
 })
 _DRIVER_ELEMENT_PREFIXES = ("appium_", "selenium_", "playwright_")
-DEVICE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+RESERVED_DEVICE_IDS = frozenset({"junit_output.xml"})
 MAX_YAML_NODES = 1_000_000
 
 
@@ -144,6 +146,7 @@ def _resolve_field(resolver: "_Resolver", key: str, value: Any) -> Any:
 
 def _resolve_devices(resolver: "_Resolver", raw_devices: dict[str, Any]) -> dict[str, Any]:
     """Expand ``$from`` inheritance and resolve env/path values for each entry in ``devices``."""
+    _require_string_device_ids(raw_devices)
     cache: dict[str, dict[str, Any]] = {}
     out: dict[str, Any] = {}
     for name, entry in raw_devices.items():
@@ -153,6 +156,12 @@ def _resolve_devices(resolver: "_Resolver", raw_devices: dict[str, Any]) -> dict
         merged = _resolve_device(str(name), raw_devices, cache, [])
         out[name] = {k: _resolve_field(resolver, k, v) for k, v in merged.items()}
     return out
+
+
+def _require_string_device_ids(raw_devices: Mapping[Any, Any]) -> None:
+    for name in raw_devices:
+        if not isinstance(name, str):
+            raise OpticsError(Code.E0501, message=f"device id {name!r} must be text; quote it in config.yaml.")
 
 
 def _normalize_device_entry_dict(entry: Mapping[str, Any]) -> dict[str, Any]:
@@ -241,6 +250,7 @@ class _Resolver:
     def __init__(self, base_dir: str) -> None:
         self.base_dir = base_dir
         self.done: dict[tuple[int, bool, frozenset[str]], Any] = {}
+        self._inputs: list[Any] = []
 
     def driver(self, entry: Any) -> Any:
         if not isinstance(entry, dict):
@@ -251,6 +261,7 @@ class _Resolver:
         if isinstance(value, (dict, list)):
             key = (id(value), must_exist, keep)
             if key not in self.done:
+                self._inputs.append(value)
                 self.done[key] = self._map(value, must_exist, keep) if isinstance(value, dict) else [
                     self.value(item, must_exist, keep) for item in value
                 ]
@@ -469,11 +480,25 @@ def _ble_hardware_keys(dep: DependencyConfig) -> list[tuple[tuple[Any, ...], str
     return keys
 
 
-def _playwright_hardware_keys(dep: DependencyConfig) -> list[tuple[tuple[Any, ...], str]]:
+def _playwright_endpoint(url: str, expand: bool) -> str:
+    text = url
+    if expand:
+        try:
+            text = expand_env(url)
+        except OpticsError:
+            text = url
+    addr = server_address(text)
+    if not addr:
+        return ""
+    path = urlsplit(text if "://" in text else f"//{text}").path.rstrip("/")
+    return f"{addr}{path}"
+
+
+def _playwright_hardware_keys(dep: DependencyConfig, expand: bool) -> list[tuple[tuple[Any, ...], str]]:
     caps = dict(dep.capabilities or {})
     keys: list[tuple[tuple[Any, ...], str]] = []
     if dep.url:
-        addr = server_address(dep.url)
+        addr = _playwright_endpoint(dep.url, expand)
         if addr:
             keys.append((("playwright", "url", addr), f"Playwright endpoint {addr}"))
     user_data_dir = str(caps.get("user_data_dir") or "").strip()
@@ -483,13 +508,13 @@ def _playwright_hardware_keys(dep: DependencyConfig) -> list[tuple[tuple[Any, ..
     return keys
 
 
-def _device_hardware_keys(drv_name: str, dep: DependencyConfig) -> list[tuple[tuple[Any, ...], str]]:
+def _device_hardware_keys(drv_name: str, dep: DependencyConfig, expand: bool) -> list[tuple[tuple[Any, ...], str]]:
     if drv_name == "appium":
         return _appium_hardware_keys(dep)
     if drv_name == "ble":
         return _ble_hardware_keys(dep)
     if drv_name == "playwright":
-        return _playwright_hardware_keys(dep)
+        return _playwright_hardware_keys(dep, expand)
     return []
 
 
@@ -500,8 +525,8 @@ def _each_device_has_its_own_hardware(config: "Config") -> None:
     for dev_id, entry in config.devices.items():
         drivers = entry.driver_sources if entry.driver_sources is not None else config.driver_sources
         for drv_name, dep in _enabled_driver_entries(drivers):
-            for key, desc in _device_hardware_keys(drv_name, dep):
-                if key in seen:
+            for key, desc in _device_hardware_keys(drv_name, dep, not config.remote_caller):
+                if key in seen and seen[key][0] != dev_id:
                     first, _ = seen[key]
                     raise OpticsError(
                         Code.E0501,
@@ -545,6 +570,7 @@ class Config(BaseModel):
         if not isinstance(data, Mapping) or not isinstance(data.get("devices"), Mapping):
             return data
         raw_devices = data["devices"]
+        _require_string_device_ids(raw_devices)
         cache: dict[str, dict[str, Any]] = {}
         expanded: dict[str, Any] = {}
         for name, entry in raw_devices.items():
@@ -560,7 +586,9 @@ class Config(BaseModel):
     @classmethod
     def _validate_device_ids(cls, devices: Dict[str, DeviceEntry]) -> Dict[str, DeviceEntry]:
         for dev_id in devices:
-            if not DEVICE_IDENTIFIER.match(dev_id):
+            if dev_id.casefold() in RESERVED_DEVICE_IDS:
+                raise ValueError(f"device id {dev_id!r} is reserved for the merged report")
+            if not DEVICE_IDENTIFIER.fullmatch(dev_id):
                 raise ValueError(
                     f"device id {dev_id!r} must start with a letter or digit and use only letters, digits, '.', '_' or '-'"
                 )

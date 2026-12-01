@@ -208,7 +208,14 @@ def _is_config_file(yaml_data: dict) -> bool:
     return isinstance(yaml_data, dict) and (
         ("driver_sources" in yaml_data and ("element_sources" in yaml_data or "elements_sources" in yaml_data))
         or is_devices_block(yaml_data)
+        or _is_devices_only_file(yaml_data)
     )
+
+
+def _is_devices_only_file(yaml_data: dict) -> bool:
+    """A ``devices`` mapping beside no test, module, element or API keys is project config, even when an entry is malformed."""
+    devices = yaml_data.get("devices")
+    return isinstance(devices, dict) and bool(devices) and not _identify_yaml_content(yaml_data)
 
 
 def _process_csv_file(file_path: str, file_collections: dict):

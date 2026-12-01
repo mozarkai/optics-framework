@@ -3,6 +3,7 @@ import re
 import os
 import time
 import uuid
+from pathlib import Path
 import asyncio
 import contextlib
 import contextvars
@@ -177,7 +178,10 @@ def _append_split_nodes(session_id: str, nodes: List[TestCaseNode]) -> None:
 
 
 SPLIT_URL_ENV = "OPTICS_SPLIT_URL"
-SPLIT_TOKEN_ENV = "OPTICS_SPLIT_TOKEN"  # nosec B105 - env var name, not a secret
+SPLIT_TOKEN_FILE_ENV = "OPTICS_SPLIT_TOKEN_FILE"  # nosec B105 - env var name, not a secret
+
+
+CLAIM_ATTEMPTS = 3
 
 
 class SplitQueueClient:
@@ -191,8 +195,14 @@ class SplitQueueClient:
     @classmethod
     def from_env(cls, device: Optional[str]) -> Optional["SplitQueueClient"]:
         url = os.environ.get(SPLIT_URL_ENV, "").strip()
-        token = os.environ.get(SPLIT_TOKEN_ENV, "").strip()
-        if not url or not token:
+        token_file = os.environ.get(SPLIT_TOKEN_FILE_ENV, "").strip()
+        if not url or not token_file:
+            return None
+        try:
+            token = Path(token_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not token:
             return None
         if urlsplit(url).scheme not in ("http", "https"):
             return None
@@ -200,23 +210,24 @@ class SplitQueueClient:
 
     def claim(self) -> Optional[str]:
         """Claim the next test case name, or None when the queue is drained or unreachable."""
-        body = json.dumps({"device": self.device}).encode("utf-8")
-        req = urllib.request.Request(
-            f"{self.url}/claim",
-            data=body,
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:  # nosec B310 - scheme verified above against local server
-                payload = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
-            internal_logger.debug("Split queue claim stopped: %s", e)
-            return None
-        return payload.get("test_case")
+        body = json.dumps({"device": self.device, "claim_id": uuid.uuid4().hex}).encode("utf-8")
+        for attempt in range(CLAIM_ATTEMPTS):
+            req = urllib.request.Request(
+                f"{self.url}/claim",
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {self.token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10.0) as resp:  # nosec B310 - scheme verified above against local server
+                    payload = json.loads(resp.read().decode("utf-8"))
+                return payload.get("test_case")
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+                internal_logger.debug("Split queue claim attempt %d failed: %s", attempt + 1, e)
+        return None
 
 
 class SetupGuard:
