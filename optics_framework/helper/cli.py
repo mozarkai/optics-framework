@@ -166,7 +166,7 @@ class ServerCommand(Command):
             "--port", type=int, default=8000, help="Port to bind the server (default: 8000)"
         )
         parser.add_argument(
-            "--workers", type=int, default=1, help="Number of worker processes (default: 1)"
+            "--workers", type=int, default=1, help="Worker processes (must be 1; sessions are process-local until #351)"
         )
         parser.set_defaults(func=self.execute)
 

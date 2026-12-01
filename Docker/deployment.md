@@ -62,6 +62,8 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost \
 ```
 
 
+`optics serve` supports one worker process because sessions are process-local. Do not set `UVICORN_WORKERS` to scale these API images; multi-worker support is tracked in [#351](https://github.com/mozarkai/optics-framework/issues/351). Scale with one process per replica and external routing.
+
 ## ✅ Deployment Mode 2: Development (Local .whl)
 
 ### 📁 Folder Structure

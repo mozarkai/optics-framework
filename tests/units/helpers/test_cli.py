@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.helper import abort, cli
+from optics_framework.helper import abort, cli, serve
 from optics_framework.helper.environment import EnvKind, Environment
 
 
@@ -89,3 +89,23 @@ class TestCommandForwarding:
         with patch.object(cli, entry) as run:
             _run([command, "myproj", *flags])
         assert run.call_args.kwargs["output"] is expected
+
+
+class TestServeWorkersGuard:
+    """optics serve keeps sessions in one process, so extra workers 404 most calls."""
+
+    @pytest.mark.parametrize("workers", ["-1", "0", "2"])
+    def test_workers_other_than_one_cannot_start(self, workers, capsys):
+        with patch.object(serve.uvicorn, "run") as uvicorn_run, pytest.raises(SystemExit) as exc:
+            _run(["serve", "--workers", workers])
+        uvicorn_run.assert_not_called()
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "Session not found" in err
+        assert "#351" in err
+
+    def test_workers_one_starts_the_server(self):
+        with patch.object(serve.uvicorn, "run") as uvicorn_run:
+            _run(["serve", "--workers", "1"])
+        uvicorn_run.assert_called_once()
+        assert uvicorn_run.call_args.kwargs["workers"] == 1

@@ -73,4 +73,4 @@ ENV DISPLAY=:99
 
 # Use exec form for CMD with shell for env var substitution
 # Start xvfb in the background, then run optics serve
-CMD ["/bin/sh", "-c", "Xvfb :99 -screen 0 1280x1024x24 > /dev/null 2>&1 & exec optics serve --host 0.0.0.0 --port 8000 --workers \"${UVICORN_WORKERS:-1}\""]
+CMD ["/bin/sh", "-c", "Xvfb :99 -screen 0 1280x1024x24 > /dev/null 2>&1 & exec optics serve --host 0.0.0.0 --port 8000"]

@@ -3,7 +3,9 @@ import uvicorn
 
 from optics_framework.common.http_guard import api_token, warn_if_exposed
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.error import Code
 from optics_framework.helper import updates
+from optics_framework.helper.abort import abort_with_panel
 
 # Local console format for optics serve only (keeps global logging_config unchanged)
 CONSOLE_FORMAT = "%(levelname)s | %(asctime)s | pid=%(process)d | %(name)s:%(funcName)s:%(lineno)d | %(message)s"
@@ -66,6 +68,18 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
         port (int, optional): Port number. Defaults to 8000.
         workers (int, optional): Number of worker processes. Defaults to 1.
     """
+    if workers != 1:
+        abort_with_panel(
+            [
+                f"optics serve cannot use --workers {workers}.",
+                "Sessions live in one process. Extra workers can return",
+                "\"Session not found\" after session creation.",
+                "Use one process, or one process per device with external routing.",
+                "Multi-worker support is tracked in issue #351.",
+            ],
+            code=Code.E0501.value,
+        )
+
     # Apply Optics logging handlers to uvicorn so access/error logs match
     _apply_optics_logging_to_uvicorn()
     if not api_token():
