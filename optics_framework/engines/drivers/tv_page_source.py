@@ -26,7 +26,9 @@ var ADDED = {bounds: 1, focused: 1};
 // focused the body is the active element, which a remote's cursor never is.
 var flagged = document.querySelectorAll('[data-focused]:not([data-focused="false"])');
 var active = null;
-for (var f = flagged.length - 1; !active && f >= 0; f--) if (flagged[f].getClientRects().length) active = flagged[f];
+for (var f = flagged.length - 1; !active && f >= 0; f--) {
+  if (flagged[f].getClientRects().length && getComputedStyle(flagged[f]).visibility === 'visible') active = flagged[f];
+}
 if (!active && document.activeElement !== document.body) active = document.activeElement;
 function keeps(el) { return !SKIP[el.tagName] && XML_NAME.test(el.tagName); }
 function attributes(el) {
