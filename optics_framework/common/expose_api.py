@@ -742,7 +742,8 @@ def _write_bytes_to_path(path: str, data: bytes) -> None:
 def _safe_template_filename(name: str) -> str:
     """
     Return a safe filename stem for a template from its logical name.
-    Uses name when it contains only safe chars [a-zA-Z0-9_.-] and no path-like content.
+    Keeps the name's safe chars [a-zA-Z0-9_.-] for readability and adds a short hash of the
+    whole name, so two names that sanitize alike ("Pay Now!", "Pay Now?") never share a file.
     Raises ValueError for path-like or otherwise invalid names (we do not allow them).
     """
     if "/" in name or "\\" in name or ".." in name:
@@ -752,7 +753,8 @@ def _safe_template_filename(name: str) -> str:
         raise ValueError("Template name is invalid or reserved")
     if len(stem) > 200:
         raise ValueError("Template name is too long")
-    return stem
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+    return f"{stem}-{digest}"
 
 
 def _build_named_param_context(
