@@ -9,7 +9,8 @@ from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
-    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
+    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, one_capture_per_source,
+    read_again,
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -557,9 +558,12 @@ class ActionKeyword:
 
         return self._popup_step(func_name, element, attempt)
 
-    def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool) -> Tuple[Any, Any]:
-        """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or time runs out."""
-        deadline = time.monotonic() + LOCATE_WAIT_S
+    def _look(
+        self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
+        wait_s: float = LOCATE_WAIT_S,
+    ) -> Tuple[Any, Any]:
+        """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
+        deadline = time.monotonic() + wait_s
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
@@ -570,10 +574,10 @@ class ActionKeyword:
                 if not self._look_again(miss, element, deadline):
                     return _missed(miss), screenshot_np
 
-    def _located(self, element: Any, func_name: str, index: int) -> Any:
+    def _located(self, element: Any, func_name: str, index: int, wait_s: float = LOCATE_WAIT_S) -> Any:
         """The located value of ``element``, the first result that nothing covers, for a keyword that acts on it
         together with another element. A miss asks the popup guard first, as the ladder does, and fails naming it."""
-        results, _ = self._look(element, func_name, _NO_AOI, index, False)
+        results, _ = self._look(element, func_name, _NO_AOI, index, False, wait_s)
         try:
             for result in results:
                 if not _is_covered(result.value, False):
@@ -1382,7 +1386,11 @@ class ActionKeyword:
         def attempt() -> None:
             with one_capture_per_source():
                 drop = self._located(target, "drag_element_target", target_at)
+                frames = held_frames()
                 results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
+                if read_again(frames):
+                    # The element was found on a newer screen than the target: look for the target on it, without waiting.
+                    drop = self._located(target, "drag_element_target", target_at, wait_s=0)
 
                 def act(located: Any) -> None:
                     internal_logger.info(f"Dragging '{element}' onto '{target}'")

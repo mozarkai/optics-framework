@@ -105,10 +105,10 @@ class SessionGone(Exception):
 class Phone:
     """An app's nodes under popup layers. A lookup sees past no layer that ``hides``; any layer takes a tap on the app.
     A scroll down brings the ``below`` nodes into view, once ``far`` scrolls have passed. Once ``gone``, the session has ended and every lookup fails.
-    The first ``drawing`` screenshots show nothing, as a screen that is still loading."""
+    The first ``drawing`` screenshots show only the ``loading`` nodes, nothing by default, as a screen that is still loading."""
 
-    def __init__(self, app, *layers, below=(), drawing=0, far=0):
-        self.app, self.layers, self.below = list(app), list(layers), list(below)
+    def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=()):
+        self.app, self.layers, self.below, self.loading = list(app), list(layers), list(below), list(loading)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.holds, self.drags = [], []
         self.gone = False
@@ -123,7 +123,7 @@ class Phone:
 
     def shown(self):
         if self.captures <= self.drawing and self.drawing:
-            return []
+            return list(self.loading)
         nodes = [node for layer in self.layers for node in layer.nodes]
         return nodes if any(layer.hides for layer in self.layers) else nodes + self.app
 

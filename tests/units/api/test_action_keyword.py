@@ -10,8 +10,8 @@ GROCERIES, DONE = (50, 20), (50, 80)
 
 @pytest.fixture
 def keywords(tmp_path, fake_time):
-    def build(*nodes, drawing=0, below=(), far=0, **options):
-        phone = Phone(nodes, below=below, drawing=drawing, far=far)
+    def build(*nodes, drawing=0, below=(), far=0, loading=(), **options):
+        phone = Phone(nodes, below=below, drawing=drawing, far=far, loading=loading)
         return phone, phone_keywords(phone, tmp_path, **options).action_keyword
     return build
 
@@ -176,3 +176,18 @@ class TestDragElement:
             action.drag_element(element, target)
         assert (missed.value.code, missed.value.message) == (Code.E0201, f"'{missing}' is not on the screen.")
         assert (phone.drags, model.prompts) == ([], [])
+
+    # While the list loads, Done shows higher up and Groceries not at all; the camera sees Groceries on a later frame.
+    LOADING = (Node("Done", (50, 40)),)
+
+    def test_the_drop_is_where_the_screen_that_shows_the_element_shows_the_target(self, keywords):
+        phone, action = keywords(Node("Groceries", GROCERIES), Node("Done", DONE), drawing=1, loading=self.LOADING,
+                                 camera=True, ocr=True)
+        action.drag_element("Groceries", "Done")
+        assert phone.drags == [(GROCERIES, DONE)]
+
+    def test_a_target_gone_from_the_screen_that_shows_the_element_fails_the_drag(self, keywords):
+        phone, action = keywords(Node("Groceries", GROCERIES), drawing=1, loading=self.LOADING, camera=True, ocr=True)
+        with pytest.raises(OpticsError) as missed:
+            action.drag_element("Groceries", "Done")
+        assert (missed.value.code, missed.value.message, phone.drags) == (Code.E0201, "'Done' is not on the screen.", [])
