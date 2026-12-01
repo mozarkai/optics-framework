@@ -110,6 +110,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.clipboard = ""
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -200,6 +201,13 @@ class PhoneDriver(DriverInterface):
         if not element.readable:
             raise RuntimeError("stale element")
         return element.value or element.text
+
+    def get_clipboard_text(self):
+        return self.phone.clipboard
+
+    def set_clipboard_text(self, text, event_name=None):
+        self._name(event_name)
+        self.phone.clipboard = text
 
     def is_element_enabled(self, element):
         return element.enabled
@@ -364,8 +372,10 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
 def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False):
     """The keywords of a session on ``phone``, built by build_keywords as every entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera), modules=ModuleData(modules=modules or {}),
+    optics = PhoneBuilder(phone, config, llm, ocr, images, camera)
+    session = SimpleNamespace(optics=optics, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
+    optics.session = session
     return build_keywords(session)
 
 

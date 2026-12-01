@@ -314,6 +314,14 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    def get_clipboard_text(self) -> str:
+        """Return the plaintext text on the device clipboard."""
+        self._unsupported("get_clipboard_text")
+
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """Put plaintext ``text`` on the device clipboard."""
+        self._unsupported("set_clipboard_text")
+
     def device_platform(self) -> Optional[str]:
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None
