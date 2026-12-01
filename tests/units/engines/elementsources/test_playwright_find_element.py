@@ -71,7 +71,7 @@ class Iframe:
     """The iframe element that shows ``Checkout`` at the top left of the page."""
 
     async def evaluate(self, _script):
-        return {"index": 0, "count": 1, "x": 0, "y": 0, "attrs": {"id": "pay", "name": "", "src": "", "title": ""}}
+        return {"index": 0, "count": 1, "x": 0, "y": 0, "sx": 1, "sy": 1, "attrs": {"id": "pay", "name": "", "src": "", "title": ""}}
 
     async def dispose(self):
         pass

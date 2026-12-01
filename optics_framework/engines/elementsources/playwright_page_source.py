@@ -263,7 +263,8 @@ _IFRAME_LOCATOR_JS = """el => {
 }"""
 
 
-_FRAME_NODES = "//iframe | //frame"
+# A <template>'s content is not in the live document, so its iframes are not counted there either.
+_FRAME_NODES = "//iframe[not(ancestor::template)] | //frame[not(ancestor::template)]"
 
 
 def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
@@ -1175,10 +1176,13 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         except OpticsError as e:
             internal_logger.debug("[PlaywrightPageSource] Skipping a frame whose bounds lookup failed: %s", e)
             return []
-        dx, dy = round(shown.x), round(shown.y)
+        sx, sy = shown.scale
         for entry in entries:
             b = entry["bounds"]
-            entry["bounds"] = {"x1": b["x1"] + dx, "y1": b["y1"] + dy, "x2": b["x2"] + dx, "y2": b["y2"] + dy}
+            entry["bounds"] = {
+                "x1": round(shown.x + b["x1"] * sx), "y1": round(shown.y + b["y1"] * sy),
+                "x2": round(shown.x + b["x2"] * sx), "y2": round(shown.y + b["y2"] * sy),
+            }
             if entry.get("loc"):
                 entry["loc"] = prefix + entry["loc"]
             # An xpath is only unique in its own document; callers compare rows by it and act on it without a loc.

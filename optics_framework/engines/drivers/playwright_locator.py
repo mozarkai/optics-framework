@@ -21,11 +21,15 @@ _FRAME_BOX_JS = """el => {
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return null;
     const iframes = Array.from(el.ownerDocument.querySelectorAll('iframe, frame'));
+    // A CSS scale shows in the client rect but not in the layout size.
+    const sx = r.width / (el.offsetWidth || r.width), sy = r.height / (el.offsetHeight || r.height);
     return {
         index: iframes.indexOf(el),
         count: iframes.length,
-        x: r.x + el.clientLeft + parseFloat(s.paddingLeft),
-        y: r.y + el.clientTop + parseFloat(s.paddingTop),
+        x: r.x + (el.clientLeft + parseFloat(s.paddingLeft)) * sx,
+        y: r.y + (el.clientTop + parseFloat(s.paddingTop)) * sy,
+        sx,
+        sy,
         attrs: Object.fromEntries(['id', 'name', 'src', 'title'].map((a) => [a, el.getAttribute(a) || ''])),
     };
 }"""
@@ -190,9 +194,25 @@ def _first_in_frames(
     count = 0
     for scope in _frames(page, element):
         match, count = _first_match(candidates(scope, element, exact=exact), index, visible_only, on_screen, run)
-        if match is not None:
+        # An element on its own frame's screen can still sit in an iframe scrolled out of the page's.
+        framed = scope is not page or _frame_step(element.strip()) is not None
+        if match is not None and (not (on_screen and framed) or run(_shows_on_page(page, match))):
             return match, count
     return None, count
+
+
+async def _shows_on_page(page: Any, locator: Any) -> bool:
+    """Whether ``locator``'s box, which Playwright maps through its iframes, meets the page's viewport."""
+    try:
+        box = await locator.bounding_box()
+        width, height = await page.evaluate("() => [innerWidth, innerHeight]")
+    except PlaywrightError as e:
+        if Playwright.is_dead_session_error(e):
+            raise
+        return False  # the frame went away
+    if box is None:
+        return False
+    return box["x"] < width and box["y"] < height and box["x"] + box["width"] > 0 and box["y"] + box["height"] > 0
 
 
 def _first_match(options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
@@ -223,19 +243,22 @@ class ShownFrame:
     x: float
     y: float
     attrs: dict  # its id, name, src and title, to tell whether a parsed iframe node is this one
+    # How much one CSS pixel of the frame spans on the page; ponytail: a rotated or skewed iframe maps as unrotated.
+    scale: tuple[float, float] = (1.0, 1.0)
 
 
 async def shown_frames(page: Any) -> list[ShownFrame]:
     """The child frames of ``page`` that show, each after its parent; a hidden iframe hides its own frames too."""
     shown: list[ShownFrame] = []
-    pending = [(page.main_frame, 0.0, 0.0)]
+    pending = [(page.main_frame, 0.0, 0.0, 1.0, 1.0)]
     while pending:
-        parent, x, y = pending.pop(0)
+        parent, x, y, sx, sy = pending.pop(0)
         for frame in parent.child_frames:
             box = await on_iframe(frame, _FRAME_BOX_JS)
             if box is not None:
-                shown.append(ShownFrame(frame, parent, box["index"], box["count"], x + box["x"], y + box["y"], box["attrs"]))
-                pending.append((frame, x + box["x"], y + box["y"]))
+                fx, fy, fsx, fsy = x + box["x"] * sx, y + box["y"] * sy, sx * box["sx"], sy * box["sy"]
+                shown.append(ShownFrame(frame, parent, box["index"], box["count"], fx, fy, box["attrs"], (fsx, fsy)))
+                pending.append((frame, fx, fy, fsx, fsy))
     return shown
 
 
