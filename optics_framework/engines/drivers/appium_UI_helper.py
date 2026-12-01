@@ -138,7 +138,7 @@ class XPathUniquenessIndex(XPathIndex):
         super().__init__(root, XPATH_INDEXED_ATTRIBUTES)
 
 
-_LOCATOR_ATTRIBUTES = ("resource-id", "text", "content-desc", "name", "value", "label")
+_LOCATOR_ATTRIBUTES = ("resource-id", "text", "content-desc", "name", "value", "label", "hint")
 _ANCHOR_ATTRIBUTES = ("resource-id", "name", "label")
 
 
@@ -564,7 +564,7 @@ class UIHelper:
         """
         _, time_stamp = self.get_page_source()
 
-        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", *dom_strategies(self.root)]
+        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
 
         exact = self._find_exact_or_suffix_match(element, strategies, time_stamp)
         if exact is not None:
@@ -644,7 +644,7 @@ class UIHelper:
         Args:
             element (str): The element identifier to search for.
             index (int): zero indexing
-            strategy (str): supported attributes in string, 'resource-id', 'text', 'content-desc', 'name', 'value', 'label'
+            strategy (str): supported attributes in string, 'resource-id', 'text', 'content-desc', 'name', 'value', 'label', 'hint'
             strict (bool): if True, only exact/suffix matches are considered -- no partial/fuzzy fallback.
 
         Returns:
@@ -661,6 +661,7 @@ class UIHelper:
             "name",
             "value",
             "label",
+            "hint",
             *dom_strategies(self.root),
         ]  # Supported attributes
         all_elements = []
@@ -913,8 +914,8 @@ class UIHelper:
             names: tuple[str, ...] = ("name", "label") if described else ("name",)
         else:
             names = ("label", "name")
-        keys = ("value", "text", "content-desc", *names) if node.attrib.get("editable") == "true" else (
-            "text", "content-desc", *names, "value")
+        keys = ("value", "text", "content-desc", *names, "hint") if node.attrib.get("editable") == "true" else (
+            "text", "content-desc", *names, "value", "hint")
         for key in keys:
             val = (node.attrib.get(key) or "").strip()
             if val:
