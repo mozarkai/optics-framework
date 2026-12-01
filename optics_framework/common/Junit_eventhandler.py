@@ -3,7 +3,7 @@ import json
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
 from typing import List, Dict, NamedTuple, Optional
-import xml.dom.minidom  #nosec B408
+import re
 import time
 from datetime import datetime
 import logging
@@ -390,16 +390,13 @@ class JUnitEventHandler(EventSubscriber):
             internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            _mask_tree(self.testsuites)
-            # Convert ElementTree to string
-            rough_string = ET.tostring(self.testsuites, encoding="utf-8")   #nosec B318
-            reparsed = xml.dom.minidom.parseString(rough_string) #nosec B318
-            pretty_xml = reparsed.toprettyxml(indent="  ")
-
-            with open(self.output_path, "w", encoding="utf-8") as f:
-                f.write(pretty_xml)
+            _prepare_xml(self.testsuites)
+            ET.indent(self.testsuites, space="  ")
+            report = ET.tostring(self.testsuites, encoding="utf-8", xml_declaration=True)
+            # A literal CR in element text is normalized to LF by XML parsers.
+            self.output_path.write_bytes(report.replace(b"\r", b"&#13;") + b"\n")
         except Exception as e:
-            internal_logger.error(f"Failed to flush Robot-style XML: {str(e)}")
+            internal_logger.error("Failed to write JUnit report %s: %s", self.output_path, e)
         self._flush_json()
 
     def close(self):
@@ -500,13 +497,22 @@ def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
             ET.SubElement(module_kw, "kw", name=keyword, status=EventStatus.NOT_RUN.value)
 
 
-def _mask_tree(root: ET.Element) -> None:
-    """Mask secrets in the report's text and messages, but not in its names, ids and times."""
+_INVALID_XML_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _prepare_xml(root: ET.Element) -> None:
+    """Redact secrets and preserve invalid XML characters as visible escape sequences."""
     for element in root.iter():
         if element.text:
-            element.text = mask_secrets(element.text)
-        if "message" in element.attrib:
-            element.set("message", mask_secrets(element.attrib["message"]))
+            element.text = _escape_invalid_xml(mask_secrets(element.text))
+        for name, value in element.attrib.items():
+            if name == "message":
+                value = mask_secrets(value)
+            element.set(name, _escape_invalid_xml(value))
+
+
+def _escape_invalid_xml(value: str) -> str:
+    return _INVALID_XML_CHARS.sub(lambda match: ascii(match[0])[1:-1], value)
 
 
 def _masked_event(event: dict) -> dict:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET  # nosec B405
 
 
@@ -93,3 +94,38 @@ class TestDetectedErrorsBeforeTestCaseEvents:
         assert failures[0].get("message").startswith("ERR_SESSION | high")
         assert cases["Login"].find("failure") is None
         assert cases["Checkout"].find("failure") is None
+
+
+async def test_report_keeps_failure_and_arguments_with_invalid_xml_characters(tmp_path):
+    registry = JUnitHandlerRegistry()
+    sid = "xml"
+    registry.setup_junit_for_session(sid, _config(tmp_path, json_log=True))
+    handler = registry.get_handler(sid)
+    case = _tc_event(sid, "tc", "Case\ufffe", EventStatus.RUNNING)
+    await handler.on_event(case)
+    await handler.on_event(Event(
+        entity_type="module", entity_id="mod", name="Module",
+        status=EventStatus.RUNNING, parent_id="tc",
+    ))
+    await handler.on_event(Event(
+        entity_type="keyword", entity_id="kw", name="Enter Text",
+        status=EventStatus.FAIL, parent_id="mod", message="Failed\t<&>\n\r\x1b",
+        args=["a\x00b\ud800"], logs=["Log\x0b\x07\r\n\té😀"],
+    ))
+    await handler.on_event(case.model_copy(update={
+        "status": EventStatus.FAIL, "message": "Failed\t<&>\n\r\x1b",
+    }))
+    registry.cleanup_session(sid)
+
+    root = ET.parse(tmp_path / "junit_output.xml").getroot()
+    failure = root.find(".//failure")
+    keyword = root.find(".//kw/kw")
+    assert root.find(".//testcase").get("name") == r"Case\ufffe"
+    assert failure.get("message") == "Failed\t<&>\n\r" + r"\x1b"
+    assert failure.text == failure.get("message")
+    assert keyword.get("message") == failure.get("message")
+    assert keyword.findtext("arguments/arg") == r"a\x00b\ud800"
+    assert keyword.findtext("log") == r"Log\x0b\x07" + "\r\n\té😀"
+
+    events = json.loads((tmp_path / "logs.json").read_text(encoding="utf-8"))
+    assert events[2]["args"] == ["a\x00b\ud800"]
