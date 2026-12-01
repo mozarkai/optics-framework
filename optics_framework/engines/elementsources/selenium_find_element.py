@@ -11,6 +11,9 @@ class SeleniumFindElement(ElementSourceInterface):
     Selenium Find Element Class
     """
 
+    # locate polls until the element timeout, so OCR may read the screen in its idle polls
+    polls_for_element = True
+
     REQUIRED_DRIVER_TYPE = "selenium"
 
     def __init__(self, driver: Any = None):

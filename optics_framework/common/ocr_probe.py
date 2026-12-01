@@ -31,6 +31,7 @@ class ScreenHit(NamedTuple):
     frame: Any
     point: tuple[int, int]
     box: Box
+    drawn: bool = True  # False when the engine gave no box and ``box`` is a square around ``point``
 
 
 def region_unchanged(old: Any, new: Any, box: Box) -> bool:
