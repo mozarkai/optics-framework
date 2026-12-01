@@ -41,6 +41,7 @@ def network_site():
                 content_type = "text/html"
             self.send_response(200)
             self.send_header("Content-Type", content_type)
+            self.send_header("Set-Cookie", "session=test; HttpOnly")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -68,6 +69,7 @@ def test_sdk_checks_and_stores_fetches_and_open_stream_metadata(network_site, tm
         optics.press_element("Load user")
         found = optics.wait_for_network_response(r"/api/user$", status="200", body_contains="José", store_as="user")
         assert found["body"] == {"name": "José"}
+        assert found["headers"]["set-cookie"] == "session=test; HttpOnly"
         assert json.loads(optics.get_element_value("user")[0]) == found
         optics.press_element("Watch events")
         metadata = optics.wait_for_network_response(r"/events$", status="200", include_body="false", store_as="stream")

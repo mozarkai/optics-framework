@@ -19,9 +19,13 @@ class FakeResponse:
     def __init__(self, url, status=200, method="GET", body=b'{"ok": true}', headers=None, body_error=None, streaming=False):
         self.url, self.status = url, status
         self.request = SimpleNamespace(method=method)
-        self.headers = headers if headers is not None else {"content-type": "application/json"}
+        self._headers = headers if headers is not None else {"content-type": "application/json"}
+        self.headers = {k: v for k, v in self._headers.items() if k != "set-cookie"}
         self._body, self._body_error, self._streaming = body, body_error, streaming
         self.body_reads = 0
+
+    async def all_headers(self):
+        return dict(self._headers)
 
     async def body(self):
         self.body_reads += 1
@@ -102,10 +106,11 @@ def emit(driver, *responses):
 
 
 def test_a_seen_response_is_returned(driver):
-    emit(driver, FakeResponse("https://app.test/api/user", status=201, method="POST"))
+    emit(driver, FakeResponse("https://app.test/api/user", status=201, method="POST",
+                              headers={"content-type": "application/json", "set-cookie": "session=test; HttpOnly"}))
     assert driver.wait_for_network_response(r"/api/user$", 1.0) == {
         "url": "https://app.test/api/user", "method": "POST", "status_code": 201,
-        "headers": {"content-type": "application/json"}, "body": {"ok": True},
+        "headers": {"content-type": "application/json", "set-cookie": "session=test; HttpOnly"}, "body": {"ok": True},
     }
 
 

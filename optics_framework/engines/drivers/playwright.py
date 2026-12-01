@@ -359,7 +359,7 @@ class Playwright(DriverInterface):
             "url": response.url,
             "method": response.request.method,
             "status_code": response.status,
-            "headers": dict(response.headers),
+            "headers": await response.all_headers(),
             "body": None,
         }
         if not include_body:

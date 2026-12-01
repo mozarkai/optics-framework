@@ -618,7 +618,8 @@ class Verifier:
 
         :param url_pattern: The URL, or a regular expression matching it.
         :param status: The expected HTTP status code, when it must be checked.
-        :param body_contains: Text the response body must hold, when it must be checked.
+        :param body_contains: Substring of a text body or its Unicode JSON serialization
+            (with a space after commas and colons, independent of the original JSON whitespace).
         :param timeout: The seconds to wait for the response.
         :param event_name: The event triggering the wait, if any.
         :param include_body: Whether to read the completed body (true by default); false for metadata only.
