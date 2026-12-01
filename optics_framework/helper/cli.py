@@ -13,7 +13,7 @@ def _abort_on_import_error(exc: ImportError) -> NoReturn:
         "",
         f"Underlying error: {exc}",
         "",
-        *reinstall_guidance(),
+        *reinstall_guidance(exc),
     ])
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import patch
 
@@ -53,29 +54,46 @@ GUI_CV2_LEFT_BEHIND = HEADLESS_CV2 | {"opencv-python": "4.11.0.86"}
 REINSTALL_HEADLESS = "--no-deps opencv-python-headless==5.0.0.93"
 
 
+def _failure_loading(module, path):
+    """The ImportError a package named ``module`` raises while it loads, as a GUI cv2 does without libxcb."""
+    init = path / module / "__init__.py"
+    init.parent.mkdir()
+    init.write_text("raise ImportError('libxcb.so.1: cannot open shared object file')\n")
+    spec = importlib.util.spec_from_file_location(module, init)
+    loading = importlib.util.module_from_spec(spec)
+    with pytest.raises(ImportError, match="libxcb") as failure:
+        spec.loader.exec_module(loading)
+    return failure.value
+
+
 class TestReinstallGuidance:
-    @pytest.mark.parametrize("env, builds, expected", [
-        (_env(EnvKind.VENV), HEADLESS_CV2, "pip install --force-reinstall"),
-        (_env(EnvKind.VENV, has_pip=False), HEADLESS_CV2, "uv pip install"),
-        (_env(EnvKind.TOOL, manager="pipx", has_pip=False), HEADLESS_CV2, "pipx reinstall"),
-        (_env(EnvKind.TOOL, manager="uv", has_pip=False), HEADLESS_CV2, "uv tool install --reinstall"),
-        (_env(EnvKind.PROJECT, manager="poetry"), HEADLESS_CV2, "poetry add"),
-        (_env(EnvKind.VENV), GUI_CV2_LEFT_BEHIND,
+    @pytest.mark.parametrize("env, builds, failed_in, expected", [
+        (_env(EnvKind.VENV), HEADLESS_CV2, "cv2", "pip install --force-reinstall"),
+        (_env(EnvKind.VENV, has_pip=False), HEADLESS_CV2, "cv2", "uv pip install"),
+        (_env(EnvKind.TOOL, manager="pipx", has_pip=False), HEADLESS_CV2, "cv2", "pipx reinstall"),
+        (_env(EnvKind.TOOL, manager="uv", has_pip=False), HEADLESS_CV2, "cv2", "uv tool install --reinstall"),
+        (_env(EnvKind.PROJECT, manager="poetry"), HEADLESS_CV2, "cv2", "poetry add"),
+        (_env(EnvKind.VENV), GUI_CV2_LEFT_BEHIND, "cv2",
          f"pip uninstall -y opencv-python, then pip install --force-reinstall {REINSTALL_HEADLESS}"),
-        (_env(EnvKind.VENV), GUI_CV2_LEFT_BEHIND | {"opencv-contrib-python": "4.11.0.86"},
+        (_env(EnvKind.VENV), GUI_CV2_LEFT_BEHIND | {"opencv-contrib-python": "4.11.0.86"}, "cv2",
          f"pip uninstall -y opencv-python opencv-contrib-python, then pip install --force-reinstall {REINSTALL_HEADLESS}"),
-        (_env(EnvKind.VENV, has_pip=False), GUI_CV2_LEFT_BEHIND,
+        (_env(EnvKind.VENV, has_pip=False), GUI_CV2_LEFT_BEHIND, "cv2",
          f"uv pip uninstall --python /py opencv-python, then uv pip install --python /py --reinstall {REINSTALL_HEADLESS}"),
-        (_env(EnvKind.TOOL, manager="uv", has_pip=False), GUI_CV2_LEFT_BEHIND, "uv tool install --reinstall optics-framework"),
-    ])
-    def test_command_matches_the_environment(self, monkeypatch, env, builds, expected):
+        (_env(EnvKind.TOOL, manager="uv", has_pip=False), GUI_CV2_LEFT_BEHIND, "cv2",
+         "uv tool install --reinstall optics-framework"),
+        (_env(EnvKind.VENV), GUI_CV2_LEFT_BEHIND, "pydantic", "pip install --force-reinstall optics-framework"),
+    ], ids=["venv", "venv without pip", "pipx tool", "uv tool", "poetry project", "gui build left behind",
+            "gui and contrib builds", "gui build, venv without pip", "gui build, uv tool",
+            "both builds load, another package failed"])
+    def test_command_matches_the_environment(self, monkeypatch, tmp_path, env, builds, failed_in, expected):
         def installed(package):
             if package not in builds:
                 raise PackageNotFoundError(package)
             return builds[package]
         monkeypatch.setattr(abort, "detect", lambda: env)
         monkeypatch.setattr(abort, "version", installed)
-        assert abort.reinstall_guidance()[-1].strip().startswith(expected)
+        guidance = abort.reinstall_guidance(_failure_loading(failed_in, tmp_path))
+        assert guidance[-1].strip().startswith(expected)
 
 
 class TestStartupImportGuard:

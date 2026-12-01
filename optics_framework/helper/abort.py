@@ -67,14 +67,27 @@ def opencv_fix(env: Environment, builds: dict[str, str]) -> str:
     return f"pip uninstall -y {others}, then pip install --force-reinstall --no-deps {headless}"
 
 
-def reinstall_guidance() -> tuple[str, ...]:
-    """Advice for a failed startup, for the environment actually in use.
+def _raised_in_cv2(error: BaseException | None) -> bool:
+    """Whether a frame of ``error``'s traceback runs in the cv2 package, as a GUI build's failed load does."""
+    frame = error.__traceback__ if error is not None else None
+    while frame is not None:
+        module = frame.tb_frame.f_globals.get("__name__", "")
+        if module == "cv2" or module.startswith("cv2."):
+            return True
+        frame = frame.tb_next
+    return False
 
-    With two OpenCV builds installed, reinstalling optics-framework would leave
-    the GUI build in place, so the advice removes it instead."""
+
+def reinstall_guidance(error: BaseException | None = None) -> tuple[str, ...]:
+    """Advice for a startup that failed with ``error``, for the environment actually in use.
+
+    When cv2 is what failed and two OpenCV builds are installed, reinstalling
+    optics-framework would leave the GUI build in place, so the advice removes it
+    instead. Where both builds load (macOS, Windows) they do no harm, so any other
+    failure keeps the reinstall advice."""
     env = detect()
     builds = cv2_builds()
-    if len(builds) > 1:
+    if len(builds) > 1 and _raised_in_cv2(error):
         return (
             f"These OpenCV builds all write the cv2 module: {', '.join(builds)}. Keep only {HEADLESS_CV2}, then re-run:",
             "",
