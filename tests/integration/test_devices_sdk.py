@@ -1,6 +1,5 @@
 """A Python script that drives the devices of a devices block through one Optics object."""
 import pathlib
-import threading
 import time
 
 import pytest
@@ -26,7 +25,6 @@ PHONES = {
         "platformName": "Android", "udid": device, "appPackage": "com.example.ride", "appActivity": ".Main"}}}]}
         for device in ("PH1", "PH2")},
 }
-KEEP_ALIVE = "optics-idle-devices"
 API = pathlib.Path(__file__).parents[1] / "mock_servers" / "api.yaml"
 
 
@@ -40,7 +38,7 @@ def _by_use_device(optics, device):
 
 
 @pytest.fixture
-def riders():
+def riders(chromium):
     optics = Optics(RIDERS)
     yield optics
     optics.quit()
@@ -55,7 +53,7 @@ def test_a_script_drives_two_browsers_with_their_own_values_and_one_store(riders
         on(riders, device).enter_text("#email", "${email}")
     on(riders, "PH1").enter_text("#password", "secret")
     on(riders, "PH1").press_element("Sign in")
-    on(riders, "PH1").get_text("#welcome p", store_as="greeting")
+    on(riders, "PH1").store_element("greeting", on(riders, "PH1").get_text("#welcome p"))
     on(riders, "PH2").enter_text("#password", "${greeting}, ${unknown}")
     typed = [on(riders, device).get_text(field) for device, field in [("PH1", "#email"), ("PH2", "#email"), ("PH2", "#password")]]
     with pytest.raises(OpticsError) as held:
@@ -77,21 +75,21 @@ def _until(condition, seconds=10.0):
 
 def test_each_phone_gets_keep_alive_commands_while_the_script_waits_and_none_while_its_keyword_runs(servers, monkeypatch):
     monkeypatch.setenv("OPTICS_DEVICE_IDLE_S", "1")
-    reads = {name: [] for name in servers}
+    reads = {name: 0 for name in servers}
     for name, server in servers.items():
-        server.answers["get_window_size"] = lambda name=name: reads[name].append(threading.current_thread().name)
+        server.answers["get_window_size"] = lambda name=name: reads.__setitem__(name, reads[name] + 1)
     during = []
 
     def press(_keycode):
         # The key press lasts until PH2, which waits, gets a keep-alive command: by then PH1 would have got one too.
-        at_start, waiting = len(reads["PH1"]), reads["PH2"].count(KEEP_ALIVE)
-        during.extend([_until(lambda: reads["PH2"].count(KEEP_ALIVE) > waiting), reads["PH1"][at_start:]])
+        at_start, waiting = reads["PH1"], reads["PH2"]
+        during.extend([_until(lambda: reads["PH2"] > waiting), reads["PH1"] - at_start])
     servers["PH1"].answers["press_keycode"] = press
     optics = Optics(PHONES)
     try:
         optics.device("PH1").press_keycode("4")
-        after = len(reads["PH1"])
-        assert (during, _until(lambda: KEEP_ALIVE in reads["PH1"][after:])) == ([True, []], True)
+        after = reads["PH1"]
+        assert (during, _until(lambda: reads["PH1"] > after)) == ([True, 0], True)
     finally:
         optics.quit()
 

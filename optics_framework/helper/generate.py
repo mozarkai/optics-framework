@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import BASE_KEY, env_names, is_devic
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.common.utils import STORE_AS, store_name
+from optics_framework.common.utils import STORE_AS, split_store_as, store_name
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
@@ -274,9 +274,9 @@ def _device_values(config: Config) -> frozenset[str]:
     return frozenset(name for entry in _devices(config).values() for name in entry.get("values") or {})
 
 
-def _read_by_name(modules: Modules, elements: Mapping[str, Any], config: Config) -> frozenset[str]:
+def _read_by_name(modules: Modules, config: Config) -> frozenset[str]:
     """The ``${name}`` params the SDK fills when the step runs: a value a step stores, and a value of a device."""
-    return frozenset(name for name in _stored_names(modules) if name not in elements) | _device_values(config)
+    return _stored_names(modules) | _device_values(config)
 
 
 def _written_sections(elements: Elements, config: Config) -> Dict[str, Any]:
@@ -302,9 +302,8 @@ def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
             "A device value is one text, so give the element one value or another name.")
     written = {name: values[0].replace("$", "$$") for name, values in defaults.items()}
     return {
-        identifier: {**entry, "values": {**{name: values[0] for name, values in defaults.items()}, **(entry.get("values") or {})}}
-        if defaults else entry
-        for identifier, entry in _devices(config).items()
+        identifier: {**entry, "values": {**written, **(entry.get("values") or {})}} if written else entry
+        for identifier, entry in devices.items()
     }
 
 
@@ -522,8 +521,7 @@ class PytestGenerator(TestFrameworkGenerator):
                 "os.makedirs(EXECUTION_OUTPUT_PATH, exist_ok=True)",
                 "",
                 "CONFIG = {",
-                *(f"    {key!r}: {_python_literal(config.get(key) or empty)}," for key, empty in _CONFIG_SECTIONS.items()),
-                *([f"    'devices': {_python_literal(devices)},"] if devices else []),
+                *(f"    {key!r}: {_python_literal(value)}," for key, value in sections.items()),
                 "    'execution_output_path': EXECUTION_OUTPUT_PATH,",
                 "    'project_path': PROJECT_PATH,",
                 "    'event_attributes_json': os.environ.get('MOZARK_ATTRIBUTES_JSON'),",
@@ -606,7 +604,7 @@ class RobotGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers()
-        self._by_name = _read_by_name(modules, elements, config)
+        self._by_name = _read_by_name(modules, config)
         keys = {name: names.module(name) for name in elements}
         runtime_names = _runtime_names(modules)
         session = _session_data(modules, elements, config)
@@ -1151,7 +1149,7 @@ def generate_test_file(
 
     # Config is always single YAML file
     config = load_project_yaml(all_files["config"][0]) or {}
-    problems = device_problems(test_cases, _devices(config))
+    problems = _device_problems(test_cases, config)
     if problems:
         raise ValueError("Cannot generate: " + " ".join(problems))
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
