@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import functools
+import http.server
 import json
 import os
 import pathlib
@@ -230,6 +231,60 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     clipped = _project(tmp_path / "clipped", [f"Launch App,{orders}", "Assert Visibility,Gift wrap,2"])
     assert run_project(visible, use_printer=False) is True
     assert run_project(clipped, use_printer=False) is False
+
+
+@pytest.fixture
+def site_headers():
+    """A local site and the identity headers every request to it carried."""
+    received: list[dict[str, str]] = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append({name.lower(): value for name, value in self.headers.items()})
+            body = b"<html><body><h1>Welcome</h1></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/", received
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, site_headers):
+    url, received = site_headers
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
+
+    assert run_project(project, use_printer=False) is True
+    identity = {name: value for request in received for name, value in request.items() if name in ("user-agent", "sec-ch-ua")}
+    assert set(identity) == {"user-agent", "sec-ch-ua"}
+    assert not [value for value in identity.values() if "headless" in value.lower()]
+
+
+def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cannot_start(tmp_path, monkeypatch, site_headers):
+    url, received = site_headers
+    launched = []
+    launch = playwright_api.BrowserType.launch
+
+    async def launch_without_new_headless(self, **options):
+        launched.append(options.get("channel"))
+        if options.get("channel") == "chromium":
+            raise playwright_api.Error("Executable doesn't exist")
+        return await launch(self, **options)
+
+    monkeypatch.setattr(playwright_api.BrowserType, "launch", launch_without_new_headless)
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
+
+    assert run_project(project, use_printer=False) is True
+    assert launched == ["chromium", None]
+    assert "headless" not in received[-1]["user-agent"].lower()
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():
