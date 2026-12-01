@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET  # nosec B405
 
+import pytest
 
 from optics_framework.common.Junit_eventhandler import (
     JUnitHandlerRegistry,
 )
 from optics_framework.common.config_handler import Config
-from optics_framework.common.events import Event, EventStatus
+from optics_framework.common.events import Event, EventStatus, get_event_manager
+from optics_framework.common.session_manager import SessionManager
 
 
 def _config(output_dir, json_log=False, json_path=None):
@@ -32,6 +35,32 @@ async def _run_testcase(handler, session_id, tc_id, name):
     """Drive a RUNNING -> PASS test-case pair through the handler."""
     await handler.on_event(_tc_event(session_id, tc_id, name, EventStatus.RUNNING))
     await handler.on_event(_tc_event(session_id, tc_id, name, EventStatus.PASS))
+
+
+@pytest.mark.parametrize("custom_path", [False, True], ids=["default", "configured-alias"])
+async def test_active_sessions_keep_separate_json_event_logs(tmp_path, custom_path):
+    path = tmp_path / ("events.json" if custom_path else "logs.json")
+    alias_dir = tmp_path / "alias"
+    alias_dir.mkdir()
+    first_path = path if custom_path else None
+    second_path = alias_dir / ".." / path.name if custom_path else None
+    sessions = SessionManager()
+    try:
+        first = sessions.create_session(_config(tmp_path, True, first_path), None, None, None, None)
+        second = sessions.create_session(_config(tmp_path, True, second_path), None, None, None, None)
+        for session_id, name in [(first, "Checkout"), (second, "Sign in")]:
+            events = get_event_manager(session_id)
+            events.start()
+            await events.publish_event(_tc_event(session_id, name, name, EventStatus.RUNNING))
+            await events.publish_event(_tc_event(session_id, name, name, EventStatus.PASS))
+            await events.event_queue.join()
+    finally:
+        sessions.terminate_all()
+
+    other_path = path.with_stem(f"{path.stem}_{second}")
+    for log_path, name in [(path, "Checkout"), (other_path, "Sign in")]:
+        records = json.loads(log_path.read_text(encoding="utf-8"))
+        assert [(record["name"], record["status"]) for record in records] == [(name, "RUNNING"), (name, "PASS")]
 
 
 class TestKeywordFailureMessage:

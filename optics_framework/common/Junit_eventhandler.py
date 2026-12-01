@@ -2,7 +2,7 @@ from optics_framework.common.events import EntityType, EventSubscriber, Event, E
 import json
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
-from typing import List, Dict, NamedTuple, Optional
+from typing import Iterable, List, Dict, NamedTuple, Optional
 import xml.dom.minidom  #nosec B408
 import time
 from datetime import datetime
@@ -35,7 +35,9 @@ class JUnitHandlerRegistry:
 
             # Create session-specific output path
             junit_path = self._get_session_junit_path(session_id, config)
-            json_log_path = self._get_json_log_path(config)
+            json_log_path = _available_json_path(
+                self._get_json_log_path(config), session_id, (h.json_output_path for h in self._handlers.values())
+            )
             handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config))
 
             # Subscribe to session-specific EventManager
@@ -511,3 +513,19 @@ def _mask_tree(root: ET.Element) -> None:
 
 def _masked_event(event: dict) -> dict:
     return {**event, **{field: mask_secret_values(event[field]) for field in _MASKED_EVENT_FIELDS if field in event}}
+
+
+def _available_json_path(
+    path: Optional[Path], session_id: str, active_paths: Iterable[Optional[Path]],
+) -> Optional[Path]:
+    """Keep the requested filename unless another active session owns it."""
+    if path is None:
+        return None
+    occupied = {active.resolve() for active in active_paths if active is not None}
+    candidate = path
+    index = 1
+    while occupied and candidate.resolve() in occupied:
+        suffix = session_id if index == 1 else f"{session_id}_{index}"
+        candidate = path.with_stem(f"{path.stem}_{suffix}")
+        index += 1
+    return candidate
