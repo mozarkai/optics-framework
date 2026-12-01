@@ -211,6 +211,26 @@ class TestDryRunAll:
         kw_fails = [r for r in events.records() if r["entity_type"] == "keyword" and r["status"] == FAIL]
         assert [r["code"] for r in kw_fails] == ["E0403", "E0201"]
 
+    async def test_dry_run_all_shares_placeholders_within_run_and_restores_store_afterward(self):
+        def read_value(element):
+            return element
+
+        runner, events = setup(
+            {"First": ["M1"], "Second": ["M2"]},
+            {
+                "M1": [("Read Value", ["${card}", "store_as=saved_card"])],
+                "M2": [("Read Value", ["${saved_card}"])],
+            },
+            {"read_value": read_value},
+            cards(1),
+        )
+        await runner.dry_run_all()
+        assert [r["status"] for r in events.records() if r["entity_type"] == "test_case" and r["status"] != RUNNING] == [
+            PASS, PASS
+        ]
+        assert runner.elements.get_element("saved_card") is None
+        assert runner.elements.get_element("card") == ["//v0"]
+
 
 class _SyncSubscriber:
     def __init__(self, target):
@@ -268,10 +288,11 @@ class TestPytestRunnerParity:
 
         runner, events = _pytest_setup(
             monkeypatch,
-            {"Good": ["GoodM"], "BadArgs": ["BadM"], "Unknown": ["UnknownM"]},
+            {"Good": ["GoodM"], "BadArgs": ["BadM"], "MissingVar": ["MissingM"], "Unknown": ["UnknownM"]},
             {
                 "GoodM": [("Press Element", ["${card}"])],
                 "BadM": [("Press Element", [])],
+                "MissingM": [("Press Element", ["${missing}"])],
                 "UnknownM": [("Bogus Step", [])],
             },
             {"press_element": press},
@@ -282,9 +303,122 @@ class TestPytestRunnerParity:
         with pytest.raises(pytest.fail.Exception):
             runner.execute_test_case_sync("BadArgs", dry_run=True)
         with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("MissingVar", dry_run=True)
+        with pytest.raises(pytest.fail.Exception):
             runner.execute_test_case_sync("Unknown", dry_run=True)
         kw_events = [r for r in events.records() if r["entity_type"] == "keyword"]
-        assert [(r["status"], r["code"]) for r in kw_events] == [(PASS, None), (FAIL, "E0403"), (FAIL, "E0402")]
+        assert [(r["status"], r["code"]) for r in kw_events] == [
+            (PASS, None), (FAIL, "E0403"), (FAIL, "E0201"), (FAIL, "E0402"),
+        ]
+
+    def test_dry_run_validation_orders_lookup_binding_nested_vars_and_restores_elements(self, monkeypatch):
+        called = []
+
+        def read_text(element):
+            called.append(element)
+            return element
+
+        def define_var(target, value):
+            called.append((target, value))
+
+        define_var._defines_variable = True
+        define_var._raw_param_indices = {0}
+
+        runner, events = _pytest_setup(
+            monkeypatch,
+            {
+                "InvalidStore": ["InvalidStoreM"],
+                "InvalidDef": ["InvalidDefM"],
+                "Scoped": ["ScopedM"],
+                "UnknownWithMissing": ["UnknownMissingM"],
+                "NestedMissing": ["NestedMissingM"],
+            },
+            {
+                "InvalidStoreM": [("Read Text", ["store_as=leaked"])],
+                "InvalidDefM": [("Define Var", ["${broken}"])],
+                "ScopedM": [("Read Text", ["${card}", "store_as=temp"]), ("Read Text", ["${temp}"])],
+                "UnknownMissingM": [("Missing Keyword", ["${missing}"])],
+                "NestedMissingM": [("Read Text", ["${outer}"])],
+            },
+            {"read_text": read_text, "define_var": define_var},
+            elements(card=["//v0"], outer=["${missing_inner}"]),
+        )
+        with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("InvalidStore", dry_run=True)
+        assert runner.elements.get_element("leaked") is None
+
+        with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("InvalidDef", dry_run=True)
+        assert runner.elements.get_element("broken") is None
+
+        assert runner.execute_test_case_sync("Scoped", dry_run=True).status == "PASS"
+        assert runner.elements.get_element("temp") is None
+
+        with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("UnknownWithMissing", dry_run=True)
+        with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("NestedMissing", dry_run=True)
+
+        assert called == []
+        kw_fails = [r for r in events.records() if r["entity_type"] == "keyword" and r["status"] == FAIL]
+        assert [r["code"] for r in kw_fails] == ["E0403", "E0403", "E0402", "E0201"]
+
+    def test_failed_keyword_emits_fail_before_popup_and_survives_popup_error(self, monkeypatch):
+        def failing_step():
+            test_context.popup_run.get().events.append(
+                {"type": "popup", "verdict": "limit", "rule": "Rate Us", "code": "E0407"}
+            )
+            raise OpticsError(Code.E0407, message="Popup stopped step")
+
+        runner, events = _pytest_setup(
+            monkeypatch,
+            {"T": ["M"]},
+            {"M": [("Failing Step", [])]},
+            {"failing_step": failing_step},
+        )
+        real_emit = runner._emit
+
+        def flaky_emit(event):
+            if event.entity_type == "popup":
+                raise RuntimeError("popup subscriber failed")
+            real_emit(event)
+
+        monkeypatch.setattr(runner, "_emit", flaky_emit)
+        with pytest.raises(pytest.fail.Exception, match="Popup stopped step"):
+            runner.execute_test_case_sync("T")
+        assert [(r["entity_type"], r["status"], r["code"]) for r in events.records()] == [
+            ("test_case", RUNNING, None),
+            ("module", RUNNING, None),
+            ("keyword", RUNNING, None),
+            ("keyword", FAIL, "E0407"),
+            ("module", FAIL, "E0407"),
+            ("test_case", FAIL, "E0407"),
+        ]
+
+    def test_failed_keyword_records_keyword_fail_before_popup_events(self, monkeypatch):
+        def failing_step():
+            test_context.popup_run.get().events.append(
+                {"type": "popup", "verdict": "limit", "rule": "Rate Us", "code": "E0407"}
+            )
+            raise OpticsError(Code.E0407, message="Popup blocked")
+
+        runner, events = _pytest_setup(
+            monkeypatch,
+            {"T": ["M"]},
+            {"M": [("Failing Step", [])]},
+            {"failing_step": failing_step},
+        )
+        with pytest.raises(pytest.fail.Exception, match="Popup blocked"):
+            runner.execute_test_case_sync("T")
+        assert [(r["entity_type"], r["status"], r["code"]) for r in events.records()] == [
+            ("test_case", RUNNING, None),
+            ("module", RUNNING, None),
+            ("keyword", RUNNING, None),
+            ("keyword", FAIL, "E0407"),
+            ("popup", FAIL, "E0407"),
+            ("module", FAIL, "E0407"),
+            ("test_case", FAIL, "E0407"),
+        ]
 
     def test_records_store_as_and_heal_metadata_with_element_refs(self, monkeypatch):
         class _Device:

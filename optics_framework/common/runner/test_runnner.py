@@ -199,6 +199,30 @@ class Runner:
         """Resolve a whole ``${name}`` parameter from ``self.elements``."""
         return self._resolve_var(param)
 
+    @contextlib.contextmanager
+    def _dry_run_element_scope(self):
+        """Scope dry-run placeholder writes to the active dry run so session elements are restored on exit."""
+        nested = getattr(self, "_in_dry_run_scope", False)
+        saved = None if nested else {key: list(values) for key, values in self.elements.elements.items()}
+        self._in_dry_run_scope = True
+        try:
+            yield
+        finally:
+            if saved is not None:
+                self._in_dry_run_scope = False
+                self.elements.elements = saved
+
+    def _publish_dry_run_placeholders(
+        self, method: Callable[..., Any], params: List[Any], store_as: Optional[str]
+    ) -> None:
+        """Define placeholder values for ``store_as`` and ``@defines_variable`` steps after validation succeeds."""
+        if store_as is not None:
+            self.elements.store(store_as, f"<{store_as}>")
+        if getattr(method, "_defines_variable", False) and params:
+            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
+            self.elements.remove_element(defined)
+            self.elements.add_element(defined, f"<{defined}>")
+
     def _validate_keyword_dry_run(
         self,
         name: str,
@@ -209,24 +233,24 @@ class Runner:
         """Resolve params and check bindings without running the keyword; raise what a run would fail on."""
         written, store_as = utils.split_store_as(raw_params)
         method = self._lookup_keyword(name)
-        params = utils.substitute_inline(method, written, self.elements)
+        if method is None:
+            if isinstance(keyword_result, KeywordResult):
+                keyword_result.resolved_name = self._format_resolved_name(name, written)
+            raise keyword_not_found(name, self.keyword_map)
+
         raw = utils.raw_param_indices(method)
-        resolver = resolve_fn or self._resolve_var
-        resolved_params = [param if i in raw else resolver(param) for i, param in enumerate(params)]
-        # Nothing runs here, so define the names a run would set.
+        first_combo = [values[0] for values in step_candidates(method, written, self.elements)]
+        if isinstance(keyword_result, KeywordResult):
+            resolver = resolve_fn or self._resolve_var
+            display = utils.substitute_inline(method, first_combo, self.elements)
+            resolved_display = [param if i in raw else resolver(param) for i, param in enumerate(display)]
+            keyword_result.resolved_name = self._format_resolved_name(name, resolved_display)
+
         if store_as is not None:
             utils.require_store_name(store_as)
-            self.elements.store(store_as, f"<{store_as}>")
-        if getattr(method, "_defines_variable", False) and params:
-            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
-            self.elements.remove_element(defined)
-            self.elements.add_element(defined, f"<{defined}>")
-        if isinstance(keyword_result, KeywordResult):
-            keyword_result.resolved_name = self._format_resolved_name(name, resolved_params)
-        if method is None:
-            raise keyword_not_found(name, self.keyword_map)
-        positional, keywords = step_arguments(method, written, self.elements)
+        positional, keywords = step_arguments(method, first_combo, self.elements)
         bind_params(name, method, positional, keywords)
+        self._publish_dry_run_placeholders(method, first_combo, store_as)
 
     def _steps_with_refs(self, heal: dict[str, Any], params: List[str]) -> list[dict[str, Any]]:
         """The heal's steps with each value of the keyword's ``${name}`` params written back as ``${name}``."""
@@ -1242,7 +1266,8 @@ class TestRunner(Runner):
         return await self._process_test_case(test_case, dry_run=False)
 
     async def dry_run_test_case(self, test_case: str) -> TestCaseResult:
-        return await self._process_test_case(test_case, dry_run=True)
+        with self._dry_run_element_scope():
+            return await self._process_test_case(test_case, dry_run=True)
 
     async def run_all(self) -> None:
         self._start_run()
@@ -1286,8 +1311,9 @@ class TestRunner(Runner):
 
     async def dry_run_all(self) -> None:
         self._start_run()
-        for current in self._iter_test_cases():
-            await self.dry_run_test_case(current.name)
+        with self._dry_run_element_scope():
+            for current in self._iter_test_cases():
+                await self.dry_run_test_case(current.name)
         self.result_printer.stop_live()
 
 
@@ -1354,22 +1380,30 @@ class PytestRunner(Runner):
             method, params, keyword_id, keyword, module_id
         )
         failure: BaseException = RuntimeError("Keyword execution failed")
+        outcome: Optional[_StepOutcome] = None
         try:
             outcome = self._run_keyword_fallback(
                 keyword, method, param_candidates, params, store_as=store_as
             )
         except Exception as exc:
             failure = exc
-        else:
+        except _STOPS:
+            self._emit_popups(
+                keyword, keyword_id, module_id, module_name, step_index, swallow_errors=True
+            )
+            raise
+        if outcome is not None:
             self._queue_keyword_pass_event(
                 keyword, keyword_id, module_id, outcome.stored, outcome.healed
             )
+            self._emit_popups(keyword, keyword_id, module_id, module_name, step_index)
             return True
-        finally:
-            for event in self._drain_popup_events(keyword, keyword_id, module_id, module_name, step_index):
-                self._emit(event)
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        summary = self._emit_keyword_fail(keyword, keyword_id, module_id, failure)
+        self._emit_popups(
+            keyword, keyword_id, module_id, module_name, step_index, swallow_errors=True
+        )
+        _fail(summary)
 
     def _execute_keyword_dry_run(
         self, keyword: str, params: List[Any], keyword_id: str, module_id: str
@@ -1429,9 +1463,29 @@ class PytestRunner(Runner):
             )
         )
 
-    def _handle_keyword_fail(
+    def _emit_popups(
+        self,
+        keyword: str,
+        keyword_id: str,
+        module_id: str,
+        module_name: Optional[str],
+        step_index: Optional[int],
+        *,
+        swallow_errors: bool = False,
+    ) -> None:
+        for event in self._drain_popup_events(
+            keyword, keyword_id, module_id, module_name, step_index
+        ):
+            try:
+                self._emit(event)
+            except Exception as exc:
+                if not swallow_errors:
+                    raise
+                internal_logger.warning("Popup event delivery failed: %s", exc)
+
+    def _emit_keyword_fail(
         self, keyword: str, keyword_id: str, module_id: str, error: BaseException
-    ) -> NoReturn:
+    ) -> str:
         summary, code, status, _ = self._record_step_failure(
             error, unwrap_cause=True, force_fail_status=True
         )
@@ -1446,7 +1500,12 @@ class PytestRunner(Runner):
                 parent_id=module_id,
             )
         )
-        _fail(summary)
+        return summary
+
+    def _handle_keyword_fail(
+        self, keyword: str, keyword_id: str, module_id: str, error: BaseException
+    ) -> NoReturn:
+        _fail(self._emit_keyword_fail(keyword, keyword_id, module_id, error))
 
     def _process_module(
         self, module_name: str, dry_run: bool = False, testcase_id: str = "unknown"
@@ -1513,7 +1572,8 @@ class PytestRunner(Runner):
     def execute_test_case_sync(
         self, test_case: str, dry_run: bool = False
     ) -> TestCaseResult:
-        with test_context.case_scope(test_case, self.popup_run):
+        scope = self._dry_run_element_scope() if dry_run else contextlib.nullcontext()
+        with test_context.case_scope(test_case, self.popup_run), scope:
             return self._execute_case(test_case, dry_run)
 
     def _execute_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
@@ -1645,7 +1705,8 @@ def runner():
         junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
         # stdout carries the run's progress lines, bound before pytest starts: pytest
         # reports on stderr and captures at sys level, so neither one lands in it.
-        with contextlib.redirect_stdout(sys.stderr):
+        dry_scope = self._dry_run_element_scope() if dry_run else contextlib.nullcontext()
+        with contextlib.redirect_stdout(sys.stderr), dry_scope:
             result = pytest.main(
                 [
                     temp_dir,
