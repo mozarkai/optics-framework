@@ -873,8 +873,10 @@ class Playwright(DriverInterface):
         if control:
             return control
         text = (await locator.inner_text()).strip()
+        handle = await locator.element_handle()
+        document = (await handle.owner_frame() if handle else None) or self.page  # the caption's own frame
         for exact in (True, False) if text else ():
-            labelled = self.page.get_by_label(text, exact=exact)
+            labelled = document.get_by_label(text, exact=exact)
             if await labelled.count() == 1:
                 internal_logger.info(f"'{text}' is not a text field; using the field it labels.")
                 return labelled
