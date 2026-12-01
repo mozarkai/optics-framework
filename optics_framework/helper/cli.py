@@ -32,7 +32,7 @@ try:
     from optics_framework.helper.config_manager import configure as configure_project
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper.doctor import run_doctor
-    from optics_framework.helper.quickstart import run_quickstart
+    from optics_framework.helper.quickstart import QuickstartOptions, add_quickstart_arguments, run_quickstart
     from optics_framework.helper import updates
     from optics_framework.common.logging_config import mask_secrets
 except ImportError as exc:
@@ -310,10 +310,11 @@ class QuickstartCommand(Command):
         parser = subparsers.add_parser(
             "quickstart", help="Guided walkthrough to create and configure a first project"
         )
+        add_quickstart_arguments(parser)
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
-        run_quickstart()
+        run_quickstart(QuickstartOptions.from_args(args))
 
 
 class InitArgs(BaseModel):

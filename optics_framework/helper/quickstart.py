@@ -9,8 +9,10 @@ nothing blocking and only behind a yes/no — the first execution stays an
 intentional, visible act, it just no longer has to be typed out by hand.
 ``dry_run`` is never invoked; it stays a printed next move.
 """
+import argparse
 import os
 import types
+from dataclasses import dataclass
 
 from rich.console import Console
 from rich.prompt import Confirm, Prompt
@@ -23,13 +25,28 @@ from optics_framework.helper.setup import install_extras, resolve_engines
 _console = Console()
 
 _DEFAULT_NAME = "my-optics-project"
+_BLANK_TEMPLATE = "blank"
 
 # Playwright needs only a browser, so a web user reaches a passing test with no
 # hardware at all.
 _DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local", "bluetooth": "ble_camera"}
+_PLATFORM_SAMPLE = {**_DOMAIN_SAMPLE, "android": "android", "ios": "ios", "web-playwright": "browser", "web-selenium": "browser"}
 
-# The engine a domain installs, when the domain is not itself a `setup` bundle.
-_INSTALL_TOKEN = {"desktop": "appium"}
+# The engine a domain or platform installs, when it is not itself a `setup` bundle.
+_INSTALL_TOKEN = {"desktop": "appium", "web-playwright": "playwright", "web-selenium": "selenium"}
+
+# Each accepted --platform value maps to (domain, explicit_config_platform).
+_PLATFORM_TARGETS: dict[str, tuple[str, str | None]] = {
+    "mobile": ("mobile", None),
+    "android": ("mobile", "android"),
+    "ios": ("mobile", "ios"),
+    "web": ("web", None),
+    "web-playwright": ("web", "web-playwright"),
+    "web-selenium": ("web", "web-selenium"),
+    "desktop": ("desktop", "desktop"),
+    "bluetooth": ("bluetooth", "bluetooth"),
+}
+PLATFORM_CHOICES = tuple(_PLATFORM_TARGETS)
 
 _TEMPLATE_DOMAINS = {
     "android": "mobile",
@@ -40,6 +57,22 @@ _TEMPLATE_DOMAINS = {
     "mobile_web": "mobile",
     "browser": "web",
     "browser_profile": "web",
+    "electron": "web",
+    "ble_camera": "bluetooth",
+    "ble_usb": "bluetooth",
+    "mac_local": "desktop",
+    "mac_cloud": "desktop",
+    "windows_cloud": "desktop",
+}
+
+_TEMPLATE_PLATFORMS = {
+    "ios": "ios",
+    "android": "android",
+    "mobile_web": "android",
+    "android_tv": "android",
+    "browser": "web-playwright",
+    "browser_profile": "web-playwright",
+    "electron": "web-playwright",
     "ble_camera": "bluetooth",
     "ble_usb": "bluetooth",
     "mac_local": "desktop",
@@ -51,12 +84,169 @@ _TEMPLATE_DOMAINS = {
 _CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv"}
 
 
-def run_quickstart() -> None:
-    """Run the full guided journey end to end."""
+@dataclass(frozen=True)
+class QuickstartOptions:
+    """CLI options for ``optics quickstart``; defaults preserve the interactive wizard."""
+
+    yes: bool = False
+    platform: str | None = None
+    template: str | None = None
+    name: str | None = None
+    path: str | None = None
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> "QuickstartOptions":
+        return cls(
+            yes=bool(getattr(args, "yes", False)),
+            platform=getattr(args, "platform", None),
+            template=getattr(args, "template", None),
+            name=getattr(args, "name", None),
+            path=getattr(args, "path", None),
+        )
+
+
+def add_quickstart_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register CLI flags for ``optics quickstart``."""
+    templates = ", ".join([_BLANK_TEMPLATE, *initialize.available_templates()])
+    parser.add_argument(
+        "-y", "--yes", action="store_true",
+        help="Accept defaults for every prompt and run without interactive input",
+    )
+    parser.add_argument(
+        "--platform", choices=PLATFORM_CHOICES, default=None,
+        help="Target domain or platform (skips the platform prompt)",
+    )
+    parser.add_argument(
+        "--template", default=None,
+        help=f"Starting project template ({templates})",
+    )
+    parser.add_argument(
+        "--name", default=None,
+        help=f"Project name (default with --yes: {_DEFAULT_NAME})",
+    )
+    parser.add_argument(
+        "--path", default=None,
+        help="Directory where the project will be created (default with --yes: current directory)",
+    )
+
+
+def _check_existing_project(options: QuickstartOptions) -> None:
+    if not options.yes:
+        return
+    name = (options.name or _DEFAULT_NAME).strip()
+    project_path = os.path.join(options.path or os.getcwd(), name)
+    if os.path.exists(project_path):
+        raise ValueError(
+            f"Project '{project_path}' already exists. "
+            "Choose a different --name or remove the existing folder."
+        )
+
+
+def _align_template_domain(
+    domain: str | None,
+    specific_platform: str | None,
+    resolved_template: str | None,
+    options: QuickstartOptions,
+) -> tuple[str | None, str | None]:
+    template_domain = _TEMPLATE_DOMAINS.get(resolved_template) if resolved_template else None
+    if template_domain is None:
+        return domain, specific_platform
+    if domain is None:
+        return template_domain, _TEMPLATE_PLATFORMS.get(resolved_template)
+    if options.yes and template_domain != domain:
+        raise ValueError(
+            f"Template '{resolved_template}' targets '{template_domain}', "
+            f"which does not match --platform '{options.platform}'."
+        )
+    return domain, specific_platform
+
+
+def _validate_options(options: QuickstartOptions) -> tuple[str | None, str | None, str | None]:
+    """Validate explicit flags before installing anything or writing files.
+
+    Returns ``(domain, specific_platform, resolved_template)`` where ``domain``
+    and ``resolved_template`` may still be ``None`` when left to interactive prompts.
+    """
+    if options.name is not None and not options.name.strip():
+        raise ValueError("Project name cannot be empty.")
+    if options.platform is not None and options.platform not in _PLATFORM_TARGETS:
+        choices = ", ".join(PLATFORM_CHOICES)
+        raise ValueError(f"Unknown platform '{options.platform}'. Choose one of: {choices}.")
+
+    resolved_template = _validate_template(options.template)
+    domain, specific_platform = _PLATFORM_TARGETS[options.platform] if options.platform else (None, None)
+    domain, specific_platform = _align_template_domain(domain, specific_platform, resolved_template, options)
+    _check_existing_project(options)
+    return domain, specific_platform, resolved_template
+
+
+def _validate_template(template: str | None) -> str | None:
+    if template is None:
+        return None
+    if template == _BLANK_TEMPLATE:
+        return None
+    available = initialize.available_templates()
+    if template not in available:
+        choices = ", ".join([_BLANK_TEMPLATE, *available])
+        raise ValueError(f"Template '{template}' not found. Available templates: {choices}.")
+    return template
+
+
+def run_quickstart(options: QuickstartOptions | None = None) -> None:
+    """Run the full guided journey end to end, or non-interactively with ``options``."""
+    opts = options or QuickstartOptions()
+    domain, specific_platform, resolved_template = _validate_options(opts)
+
     onboarding.welcome(first_run=onboarding.is_first_run())
-    domain = _ask_domain()
-    _offer_engine_install(domain)
-    template = _choose_start(domain)
+    if domain is None:
+        domain = "mobile" if opts.yes else _ask_domain()
+
+    _offer_engine_install(_install_token(domain, specific_platform), yes=opts.yes)
+    template = _resolve_template_choice(domain, specific_platform, resolved_template, opts)
+    name, base_path, project_path = _resolve_project_location(opts)
+
+    # The wizard resolved its template question above and prints its own next
+    # steps below (configured=True — it just wrote the user's answers into
+    # config.yaml), so suppress create_project's picker and guidance block:
+    # pick_template=False makes template=None deterministically mean "blank"
+    # instead of re-prompting on a TTY, and show_next_steps=False avoids a
+    # duplicate — for blank projects contradictory — advice block.
+    initialize.create_project(types.SimpleNamespace(
+        name=name, path=base_path, force=False, template=template, git_init=False),
+        show_next_steps=False, pick_template=False)
+
+    _build_config(project_path, template, domain, platform=specific_platform, yes=opts.yes)
+    diagnosis = doctor.diagnose(project_path)
+    doctor.print_diagnosis(diagnosis)
+    if diagnosis.ready and _offer_first_run(project_path, yes=opts.yes):
+        onboarding.print_what_next(project_path)
+    else:
+        onboarding.print_next_steps(project_path, configured=True)
+
+
+def _install_token(domain: str, platform: str | None) -> str:
+    if platform in _INSTALL_TOKEN:
+        return _INSTALL_TOKEN[platform]
+    return _INSTALL_TOKEN.get(domain, domain)
+
+
+def _resolve_template_choice(
+    domain: str,
+    platform: str | None,
+    validated_template: str | None,
+    options: QuickstartOptions,
+) -> str | None:
+    if options.template is not None:
+        template = validated_template
+    elif options.yes:
+        sample = _PLATFORM_SAMPLE.get(platform or domain)
+        template = sample if sample and sample in initialize.available_templates() else None
+    else:
+        template = _choose_start(domain, platform=platform)
+
+    if options.yes:
+        return template
+
     while template is not None and _TEMPLATE_DOMAINS.get(template, domain) != domain:
         target_domain = _TEMPLATE_DOMAINS[template]
         onboarding.blank_line()
@@ -65,12 +255,30 @@ def run_quickstart() -> None:
             f"{domain}. Use it anyway?", default=False):
             break
         template = _choose_template()
-    onboarding.blank_line()
-    name = Prompt.ask(
-        "Project name", default=_DEFAULT_NAME).strip() or _DEFAULT_NAME
-    onboarding.blank_line()
-    base_path = Prompt.ask("Where should the project live?", default=os.getcwd())
+    return template
+
+
+def _resolve_project_location(options: QuickstartOptions) -> tuple[str, str, str]:
+    if options.name is not None:
+        name = options.name.strip()
+    elif options.yes:
+        name = _DEFAULT_NAME
+    else:
+        onboarding.blank_line()
+        name = Prompt.ask("Project name", default=_DEFAULT_NAME).strip() or _DEFAULT_NAME
+
+    if options.path is not None:
+        base_path = options.path
+    elif options.yes:
+        base_path = os.getcwd()
+    else:
+        onboarding.blank_line()
+        base_path = Prompt.ask("Where should the project live?", default=os.getcwd())
+
     project_path = os.path.join(base_path, name)
+    if options.yes:
+        return name, base_path, project_path
+
     while os.path.exists(project_path):
         onboarding.blank_line()
         # Every re-prompt offers a free name as its default, so hitting Enter
@@ -86,34 +294,18 @@ def run_quickstart() -> None:
             _console.print("Aborted; the existing project was left untouched.")
             raise SystemExit(1)
         project_path = os.path.join(base_path, name)
-
-    # The wizard resolved its template question above and prints its own next
-    # steps below (configured=True — it just wrote the user's answers into
-    # config.yaml), so suppress create_project's picker and guidance block:
-    # pick_template=False makes template=None deterministically mean "blank"
-    # instead of re-prompting on a TTY, and show_next_steps=False avoids a
-    # duplicate — for blank projects contradictory — advice block.
-    initialize.create_project(types.SimpleNamespace(
-        name=name, path=base_path, force=False, template=template, git_init=False),
-        show_next_steps=False, pick_template=False)
-
-    _build_config(project_path, template, domain)
-    diagnosis = doctor.diagnose(project_path)
-    doctor.print_diagnosis(diagnosis)
-    if diagnosis.ready and _offer_first_run(project_path):
-        onboarding.print_what_next(project_path)
-    else:
-        onboarding.print_next_steps(project_path, configured=True)
+    return name, base_path, project_path
 
 
-def _offer_first_run(project_path: str) -> bool:
+def _offer_first_run(project_path: str, *, yes: bool = False) -> bool:
     """Offer to run the new project once; True when the run passed.
 
     Only reached when doctor found nothing blocking, so the wizard never
     invites a run it already knows will fail."""
-    onboarding.blank_line()
-    if not Confirm.ask("Run your first test now?", default=True):
-        return False
+    if not yes:
+        onboarding.blank_line()
+        if not Confirm.ask("Run your first test now?", default=True):
+            return False
     return _run_project(project_path)
 
 
@@ -145,7 +337,7 @@ def _ask_domain() -> str:
         default="mobile")
 
 
-def _offer_engine_install(domain: str) -> None:
+def _offer_engine_install(token: str, *, yes: bool = False) -> None:
     """Offer to pip-install the engines the chosen domain (or one engine name) needs.
 
     The domain doubles as a ``setup`` bundle token ("mobile"/"web"), so engine
@@ -155,16 +347,17 @@ def _offer_engine_install(domain: str) -> None:
     A failed install never aborts the wizard. ``install_extras`` already
     explains an environment that refuses the install and names the command that
     would work there, so this only adds that the wizard is carrying on."""
-    token = _INSTALL_TOKEN.get(domain, domain)
-    requests, invalid = resolve_engines([token])
+    resolved_token = _INSTALL_TOKEN.get(token, token)
+    requests, invalid = resolve_engines([resolved_token])
     if invalid or not requests:  # defensive: the domain is a fixed bundle token
         return
     names = ", ".join(sorted({req.engine.name for req in requests}))
-    onboarding.blank_line()
-    if not Confirm.ask(f"Install {names} now?", default=True):
-        _console.print(f"No problem — install later with:  "
-                       f"optics setup --install {token}")
-        return
+    if not yes:
+        onboarding.blank_line()
+        if not Confirm.ask(f"Install {names} now?", default=True):
+            _console.print(f"No problem — install later with:  "
+                           f"optics setup --install {resolved_token}")
+            return
     success, message = install_extras(requests)
     _console.print(message)
     if not success:
@@ -173,12 +366,12 @@ def _offer_engine_install(domain: str) -> None:
             "still created.")
 
 
-def _choose_start(domain: str) -> str | None:
+def _choose_start(domain: str, *, platform: str | None = None) -> str | None:
     """Sample to start from, or None for a blank project.
 
     Offering the domain's own sample as a yes/no keeps the common path to one
     keystroke; the full list is shown only to whoever declines it."""
-    sample = _DOMAIN_SAMPLE.get(domain)
+    sample = _PLATFORM_SAMPLE.get(platform or domain)
     if sample and sample in initialize.available_templates():
         onboarding.blank_line()
         if Confirm.ask(f"Start from the '{sample}' example, so you have a test "
@@ -190,11 +383,11 @@ def _choose_start(domain: str) -> str | None:
 def _choose_template() -> str | None:
     """Offer every packaged sample plus a blank start. Returns None for blank."""
     templates = initialize.available_templates()
-    options = ["blank", *templates]
+    options = [_BLANK_TEMPLATE, *templates]
     onboarding.blank_line()
     _console.print("Pick a starting point:")
     for number, option in enumerate(options, start=1):
-        label = ("An empty project" if option == "blank"
+        label = ("An empty project" if option == _BLANK_TEMPLATE
                  else f"The '{option}' sample project")
         _console.print(f"  {number}. {label}")
     choice = Prompt.ask(
@@ -204,7 +397,38 @@ def _choose_template() -> str | None:
     return None if index == 0 else options[index]
 
 
-def _build_config(project_path: str, template: str | None, domain: str) -> None:
+def _should_keep_template_config(
+    template: str | None,
+    config_path: str,
+    domain: str,
+    *,
+    platform: str | None = None,
+    yes: bool = False,
+) -> bool:
+    if template is None or not os.path.isfile(config_path):
+        return False
+    if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE:
+        return True
+    # A device or desktop sample pins one machine's app and server, so its
+    # config almost always needs replacing; the browser sample runs as shipped
+    # unless the user explicitly asked for Selenium instead of Playwright.
+    overwrite_default = domain != "web" or platform == "web-selenium"
+    if yes:
+        return not overwrite_default
+    onboarding.blank_line()
+    return not Confirm.ask(
+        f"'{template}' ships its own working config.yaml. Overwrite it "
+        "with your own answers?", default=overwrite_default)
+
+
+def _build_config(
+    project_path: str,
+    template: str | None,
+    domain: str,
+    *,
+    platform: str | None = None,
+    yes: bool = False,
+) -> None:
     """Q&A-render-write the project's config.yaml.
 
     The wizard's already-chosen ``domain`` constrains the platform question —
@@ -215,18 +439,16 @@ def _build_config(project_path: str, template: str | None, domain: str) -> None:
     confirm-before-overwrite: a sample template ships a curated, runnable
     config and must not lose it to a silent regeneration."""
     config_path = os.path.join(project_path, "config.yaml")
-    if template is not None and os.path.isfile(config_path):
-        onboarding.blank_line()
-        # A device or desktop sample pins one machine's app and server, so its
-        # config almost always needs replacing; the browser sample runs as shipped.
-        if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or not Confirm.ask(
-            f"'{template}' ships its own working config.yaml. Overwrite it "
-            "with your own answers?", default=domain != "web"):
-            _console.print(f"Keeping the template's config at {config_path}.")
-            return
-    answers = project_config.prompt_project_config(domain=domain)
+    if _should_keep_template_config(template, config_path, domain, platform=platform, yes=yes):
+        _console.print(f"Keeping the template's config at {config_path}.")
+        return
+    answers = (
+        project_config.default_project_config(domain=domain, platform=platform)
+        if yes
+        else project_config.prompt_project_config(domain=domain, platform=platform)
+    )
     text = project_config.render_project_config(answers)
     written = project_config.write_project_config(project_path, text)
     _console.print(f"Wrote [bold]{written}[/bold]")
     if answers.get("ocr") and answers["ocr_engine"] not in installed_local_engines():
-        _offer_engine_install(answers["ocr_engine"])
+        _offer_engine_install(answers["ocr_engine"], yes=yes)

@@ -55,8 +55,18 @@ _optics_completions() {
       ;;
     args)
       case $words[2] in
-        list|config|completion|quickstart)
+        list|config|completion)
           _arguments '--help[-h]'
+          ;;
+
+        quickstart)
+          _arguments \
+            '(-y --yes)'{-y,--yes}'[Accept defaults for every prompt]' \
+            '--platform=[Target domain or platform]:platform:(mobile web desktop bluetooth android ios web-playwright web-selenium)' \
+            "--template=[Starting template]:template:(blank ${templates[@]})" \
+            '--name=[Project name]' \
+            '--path=[Project directory]:directory:_files -/' \
+            '--help[-h]'
           ;;
 
         configure)
@@ -183,8 +193,25 @@ _optics_completions() {
   esac
 
   case ${COMP_WORDS[1]} in
-    list|config|completion|quickstart)
+    list|config|completion)
       _optics_words "--help -h"
+      ;;
+
+    quickstart)
+      case $prev in
+        --platform)
+          _optics_words "mobile web desktop bluetooth android ios web-playwright web-selenium"
+          ;;
+        --template)
+          _optics_words "blank $template_options"
+          ;;
+        --path)
+          _optics_paths -d
+          ;;
+        *)
+          _optics_words "-y --yes --platform --template --name --path -h --help"
+          ;;
+      esac
       ;;
 
     configure)

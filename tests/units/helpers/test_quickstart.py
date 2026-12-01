@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+import io
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from optics_framework.helper import cli, doctor, execute, quickstart
+from tests.conftest import set_home
+
+
+def _enabled_drivers(config: dict) -> list[str]:
+    return [
+        name
+        for entry in config.get("driver_sources") or []
+        if isinstance(entry, dict)
+        for name, cfg in entry.items()
+        if isinstance(cfg, dict) and cfg.get("enabled") is True
+    ]
+
+
+def _run_cli(monkeypatch, argv: list[str], *, stdin_text: str = "") -> None:
+    monkeypatch.setattr(cli.sys, "argv", ["optics", *argv])
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(stdin_text))
+    cli.main()
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path, monkeypatch):
+    set_home(monkeypatch, tmp_path)
+    monkeypatch.delenv("OPTICS_HOME", raising=False)
+    monkeypatch.setattr(cli.updates, "refresh_in_background", lambda *_: None)
+    monkeypatch.setattr(cli.updates, "notice_lines", list)
+    return tmp_path
+
+
+@pytest.fixture
+def stub_side_effects(monkeypatch):
+    """Stub engine installation, doctor and execution, returning recorded calls."""
+    calls: dict[str, list] = {"install": [], "run": []}
+    ready = {"value": False}
+    install_result = {"value": (True, "Engine packages installed.")}
+
+    def fake_install(requests):
+        calls["install"].append([req.engine.extra for req in requests])
+        return install_result["value"]
+
+    def fake_diagnose(project_path):
+        return SimpleNamespace(ready=ready["value"], project_path=project_path)
+
+    def fake_run(project_path):
+        calls["run"].append(project_path)
+        return True
+
+    monkeypatch.setattr(quickstart, "install_extras", fake_install)
+    monkeypatch.setattr(doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(doctor, "print_diagnosis", lambda *_: None)
+    monkeypatch.setattr(execute, "run_project", fake_run)
+    return SimpleNamespace(calls=calls, ready=ready, install_result=install_result)
+
+
+class TestQuickstartNonInteractive:
+    def test_bare_yes_accepts_all_defaults_without_stdin(self, tmp_path, monkeypatch, stub_side_effects):
+        monkeypatch.chdir(tmp_path)
+        _run_cli(monkeypatch, ["quickstart", "--yes"])
+
+        project = tmp_path / "my-optics-project"
+        config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
+        assert _enabled_drivers(config) == ["appium"]
+        assert (project / "test_cases").is_dir()
+        assert stub_side_effects.calls["install"] == [["appium"]]
+        assert stub_side_effects.calls["run"] == []
+
+    @pytest.mark.parametrize(
+        ("platform", "expected_driver", "expected_install", "expected_cap_key"),
+        [
+            ("web", "playwright", ["selenium", "playwright"], None),
+            ("web-playwright", "playwright", ["playwright"], None),
+            ("web-selenium", "selenium", ["selenium"], None),
+            ("ios", "appium", ["appium"], "bundleId"),
+            ("desktop", "appium", ["appium"], "automationName"),
+            ("bluetooth", "ble", ["ble"], "frame"),
+        ],
+    )
+    def test_platform_flag_scaffolds_matching_driver_config(
+        self, tmp_path, monkeypatch, stub_side_effects,
+        platform, expected_driver, expected_install, expected_cap_key,
+    ):
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", platform, "--name", f"proj-{platform}", "--path", str(tmp_path)],
+        )
+
+        project = tmp_path / f"proj-{platform}"
+        config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
+        assert _enabled_drivers(config) == [expected_driver]
+        assert stub_side_effects.calls["install"][0] == expected_install
+        if expected_cap_key is not None:
+            entry = next(item[expected_driver] for item in config["driver_sources"] if expected_driver in item)
+            assert expected_cap_key in entry["capabilities"]
+
+    def test_template_blank_creates_empty_skeleton_with_chosen_platform(self, tmp_path, monkeypatch, stub_side_effects):
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "web", "--template", "blank", "--name", "clean", "--path", str(tmp_path)],
+        )
+
+        project = tmp_path / "clean"
+        config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
+        assert _enabled_drivers(config) == ["playwright"]
+        assert (project / "test_cases" / "test_cases.csv").read_text(encoding="utf-8").strip() == "test_case,test_step"
+        assert (project / "modules" / "modules.csv").is_file()
+
+    def test_template_without_platform_infers_matching_domain(self, tmp_path, monkeypatch, stub_side_effects):
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--template", "browser", "--name", "web-demo", "--path", str(tmp_path)],
+        )
+
+        project = tmp_path / "web-demo"
+        config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
+        assert _enabled_drivers(config) == ["playwright"]
+        assert stub_side_effects.calls["install"] == [["playwright"]]
+
+    def test_tv_template_keeps_shipped_config_under_yes(self, tmp_path, monkeypatch, stub_side_effects):
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "mobile", "--template", "lg_tv", "--name", "tv-demo", "--path", str(tmp_path)],
+        )
+
+        config_text = (tmp_path / "tv-demo" / "config.yaml").read_text(encoding="utf-8")
+        assert "webOS" in config_text or "LGWebOS" in config_text
+
+    def test_runs_first_test_automatically_when_doctor_reports_ready(self, tmp_path, monkeypatch, stub_side_effects):
+        stub_side_effects.ready["value"] = True
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "web", "--name", "smoke", "--path", str(tmp_path)],
+        )
+
+        assert stub_side_effects.calls["run"] == [str(tmp_path / "smoke")]
+
+    def test_failed_install_still_creates_project(self, tmp_path, monkeypatch, stub_side_effects):
+        stub_side_effects.install_result["value"] = (False, "pip refused")
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "web", "--name", "offline", "--path", str(tmp_path)],
+        )
+
+        assert (tmp_path / "offline" / "config.yaml").is_file()
+
+    def test_existing_project_fails_fast_without_overwriting_or_installing(
+        self, tmp_path, monkeypatch, stub_side_effects, capsys,
+    ):
+        existing = tmp_path / "taken"
+        existing.mkdir()
+        sentinel = existing / "keep.txt"
+        sentinel.write_text("original", encoding="utf-8")
+
+        argv = ["quickstart", "--yes", "--platform", "web", "--name", "taken", "--path", str(tmp_path)]
+        with pytest.raises(SystemExit) as exc:
+            _run_cli(monkeypatch, argv)
+
+        assert exc.value.code == 3
+        assert "already exists" in capsys.readouterr().err
+        assert sentinel.read_text(encoding="utf-8") == "original"
+        assert stub_side_effects.calls["install"] == []
+
+    @pytest.mark.parametrize(
+        ("extra_args", "expected_error"),
+        [
+            (["--yes", "--template", "nonexistent"], "not found"),
+            (["--yes", "--platform", "web", "--template", "android"], "does not match"),
+            (["--yes", "--name", "   "], "cannot be empty"),
+        ],
+    )
+    def test_invalid_flags_exit_3_before_any_side_effects(
+        self, tmp_path, monkeypatch, stub_side_effects, capsys, extra_args, expected_error,
+    ):
+        argv = ["quickstart", "--path", str(tmp_path), *extra_args]
+        with pytest.raises(SystemExit) as exc:
+            _run_cli(monkeypatch, argv)
+
+        assert exc.value.code == 3
+        assert expected_error in capsys.readouterr().err
+        assert stub_side_effects.calls["install"] == []
+
+
+class TestQuickstartPartialInteractive:
+    def test_explicit_flags_skip_only_their_own_prompts(self, tmp_path, monkeypatch, typed, stub_side_effects):
+        # Remaining prompts when --platform web --name demo --path <tmp> are passed:
+        # 1. Install engines? -> n
+        # 2. Start from 'browser' example? -> y
+        # 3. Overwrite shipped config.yaml? -> n
+        typed("n", "y", "n")
+        monkeypatch.setattr(cli.sys, "argv", [
+            "optics", "quickstart", "--platform", "web", "--name", "demo", "--path", str(tmp_path),
+        ])
+        cli.main()
+
+        project = tmp_path / "demo"
+        assert (project / "config.yaml").is_file()
+        assert stub_side_effects.calls["install"] == []
