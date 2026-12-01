@@ -14,11 +14,12 @@ from playwright.async_api import (
     Dialog,
     Download,
     Page,
+    Response,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, NetworkResponse
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -165,6 +166,8 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._captures: dict[str, list[Response]] = {}
+        self._capture_listening = False
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -628,6 +631,47 @@ class Playwright(DriverInterface):
         await found.save_as(target)
         self._downloads.remove(found)
         return str(target)
+
+    def start_network_capture(self, url_pattern: str) -> None:
+        self.run(self._start_network_capture_async(url_pattern))
+
+    async def _start_network_capture_async(self, url_pattern: str) -> None:
+        if self._context is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        if not self._capture_listening:
+            self._context.on("response", self._on_response)
+            self._capture_listening = True
+        self._captures[url_pattern] = []
+
+    def _on_response(self, response: Response) -> None:
+        for pattern, captured in self._captures.items():
+            if pattern in response.url:
+                captured.append(response)
+
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float, with_body: bool) -> NetworkResponse:
+        return self.run(
+            self._wait_for_network_response_async(url_pattern, timeout_s, with_body),
+            timeout_s=self._call_budget_s(timeout_s),
+        )
+
+    async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float, with_body: bool) -> NetworkResponse:
+        if url_pattern not in self._captures:
+            raise OpticsError(Code.E0401, message=f"No capture is running for '{url_pattern}'; capture the responses before waiting for them.")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while not self._captures[url_pattern]:
+            if loop.time() >= deadline:
+                raise OpticsError(Code.E0401, message=f"No response from a URL with '{url_pattern}' came within {timeout_s:g}s.")
+            await asyncio.sleep(self.SETTLE_POLL_S)
+        response = self._captures[url_pattern][-1]
+        body = None
+        if with_body:
+            # A streamed response, such as server-sent events, never ends, so its text is read only up to the deadline.
+            try:
+                body = await asyncio.wait_for(response.text(), max(deadline - loop.time(), self.SETTLE_POLL_S))
+            except (PlaywrightError, TimeoutError) as e:
+                raise OpticsError(Code.E0401, message=f"The body of the response from '{response.url}' could not be read: {e}") from e
+        return NetworkResponse(url=response.url, status=response.status, body=body)
 
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:

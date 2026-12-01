@@ -4,10 +4,18 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+
+
+@dataclass(frozen=True)
+class NetworkResponse:
+    url: str
+    status: int
+    body: Optional[str]
 
 
 @functools.cache
@@ -353,6 +361,14 @@ class DriverInterface(ABC):
     def wait_for_download(self, name: Optional[str], timeout_s: float, folder: str) -> str:
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
+
+    def start_network_capture(self, url_pattern: str) -> None:
+        """Record the responses whose URL holds ``url_pattern`` from now on, discarding earlier ones for it."""
+        self._unsupported("start_network_capture")
+
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float, with_body: bool) -> NetworkResponse:
+        """The latest captured response whose URL holds ``url_pattern``, waiting up to ``timeout_s`` for one; its body is read only when ``with_body``."""
+        self._unsupported("wait_for_network_response")
 
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")

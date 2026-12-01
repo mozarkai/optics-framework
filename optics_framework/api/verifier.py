@@ -184,6 +184,43 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
 
+    def capture_network_responses(self, url_pattern: str, event_name: Optional[str] = None) -> None:
+        """
+        Records the responses of the requests whose URL contains ``url_pattern``, from now on.
+
+        :param url_pattern: Text the request URL must contain, such as ``/api/orders``.
+        :param event_name: The name of the event associated with the capture, if any.
+        """
+        self.driver.start_network_capture(url_pattern)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def assert_network_response(
+        self,
+        url_pattern: str,
+        status: str = "200",
+        text: Optional[str] = None,
+        timeout: str = "30",
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Fails unless the latest captured response whose URL contains ``url_pattern`` has ``status`` and, when given, a body that contains ``text``.
+
+        :param url_pattern: Text the response URL must contain. Responses are captured by Capture Network Responses.
+        :param status: The HTTP status the response must have.
+        :param text: Text the response body must contain. Streamed responses have no body to read, so leave it out for them.
+        :param timeout: The time to wait for a matching response, in seconds.
+        :param event_name: The name of the event associated with the check, if any.
+        """
+        expected_status = int(status)
+        response = self.driver.wait_for_network_response(url_pattern, float(timeout), with_body=text is not None)
+        if response.status != expected_status:
+            raise OpticsError(Code.E0401, message=f"The response from '{response.url}' has status {response.status}, expected {expected_status}.")
+        if text is not None and text not in (response.body or ""):
+            raise OpticsError(Code.E0401, message=mask_secrets(f"The response from '{response.url}' does not contain '{text}'."))
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
     def _wait_for_text(self, element: str, expected: str, timeout: float) -> None:
         sensitive = expected.startswith(SENSITIVE_PREFIX)
         written = utils.strip_sensitive_prefix(expected).strip()

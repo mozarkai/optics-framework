@@ -1237,6 +1237,29 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Capture Network Responses")
+    def capture_network_responses(self, url_pattern: str, event_name: Optional[str] = None) -> None:
+        """Record the responses of the requests whose URL contains the text, from now on."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        self.verifier.capture_network_responses(url_pattern=url_pattern, event_name=event_name)
+
+    @keyword("Assert Network Response")
+    def assert_network_response(
+        self,
+        url_pattern: str,
+        status: str = "200",
+        text: Optional[str] = None,
+        timeout: str = "30",
+        event_name: Optional[str] = None,
+    ) -> None:
+        """Fail unless the latest captured response whose URL contains the text has the status and, when given, a body with the text."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        self.verifier.assert_network_response(
+            url_pattern=url_pattern, status=status, text=text, timeout=timeout, event_name=event_name,
+        )
+
     @keyword("Get Interactive Elements")
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
         """
