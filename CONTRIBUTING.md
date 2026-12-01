@@ -23,6 +23,23 @@ poetry run ruff check --fix .         # lint + autofix; then ruff format .
 poetry build                          # wheel + sdist
 ```
 
+### Selenium browser journeys
+
+Install the browser-test extras, then prepare Chrome, Firefox and their drivers once with Selenium Manager:
+
+```bash
+poetry install --with dev,test -E selenium -E mcp
+poetry run python - <<'PY'
+from selenium.webdriver.common.selenium_manager import SeleniumManager
+
+for browser in ("chrome", "firefox"):
+    print(SeleniumManager().binary_paths(["--browser", browser, "--avoid-stats"]))
+PY
+OPTICS_TEST_SELENIUM_BROWSERS=chrome,firefox poetry run pytest --no-cov tests/integration/test_selenium_journey.py
+```
+
+The journeys use a local fixture site and resolve browsers offline after preparation. With no browser selection they try Chrome and skip if it is unavailable. An explicit selection requires every named browser and driver; a missing installation fails the run. Linux CI selects both browsers and uploads driver logs and execution output on failure.
+
 ## Ways to contribute
 
 | If you want to… | Start here |
