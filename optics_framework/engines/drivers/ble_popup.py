@@ -6,12 +6,13 @@ from typing import Any, List, Optional, Tuple
 
 from optics_framework.common import utils
 from optics_framework.common.models import PopupDetect
+from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.text_match import find_text
 
 TEXT_LIMIT = 200
 _STATUS_BAR = 0.05
 _BANNER_BAND = 0.28
-_BANNER_GAP_RATIO = 0.5
+_BANNER_GAP_RATIO = 1.0
 
 _DISMISS_LABELS = frozenset({
     "allow",
@@ -97,28 +98,44 @@ def _group_lines(rows: Sequence[_Row]) -> list[list[_Row]]:
     return lines
 
 
-def _has_dismiss_label(rows: Sequence[_Row]) -> bool:
-    for row in rows:
-        normalized = " ".join(row.text.split()).casefold().replace("\u2019", "'")
-        if normalized in _DISMISS_LABELS:
-            return True
+def _control_runs(line: Sequence[_Row]) -> list[list[_Row]]:
+    """Group horizontally adjacent boxes on one line into controls; wider gaps separate distinct controls."""
+    runs: list[list[_Row]] = []
+    for row in line:
+        if runs and row.x1 - runs[-1][-1].x2 <= max(row.height, runs[-1][-1].height):
+            runs[-1].append(row)
+        else:
+            runs.append([row])
+    return runs
+
+
+def _has_dismiss_label(lines: Sequence[Sequence[_Row]]) -> bool:
+    for line in lines:
+        for run in _control_runs(line):
+            normalized = " ".join(r.text for r in run).casefold().replace("\u2019", "'")
+            if normalized in _DISMISS_LABELS:
+                return True
     return False
 
 
-def _is_separated_from_body(banner: Sequence[_Row], below: Sequence[_Row]) -> bool:
-    if not below:
-        return True
-    banner_bottom = max(r.y2 for r in banner)
-    avg_height = sum(r.height for r in banner) / len(banner)
-    nearest_below = min(r.y1 for r in below)
-    return nearest_below - banner_bottom >= avg_height * _BANNER_GAP_RATIO
+def _top_component(lines: Sequence[list[_Row]]) -> tuple[list[list[_Row]], list[list[_Row]]]:
+    """Split off the topmost contiguous vertical group of lines from content separated below it."""
+    component = [lines[0]]
+    comp_rows = list(lines[0])
+    comp_bottom = max(r.y2 for r in lines[0])
+    for idx in range(1, len(lines)):
+        next_top = min(r.y1 for r in lines[idx])
+        avg_height = sum(r.height for r in comp_rows) / len(comp_rows)
+        if next_top - comp_bottom >= avg_height * _BANNER_GAP_RATIO:
+            return component, list(lines[idx:])
+        component.append(lines[idx])
+        comp_rows.extend(lines[idx])
+        comp_bottom = max(comp_bottom, max(r.y2 for r in lines[idx]))
+    return component, []
 
 
-class BLEScreen:
+class BLEScreen(PopupScreen):
     """An OCR screen snapshot for BLE sessions, implementing PopupScreen."""
-
-    app_id: Optional[str] = None
-    alerts_outside_source: bool = False
 
     def __init__(
         self,
@@ -128,7 +145,7 @@ class BLEScreen:
     ) -> None:
         self._platform = platform
         self._frame = frame if frame and frame[0] > 0 and frame[1] > 0 else None
-        self.missed = ""
+        self._missed = ""
         if rows is None or not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
             self._rows: list[_Row] = []
             self._readable = False
@@ -144,6 +161,10 @@ class BLEScreen:
         return "\n".join(row.text for row in self._rows)
 
     @property
+    def missed(self) -> str:
+        return self._missed
+
+    @property
     def readable(self) -> bool:
         return self._readable
 
@@ -151,31 +172,39 @@ class BLEScreen:
     def platform(self) -> Optional[str]:
         return self._platform
 
+    @property
+    def app_id(self) -> Optional[str]:
+        return None
+
+    @property
+    def alerts_outside_source(self) -> bool:
+        return False
+
     def add_alert(self, text: str, buttons: Sequence[str]) -> None:  # NOSONAR BLE has no native alert API
         return None
 
     def matches(self, detect: PopupDetect) -> Optional[List[str]]:
         """Match detect criteria against OCR rows; resource_id and xpath never match on OCR."""
         found: List[str] = []
-        self.missed = ""
+        self._missed = ""
         if not self._readable:
             if detect.text_contains:
-                self.missed = "text_contains"
+                self._missed = "text_contains"
             elif detect.resource_id:
-                self.missed = "resource_id"
+                self._missed = "resource_id"
             else:
-                self.missed = "xpath"
+                self._missed = "xpath"
             return None
         if detect.text_contains:
             if not any(find_text(self._detections, needle) for needle in detect.text_contains):
-                self.missed = "text_contains"
+                self._missed = "text_contains"
                 return None
             found.append("text_contains")
         if detect.resource_id:
-            self.missed = "resource_id"
+            self._missed = "resource_id"
             return None
         if detect.xpath:
-            self.missed = "xpath"
+            self._missed = "xpath"
             return None
         return found
 
@@ -191,14 +220,18 @@ class BLEScreen:
         height = self._frame[1]
         status_limit = _STATUS_BAR * height
         banner_limit = _BANNER_BAND * height
-        top_rows = [r for r in self._rows if status_limit <= r.center_y <= banner_limit]
-        lines = _group_lines(top_rows)
-        if len(lines) < 2 or not _has_dismiss_label(top_rows):
+        content_rows = [r for r in self._rows if r.center_y >= status_limit]
+        if len(content_rows) < 2:
             return []
-        below = [r for r in self._rows if r.center_y > banner_limit]
-        if not _is_separated_from_body(top_rows, below):
+        banner_lines, _ = _top_component(_group_lines(content_rows))
+        if len(banner_lines) < 2:
             return []
-        return [row for line in lines for row in line]
+        banner_rows = [row for line in banner_lines for row in line]
+        if any(row.center_y > banner_limit for row in banner_rows):
+            return []
+        if not _has_dismiss_label(banner_lines):
+            return []
+        return banner_rows
 
     def has_dialog(self) -> bool:
         return bool(self._banner_rows())

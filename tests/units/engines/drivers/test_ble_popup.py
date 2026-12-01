@@ -165,6 +165,47 @@ class TestBLEScreenDialogDetection:
                 id="multi-line top notification banner with dismiss control",
             ),
             pytest.param(
+                [
+                    ocr_row("9:41", 40, 20, 140, 60),
+                    ocr_row("Update available", 80, 150, 460, 200),
+                    ocr_row("Version 2.1 is ready", 80, 220, 560, 270),
+                    ocr_row("Not", 420, 300, 500, 350),
+                    ocr_row("now", 515, 300, 610, 350),
+                    ocr_row("Balance", 80, 800, 320, 860),
+                ],
+                FRAME,
+                (True, "system_alert", "Update available Version 2.1 is ready Not now", "Update available"),
+                id="split OCR dismiss label Not + now is detected as banner",
+            ),
+            pytest.param(
+                [
+                    ocr_row("9:41", 40, 20, 140, 60),
+                    ocr_row("Messages", 80, 150, 320, 200),
+                    ocr_row("Alex: Are you coming?", 80, 220, 680, 270),
+                    ocr_row("Reply", 120, 300, 280, 350),
+                    ocr_row("Dismiss", 420, 300, 620, 350),
+                    ocr_row("Body row 1", 80, 450, 420, 500),
+                    ocr_row("Body row 2", 80, 520, 420, 570),
+                    ocr_row("Body row 3", 80, 590, 420, 640),
+                    ocr_row("Body row 4", 80, 660, 420, 710),
+                ],
+                FRAME,
+                (True, "system_alert", "Messages Alex: Are you coming? Reply Dismiss", "Messages"),
+                id="banner separated by 100px gap from dense body rows is detected without body text",
+            ),
+            pytest.param(
+                [
+                    ocr_row("Notifications", 80, 160, 420, 210),
+                    ocr_row("Tap here to", 80, 230, 320, 280),
+                    ocr_row("dismiss", 335, 230, 490, 280),
+                    ocr_row("alerts", 505, 230, 640, 280),
+                    ocr_row("Balance", 80, 800, 320, 860),
+                ],
+                FRAME,
+                (False, "in_app", "Notifications Tap here to dismiss alerts Balance", "Notifications"),
+                id="split OCR dismiss word inside ordinary sentence is rejected",
+            ),
+            pytest.param(
                 [ocr_row("9:41", 40, 20, 140, 60), ocr_row("5G", 900, 20, 960, 60)],
                 FRAME,
                 (False, "in_app", "9:41 5G", "9:41"),
@@ -206,7 +247,8 @@ class TestBLEScreenDialogDetection:
     )
     def test_has_dialog_kind_text_and_title(self, rows, frame, expected):
         screen = BLEScreen(rows, platform="android", frame=frame)
-        assert (screen.has_dialog(), screen.kind(), screen.popup_text(), screen.popup_title()) == expected
+        actual = (screen.has_dialog(), screen.kind(), screen.popup_text(), screen.popup_title())
+        assert actual == expected
 
     def test_popup_text_respects_limit(self):
         screen = BLEScreen([ocr_row("x" * 250, 10, 300, 500, 360)], platform="android", frame=FRAME)
