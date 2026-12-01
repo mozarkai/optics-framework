@@ -2,6 +2,7 @@
 and the retrieval and waiting that read it back."""
 import asyncio
 import threading
+from collections import deque
 
 import pytest
 
@@ -61,6 +62,50 @@ class FakePage:
 
     def on(self, event, handler):
         self.listeners.setdefault(event, []).append(handler)
+
+
+class _SignalingLock:
+    """A lock that reports when a second thread blocks on it, so a test can prove the overlap it needs."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self._lock.locked():
+            self.contended.set()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+
+
+class _PausingDeque(deque):
+    """A deque whose iteration pauses after the first item until released, holding the lock across the pause."""
+
+    def __init__(self, iterable=(), *, started, resume, maxlen=None):
+        super().__init__(iterable, maxlen=maxlen)
+        self._started = started
+        self._resume = resume
+
+    def __iter__(self):
+        iterator = super().__iter__()
+        try:
+            first = next(iterator)
+        except StopIteration:
+            return
+        yield first
+        self._started.set()
+        if not self._resume.wait(timeout=5):
+            raise RuntimeError("the paused iteration was never released")
+        yield from iterator
 
 
 def capturing_driver():
@@ -245,32 +290,47 @@ def test_a_snapshot_is_an_independent_copy_of_the_buffer():
 
 def test_reading_while_another_thread_changes_the_capture_does_not_raise():
     driver = capturing_driver()
-    capture(driver, *[FakeResponse(f"https://api.test/{i}") for i in range(50)])
+    expected = [f"https://api.test/{i}" for i in range(50)]
+    capture(driver, *[FakeResponse(url) for url in expected])
 
-    stop = threading.Event()
-    # Set once the worker has run a full capture transition, so the reads below overlap live churn
-    # instead of racing a worker thread that may not have executed its first iteration yet.
-    first_transition = threading.Event()
+    # The reader pauses mid-iteration with the lock held and 50 records still in the buffer, so the
+    # writer's capture transition is forced to overlap a populated read instead of an empty one.
+    iteration_started = threading.Event()
+    resume_iteration = threading.Event()
+    lock = _SignalingLock()
+    driver._network_lock = lock
+    driver._network_responses = _PausingDeque(
+        driver._network_responses, started=iteration_started, resume=resume_iteration,
+        maxlen=driver.NETWORK_BUFFER_SIZE,
+    )
 
-    def churn():
-        while not stop.is_set():
-            driver.start_network_capture()
-            driver.stop_network_capture()
-            first_transition.set()
+    outcome = {}
 
-    worker = threading.Thread(target=churn)
-    worker.start()
+    def read():
+        try:
+            outcome["records"] = driver.network_responses("api.test")
+        except Exception as exc:  # noqa: BLE001 - the regression is an exception escaping the read.
+            outcome["error"] = exc
+
+    reader = threading.Thread(target=read)
+    writer = threading.Thread(target=driver.start_network_capture)
+    reader.start()
     try:
-        # A started thread is not a thread that has run: wait for its first stop transition so a fast
-        # main thread cannot signal stop before the worker touches the capture state.
-        assert first_transition.wait(timeout=5) is True
-        # Without a shared lock a clear mid-iteration would raise "deque mutated during iteration".
-        for _ in range(1000):
-            driver.network_responses("api.test")
+        assert iteration_started.wait(timeout=5)
+        writer.start()
+        # With the shared lock the writer cannot clear the buffer until the snapshot finishes.
+        assert lock.contended.wait(timeout=5)
     finally:
-        stop.set()
-        worker.join()
+        resume_iteration.set()
+    reader.join(timeout=5)
+    if writer.ident is not None:
+        writer.join(timeout=5)
 
+    try:
+        assert "error" not in outcome, outcome.get("error")
+        assert [record["url"] for record in outcome.get("records", [])] == expected
+    finally:
+        driver.stop_network_capture()
     assert driver._capturing is False
 
 
