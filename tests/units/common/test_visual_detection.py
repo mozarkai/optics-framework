@@ -116,12 +116,48 @@ def test_reference_image_missing_from_project_assets_fails_before_model_call():
 
 def test_ordinary_locator_does_not_initialize_or_call_visual_model():
     model = FakeVisionModel(_found_box())
-    manager, _ = _manager(Phone([Node("Submit", (30, 40))]), model)
+    phone = Phone([Node("Submit", (30, 40))])
+    provider_calls = []
+
+    def llm_provider():
+        provider_calls.append(True)
+        return InstanceFallback([model])
+
+    source = PhoneSource(phone, PhoneDriver(phone))
+    manager = StrategyManager(
+        InstanceFallback([source]),
+        None,
+        None,
+        llm_provider=llm_provider,
+    )
 
     results = list(manager.locate("Submit"))
 
-    assert results[0].value == (30, 40)
+    assert len(results) == 1
+    assert results[0].value is phone.app[0]
+    assert results[0].value.at == (30, 40)
+    assert provider_calls == []
     assert model.calls == []
+
+
+def test_visual_locator_crops_to_aoi_and_offsets_model_coordinates():
+    model = FakeVisionModel(_found_box())
+    manager, _ = _manager(Phone([Node("Pay", (30, 30))]), model)
+
+    results = list(
+        manager.locate(
+            "visual:the blue Pay button",
+            aoi_x=20,
+            aoi_y=10,
+            aoi_width=40,
+            aoi_height=50,
+        )
+    )
+
+    assert len(results) == 1
+    assert results[0].value == (32, 30)
+    cropped = cv2.imdecode(np.frombuffer(model.calls[0]["images"][0], np.uint8), cv2.IMREAD_COLOR)
+    assert cropped.shape[:2] == (50, 40)
 
 
 def test_visual_strategy_can_back_assertion_visibility():

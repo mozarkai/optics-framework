@@ -602,6 +602,54 @@ class VisualDetectionStrategy(LocatorStrategy):
         window_point = utils.screenshot_point_to_window(self.element_source, screenshot, centre)
         return LocateValueWithFrame(window_point, annotated)
 
+    def locate_with_aoi(
+        self,
+        element: str,
+        aoi_x: float,
+        aoi_y: float,
+        aoi_width: float,
+        aoi_height: float,
+        index: int = 0,
+    ) -> Optional[LocateValueWithFrame]:
+        """Locate a visual target inside a cropped Area of Interest."""
+        if index != 0:
+            raise OpticsError(
+                Code.E0205,
+                message="Visual locators return one target; index must be 0.",
+            )
+
+        full_screenshot = screen_of(self.element_source)
+        if full_screenshot is None:
+            return None
+
+        try:
+            cropped_screenshot, aoi_bounds = utils.crop_screenshot_to_aoi(
+                full_screenshot, aoi_x, aoi_y, aoi_width, aoi_height
+            )
+        except ValueError as e:
+            internal_logger.debug("AOI cropping failed for VisualDetectionStrategy: %s", e)
+            raise OpticsError(Code.E0205, message=f"Invalid AOI parameters: {e}")
+
+        found = self._find(element, cropped_screenshot)
+        if found is None:
+            return None
+
+        centre, bbox = found
+        try:
+            adjusted_centre = utils.adjust_coordinates_for_aoi(centre, aoi_bounds)
+            adjusted_top_left = utils.adjust_coordinates_for_aoi(bbox[0], aoi_bounds)
+            adjusted_bottom_right = utils.adjust_coordinates_for_aoi(bbox[1], aoi_bounds)
+            annotated = utils.annotate(
+                full_screenshot.copy(), [(adjusted_top_left, adjusted_bottom_right)]
+            )
+            window_point = utils.screenshot_point_to_window(
+                self.element_source, full_screenshot, adjusted_centre
+            )
+            return LocateValueWithFrame(window_point, annotated)
+        except ValueError as e:
+            internal_logger.debug("AOI coordinate adjustment failed for VisualDetectionStrategy: %s", e)
+            raise OpticsError(Code.E0205, message=f"Coordinate adjustment failed: {e}")
+
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
