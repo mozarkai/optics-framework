@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import json
 import os
 import pathlib
@@ -6,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+import weakref
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urlsplit
@@ -14,11 +16,12 @@ from playwright.async_api import (
     Dialog,
     Download,
     Page,
+    Response,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import CapturedNetworkResponse, DriverInterface
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -143,6 +146,23 @@ class Playwright(DriverInterface):
     }
 
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
+    MAX_NETWORK_RESPONSES = 200
+    MAX_NETWORK_BODY_BYTES = 1_048_576
+    MAX_TOTAL_NETWORK_BODY_BYTES = 16 * 1024 * 1024
+    _NETWORK_BODY_READ_TIMEOUT_S = 5.0
+    _SKIP_BODY_STATUSES = frozenset({204, 205, 304})
+    _SKIP_BODY_METHODS = frozenset({"HEAD", "OPTIONS"})
+    _STREAMING_CONTENT_TYPES = ("text/event-stream",)
+    _TEXT_CONTENT_TYPE_MARKERS = (
+        "application/json",
+        "+json",
+        "text/",
+        "application/xml",
+        "+xml",
+        "application/x-www-form-urlencoded",
+        "application/javascript",
+        "application/ecmascript",
+    )
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
@@ -165,6 +185,15 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._network_responses: collections.deque[CapturedNetworkResponse] = collections.deque(
+            maxlen=self.MAX_NETWORK_RESPONSES
+        )
+        self._network_body_bytes: int = 0
+        self._network_context: Any = None
+        self._network_pages: weakref.WeakSet[Any] = weakref.WeakSet()
+        self._pending_body_events: dict[int, asyncio.Event] = {}
+        self._consumed_response_ids: set[int] = set()
+        self._network_waiters: list[asyncio.Event] = []
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -300,7 +329,10 @@ class Playwright(DriverInterface):
 
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
-        self._context.on("page", self._on_page_opened)
+        if self._context is not None and self._network_context is not self._context:
+            self._context.on("page", self._on_page_opened)
+            self._context.on("response", self._on_response)
+            self._network_context = self._context
         for page in self._context.pages:
             self._watch(page)
 
@@ -312,9 +344,265 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        if self._context is None and page not in self._network_pages:
+            page.on("response", self._on_response)
+            self._network_pages.add(page)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
+
+    async def _on_response(self, response: Response) -> None:
+        """Capture response metadata immediately and read eligible bodies within memory bounds."""
+        url = response.url
+        method = response.request.method.upper() if getattr(response, "request", None) else "GET"
+        status = response.status
+        headers = {str(k).lower(): str(v) for k, v in (response.headers or {}).items()}
+        content_type = headers.get("content-type", "")
+        record = CapturedNetworkResponse(
+            url=url,
+            method=method,
+            status=status,
+            headers=headers,
+            content_type=content_type,
+            timestamp=time.time(),
+        )
+        body_event = asyncio.Event()
+        self._pending_body_events[id(record)] = body_event
+        self._append_network_response(record)
+        self._notify_network_waiters()
+        try:
+            await self._populate_response_body(response, record)
+        finally:
+            body_event.set()
+            self._pending_body_events.pop(id(record), None)
+            self._notify_network_waiters()
+
+    def _notify_network_waiters(self) -> None:
+        for waiter in self._network_waiters:
+            waiter.set()
+
+    def _append_network_response(self, record: CapturedNetworkResponse) -> None:
+        if len(self._network_responses) == self._network_responses.maxlen:
+            evicted = self._network_responses[0]
+            if evicted.body is not None:
+                self._network_body_bytes = max(0, self._network_body_bytes - len(evicted.body.encode("utf-8")))
+        self._network_responses.append(record)
+
+    @classmethod
+    def _should_read_body(cls, status: int, method: str, content_type: str) -> bool:
+        if status in cls._SKIP_BODY_STATUSES or 300 <= status < 400:
+            return False
+        if method in cls._SKIP_BODY_METHODS:
+            return False
+        lowered = content_type.split(";", 1)[0].strip().lower()
+        if not lowered:
+            return True
+        if any(stream in lowered for stream in cls._STREAMING_CONTENT_TYPES):
+            return False
+        return any(marker in lowered for marker in cls._TEXT_CONTENT_TYPE_MARKERS)
+
+    async def _populate_response_body(self, response: Response, record: CapturedNetworkResponse) -> None:
+        if not self._should_read_body(record.status, record.method, record.content_type):
+            return
+        content_length = record.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > self.MAX_NETWORK_BODY_BYTES:
+                    record.body_ok = False
+                    record.body_truncated = True
+                    record.body_error = f"Response body exceeds {self.MAX_NETWORK_BODY_BYTES} byte limit"
+                    return
+            except ValueError:
+                pass
+        try:
+            raw_bytes = await asyncio.wait_for(response.body(), timeout=self._NETWORK_BODY_READ_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except (PlaywrightError, TimeoutError, OSError, ValueError) as e:
+            internal_logger.debug("[Playwright] Could not read response body for %s: %s", utils.redact_url(record.url), e)
+            record.body_ok = False
+            record.body_error = str(e)
+            return
+        if len(raw_bytes) > self.MAX_NETWORK_BODY_BYTES:
+            raw_bytes = raw_bytes[: self.MAX_NETWORK_BODY_BYTES]
+            record.body_truncated = True
+        if not any(entry is record for entry in self._network_responses):
+            return
+        try:
+            text = self._decode_utf8_body(raw_bytes, record.body_truncated)
+        except UnicodeDecodeError as e:
+            internal_logger.debug("[Playwright] Could not decode response body for %s: %s", utils.redact_url(record.url), e)
+            record.body_ok = False
+            record.body_error = f"Could not decode response body as UTF-8: {e}"
+            return
+        record.body = text
+        record.body_ok = True
+        self._network_body_bytes += len(text.encode("utf-8"))
+        self._evict_excess_body_bytes()
+
+    @staticmethod
+    def _decode_utf8_body(raw_bytes: bytes, truncated: bool) -> str:
+        for trim in range(4):
+            candidate = raw_bytes[:-trim] if trim else raw_bytes
+            try:
+                return candidate.decode("utf-8")
+            except UnicodeDecodeError as e:
+                if not truncated or e.start < len(candidate) - 3:
+                    raise
+        return raw_bytes.decode("utf-8")
+
+    def _evict_excess_body_bytes(self) -> None:
+        if self._network_body_bytes <= self.MAX_TOTAL_NETWORK_BODY_BYTES:
+            return
+        for entry in self._network_responses:
+            if self._network_body_bytes <= self.MAX_TOTAL_NETWORK_BODY_BYTES:
+                break
+            if entry.body is not None:
+                self._network_body_bytes = max(0, self._network_body_bytes - len(entry.body.encode("utf-8")))
+                entry.body = None
+                entry.body_ok = False
+                entry.body_truncated = True
+                entry.body_error = "Response body evicted due to memory budget"
+
+    def get_network_responses(self) -> list[CapturedNetworkResponse]:
+        """Return a snapshot of buffered network responses."""
+        return self.run(self._get_network_responses_async())
+
+    async def _get_network_responses_async(self) -> list[CapturedNetworkResponse]:
+        return list(self._network_responses)
+
+    def clear_network_responses(self) -> None:
+        """Clear all buffered network responses and reset retained body byte accounting."""
+        self.run(self._clear_network_responses_async())
+
+    async def _clear_network_responses_async(self) -> None:
+        self._network_responses.clear()
+        self._network_body_bytes = 0
+        self._consumed_response_ids.clear()
+        self._pending_body_events.clear()
+        self._notify_network_waiters()
+
+    def wait_for_network_response(
+        self,
+        url_pattern: str,
+        timeout_s: float = 10.0,
+        method: Optional[str] = None,
+        expected_status: Optional[int] = None,
+        since: Optional[float] = None,
+    ) -> CapturedNetworkResponse:
+        """Wait up to ``timeout_s`` for the oldest eligible matching response and consume it."""
+        if self.page is None and self._context is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        if timeout_s <= 0:
+            raise OpticsError(Code.E0403, message=f"timeout must be positive, not '{timeout_s}'")
+        matcher = utils.compile_url_matcher(url_pattern)
+        wanted_method = method.strip().upper() if method else None
+        return self.run(
+            self._wait_for_network_response_async(
+                url_pattern, matcher, timeout_s, wanted_method, expected_status, since
+            ),
+            timeout_s=self._call_budget_s(timeout_s),
+        )
+
+    async def _wait_for_network_response_async(
+        self,
+        url_pattern: str,
+        matcher: Any,
+        timeout_s: float,
+        wanted_method: Optional[str],
+        expected_status: Optional[int],
+        since: Optional[float],
+    ) -> CapturedNetworkResponse:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        waiter = asyncio.Event()
+        self._network_waiters.append(waiter)
+        claimed_id: Optional[int] = None
+        try:
+            while True:
+                waiter.clear()
+                if self.page is None and self._context is None:
+                    raise OpticsError(Code.E0106, message="Playwright session ended while waiting for network response")
+                found = self._find_eligible_response(matcher, wanted_method, expected_status, since)
+                if found is not None:
+                    claimed_id = id(found)
+                    self._consumed_response_ids.add(claimed_id)
+                    pending = self._pending_body_events.get(claimed_id)
+                    if pending is not None:
+                        remaining = deadline - loop.time()
+                        if remaining <= 0:
+                            raise self._network_timeout_error(url_pattern, timeout_s, wanted_method, expected_status)
+                        try:
+                            await asyncio.wait_for(pending.wait(), timeout=remaining)
+                        except TimeoutError as e:
+                            raise self._network_timeout_error(
+                                url_pattern, timeout_s, wanted_method, expected_status
+                            ) from e
+                    self._consume_response(found)
+                    claimed_id = None
+                    return found
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise self._network_timeout_error(url_pattern, timeout_s, wanted_method, expected_status)
+                try:
+                    await asyncio.wait_for(waiter.wait(), timeout=remaining)
+                except TimeoutError as e:
+                    raise self._network_timeout_error(
+                        url_pattern, timeout_s, wanted_method, expected_status
+                    ) from e
+        finally:
+            if claimed_id is not None:
+                self._consumed_response_ids.discard(claimed_id)
+                self._notify_network_waiters()
+            if waiter in self._network_waiters:
+                self._network_waiters.remove(waiter)
+
+    def _find_eligible_response(
+        self,
+        matcher: Any,
+        wanted_method: Optional[str],
+        expected_status: Optional[int],
+        since: Optional[float],
+    ) -> Optional[CapturedNetworkResponse]:
+        for record in self._network_responses:
+            if id(record) in self._consumed_response_ids:
+                continue
+            if since is not None and record.timestamp < since:
+                continue
+            if wanted_method is not None and record.method != wanted_method:
+                continue
+            if expected_status is not None and record.status != expected_status:
+                continue
+            if matcher(record.url):
+                return record
+        return None
+
+    def _consume_response(self, record: CapturedNetworkResponse) -> None:
+        self._consumed_response_ids.discard(id(record))
+        try:
+            self._network_responses.remove(record)
+        except ValueError:
+            return
+        if record.body is not None:
+            self._network_body_bytes = max(0, self._network_body_bytes - len(record.body.encode("utf-8")))
+
+    def _network_timeout_error(
+        self,
+        url_pattern: str,
+        timeout_s: float,
+        wanted_method: Optional[str],
+        expected_status: Optional[int],
+    ) -> OpticsError:
+        seen = ", ".join(utils.redact_url(r.url) for r in list(self._network_responses)[-10:]) or "none"
+        method_part = f"{wanted_method} " if wanted_method else ""
+        status_part = f" with status {expected_status}" if expected_status is not None else ""
+        return OpticsError(
+            Code.E0401,
+            message=(
+                f"No {method_part}network response matching '{url_pattern}'{status_part} "
+                f"arrived within {timeout_s:g}s; recent responses: {seen}"
+            ),
+        )
 
     async def _on_dialog(self, dialog: Dialog):
         accept, text = self._dialog_answer
@@ -1047,11 +1335,27 @@ class Playwright(DriverInterface):
     def terminate(self):
         self.run(self._terminate_async())
 
+    def _detach_response_listeners(self, context: Any, pages: list[Any]) -> None:
+        if context is not None and hasattr(context, "remove_listener"):
+            context.remove_listener("response", self._on_response)
+        for page in pages:
+            if hasattr(page, "remove_listener"):
+                page.remove_listener("response", self._on_response)
+
     async def _cleanup_resources(self):
         """Close the browser, ending any remote session but leaving an adopted context's tabs open, then stop Playwright."""
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
+        watched_context, watched_pages = self._network_context, list(self._network_pages)
+        self._detach_response_listeners(watched_context, watched_pages)
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
+        self._network_context = None
+        self._network_pages.clear()
         self._downloads = []
+        self._network_responses.clear()
+        self._network_body_bytes = 0
+        self._consumed_response_ids.clear()
+        self._pending_body_events.clear()
+        self._notify_network_waiters()
         try:
             if browser is not None:
                 await browser.close()
