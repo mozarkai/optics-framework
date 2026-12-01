@@ -182,6 +182,15 @@ def _chrome_binary():
     pytest.skip("Google Chrome is not on this machine")
 
 
+def _written(file):
+    """The text of ``file`` once it is written; nothing while it is not there, or while Windows refuses a read of a file
+    that Chrome holds open to write it."""
+    try:
+        return file.read_text().strip()
+    except OSError:
+        return ""
+
+
 @pytest.fixture
 def farm(chrome):
     """A real Chrome for PH1 and one for PH2, each reachable over CDP; the test can kill either one."""
@@ -194,9 +203,9 @@ def farm(chrome):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = pathlib.Path(profile) / "DevToolsActivePort"
         deadline = time.monotonic() + 30
-        while not (port_file.exists() and port_file.read_text().strip()) and time.monotonic() < deadline:
+        while not (port := _written(port_file)) and time.monotonic() < deadline:
             time.sleep(0.1)
-        started[device] = (process, profile, port_file.read_text().split()[0])
+        started[device] = (process, profile, port.split()[0])
     yield started
     for process, profile, _ in started.values():
         process.kill()
