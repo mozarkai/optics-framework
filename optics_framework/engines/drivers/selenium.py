@@ -306,32 +306,33 @@ class SeleniumDriver(DriverInterface):
     def get_app_version(self) -> str:
         self._unsupported("get_app_version")
 
+    def viewport_size(self) -> tuple[int, int]:
+        """The page viewport in CSS pixels: the space ``press_coordinates`` takes."""
+        width, height = self.require_webdriver().execute_script("return [window.innerWidth, window.innerHeight];")
+        return int(width), int(height)
+
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
-        """Click at specific screen coordinates using JavaScript (limited support)."""
-        try:
-            script = f"""
-            var element = document.elementFromPoint({coor_x}, {coor_y});
-            if (element) element.click();
-            """
-            timestamp = self.event_sdk.get_current_time_for_events()
-            self.driver.execute_script(script)
-            if event_name:
-                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-            internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
-        except Exception as e:
-            internal_logger.error(f"Failed to click at coordinates: {e}")
-            raise
+        """Click the element at a viewport point, in CSS pixels; raise E0201 when no element is there."""
+        script = """
+        var element = document.elementFromPoint(arguments[0], arguments[1]);
+        if (!element) return false;
+        element.click();
+        return true;
+        """
+        timestamp = self.event_sdk.get_current_time_for_events()
+        if not self.require_webdriver().execute_script(script, coor_x, coor_y):
+            width, height = self.viewport_size()
+            raise OpticsError(
+                Code.E0201, f"Nothing to click at ({coor_x}, {coor_y}): the page's viewport is {width}x{height} CSS pixels"
+            )
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
 
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int = 1, event_name: str | None = None) -> None:
-        """Click based on screen percentage coordinates."""
-        try:
-            size = self.driver.get_window_size()
-            abs_x = int(size['width'] * percentage_x / 100)
-            abs_y = int(size['height'] * percentage_y / 100)
-            self.press_coordinates(abs_x, abs_y, event_name=event_name)
-        except Exception as e:
-            internal_logger.error(f"Failed to click using percentage coordinates: {e}")
-            raise
+        """Click at a percentage of the page's viewport."""
+        width, height = self.viewport_size()
+        self.press_coordinates(int(width * percentage_x / 100), int(height * percentage_y / 100), event_name=event_name)
 
     def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
         actions = ActionBuilder(self.require_webdriver())

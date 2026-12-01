@@ -1,5 +1,6 @@
 from datetime import datetime
 import difflib
+import weakref
 import hashlib
 from fuzzywuzzy import fuzz
 import re
@@ -1284,6 +1285,18 @@ def _window_size_from_source(element_source: Any) -> Optional[Tuple[int, int]]:
 LETTERBOX_RATIO_TOLERANCE = 0.01
 
 
+def _viewport_from_source(source: Any) -> Optional[Tuple[int, int]]:
+    """The page viewport in CSS pixels from a source whose driver reports one (Selenium), else None."""
+    viewport_size = getattr(getattr(source, "driver", None), "viewport_size", None)
+    if not callable(viewport_size):
+        return None
+    try:
+        width, height = viewport_size()
+    except Exception:
+        return None
+    return (width, height) if width > 0 and height > 0 else None
+
+
 def is_appium_source(element_source: Any) -> bool:
     """Whether a source's coordinates are an Appium window's: an Appium source, or a camera source given an Appium driver."""
     source = getattr(element_source, "active_instance", None) or element_source
@@ -1299,13 +1312,14 @@ def _pixel_scale_for_source(
     Compute the transform that maps the driver's window coordinate space onto the
     screenshot's pixel space, or ``None`` when it should not be applied.
 
-    * Gated to **Appium** sources, including a camera source given an Appium driver
+    * **Appium** sources, including a camera source given an Appium driver
       (its deskewed frame stands in for the screenshot). Their page-source/WebElement coordinates and the
       driver's window size share one coordinate system (points on iOS, pixels on
-      Android), so ``screenshot / window`` is a meaningful ratio. Web sources
-      (Selenium/Playwright) report element coordinates (CSS pixels, scroll-relative)
-      and window size in unrelated spaces, so the ratio is not correct there and we
-      return ``None`` to leave their coordinates untouched.
+      Android), so ``screenshot / window`` is a meaningful ratio.
+    * **Selenium** sources: the screenshot is the viewport in device pixels and clicks and
+      element rects are CSS pixels, so the ratio is ``screenshot / viewport`` (``_viewport_scale``);
+      ``get_window_size`` is the outer window and would be wrong here. Playwright screenshots
+      are already in CSS pixels, and other sources return ``None``.
     * The window does not always cover the whole screenshot. A legacy iOS app (one
       built without a modern launch storyboard) runs in compatibility mode: iOS gives
       it a smaller window — e.g. 320x568 points on a 390x844-point iPhone — scales it
@@ -1326,9 +1340,13 @@ def _pixel_scale_for_source(
     :return: ``(scale_x, scale_y, offset_x, offset_y)``, or ``None`` when the transform
         must not be applied.
     """
-    if screenshot is None or not is_appium_source(element_source):
+    if screenshot is None:
         return None
     source = getattr(element_source, "active_instance", None) or element_source
+    if getattr(source, "REQUIRED_DRIVER_TYPE", None) == "selenium":
+        return _viewport_scale(source, screenshot)
+    if not is_appium_source(element_source):
+        return None
     window_size = _window_size_from_source(source)
     if window_size is None:
         return None
@@ -1347,6 +1365,29 @@ def _pixel_scale_for_source(
     offset_x = (screenshot_width - window_width * scale) / 2
     offset_y = (screenshot_height - window_height * scale) / 2
     return scale, scale, offset_x, offset_y
+
+
+def _viewport_scale(source: Any, screenshot: np.ndarray) -> Optional[Tuple[float, float, float, float]]:
+    """Selenium screenshots the viewport in device pixels, while its clicks and element rects use CSS pixels.
+
+    The ratio is devicePixelRatio (2 on a Retina screen, more with browser zoom), measured rather than
+    read so it also holds where a browser rounds the screenshot.
+    """
+    # One frame maps many points (every OCR row's corners): read the viewport once per frame, since a
+    # remote Grid pays a round trip per read.
+    cached = getattr(source, "_viewport_scale_for", None)
+    if cached is not None and cached[0]() is screenshot:
+        return cached[1]
+    viewport = _viewport_from_source(source)
+    if viewport is None:
+        return None
+    screenshot_height, screenshot_width = screenshot.shape[:2]
+    transform = (screenshot_width / viewport[0], screenshot_height / viewport[1], 0.0, 0.0)
+    try:
+        source._viewport_scale_for = (weakref.ref(screenshot), transform)
+    except (AttributeError, TypeError):
+        pass
+    return transform
 
 
 def _apply_scale_to_bbox(

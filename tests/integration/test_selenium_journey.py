@@ -48,7 +48,7 @@ orders_link,css=#welcome a
 """
 
 
-def _project(tmp_path, server_url, steps):
+def _project(tmp_path, server_url, steps, config=CONFIG):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
@@ -56,7 +56,7 @@ def _project(tmp_path, server_url, steps):
         "Close Store,Close And Terminate App",
     ]
     files = {
-        "config.yaml": CONFIG.format(url=server_url),
+        "config.yaml": config.format(url=server_url),
         "test_cases/test_cases.csv": TEST_CASES,
         "modules/modules.csv": "\n".join(modules) + "\n",
         "test_data/elements.csv": ELEMENTS,
@@ -207,3 +207,39 @@ def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
         assert (failed.value.code, browser.find_element(By.ID, "buttons").text) == (Code.E0401, "down up")
     finally:
         driver.terminate()
+
+
+OCR_CONFIG = """\
+driver_sources:
+  - selenium:
+      enabled: true
+      url: {{url}}
+      capabilities:
+        browserName: chrome
+        goog:chromeOptions:
+          args: ["--headless=new", "--force-device-scale-factor={scale}"]
+elements_sources:
+  - selenium_find_element:
+      enabled: true
+  - selenium_screenshot:
+      enabled: true
+text_detection:
+  - rapidocr:
+      enabled: true
+"""
+
+
+@pytest.mark.parametrize("scale", [1, 2], ids=["standard screen", "retina screen"])
+def test_text_read_from_the_screenshot_is_clicked_where_it_is_drawn(tmp_path, server_url, scale):
+    pytest.importorskip("rapidocr")
+    project = _project(tmp_path, server_url, [
+        "Enter Text,${password_field},secret",
+        "Press Element,TEXT_ONLY:Sign in",
+        "Assert Presence,Welcome",
+    ], config=OCR_CONFIG.format(scale=scale))
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_click_on_no_element_fails_the_run(tmp_path, server_url):
+    project = _project(tmp_path, server_url, ["Press By Coordinates,5000,5000"])
+    assert run_project(project, use_printer=False) is False
