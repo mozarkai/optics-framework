@@ -10,7 +10,7 @@ on:
 
 concurrency:
   group: docker-publish-${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   validate:
