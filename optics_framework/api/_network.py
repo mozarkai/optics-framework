@@ -149,11 +149,15 @@ def _normalize_jsonpath(jsonpath: str) -> str:
     return jsonpath if jsonpath.lstrip().startswith("$") else f"$.{jsonpath}"
 
 
-def _targets_envelope(expr: str, payload: dict[str, Any]) -> bool:
+def _envelope_root_key(expr: str) -> Optional[str]:
     if not expr.startswith("$."):
-        return False
-    root_key = expr.split(".", 2)[1].split("[", 1)[0]
-    return root_key in _ENVELOPE_KEYS and root_key in payload
+        return None
+    return expr.split(".", 2)[1].split("[", 1)[0]
+
+
+def _targets_envelope(expr: str, payload: dict[str, Any]) -> bool:
+    root_key = _envelope_root_key(expr)
+    return root_key is not None and root_key in _ENVELOPE_KEYS and root_key in payload
 
 
 def validate_assertion_params(
@@ -223,11 +227,13 @@ def assert_network_payload(
     expr = _normalize_jsonpath(jsonpath) if jsonpath is not None else ""
     envelope_only = allow_envelope_query and contains_text is None and jsonpath is not None and _targets_envelope(expr, payload)
 
-    needs_body = contains_text is not None or (jsonpath is not None and not envelope_only)
-    if not needs_body and not envelope_only:
+    targets_body = contains_text is not None or (
+        jsonpath is not None and (not envelope_only or _envelope_root_key(expr) == "body")
+    )
+    if not targets_body and not envelope_only:
         return payload
 
-    if needs_body:
+    if targets_body:
         _require_usable_body(payload, safe_url, jsonpath)
 
     body_text = _resolve_body_text(payload, raw_body)

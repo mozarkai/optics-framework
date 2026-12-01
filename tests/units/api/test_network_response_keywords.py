@@ -762,3 +762,81 @@ def test_sensitive_response_headers_are_redacted_in_public_dict(monkeypatch):
         assert checked["status"] == 200
     finally:
         cleanup()
+
+
+def test_stored_response_truncated_and_unavailable_body_assertions(monkeypatch):
+    _session, _page, _driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        truncated_payload = json.dumps(
+            {
+                "url": "https://shop.test/api/big",
+                "method": "GET",
+                "status": 200,
+                "headers": {"content-type": "application/json"},
+                "content_type": "application/json",
+                "body": {"foo": "partial"},
+                "body_ok": True,
+                "body_error": None,
+                "body_truncated": True,
+                "timestamp": 100.0,
+            }
+        )
+        # Metadata-only envelope assertions succeed even when body is truncated.
+        assert (
+            keywords.verifier.assert_network_response(
+                response=truncated_payload, jsonpath="$.status", expected_value="200"
+            )["status"]
+            == 200
+        )
+
+        # Body-targeting JSONPath expressions must reject truncated bodies with E0401.
+        for bad_path in ("$.body", "$.body.foo", "$.foo"):
+            with pytest.raises(OpticsError) as caught:
+                keywords.verifier.assert_network_response(response=truncated_payload, jsonpath=bad_path)
+            assert caught.value.code == Code.E0401
+
+        unavailable_payload = json.dumps(
+            {
+                "url": "https://shop.test/api/evicted",
+                "method": "GET",
+                "status": 200,
+                "headers": {"content-type": "application/json"},
+                "content_type": "application/json",
+                "body": None,
+                "body_ok": False,
+                "body_error": "Response body evicted due to memory budget",
+                "body_truncated": True,
+                "timestamp": 101.0,
+            }
+        )
+        assert (
+            keywords.verifier.assert_network_response(
+                response=unavailable_payload, jsonpath="$.status", expected_value="200"
+            )["status"]
+            == 200
+        )
+        for bad_path in ("$.body", "$.foo"):
+            with pytest.raises(OpticsError) as caught:
+                keywords.verifier.assert_network_response(response=unavailable_payload, jsonpath=bad_path)
+            assert caught.value.code == Code.E0401
+
+        complete_payload = json.dumps(
+            {
+                "url": "https://shop.test/api/complete",
+                "method": "GET",
+                "status": 200,
+                "headers": {"content-type": "application/json"},
+                "content_type": "application/json",
+                "body": {"foo": "bar"},
+                "body_ok": True,
+                "body_error": None,
+                "body_truncated": False,
+                "timestamp": 102.0,
+            }
+        )
+        ok_res = keywords.verifier.assert_network_response(
+            response=complete_payload, jsonpath="$.foo", expected_value="bar"
+        )
+        assert ok_res["body"]["foo"] == "bar"
+    finally:
+        cleanup()
