@@ -1861,6 +1861,31 @@ class Appium(DriverInterface):
             self.event_sdk.capture_event(event_name)
         driver.back()
 
+    @supported_on(*MOBILE)
+    def get_clipboard_text(self) -> str:
+        """Read plaintext from the Android or iOS clipboard (emulator, simulator or device)."""
+        driver = self._require_driver()
+        try:
+            text = driver.get_clipboard_text()
+        except Exception as e:
+            raise OpticsError(
+                Code.E0401, message=f"Could not read the clipboard: {plain(e)}", cause=e
+            ) from e
+        return "" if text is None else str(text)
+
+    @supported_on(*MOBILE)
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """Write plaintext to the Android or iOS clipboard (emulator, simulator or device)."""
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        try:
+            driver.set_clipboard_text(text)
+        except Exception as e:
+            raise OpticsError(
+                Code.E0401, message=f"Could not set the clipboard: {plain(e)}", cause=e
+            ) from e
+
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:

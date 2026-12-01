@@ -6,7 +6,12 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from optics_framework.common.logging_config import (
+    internal_logger,
+    is_secret_value,
+    mask_secrets,
+    register_marked_secret,
+)
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
@@ -1400,6 +1405,35 @@ class ActionKeyword:
         internal_logger.info(f"Going back one screen with the {type(self.driver).__name__} driver (event: {event_name})")
         self.driver.go_back(event_name=event_name)
 
+    @utils.stores_result
+    def get_clipboard_text(self) -> str:
+        """
+        Read plaintext text from the device clipboard.
+
+        Supported on Appium Android and iOS sessions. Other drivers raise E0105.
+        Use ``store_as`` with a secret-named variable (for example ``api_token``) so the
+        value is masked in logs and reports.
+        """
+        internal_logger.info("Reading clipboard text")
+        text = self.driver.get_clipboard_text()
+        internal_logger.debug("Clipboard text: %s", mask_secrets(text))
+        return text
+
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """
+        Put plaintext text on the device clipboard.
+
+        Supported on Appium Android and iOS sessions. Other drivers raise E0105.
+        Prefix a secret with ``@:`` (for example ``@:invite_token``) so it is masked
+        in logs and reports.
+        """
+        register_marked_secret(text)
+        content = utils.strip_sensitive_prefix(text)
+        if is_secret_value(text):
+            internal_logger.info("Setting clipboard text (secret, %s characters)", len(content))
+        else:
+            internal_logger.info("Setting clipboard text (%s characters)", len(content))
+        self.driver.set_clipboard_text(content, event_name=event_name)
 
     def clear_element_text(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                            aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:

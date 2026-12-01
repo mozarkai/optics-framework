@@ -150,6 +150,12 @@ class AppiumServer:
             def press_keycode(self, keycode, metastate=None):
                 server.received("press_keycode", keycode)
 
+            def get_clipboard_text(self):
+                return server.received("get_clipboard_text")
+
+            def set_clipboard_text(self, text, label=None):
+                return server.received("set_clipboard_text", text, label)
+
             def activate_app(self, app_id):
                 server.received("activate_app", app_id)
 

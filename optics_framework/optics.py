@@ -993,6 +993,25 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.action_keyword.go_back(event_name=event_name)
 
+    @keyword("Get Clipboard Text")
+    def get_clipboard_text(self, store_as: Optional[str] = None) -> str:
+        """Read plaintext text from the device clipboard."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.get_clipboard_text(store_as=store_as)
+
+    @keyword("Set Clipboard Text")
+    @fallback_params
+    def set_clipboard_text(
+        self, text: fallback_str, event_name: Optional[fallback_str] = None
+    ) -> None:
+        """Put plaintext text on the device clipboard."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.set_clipboard_text(
+            text=cast(str, text), event_name=cast(Optional[str], event_name)
+        )
+
     @keyword("Clear Element Text")
     @fallback_params
     def clear_element_text(
