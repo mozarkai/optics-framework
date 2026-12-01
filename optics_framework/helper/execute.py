@@ -1,3 +1,4 @@
+import csv
 import inspect
 import os
 import shutil
@@ -314,10 +315,10 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
     :return: Set of header names or None if reading fails.
     """
     try:
-        with open(file_path, "r", encoding="utf-8-sig") as f:
-            header = f.readline().strip().split(",")
+        with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
+            header = next(csv.reader(f), ())
             return {h.strip().lower() for h in header}
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return None
 
