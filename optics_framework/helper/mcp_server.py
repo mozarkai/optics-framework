@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal
 import cv2
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+from starlette.middleware import Middleware
 
 from optics_framework import api
 from optics_framework.api.action_keyword import ActionKeyword
@@ -54,7 +55,7 @@ from optics_framework.common.agent_core import (
 )
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, warn_if_exposed
+from optics_framework.common.http_guard import TokenGuard, allowed_hosts, api_token, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -1394,10 +1395,12 @@ def run_mcp_server(
         if transport == "stdio":
             mcp.run(transport="stdio")
         else:
-            warn_if_exposed("optics mcp", host)
+            if not api_token():
+                warn_if_exposed("optics mcp", host)
             mcp.run(
                 transport=transport, host=host, port=port,
                 host_origin_protection="auto", allowed_hosts=allowed_hosts() or None,
+                middleware=[Middleware(TokenGuard)],
             )
     finally:
         signal.signal(signal.SIGTERM, previous_handler)

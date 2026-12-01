@@ -10,10 +10,11 @@ import pytest
 
 pytest.importorskip("fastmcp")
 
+from fastapi.testclient import TestClient
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from optics_framework.common import expose_api
+from optics_framework.common import expose_api, http_guard
 from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.logging_config import (
     internal_logger,
@@ -98,6 +99,26 @@ def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
         handler.console.file.close()
         drainer.join(timeout=5)
         os.close(read_fd)
+
+
+@pytest.mark.parametrize(("token", "authorization", "status"), [
+    ("", None, 200),
+    ("s3cret", None, 401),
+    ("s3cret", "Bearer wrong", 401),
+    ("s3cret", "Bearer s3cret", 200),
+], ids=["no token set", "no credential", "wrong token", "right token"])
+def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, status):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    server = mcp_server.build_server("core")
+    run = {}
+    monkeypatch.setattr(server, "run", lambda **kwargs: run.update(kwargs))
+    monkeypatch.setattr(mcp_server, "build_server", lambda _toolset: server)
+    mcp_server.run_mcp_server("http")
+    headers = {"Accept": "application/json, text/event-stream"} | ({"Authorization": authorization} if authorization else {})
+    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                  "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+    with TestClient(server.http_app(middleware=run["middleware"])) as client:
+        assert client.post("/mcp", json=initialize, headers=headers).status_code == status
 
 
 def test_the_app_argument_names_the_app_of_a_desktop_session():
