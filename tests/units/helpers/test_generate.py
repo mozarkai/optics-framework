@@ -137,3 +137,26 @@ class TestGenerateTestFile:
         copied = csv_project / "generated" / "Tests" / "input_templates" / "logo.png"
         assert copied.exists()
         assert copied.read_bytes() == b"fake-png"
+
+    @pytest.mark.parametrize(("framework", "runner"), [("pytest", "pytest"), ("robot", "robotframework")])
+    def test_generated_requirements_include_the_configured_engines(self, csv_project, framework, runner):
+        _write(csv_project, "config.yaml", """\
+driver_sources:
+  - playwright:
+      enabled: true
+  - appium:
+      enabled: false
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+text_detection:
+  - googlevision:
+      enabled: true
+llm_models:
+  - anthropic:
+      enabled: true
+""")
+        generate_test_file(str(csv_project), framework=framework)
+
+        requirements = (csv_project / "generated" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        assert requirements == ["optics-framework[anthropic,google-vision,playwright]", runner]
