@@ -10,8 +10,20 @@ from optics_framework.common.screen_snapshot import REDACTED, RefTable
 
 pytestmark = pytest.mark.white_box
 
+_PASSWORD_ROW = {
+    "text": "",
+    "act": ["tap", "input"],
+    "bounds": [0, 0, 10, 10],
+    "extra": {"class": "text_field", "hint": "Password"},
+    "loc": '//*[@hint="Password"]',
+}
+
 
 def set_clipboard_text(text: str, event_name: str | None = None) -> None:
+    return None
+
+
+def press_element(element, repeat="1", offset_x="0", offset_y="0", index="0"):
     return None
 
 
@@ -56,3 +68,30 @@ def test_a_marked_clipboard_secret_is_recorded_as_a_variable():
     assert REDACTED in elements_csv
     assert any("ENV:" in note for note in notes)
     assert replay.calls[0].params["text"] == "${" + held + "}"
+
+
+def test_a_plain_clipboard_value_stays_public_when_a_password_field_has_focus():
+    async def read(png=None):
+        return [_PASSWORD_ROW]
+
+    async def run(keyword, params):
+        return None, None
+
+    async def go():
+        session = AgentSession(
+            read,
+            run,
+            {"press_element": press_element, "set_clipboard_text": set_clipboard_text},
+        )
+        await session.act(Action("tap", target="Password"))
+        step = await session.act(
+            Action("keyword", keyword="set_clipboard_text", params={"text": "public invitation"})
+        )
+        modules_csv, elements_csv = session.recorder.csv()
+        return step, modules_csv, elements_csv
+
+    step, modules_csv, elements_csv = asyncio.run(go())
+    assert step.ok
+    assert not step.secret
+    assert "public invitation" in modules_csv
+    assert REDACTED not in elements_csv
