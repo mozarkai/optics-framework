@@ -585,7 +585,10 @@ class Config(BaseModel):
     @field_validator("devices")
     @classmethod
     def _validate_device_ids(cls, devices: Dict[str, DeviceEntry]) -> Dict[str, DeviceEntry]:
+        folded: dict[str, str] = {}
         for dev_id in devices:
+            if folded.setdefault(dev_id.casefold(), dev_id) != dev_id:
+                raise ValueError(f"device ids {folded[dev_id.casefold()]!r} and {dev_id!r} differ only by case and would share an output folder")
             if dev_id.casefold() in RESERVED_DEVICE_IDS:
                 raise ValueError(f"device id {dev_id!r} is reserved for the merged report")
             if not DEVICE_IDENTIFIER.fullmatch(dev_id):

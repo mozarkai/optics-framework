@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -119,6 +120,42 @@ def test_split_queue_server_reports_unclaimed_cases():
         client = SplitQueueClient(srv.url, srv.token, "d1")
         assert client.claim() == "A"
         assert srv.unclaimed() == ["B", "C"]
+
+
+@pytest.mark.parametrize(
+    ("url", "token_file"),
+    [("http://127.0.0.1:1", "missing"), ("ftp://127.0.0.1:1", "present"), ("", "present")],
+)
+def test_a_split_queue_that_cannot_be_used_stops_the_worker(monkeypatch, tmp_path, url, token_file):
+    key = tmp_path / "token"
+    key.write_text("secret", encoding="utf-8")
+    monkeypatch.setenv("OPTICS_SPLIT_URL", url)
+    monkeypatch.setenv("OPTICS_SPLIT_TOKEN_FILE", str(key if token_file == "present" else tmp_path / "gone"))
+
+    with pytest.raises(OpticsError) as exc_info:
+        SplitQueueClient.from_env("d1")
+
+    assert exc_info.value.code is Code.E0501
+
+
+def test_a_claim_reply_cut_short_is_retried_with_the_same_claim():
+    with SplitQueueServer(["A", "B"]) as srv:
+        calls = []
+        real_urlopen = urllib.request.urlopen
+
+        def cut_once(req, timeout):
+            calls.append(req)
+            resp = real_urlopen(req, timeout=timeout)
+            if len(calls) == 1:
+                resp.close()
+                raise http.client.IncompleteRead(b"")
+            return resp
+
+        client = SplitQueueClient(srv.url, srv.token, "d1")
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(urllib.request, "urlopen", cut_once)
+            assert client.claim() == "A"
+        assert srv.unclaimed() == ["B"]
 
 
 def test_event_stream_plain_prefixes_device_when_present():

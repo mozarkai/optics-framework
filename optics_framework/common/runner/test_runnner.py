@@ -11,6 +11,7 @@ import tempfile
 import shutil
 import sys
 import logging
+import http.client
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -196,17 +197,18 @@ class SplitQueueClient:
     def from_env(cls, device: Optional[str]) -> Optional["SplitQueueClient"]:
         url = os.environ.get(SPLIT_URL_ENV, "").strip()
         token_file = os.environ.get(SPLIT_TOKEN_FILE_ENV, "").strip()
-        if not url or not token_file:
+        if not url and not token_file:
             return None
         try:
-            token = Path(token_file).read_text(encoding="utf-8").strip()
+            key = Path(token_file).read_text(encoding="utf-8").strip() if token_file else None
         except OSError:
-            return None
-        if not token:
-            return None
-        if urlsplit(url).scheme not in ("http", "https"):
-            return None
-        return cls(url, token, device)
+            key = None
+        if not url or not key or urlsplit(url).scheme not in ("http", "https"):
+            raise OpticsError(
+                Code.E0501,
+                message=f"The split queue named by {SPLIT_URL_ENV} and {SPLIT_TOKEN_FILE_ENV} cannot be reached, so this device cannot take its share of the suite.",
+            )
+        return cls(url, key, device)
 
     def claim(self) -> Optional[str]:
         """Claim the next test case name, or None when the queue is drained or unreachable."""
@@ -225,7 +227,7 @@ class SplitQueueClient:
                 with urllib.request.urlopen(req, timeout=10.0) as resp:  # nosec B310 - scheme verified above against local server
                     payload = json.loads(resp.read().decode("utf-8"))
                 return payload.get("test_case")
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            except (OSError, http.client.HTTPException, json.JSONDecodeError) as e:
                 internal_logger.debug("Split queue claim attempt %d failed: %s", attempt + 1, e)
         return None
 

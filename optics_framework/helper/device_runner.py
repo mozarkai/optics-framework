@@ -742,6 +742,7 @@ def _run_one_worker(
             errors="replace",
             bufsize=1,
             env=env,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     except OSError as e:
         state.last_issue = f"Could not start the worker: {plain(e)}"
@@ -765,10 +766,10 @@ def _run_one_worker(
 
 
 def _stop_child(proc: subprocess.Popen[str], sig_num: int) -> None:
-    """Send ``sig_num`` to a worker; Windows cannot deliver SIGINT to a child, so it terminates it."""
+    """Send ``sig_num`` to a worker; on Windows a CTRL_BREAK event reaches the worker's own process group, so its cleanup runs."""
     try:
         if sys.platform == "win32":
-            proc.terminate()
+            proc.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]  # Windows only; the worker maps it to Ctrl-C
         else:
             proc.send_signal(sig_num)
     except OSError:

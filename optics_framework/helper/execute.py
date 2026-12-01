@@ -1198,7 +1198,7 @@ def run_project(
     return not _has_failed_results(results)
 
 
-_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, *([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else []))
 
 
 def _run_until_stopped(coroutine):
@@ -1217,7 +1217,7 @@ def _stop_run(signum: int, _frame) -> NoReturn:
     # A second stop would cut short the cleanup that writes the report and closes the driver.
     for stop in _STOP_SIGNALS:
         signal.signal(stop, signal.SIG_IGN)
-    if signum == signal.SIGINT:
+    if signum in (signal.SIGINT, getattr(signal, "SIGBREAK", signal.SIGINT)):
         raise KeyboardInterrupt
     raise SystemExit(128 + signum)
 

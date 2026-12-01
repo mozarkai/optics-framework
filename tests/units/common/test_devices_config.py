@@ -53,6 +53,14 @@ def test_invalid_device_id_raises_e0501(bad_id: str):
     assert exc_info.value.code is Code.E0501
 
 
+def test_device_ids_that_share_an_output_folder_are_refused():
+    payload = {"devices": {"Web": _appium_entry(udid="emu-1"), "web": _appium_entry(udid="emu-2")}}
+    with pytest.raises(OpticsError) as exc_info:
+        config_from(payload)
+    assert exc_info.value.code is Code.E0501
+    assert "differ only by case" in str(exc_info.value)
+
+
 def test_device_entry_normalizes_element_sources_and_values():
     entry = DeviceEntry(
         element_sources=[{"appium_find_element": {"enabled": True}}],
