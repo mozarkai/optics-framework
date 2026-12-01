@@ -30,6 +30,8 @@ class DriverInterface(ABC):
     for interacting with applications.
     """
 
+    supports_session_migration: bool = False
+
     @abstractmethod
     def launch_app(
         self,
@@ -383,3 +385,19 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    def can_migrate_session(self) -> bool:
+        """Whether this live driver instance can detach and reattach across processes."""
+        return bool(self.supports_session_migration)
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        """Driver-specific binding metadata needed by another instance to reattach to this live session."""
+        self._unsupported("get_reattach_params")
+
+    def reattach(self, binding: dict[str, Any], *, strict: bool = True) -> Optional[str]:
+        """Attach this driver instance to an existing backend session described by ``binding``."""
+        self._unsupported("reattach")
+
+    def detach(self) -> None:
+        """Drop local client handles; sticky drivers terminate their session as the safe default."""
+        self.terminate()

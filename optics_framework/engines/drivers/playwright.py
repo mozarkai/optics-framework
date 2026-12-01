@@ -94,6 +94,7 @@ class RemoteBrowser:
 class Playwright(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "playwright"
+    supports_session_migration = True
     PAGE_NOT_INITIALIZED_MSG = "Playwright page not initialized"
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     DEFAULT_NAVIGATION_TIMEOUT_MS = 60000
@@ -966,6 +967,95 @@ class Playwright(DriverInterface):
 
     def force_terminate_app(self, app_name: str, event_name=None):
         raise NotImplementedError("force_terminate_app not supported")
+
+    def can_migrate_session(self) -> bool:
+        """True only for remote CDP sessions adopting an existing browser context."""
+        if self._browser is None or self.page is None or self.page.is_closed() or self._electron is not None:
+            return False
+        remote = self._remote()
+        return remote is not None and remote.protocol == "cdp" and remote.context == "existing"
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        if not self.can_migrate_session():
+            self._unsupported("get_reattach_params")
+        remote = self._remote()
+        if remote is None:
+            self._unsupported("get_reattach_params")
+        caps: dict[str, Any] = {
+            "browser": self._setting("browser", "chromium"),
+            "protocol": remote.protocol,
+            "context": remote.context,
+        }
+        if remote.headers:
+            caps["headers"] = dict(remote.headers)
+        return {
+            "driver_type": self.NAME,
+            "endpoint": remote.url,
+            "reattach_handle": self.page.url if self.page else "",
+            "capabilities": caps,
+            "device_id": None,
+        }
+
+    def reattach(self, binding: dict[str, Any], *, strict: bool = True) -> Optional[str]:
+        endpoint = str(binding.get("endpoint") or self.config.get("url") or "").strip()
+        if not endpoint:
+            raise OpticsError(Code.E0104, message="A remote browser endpoint URL is required to reattach.")
+        bound_caps = binding.get("capabilities")
+        caps = bound_caps if isinstance(bound_caps, dict) else {}
+        protocol = caps.get("protocol") or self._setting("protocol", "cdp")
+        context_mode = caps.get("context") or self._setting("context", "existing")
+        if protocol != "cdp" or context_mode != "existing":
+            self._unsupported("reattach")
+        headers = caps.get("headers") if isinstance(caps.get("headers"), dict) else (self._setting("headers", None) or {})
+        remote = RemoteBrowser(endpoint, headers, "cdp", "existing")
+        return self.run(
+            self._reattach_async(remote, target_url=str(binding.get("reattach_handle") or ""), strict=strict),
+            timeout_s=self._launch_budget_s(),
+        )
+
+    async def _attach_existing_context(self, target_url: str, strict: bool) -> None:
+        contexts = getattr(self._browser, "contexts", [])
+        if not contexts:
+            if strict:
+                raise OpticsError(Code.E0106, message="Remote CDP browser has no existing context to reattach to.")
+            await self._open_new_context()
+            return
+        self._context = contexts[0]
+        pages = [p for p in self._context.pages if not p.is_closed()]
+        if not pages:
+            if strict:
+                raise OpticsError(Code.E0106, message="Remote CDP browser has no open tab to reattach to.")
+            self.page = await self._context.new_page()
+        else:
+            matched = next((p for p in pages if target_url and p.url == target_url), None)
+            self.page = matched or pages[0]
+        await self.page.bring_to_front()
+
+    async def _reattach_async(self, remote: RemoteBrowser, target_url: str = "", strict: bool = True) -> str:
+        await self._cleanup_resources()
+        try:
+            self._pw = await async_playwright().start()
+            browser_type = getattr(self._pw, self._setting("browser", "chromium"))
+            self._browser = await browser_type.connect_over_cdp(
+                expand_env(remote.url), headers=remote.expanded_headers(), timeout=self._connect_timeout_ms()
+            )
+            await self._attach_existing_context(target_url, strict)
+            self._context.set_default_timeout(self.element_timeout_s() * 1000)
+            self._follow_pages()
+            return "PLAYWRIGHT_SESSION"
+        except OpticsError:
+            await self._cleanup_resources()
+            raise
+        except Exception as e:
+            await self._cleanup_resources()
+            raise OpticsError(Code.E0106, remote.mask(str(e)), cause=e) from e
+
+    def detach(self) -> None:
+        """Disconnect the CDP client without closing adopted tabs when migratable; otherwise terminate."""
+        if not self.can_migrate_session():
+            self.terminate()
+            return
+        self.run(self._terminate_async())
 
     def terminate(self):
         self.run(self._terminate_async())
