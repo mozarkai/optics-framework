@@ -142,7 +142,6 @@ class SeleniumDriver(DriverInterface):
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
                 self.driver = None
-                self.event_sdk.send_all_events()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """

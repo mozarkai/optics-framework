@@ -1115,8 +1115,6 @@ class Playwright(DriverInterface):
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
         await self._cleanup_resources()
-        if self.event_sdk:
-            self.event_sdk.send_all_events()
         internal_logger.info("[Playwright] Session terminated successfully")
 
     def get_driver_session_id(self):
