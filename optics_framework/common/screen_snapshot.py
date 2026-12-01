@@ -149,7 +149,9 @@ def _bounds(raw: Any) -> Box | None:
 
 
 def _names_secret(text: str) -> bool:
-    """A secret word in ``text``, ignoring the app package of any Android resource id in it."""
+    """A secret word in ``text``, ignoring the app package of any Android resource id and the finder of a Flutter locator."""
+    if utils.determine_element_type(text) == "Flutter":
+        text = text.partition("=")[2]
     *heads, tail = text.split(":id/")
     return is_secret_name("".join(h.rstrip(_PACKAGE_CHARS) for h in heads) + tail)
 
@@ -688,7 +690,7 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
         if row is not None:
             unknown = "input" not in row.act
         else:
-            unknown = not key or utils.determine_element_type(raw) in ("XPath", "CSS")
+            unknown = not key or utils.determine_element_type(raw) in ("XPath", "CSS", "Flutter")
         # A value typed into no known input goes into the focused field, so any secret field on the screen counts.
         if unknown and any(_holds_secret(r) for r in snap.all_rows):
             return True
