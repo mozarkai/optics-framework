@@ -96,7 +96,7 @@ def resolve_config_file(data: dict, base_dir: str) -> dict:
         data.setdefault("elements_sources", data.pop("element_sources"))
     resolver = _Resolver(base_dir)
     resolved = {key: _resolve_field(resolver, key, value) for key, value in data.items()}
-    _register_secret_values(resolved)
+    register_secret_values(resolved)
     return resolved
 
 
@@ -198,8 +198,8 @@ class DependencyConfig(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
 
-def _register_secret_values(value: Any, name: str = "", seen: set[tuple[int, str]] | None = None) -> None:
-    """Mask secret-named string values of a config file, such as ``appium:keystorePassword``, in logs and reports."""
+def register_secret_values(value: Any, name: str = "", seen: set[tuple[int, str]] | None = None) -> None:
+    """Mask secret-named string values of a config file or setting, such as ``appium:keystorePassword``, in logs and reports."""
     seen = set() if seen is None else seen
     if isinstance(value, (dict, list)):
         if (id(value), name) in seen:
@@ -207,10 +207,10 @@ def _register_secret_values(value: Any, name: str = "", seen: set[tuple[int, str
         seen.add((id(value), name))
     if isinstance(value, dict):
         for key, item in value.items():
-            _register_secret_values(item, str(key), seen)
+            register_secret_values(item, str(key), seen)
     elif isinstance(value, list):
         for item in value:
-            _register_secret_values(item, name, seen)
+            register_secret_values(item, name, seen)
     elif is_secret_entry(name, value):
         register_config_secret(name, value)
 

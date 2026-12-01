@@ -11,6 +11,7 @@ import inspect
 import asyncio
 import warnings
 import hashlib
+import yaml
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body
@@ -28,7 +29,7 @@ from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import Config, DependencyConfig, env_names
+from optics_framework.common.config_handler import Config, DependencyConfig, env_names, parse_yaml, register_secret_values
 from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
@@ -508,7 +509,67 @@ _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 ENV_AI_SELF_HEAL = "OPTICS_AI_SELF_HEAL"
 ENV_LLM_PROVIDER = "OPTICS_LLM_PROVIDER"
 ENV_LLM_MODEL = "OPTICS_LLM_MODEL"
+ENV_LLM_CONFIG = "OPTICS_LLM_CONFIG"
 DEFAULT_LLM_PROVIDER = "gemini"
+_ENTRY_KEYS = ("url", "capabilities")
+
+
+def _entry_settings(raw: str) -> Tuple[str, Dict[str, Any]]:
+    """The provider and settings of the one ``llm_models`` entry in ``raw``; errors never quote it, as callers see them."""
+    try:
+        parsed = parse_yaml(raw, ENV_LLM_CONFIG)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        # Not chained: a parse error quotes the text around it, which can hold a key.
+        raise OpticsError(Code.E0503, message=f"{ENV_LLM_CONFIG} is not valid JSON or YAML.") from None
+    if not isinstance(parsed, dict) or len(parsed) != 1 or not isinstance(next(iter(parsed)), str):
+        raise OpticsError(
+            Code.E0503,
+            message=f"{ENV_LLM_CONFIG} must hold one llm_models entry, written as {{provider: {{url, capabilities}}}}.",
+        )
+    provider, settings = next(iter(parsed.items()))
+    settings = {} if settings is None else settings
+    if not isinstance(settings, dict):
+        raise OpticsError(Code.E0503, message=f"{ENV_LLM_CONFIG}: the entry must be a mapping of {', '.join(_ENTRY_KEYS)}.")
+    if set(settings) - set(_ENTRY_KEYS):
+        raise OpticsError(
+            Code.E0503,
+            message=f"{ENV_LLM_CONFIG}: the entry takes only {', '.join(_ENTRY_KEYS)}; "
+                    "anything an engine reads goes under capabilities.",
+        )
+    return provider, settings
+
+
+def _env_llm_entry() -> Optional[Dict[str, DependencyConfig]]:
+    """The whole ``llm_models`` entry an operator set in ``OPTICS_LLM_CONFIG``, if any.
+
+    Provider and model alone cannot describe every engine an operator may run: Anthropic on
+    Bedrock or Vertex needs ``capabilities.platform``, and OpenRouter through the ``openai``
+    engine needs ``capabilities.api_key_env``. This carries one full entry instead, so both
+    are reachable. It is read from the process environment only — ``url`` and
+    ``api_key_env`` stay out of ``SessionConfig``, so no caller can send the server's
+    credentials to an endpoint of its choosing. A malformed value is refused rather than
+    ignored: a self-heal engine that never starts is the failure this exists to prevent.
+    """
+    raw = os.getenv(ENV_LLM_CONFIG, "").strip()
+    if not raw:
+        return None
+    provider, settings = _entry_settings(raw)
+    register_secret_values(settings, provider)
+    try:
+        entry = DependencyConfig(**{**settings, "enabled": True})
+    except ValidationError:
+        raise OpticsError(Code.E0503, message=f"{ENV_LLM_CONFIG}: the entry is not a valid engine config.") from None
+    return {provider: entry}
+
+
+def _log_ignored_session_llm(config: SessionConfig) -> None:
+    """Say which per-session LLM choices the operator's ``OPTICS_LLM_CONFIG`` overrode."""
+    named = [name for name in ("llm_provider", "llm_model") if getattr(config, name)]
+    if named:
+        internal_logger.warning(
+            "%s is set, so this session's %s %s ignored.",
+            ENV_LLM_CONFIG, " and ".join(named), "is" if len(named) == 1 else "are",
+        )
 
 
 def _env_self_heal_defaults() -> Tuple[bool, Optional[str], Optional[str]]:
@@ -531,7 +592,9 @@ def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[
     """Resolve a session's effective self-heal enablement and llm_models config.
 
     Precedence, per field: explicit per-session request value > service-level env-var
-    default > built-in default. A single serve/mcp process is multi-tenant, so a
+    default > built-in default, except that an operator's ``OPTICS_LLM_CONFIG`` entry
+    replaces the provider/model pair outright (see _env_llm_entry); a session can still
+    turn self-heal on or off. A single serve/mcp process is multi-tenant, so a
     caller can enable/disable self-heal and choose its own LLM provider/model per
     session rather than being locked to the operator's choice. LLM credentials never
     flow through here — each engine reads its own credentials and endpoint from the
@@ -541,6 +604,10 @@ def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[
     enabled = config.ai_self_heal if config.ai_self_heal is not None else env_enabled
     if not enabled:
         return False, []
+    operator_entry = _env_llm_entry()
+    if operator_entry is not None:
+        _log_ignored_session_llm(config)
+        return True, [operator_entry]
     provider = config.llm_provider or env_provider or DEFAULT_LLM_PROVIDER
     model = config.llm_model or env_model
     capabilities = {"model": model} if model else {}
