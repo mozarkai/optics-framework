@@ -10,6 +10,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.speech_interface import SpeechInterface
 
 
@@ -135,7 +136,10 @@ class AudioSourceFactory(GenericFactory[AudioSourceInterface]):
             for config_dict in name:
                 instances.append(cls.create_instance_dynamic(config_dict, AudioSourceInterface, cls.DEFAULT_PACKAGE))
         except BaseException:
-            close_all(instances)
+            try:
+                close_all(instances)
+            except Exception as e:
+                internal_logger.warning("Failed to close an audio source after another failed to open: %s", e)
             raise
         return InstanceFallback(instances)
 

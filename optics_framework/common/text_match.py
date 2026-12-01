@@ -260,8 +260,13 @@ def spoken_words(text: str) -> list[str]:
     A word is a run of letters and digits, or one character of a script written without spaces.
     """
     text = _normalized(text)
-    tokens = ("".join(filter(_in_word, text[start:end])) for start, end in _spans(text))
+    tokens = ("".join(filter(_spoken, text[start:end])) for start, end in _spans(text))
     return [token.casefold() for token in tokens if token]
+
+
+def _spoken(char: str) -> bool:
+    """A letter, digit or mark; an underscore, which OCR keeps in a word, is not said."""
+    return char != "_" and _in_word(char)
 
 
 def find_spoken(words: Iterable[tuple[str, float]], text: str) -> float | None:

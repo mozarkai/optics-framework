@@ -3,7 +3,7 @@ import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.audio_sources import audio_input
-from tests.units.fakes import SoundCard
+from tests.units.fakes import PlayingInput, SoundCard
 
 
 @pytest.fixture
@@ -40,6 +40,18 @@ def test_a_device_that_names_no_one_input_lists_the_inputs(card, device, problem
     assert problem in error.value.message
     assert "The inputs are 0: MacBook Pro Microphone, 1: Loopback Audio." in error.value.message
     assert card.streams == []
+
+
+def test_an_input_that_cannot_start_is_closed(card, monkeypatch):
+    def refuse(_stream):
+        raise card.PortAudioError("Device unavailable")
+
+    monkeypatch.setattr(PlayingInput, "start", refuse)
+    with pytest.raises(OpticsError) as error:
+        audio_input.AudioInput({"capabilities": {"device": "loopback"}})
+
+    assert error.value.code == Code.E0501
+    assert [stream.closed for stream in card.streams] == [True]
 
 
 def test_without_sounddevice_the_error_names_the_install_command(monkeypatch):

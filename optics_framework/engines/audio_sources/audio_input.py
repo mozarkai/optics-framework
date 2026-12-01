@@ -51,8 +51,12 @@ class AudioInput(AudioSourceInterface):
                 device=index, channels=1, samplerate=self.rate, dtype="float32",
                 blocksize=int(BLOCK_S * self.rate), callback=self._hear,
             )
+        except sd.PortAudioError as e:
+            raise OpticsError(Code.E0501, message=f"Cannot listen to the input '{self.name}'.", cause=e) from e
+        try:
             self._stream.start()
         except sd.PortAudioError as e:
+            self._stream.close()
             raise OpticsError(Code.E0501, message=f"Cannot listen to the input '{self.name}'.", cause=e) from e
 
     def _hear(self, block: np.ndarray, frames: int, _time: Any, _status: Any) -> None:

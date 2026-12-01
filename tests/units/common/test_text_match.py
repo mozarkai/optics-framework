@@ -110,6 +110,8 @@ SPOKEN = [(" Payment", 1.2), (" done.", 1.6), (" Thank", 2.1), (" you,", 2.3), (
     pytest.param([("Don’t", 0.4), ("stop", 0.9)], "don't stop", 0.9, id="a curly apostrophe the engine wrote"),
     pytest.param([("Don't", 0.4), ("stop", 0.9)], "don’t stop", 0.9, id="a curly apostrophe the suite wrote"),
     pytest.param([("dont", 0.4), ("stop", 0.9)], "don't stop", 0.9, id="an apostrophe the engine left out"),
+    pytest.param(SPOKEN, "payment_done", 1.6, id="an underscore the suite wrote"),
+    pytest.param(SPOKEN, "_", None, id="an underscore alone"),
 ])
 def test_find_spoken(words, text, end):
     assert find_spoken(words, text) == end
