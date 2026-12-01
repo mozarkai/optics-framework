@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import re
+import sys
 import threading
 import time
 
@@ -23,8 +24,18 @@ BROWSER = {"driver_sources": [{"playwright": {"capabilities": {"headless": True}
            "elements_sources": ["playwright_find_element", "playwright_page_source", "playwright_screenshot"]}
 
 
+@pytest.fixture(autouse=True)
+def _no_session_outlives_its_test():
+    """A test that fails part way leaves no browser, session or MCP slot for the next one."""
+    yield
+    expose_api.session_manager.terminate_all()
+    mcp_server = sys.modules.get("optics_framework.helper.mcp_server")
+    if mcp_server is not None:
+        mcp_server._STATES.clear()
+
+
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, chromium):
     """A serve client on the server's own machine, so a step can open the pages of this repository."""
     monkeypatch.setattr(expose_api, "server_reads_allowed", True)
     with TestClient(expose_api.app) as client:
@@ -132,7 +143,7 @@ def test_a_start_call_without_the_block_replies_as_before_and_keeps_values_too(c
         "mail": ["ava@example.com"], "shown": ["ava@example.com!"], "source": ["ENV:SERVER_SECRET"]})
 
 
-def test_a_remote_caller_cannot_open_a_local_page_through_a_value_the_session_holds():
+def test_a_remote_caller_cannot_open_a_local_page_through_a_value_the_session_holds(chromium):
     with TestClient(expose_api.app) as client:
         held = {**BROWSER, "elements_csv": f"Element_Name,Element_ID\npage,{STORE}\n"}
         session_id = client.post("/v1/sessions/start", json=held).json()["session_id"]
@@ -250,7 +261,7 @@ def test_rules_and_modules_sent_to_one_session_of_a_start_call_reach_every_phone
     assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "E0403")
 
 
-async def test_one_mcp_start_call_opens_two_browsers_that_share_one_store(monkeypatch):
+async def test_one_mcp_start_call_opens_two_browsers_that_share_one_store(monkeypatch, chromium):
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
     monkeypatch.setattr(expose_api, "server_reads_allowed", True)
@@ -289,7 +300,7 @@ async def test_one_mcp_start_call_opens_two_browsers_that_share_one_store(monkey
     assert ("terminated" in ended, 'Welcome, rider@example.com ${nobody}"' in alone, expose_api.session_manager.sessions) == (True, True, {})
 
 
-async def test_a_keyword_tool_types_the_value_of_its_device_and_refuses_it_in_a_url(monkeypatch):
+async def test_a_keyword_tool_types_the_value_of_its_device_and_refuses_it_in_a_url(monkeypatch, chromium):
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
     monkeypatch.setattr(expose_api, "server_reads_allowed", True)
