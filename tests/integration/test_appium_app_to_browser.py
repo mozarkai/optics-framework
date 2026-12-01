@@ -27,6 +27,7 @@ driver_sources:
       capabilities:
         platformName: Android
         automationName: UiAutomator2
+        appWaitActivity: .ui.ConversationListActivity,.main.MainActivity
         udid: {udid}
         deviceName: {udid}
 elements_sources:
@@ -100,10 +101,11 @@ def _project(tmp_path, emulator, link, steps):
         f"Open Messages,Launch App,{MESSAGES}",
         # Messages and Chrome take up to half a minute to show first-run screens after a wipe.
         "Open Messages,Detect And Press,Use Messages without an account,40",
-        f"Journey,Press Element,{link}",
+        "Journey,Press Element,com.google.android.apps.messaging:id/conversation_name",
         "Journey,Sleep,2",
         f"Journey,Press Element,{link}",
-        "Journey,Detect And Press,Stay signed out,40",
+        "Journey,Detect And Press,Accept & continue,10",
+        "Journey,Detect And Press,//*[@text='Stay signed out' or @text='Use without an account' or @text='No thanks'],40",
         *(f"Journey,{step}" for step in steps),
     ]
     files = {
