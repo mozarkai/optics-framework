@@ -127,6 +127,41 @@ def test_an_uploaded_template_is_stored_only_under_a_safe_name(client, session, 
     assert [(p.parent, p.read_bytes()) for p in stored] == expected
 
 
+def _png(value: int) -> bytes:
+    return cv2.imencode(".png", np.full((2, 2, 3), value, np.uint8))[1].tobytes()
+
+
+@pytest.mark.parametrize(("first", "second"), [("Pay Now!", "Pay Now?"), ("login button", "login_button"), ("_logo", "logo")])
+def test_two_uploaded_templates_whose_names_sanitize_alike_keep_their_own_images(client, session, first, second):
+    for name, value in ((first, 0), (second, 255)):
+        payload = {"name": name, "image_base64": base64.b64encode(_png(value)).decode("ascii")}
+        assert client.post(f"/v1/sessions/{session.session_id}/templates", json=payload).status_code == 200
+
+    assert pathlib.Path(session.inline_templates[first]).read_bytes() == _png(0)
+    assert pathlib.Path(session.inline_templates[second]).read_bytes() == _png(255)
+
+
+def test_uploading_a_template_again_under_the_same_name_replaces_it(client, session):
+    for value in (0, 255):
+        payload = {"name": "Pay Now!", "image_base64": base64.b64encode(_png(value)).decode("ascii")}
+        assert client.post(f"/v1/sessions/{session.session_id}/templates", json=payload).status_code == 200
+
+    assert len(list(pathlib.Path(session._session_dir).glob("*.png"))) == 1
+    assert pathlib.Path(session.inline_templates["Pay Now!"]).read_bytes() == _png(255)
+
+
+def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(session):
+    images = {"Pay Now!": base64.b64encode(_png(0)).decode("ascii"), "Pay Now?": base64.b64encode(_png(255)).decode("ascii")}
+
+    temp_dirs = asyncio.run(expose_api._setup_request_template_overrides(session, images))
+    try:
+        assert pathlib.Path(session.request_template_overrides["Pay Now!"]).read_bytes() == _png(0)
+        assert pathlib.Path(session.request_template_overrides["Pay Now?"]).read_bytes() == _png(255)
+    finally:
+        for temp_dir in temp_dirs:
+            expose_api.shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 @pytest.mark.parametrize(("token", "authorization", "path", "status"), [
     ("", None, "variables", 200),
     ("s3cret", None, "variables", 401),
