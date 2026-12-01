@@ -1,3 +1,4 @@
+import json
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
@@ -591,3 +592,45 @@ class Verifier:
             "screenshot": base64_screenshot,
             "elements": elements
         }
+
+    @utils.stores_result
+    def wait_for_network_response(
+        self,
+        url_pattern: str,
+        status: str = "",
+        body_contains: str = "",
+        timeout: str = "10",
+        event_name: Optional[str] = None,
+    ) -> dict:
+        """
+        Waits for a response the page itself gets, then checks its status and data.
+
+        The most recent response whose URL matches ``url_pattern`` (a regular expression) is
+        returned; keep it with ``store_as`` when a later step reads its values. The step fails
+        when no response matches within ``timeout`` seconds, when ``status`` is given and the
+        response's status code is not it, or when ``body_contains`` is given and the response
+        body does not hold it.
+
+        :param url_pattern: The URL, or a regular expression matching it.
+        :param status: The expected HTTP status code, when it must be checked.
+        :param body_contains: Text the response body must hold, when it must be checked.
+        :param timeout: The seconds to wait for the response.
+        :param event_name: The event triggering the wait, if any.
+        :return: The response as a dict of url, method, status_code, headers and body.
+        """
+        response = self.driver.wait_for_network_response(url_pattern, float(timeout))
+        if status and response["status_code"] != int(status):
+            raise OpticsError(
+                Code.E0401,
+                message=f"Response '{response['url']}' returned {response['status_code']}, expected {int(status)}.",
+            )
+        body = response["body"]
+        body_text = body if isinstance(body, str) else json.dumps(body)
+        if body_contains and body_contains not in body_text:
+            raise OpticsError(
+                Code.E0401,
+                message=f"Response '{response['url']}' body does not contain '{body_contains}'.",
+            )
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        return response
