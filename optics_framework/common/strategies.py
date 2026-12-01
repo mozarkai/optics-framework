@@ -239,6 +239,19 @@ class TextElementStrategy(LocatorStrategy):
         # Supports Text, CSS and Class types since element sources handle CSS and Class selectors too
         return element_type in ("Text", "CSS", "Class") and LocatorStrategy._is_method_implemented(element_source, "locate")
 
+
+class FlutterStrategy(XPathStrategy):
+    """Strategy for locating Flutter widgets through a source that asks the app's widget tree."""
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        return (
+            element_type == "Flutter"
+            and getattr(element_source, "FINDS_FLUTTER_WIDGETS", False)
+            and LocatorStrategy._is_method_implemented(element_source, "locate")
+        )
+
+
 class TextDetectionStrategy(LocatorStrategy):
     """Strategy for locating text elements using text detection."""
 
@@ -747,6 +760,7 @@ class StrategyFactory:
         self.strategy_manager = strategy_manager
         self._registry = [
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
+            (FlutterStrategy, "Flutter", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),
             (ImageDetectionStrategy, "Image", {"image_detection": self.image_detection, "strategy_manager": self.strategy_manager}, 4),

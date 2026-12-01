@@ -189,7 +189,9 @@ def _shown(reply):
     (("tap", {"target": "Add Event"}), "expect_present"),
     (("observe", {"query": "Save"}), 'no row of 2 holds "Save"'),
     (("tap", {"target": "@332,952"}), '"@332,952" is a position, not a target; pass a ref'),
-], ids=["unchanged_action_asks_for_an_expectation", "empty_query_counts_rows", "position_target_names_what_works"])
+    (("check", {"absent": ["flutter:key=save"]}), 'absent "flutter:key=save" is a locator; use visible text or a ref'),
+], ids=["unchanged_action_asks_for_an_expectation", "empty_query_counts_rows", "position_target_names_what_works",
+        "flutter_locator_is_not_visible_text"])
 def test_what_the_agent_sees_says_what_to_do_next(desktop, call, shown):
     reply, = _calls(call)
     assert shown in _shown(reply)
@@ -303,6 +305,24 @@ def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variabl
     assert "password_value,<redacted>" in steps["elements_csv"]
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
+
+
+@pytest.mark.parametrize(("target", "secret_field_shows", "recorded"), [
+    ("flutter:key=email", False, True),
+    ("flutter:key=password", False, False),
+    ("flutter:semantics=Code", True, False),
+], ids=["the_finder_name_is_not_a_secret_word", "a_key_that_names_a_secret", "the_widget_may_be_the_secret_field_on_screen"])
+def test_a_value_typed_into_a_flutter_widget_is_recorded_unless_it_may_be_secret(
+        desktop, monkeypatch, target, secret_field_shows, recorded):
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "")
+    monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
+    if secret_field_shows:
+        desktop.rows.append(_row("", "text_field", act=("tap", "input"), hint="Password"))
+
+    typed, = _calls(("type_text", {"target": target, "text": "hello world"}))
+
+    assert not typed.is_error, _shown(typed)
+    assert ("hello world" in json.dumps(_steps_of(S1))) is recorded
 
 
 def test_a_reply_that_nests_a_long_screen_keeps_the_rows_that_fit():

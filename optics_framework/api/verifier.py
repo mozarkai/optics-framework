@@ -321,11 +321,12 @@ class Verifier:
         return result
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+        """Group elements by their type (Text, XPath, Flutter, Image)."""
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
+            'Flutter': [el for el in elements_list if types[el] == 'Flutter'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
         }
 
