@@ -142,9 +142,10 @@ def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch, test
     assert f"more than one {kind}" in err
 
 
-def test_configured_output_path_that_is_a_file_stops_the_run(tmp_path, cli, monkeypatch):
+@pytest.mark.parametrize("file_log", ["false", "true"])
+def test_configured_output_path_that_is_a_file_stops_the_run(tmp_path, cli, monkeypatch, file_log):
     (tmp_path / "results").write_text("keep me")
-    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + "execution_output_path: ./results\n")
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + f"execution_output_path: ./results\nfile_log: {file_log}\n")
     monkeypatch.setenv("COLUMNS", "300")
 
     result = cli("execute", str(tmp_path), "--output", "none")

@@ -14,7 +14,7 @@ from pydantic import BaseModel, field_validator
 from pathlib import Path
 from optics_framework.api import ActionKeyword, AppManagement, Verifier
 from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, resolve_config_file
-from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
+from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
@@ -769,9 +769,6 @@ class BaseRunner:
 
         # Load templates after config is set
         self._load_templates()
-
-        # Ensure logging is configured before any test execution
-        initialize_handlers(self.config)
 
         self._filter_and_build_execution_queue()
         self._setup_session()
