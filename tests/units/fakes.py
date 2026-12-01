@@ -328,6 +328,7 @@ class PhoneBuilder:
     def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False):
         driver = PhoneDriver(phone)
         self.session_config, self.event_sdk, self.session = config, None, None
+        self.config = SimpleNamespace(llm_config=[{"fake": {}}] if llm is not None else [])
         self._driver, self._source = InstanceFallback([driver]), InstanceFallback([(PhoneCamera if camera else PhoneSource)(phone, driver)])
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
         self._ocr = InstanceFallback([PhoneOCR(phone)]) if ocr else None
