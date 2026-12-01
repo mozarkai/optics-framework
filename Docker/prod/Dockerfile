@@ -12,6 +12,7 @@ ARG VISION_BACKEND=easyocr
 ENV VISION_BACKEND=${VISION_BACKEND}
 
 ARG OPTICS_FRAMEWORK_VERSION=1.11.6
+ARG OPTICS_FRAMEWORK_GIT_REPOSITORY=https://github.com/mozarkai/optics-framework.git
 ARG OPTICS_FRAMEWORK_GIT_REF=
 
 # Install system dependencies (first layer for cache)
@@ -38,7 +39,7 @@ RUN eval "$(python3 lock_pins.py)" \
 RUN eval "$(python3 lock_pins.py)" \
     && rm -f poetry.lock lock_pins.py \
     && if [ -n "$OPTICS_FRAMEWORK_GIT_REF" ]; then \
-        uv pip install --system --only-binary=:all: "optics-framework @ git+https://github.com/mozarkai/optics-framework.git@${OPTICS_FRAMEWORK_GIT_REF}"; \
+        uv pip install --system --only-binary=:all: "optics-framework @ git+${OPTICS_FRAMEWORK_GIT_REPOSITORY}@${OPTICS_FRAMEWORK_GIT_REF}"; \
     else \
         uv pip install --system --only-binary=:all: "optics-framework==${OPTICS_FRAMEWORK_VERSION}"; \
     fi \

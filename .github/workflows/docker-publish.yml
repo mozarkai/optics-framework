@@ -1,13 +1,45 @@
 name: Publish Docker images
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   release:
     types: [published]
 
 jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dockerfile: Docker/prod/Dockerfile
+          - dockerfile: Docker/mcp/prod/Dockerfile
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Build image without publishing
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          SOURCE_REF: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -z "$SOURCE_REPOSITORY" ]; then
+            echo "The pull request source repository is unavailable." >&2
+            exit 1
+          fi
+          docker build --pull \
+            --build-arg OPTICS_FRAMEWORK_GIT_REPOSITORY="https://github.com/$SOURCE_REPOSITORY.git" \
+            --build-arg OPTICS_FRAMEWORK_GIT_REF="$SOURCE_REF" \
+            --file "$DOCKERFILE" .
+
   publish:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
