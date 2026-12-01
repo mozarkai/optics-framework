@@ -1338,13 +1338,22 @@ class ActionKeyword:
         :param event_name: The event triggering the drag.
         """
         move_ms = _gesture_ms(duration)
+
+        def found_by(located: Any) -> Tuple[Any, Any]:
+            """The target and, for an element handle, the one driver that found it: only that driver can use it."""
+            drivers = self.driver.instances
+            return located, None if isinstance(located, tuple) or len(drivers) != 1 else drivers[0]
+
+        def act(located: Any) -> None:
+            if drop_driver is not None and not any(d is drop_driver for d in self.driver.instances):
+                raise OpticsError(Code.E0401, message=f"{element_label(target_element)} was found by another driver than {element_label(element)}")
+            with self.driver.routed_to(drop_driver):
+                self.driver.drag(located, drop, move_ms, event_name=event_name)
+
         with self._without_self_heal():
             # The element being dragged may sit over the drop place, so the target is found even when covered.
-            drop = self._locate_and_act(target_element, "drag_element", lambda located: located, index=target_index, allow_covered=True)
-            self._locate_and_act(
-                element, "drag_element", lambda located: self.driver.drag(located, drop, move_ms, event_name=event_name),
-                (target_element, duration), index=index,
-            )
+            drop, drop_driver = self._locate_and_act(target_element, "drag_element", found_by, index=target_index, allow_covered=True)
+            self._locate_and_act(element, "drag_element", act, (target_element, duration), index=index)
 
     # Text input actions
     def enter_text(self, element: str, text: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",

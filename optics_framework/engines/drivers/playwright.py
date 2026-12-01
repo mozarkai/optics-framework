@@ -1019,8 +1019,10 @@ class Playwright(DriverInterface):
         (x, y), = await self._centres(target)
         await self.page.mouse.move(x, y)
         await self.page.mouse.down()
-        await self.page.wait_for_timeout(duration_ms)
-        await self.page.mouse.up()
+        try:
+            await self.page.wait_for_timeout(duration_ms)
+        finally:
+            await self.page.mouse.up()
 
     def drag(self, source: Any, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
         self._refuse_touch_gesture("drag")
@@ -1035,10 +1037,12 @@ class Playwright(DriverInterface):
         await mouse.down()
         # Moved in steps over the duration: a page that reorders on pointer moves sees the path, not one jump.
         steps = max(1, duration_ms // self._DRAG_STEP_MS)
-        for step in range(1, steps + 1):
-            await mouse.move(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps)
-            await self.page.wait_for_timeout(duration_ms / steps)
-        await mouse.up()
+        try:
+            for step in range(1, steps + 1):
+                await mouse.move(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps)
+                await self.page.wait_for_timeout(duration_ms / steps)
+        finally:
+            await mouse.up()
 
     async def _centres(self, *targets: Any) -> list[tuple[float, float]]:
         """The centre of each target in viewport pixels; elements are scrolled into view, the last first, before any is measured."""

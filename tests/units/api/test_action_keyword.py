@@ -95,3 +95,27 @@ class TestScrollUntilElementAppears:
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
+
+
+class TestDragElement:
+    def test_the_element_is_dropped_on_the_target(self, keywords):
+        phone, action = keywords(Node("Milk", (10, 10)), Node("Bread", (10, 50)))
+        action.drag_element("Milk", "Bread")
+        assert [(source.text, target.text) for source, target in phone.drags] == [("Milk", "Bread")]
+
+    def test_a_target_one_driver_found_never_reaches_another(self, tmp_path, fake_time):
+        from optics_framework.api.action_keyword import ActionKeyword
+        from optics_framework.common.config_handler import Config
+        from optics_framework.common.instance_fallback import InstanceFallback
+        from tests.units.fakes import PhoneBuilder, PhoneDriver, PhoneSource
+
+        app, web = Phone([Node("Bread", (10, 50))]), Phone([Node("Milk", (10, 10))])
+        drivers = [PhoneDriver(app), PhoneDriver(web)]
+        builder = PhoneBuilder(app, Config(execution_output_path=str(tmp_path)))
+        builder._driver = InstanceFallback(drivers)
+        builder._source = InstanceFallback([PhoneSource(phone, driver) for phone, driver in zip((app, web), drivers)])
+
+        action = ActionKeyword(builder)
+        with pytest.raises(OpticsError) as failed:
+            action.drag_element("Milk", "Bread")
+        assert (failed.value.code, app.drags, web.drags) == (Code.X0201, [], [])
