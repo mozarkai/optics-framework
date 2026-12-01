@@ -37,7 +37,8 @@ def test_a_marked_clipboard_secret_is_recorded_as_a_variable():
     step, modules_csv, elements_csv, notes = asyncio.run(go())
     dumped = modules_csv + elements_csv + "\n".join(notes)
 
-    assert step.ok and step.secret
+    assert step.ok
+    assert step.secret
     assert ran == [("set_clipboard_text", {"text": f"{SENSITIVE_PREFIX}invite-token"})]
     assert "${" in modules_csv
     assert "invite-token" not in dumped
