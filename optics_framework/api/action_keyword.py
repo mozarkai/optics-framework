@@ -964,15 +964,18 @@ class ActionKeyword:
     def _select_native_option(self, element: str, option: str, event_name: Optional[str]) -> bool:
         """Choose ``option`` in a native list such as an HTML select, whose options are not elements to press."""
         def choose(located: Any) -> bool:
-            return not isinstance(located, tuple) and self.driver.select_option(located, option, event_name) is True
+            return self.driver.select_option(located, option, event_name)
 
-        # A probe, not the action: no self-heal, and a failed lookup or selection leaves the dropdown to be opened.
-        # Only the first result is asked, since a later strategy is OCR or an image match and gives no element.
         try:
             result = next(iter(self.strategy_manager.locate(element, index=0)), None)
         except OpticsError:
             return False
-        return result is not None and self._act_on(result, choose, element, "select_dropdown_option", False)[0] is True
+        if result is None or isinstance(result.value, tuple):
+            return False
+        selected, error = self._act_on(result, choose, element, "select_dropdown_option", False)
+        if error is not None:
+            raise error
+        return selected is True
 
     def select_dropdown_option(self, element: str, option: str, timeout: str = "30",
                                 event_name: Optional[str] = None) -> None:

@@ -1,5 +1,5 @@
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
@@ -250,7 +250,10 @@ class SeleniumDriver(DriverInterface):
         if element.tag_name.lower() != "select":
             return False
         timestamp = self.event_sdk.get_current_time_for_events()
-        Select(element).select_by_visible_text(option)
+        try:
+            Select(element).select_by_visible_text(option)
+        except NoSuchElementException as exc:
+            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True

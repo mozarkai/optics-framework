@@ -233,10 +233,10 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
             await client.call_tool("terminate_session", {"session_id": session_id})
 
 
-async def _core_session(client, page):
+async def _core_session(client, page, **capabilities):
     started = await client.call_tool(
         "start_session",
-        {"driver": "playwright", "app": (FIXTURE / page).as_uri(), "capabilities": {"headless": True}},
+        {"driver": "playwright", "app": (FIXTURE / page).as_uri(), "capabilities": {"headless": True, **capabilities}},
     )
     return started.content[0].text.split()[1]
 
@@ -358,19 +358,29 @@ async def test_mcp_rows_show_what_a_field_holds_but_never_a_password():
     assert '= "Small"' in seen.content[0].text
 
 
-async def test_mcp_selects_an_option_of_a_native_list():
+async def test_mcp_selects_only_options_of_the_native_list():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
     async with fastmcp.Client(build_server("core")) as client:
-        session_id = await _core_session(client, "state.html")
+        session_id = await _core_session(client, "state.html", element_timeout_ms=700)
         try:
             chosen = await client.call_tool(
                 "run_keyword", {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Large"}},
             )
+            missing = await client.call_tool(
+                "run_keyword",
+                {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Size guide"}},
+                raise_on_error=False,
+            )
+            seen = await client.call_tool("observe", {})
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
     assert '= "Large"' in chosen.content[0].text
+    assert missing.is_error
+    assert "E0201" in missing.content[0].text
+    assert '= "Large"' in seen.content[0].text
+    assert 'button "Size guide"' in seen.content[0].text
 
 
 async def test_mcp_a_large_change_lists_the_controls_first_and_counts_the_rest():

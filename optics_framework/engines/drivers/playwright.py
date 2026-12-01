@@ -687,7 +687,10 @@ class Playwright(DriverInterface):
         locator = self._as_locator(element)
         if await locator.evaluate("el => el.tagName") != "SELECT":
             return False
-        await locator.select_option(label=option, timeout=self.element_timeout_s() * 1000)
+        try:
+            await locator.select_option(label=option, timeout=self.element_timeout_s() * 1000)
+        except PlaywrightTimeoutError as exc:
+            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
         return True
