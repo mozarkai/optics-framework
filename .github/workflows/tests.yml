@@ -65,6 +65,8 @@ jobs:
           PY
       - name: Run tests
         env:
+          # Keep filenames intact in CLI diagnostics with long runner temp paths.
+          COLUMNS: '160'
           OPTICS_TEST_SELENIUM_BROWSERS: ${{ runner.os == 'Linux' && 'chrome,firefox' || '' }}
         run: poetry run pytest -c pytest.toml --no-cov -q --basetemp="${{ runner.temp }}/optics-tests" --junitxml="${{ runner.temp }}/pytest-results.xml"
       - name: Upload test failure evidence
