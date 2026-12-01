@@ -40,8 +40,8 @@ _TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
 # True Tone, white balance): the region's per-channel gain against the template is removed first, within
 # the range a light source can cause, so a tint is forgiven while a hue change is not. What is left is the
 # median CIELAB a*b* distance over the pixels that carry colour in either image. Measured on 400 random
-# icons: digital screenshots under a tint at most 10.5, camera captures (tint, desaturation, noise, JPEG)
-# at most 32.6, other hues median 59.
+# icons: digital screenshots under a tint at most 12, camera captures (tint, desaturation, noise, JPEG)
+# at most 35, other hues median 84.
 _DEFAULT_MAX_CHROMA_DISTANCE = 40.0
 _TINT_GAIN_RANGE = (0.7, 1.4)
 _COLOURFUL_CHROMA = 15.0
@@ -420,7 +420,11 @@ class TemplateMatchingHelper(ImageInterface):
         sized = _resize(template, scale)
         hits = [h for h in (_refine(frame, sized, c, margin) for c in centers) if h and h.score >= confidence_level]
         if colour is not None:
+            shape_hits = hits
             hits = self._same_coloured(hits, index, *colour)
+            if shape_hits and not hits and index is not None:
+                # Every instance has the wrong colour; SIFT has no index and would raise instead of reporting a miss.
+                return _INDEX_MISS
         hit = _pick(hits, index)
         if not isinstance(hit, _Hit):
             return hit
