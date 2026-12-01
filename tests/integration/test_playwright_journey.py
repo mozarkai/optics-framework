@@ -179,6 +179,19 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_journey_fills_and_submits_a_form_inside_an_iframe(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'checkout.html').as_uri()}",
+        "Assert Presence,Card number,3",
+        "Enter Text,Card number,4242424242424242",
+        "Enter Text,text=Name on card,Ava Lee",
+        "Press Element,Pay now",
+        "Assert Presence,text=Paid with 4242 by Ava Lee,3",
+        "Assert Visibility,Checkout,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path):
     fields = (FIXTURE / "fields.html").as_uri()
     steps = [f"Launch App,{fields}", "Enter Text,Mobile Number,9876543210"]

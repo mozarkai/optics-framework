@@ -58,23 +58,27 @@ def _unquote(value: str) -> str | None:
 
 
 def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
-    """The locators ``element`` may mean, most specific first."""
+    """The locators ``element`` may mean, most specific first, in the top document and then in each frame inside it."""
+    return [locator for frame in page.frames for locator in _frame_candidates(frame, element, exact)]
+
+
+def _frame_candidates(frame: Any, element: str, exact: bool) -> list[Any]:
     element = element.strip()
     for alias, prefix in _ALIASES.items():
         if (value := _strip_prefix(element, alias)) is not None:
             element = prefix + value
-    if (found := _prefixed(page, element, exact)) is not None:
+    if (found := _prefixed(frame, element, exact)) is not None:
         return found
     if element.lower().startswith(_ENGINE_PREFIXES):
-        return [page.locator(element)]
+        return [frame.locator(element)]
     element_type = utils.determine_element_type(element)
     if element_type == "XPath":
-        return [page.locator(f"xpath={element}")]
+        return [frame.locator(f"xpath={element}")]
     text_kinds = ("text", "label", "placeholder", "button", "link")
     if element_type == "CSS":
         # Values like "#Trending" or "p.m." look like CSS but are often visible text.
-        return [page.locator(element), *_semantic(page, element, text_kinds, exact)]
-    return _semantic(page, element, text_kinds, exact)
+        return [frame.locator(element), *_semantic(frame, element, text_kinds, exact)]
+    return _semantic(frame, element, text_kinds, exact)
 
 
 def _nth_match(locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:

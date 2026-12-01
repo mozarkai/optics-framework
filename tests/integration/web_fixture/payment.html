@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Payment</title></head>
+<body>
+  <form onsubmit="event.preventDefault(); pay();">
+    <label for="card">Card number</label>
+    <input id="card" inputmode="numeric">
+    <div><span>Name on card</span></div>
+    <div><input aria-label="Name on card&#10;As printed"></div>
+    <button type="submit">Pay now</button>
+  </form>
+  <p id="paid"></p>
+  <script>
+    function pay() {
+      const [card, name] = [...document.querySelectorAll('input')].map((i) => i.value);
+      document.getElementById('paid').textContent = `Paid with ${card.slice(-4)} by ${name}`;
+    }
+  </script>
+</body>
+</html>

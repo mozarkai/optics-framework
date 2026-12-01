@@ -21,6 +21,10 @@ class ChangingPage:
         self.now += seconds
         self.screens.append(self.screens.pop(0))
 
+    @property
+    def frames(self):
+        return [self]
+
     def locator(self, selector):
         page = self
 
