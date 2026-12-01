@@ -1,5 +1,6 @@
 import collections
 import itertools
+import math
 import shlex
 import time
 import json
@@ -871,6 +872,44 @@ class ActionKeyword:
         """
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
+
+    def start_network_capture(self) -> None:
+        """Start recording the page's XHR, fetch and eventsource responses, discarding earlier ones."""
+        self.driver.start_network_capture()
+
+    def stop_network_capture(self) -> None:
+        """Stop recording network responses, keeping the ones already recorded."""
+        self.driver.stop_network_capture()
+
+    @utils.stores_result
+    def get_network_responses(self, url_pattern: Optional[str] = None) -> list[dict]:
+        """
+        The network responses recorded since capture started, oldest first.
+
+        :param url_pattern: A part of the URL to match (case-insensitive); every response when left out.
+        :return: The matching response records.
+        """
+        return self.driver.network_responses(url_pattern)
+
+    @utils.stores_result
+    def wait_for_network_response(self, url_pattern: str, timeout: str = "30") -> dict:
+        """
+        Wait for a network response whose URL holds ``url_pattern`` and return its record.
+
+        :param url_pattern: A part of the URL to wait for.
+        :param timeout: Seconds to wait.
+        :return: The matching response record.
+        """
+        pattern = str(url_pattern or "").strip()
+        if not pattern:
+            raise OpticsError(Code.E0403, message="wait_for_network_response needs a URL pattern; an empty one would match every response")
+        try:
+            seconds = float(timeout)
+        except (TypeError, ValueError):
+            seconds = 0.0
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise OpticsError(Code.E0403, message=f"The network-response timeout must be a positive number of seconds, got {timeout!r}")
+        return self.driver.wait_for_network_response(pattern, seconds)
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """

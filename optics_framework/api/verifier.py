@@ -1,9 +1,13 @@
+import json
+import math
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
-from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
+from jsonpath_ng import parse as jsonpath_parse
+
+from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found, plain
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import utils
+from optics_framework.common import expression, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -24,6 +28,43 @@ def _one_line_ending(text: str) -> str:
 
 def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
+
+
+def _json_literal(value: Any) -> Optional[str]:
+    """A Python literal for a JSON value the evaluator can hold, or None when it cannot.
+
+    The evaluator builds numbers, text, booleans, ``None`` and lists; it refuses objects, so a
+    value that is an object, or holds one, is left for a text comparison instead. A number too
+    long to write out has no literal either.
+    """
+    if value is None or isinstance(value, (bool, int, str)):
+        try:
+            return repr(value)
+        except (ValueError, RecursionError):
+            return None
+    if isinstance(value, float):
+        return repr(value) if math.isfinite(value) else None
+    if isinstance(value, list):
+        parts = [_json_literal(item) for item in value]
+        return None if any(part is None for part in parts) else f"[{', '.join(parts)}]"
+    return None
+
+
+def _matches_expected(expected: str) -> str:
+    """A ``check_condition`` expression that holds when a JSONPath match equals ``expected``.
+
+    The expected text is read as JSON when it reads as one and compared to the match as that JSON
+    value, so ``42`` holds for the number 42 but not for the string "42" -- write ``"42"``, quoted,
+    for the string. ``true``/``false``/``null`` likewise hold only for the boolean and null. Text
+    that is not valid JSON, and JSON the evaluator cannot hold (an object), is compared as text.
+    """
+    text = f"str($) == {json.dumps(expected)}"
+    try:
+        value = json.loads(expected)
+    except (TypeError, ValueError):
+        return text
+    literal = _json_literal(value)
+    return text if literal is None else f"$ == {literal}"
 
 
 class Verifier:
@@ -254,6 +295,89 @@ class Verifier:
         expected = self._resolve_param(str(expression)).strip()
         if actual != expected:
             raise OpticsError(Code.E0401, message=mask_secrets(f"Expected '{expected}', got '{actual}'."))
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        return True
+
+    @utils.stores_result
+    def assert_network_response(
+        self,
+        url_pattern: str,
+        status: Optional[str] = None,
+        json_path: Optional[str] = None,
+        expected: Optional[str] = None,
+        timeout: str = "30",
+        event_name: Optional[str] = None,
+    ) -> bool:
+        """
+        Asserts a captured network response, chosen by URL, on its HTTP status and/or a JSON value.
+
+        Waits up to ``timeout`` seconds for a response whose URL holds ``url_pattern``, then checks its
+        ``status`` and, when a ``json_path`` is given, that the JSON body holds ``expected`` at that path.
+        The response body is never echoed and the URL is cut to scheme and host, so credentials in a path
+        or query cannot reach a failure message; header values are never read.
+
+        :param url_pattern: A part of the response URL to match (case-insensitive).
+        :param status: The expected HTTP status code, as text; checked when given.
+        :param json_path: A JSONPath into the response body; a bare ``a.b`` is read as ``$.a.b``.
+        :param expected: The value ``json_path`` must hold. When it reads as JSON it is compared as
+            that JSON value, so ``42`` matches the number 42 (write ``"42"``, quoted, for the string)
+            and ``true``/``false``/``null`` match the boolean and null; otherwise it compares as text.
+        :param timeout: The time to wait for a matching response, in seconds.
+        :param event_name: The name of the event associated with the assertion, if any.
+        :return: True when every given check passes; otherwise the step fails.
+        """
+        pattern = str(url_pattern or "").strip()
+        if not pattern:
+            raise OpticsError(Code.E0403, message="assert_network_response needs a URL pattern; an empty one would match every response")
+        if (json_path is None) != (expected is None):
+            raise OpticsError(Code.E0403, message="assert_network_response needs 'json_path' and 'expected' together")
+        if status is None and json_path is None:
+            raise OpticsError(Code.E0403, message="assert_network_response needs a 'status' or a 'json_path' to assert")
+        try:
+            seconds = float(timeout)
+        except (TypeError, ValueError):
+            seconds = 0.0
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise OpticsError(Code.E0403, message=f"The network-response timeout must be a positive number of seconds, got {timeout!r}")
+        want_status = None
+        if status is not None:
+            try:
+                want_status = int(str(status).strip())
+            except (TypeError, ValueError):
+                raise OpticsError(Code.E0403, message=f"The expected HTTP status must be a whole number, got {status!r}")
+        compiled = None
+        if json_path is not None:
+            expression_path = json_path if json_path.lstrip().startswith("$") else f"$.{json_path}"
+            try:
+                compiled = jsonpath_parse(expression_path)
+            except Exception as e:  # noqa: BLE001 - a bad path is a definition error, not a crash
+                raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{json_path}': {plain(e)}", cause=e) from e
+
+        record = self.driver.wait_for_network_response(pattern, seconds)
+        if not isinstance(record, dict):
+            raise OpticsError(Code.E0401, message=f"The network response matching '{pattern}' is not a readable record.")
+        url = record.get("url")
+        shown = utils.redact_url(url) if isinstance(url, str) and url else "<unknown url>"
+        if want_status is not None and record.get("status") != want_status:
+            raise OpticsError(Code.E0401, message=f"The response from '{shown}' returned status {record.get('status')!r}, expected {want_status}.")
+        if json_path is not None:
+            try:
+                data = json.loads(record.get("body"))
+            except (TypeError, ValueError) as e:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"The response from '{shown}' is not valid JSON, so '{json_path}' cannot be read: {plain(e)}",
+                    cause=e,
+                ) from e
+            matches = compiled.find(data)
+            if not matches:
+                raise OpticsError(Code.E0401, message=f"JSONPath '{json_path}' found no match in the response from '{shown}'.")
+            if not expression.check_condition(_matches_expected(str(expected)), matches[0].value):
+                raise OpticsError(
+                    Code.E0401,
+                    message=mask_secrets(f"JSONPath '{json_path}' in the response from '{shown}' is not '{expected}'."),
+                )
         if event_name:
             self.event_sdk.capture_event(event_name)
         return True

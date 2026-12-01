@@ -1,11 +1,13 @@
 import asyncio
 import json
+import math
 import os
 import pathlib
 import re
 import shutil
 import tempfile
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urlsplit
@@ -21,7 +23,7 @@ from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import internal_logger, is_secret_name
 from optics_framework.common.async_utils import run_async
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -144,6 +146,14 @@ class Playwright(DriverInterface):
 
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
 
+    # Network capture: only these resource types are recorded, and at most this many responses are kept.
+    NETWORK_BUFFER_SIZE = 200
+    _NETWORK_RESOURCE_TYPES = frozenset({"xhr", "fetch", "eventsource"})
+    # Headers that identify or authorise the caller; dropped from a record rather than masked.
+    _SENSITIVE_HEADERS = frozenset({"authorization", "proxy-authorization", "set-cookie", "cookie"})
+    # Only these content type families are read as text; an image, font or archive is left unread.
+    _TEXT_CONTENT_TYPES = ("json", "text", "xml", "javascript", "x-www-form-urlencoded")
+
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
         if not isinstance(exc, PlaywrightError):
@@ -165,6 +175,9 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._capturing = False
+        self._network_responses: deque[dict] = deque(maxlen=self.NETWORK_BUFFER_SIZE)
+        self._watched_pages: list[Page] = []
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -309,9 +322,14 @@ class Playwright(DriverInterface):
         self.page = page
 
     def _watch(self, page: Page):
+        # Identity, not equality: a Page need not be hashable, and each listener is added to a page once.
+        if any(watched is page for watched in self._watched_pages):
+            return
+        self._watched_pages.append(page)
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        page.on("response", self._on_response)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -328,6 +346,7 @@ class Playwright(DriverInterface):
             internal_logger.debug("[Playwright] The dialog closed before it was answered: %s", e)
 
     async def _on_page_closed(self, page: Page):
+        self._watched_pages = [watched for watched in self._watched_pages if watched is not page]
         if page is not self.page or self._context is None:
             return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
@@ -336,6 +355,46 @@ class Playwright(DriverInterface):
         opener = await page.opener()
         self.page = opener if opener in open_pages else open_pages[-1]
         await self.page.bring_to_front()
+
+    async def _on_response(self, response):
+        """Record an XHR, fetch or eventsource response; a failure here never reaches the page or stops the capture."""
+        try:
+            request = response.request
+            if not self._capturing or request.resource_type not in self._NETWORK_RESOURCE_TYPES:
+                return
+            headers = self._safe_headers(response)
+            # An event source streams, so its body is never awaited; only a text body is read.
+            body = None
+            if request.resource_type != "eventsource" and self._is_text_body(headers):
+                body = await self._response_body_text(response)
+            self._network_responses.append({
+                "url": response.url, "method": request.method, "status": response.status,
+                "resource_type": request.resource_type, "headers": headers, "body": body,
+            })
+        except Exception as e:
+            internal_logger.debug("[Playwright] A network response could not be recorded: %s", e)
+
+    @classmethod
+    def _safe_headers(cls, response) -> dict:
+        """Response headers without the ones that identify or authorise the caller, which are dropped, not masked."""
+        return {
+            name: value for name, value in (response.headers or {}).items()
+            if name.lower() not in cls._SENSITIVE_HEADERS and not is_secret_name(name)
+        }
+
+    @classmethod
+    def _is_text_body(cls, headers: dict) -> bool:
+        content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
+        return any(kind in content_type.lower() for kind in cls._TEXT_CONTENT_TYPES)
+
+    @staticmethod
+    async def _response_body_text(response) -> Optional[str]:
+        """The response's text body, or None when it cannot be read, so one unreadable body does not lose the record."""
+        try:
+            return await response.text()
+        except Exception as e:
+            internal_logger.debug("[Playwright] A response body could not be read: %s", e)
+            return None
 
     def _launch_options(self, channel: str | None = None) -> dict:
         channel = channel or self._setting("channel", None)
@@ -628,6 +687,65 @@ class Playwright(DriverInterface):
         await found.save_as(target)
         self._downloads.remove(found)
         return str(target)
+
+    def start_network_capture(self) -> None:
+        """Start recording the page's XHR, fetch and eventsource responses, discarding earlier ones."""
+        self._network_responses.clear()
+        self._capturing = True
+
+    def stop_network_capture(self) -> None:
+        """Stop recording network responses, keeping the ones already recorded."""
+        self._capturing = False
+
+    def network_responses(self, url_pattern: Optional[str] = None) -> list[dict]:
+        """The recorded responses, oldest first, whose URL holds ``url_pattern`` (case-insensitive).
+
+        An absent or empty pattern returns every record. Each returned record is independent
+        of the buffer, so a caller cannot alter what later reads or waits see.
+        """
+        return [self._copy_record(record) for record in self._network_responses if self._matches_url(record, url_pattern)]
+
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float) -> dict:
+        """Wait up to ``timeout_s`` for a response whose URL holds ``url_pattern`` and return its record."""
+        if not str(url_pattern or "").strip():
+            # An empty pattern is a substring of every URL, so it would return the first response seen.
+            raise OpticsError(Code.E0403, message="wait_for_network_response needs a URL pattern; an empty one would match every response")
+        self._require_positive_timeout(timeout_s)
+        return self.run(self._wait_for_network_response_async(url_pattern, timeout_s), timeout_s=self._call_budget_s(timeout_s))
+
+    async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float) -> dict:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while (found := self._find_matching_response(url_pattern)) is None:
+            if loop.time() >= deadline:
+                raise self._no_matching_response_error(url_pattern, timeout_s)
+            await asyncio.sleep(self.SETTLE_POLL_S)
+        return self._copy_record(found)
+
+    def _find_matching_response(self, url_pattern: Optional[str]) -> dict | None:
+        return next((record for record in self._network_responses if self._matches_url(record, url_pattern)), None)
+
+    @staticmethod
+    def _matches_url(record: dict, url_pattern: Optional[str]) -> bool:
+        """Case-insensitive substring match; an empty or absent pattern matches every URL."""
+        return (url_pattern or "").casefold() in record["url"].casefold()
+
+    @staticmethod
+    def _copy_record(record: dict) -> dict:
+        """A record a caller can change freely: the header map is copied too, so the buffer stays intact."""
+        return {**record, "headers": dict(record["headers"])}
+
+    @staticmethod
+    def _require_positive_timeout(timeout_s: float) -> None:
+        """Reject a timeout that is not a positive, finite number, so a wait cannot hang or return at once."""
+        # A bool is an int, so True would otherwise pass as a 1 second timeout and False as 0.
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise OpticsError(Code.E0403, message=f"The network-response timeout must be a positive number of seconds, got {timeout_s!r}")
+
+    def _no_matching_response_error(self, url_pattern: str, timeout_s: float) -> OpticsError:
+        """The error a timed-out wait raises: the hosts seen, cut to scheme and host so no credential leaks."""
+        seen = ", ".join(utils.redact_url(record["url"]) for record in self._network_responses) or "none"
+        return OpticsError(Code.E0401, message=f"No network response matching '{url_pattern}' came within {timeout_s:g}s; URLs seen: {seen}")
 
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:
@@ -975,6 +1093,10 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        # Capture stops before the browser closes, so a response in flight is not recorded into a dead session.
+        self._capturing = False
+        self._network_responses.clear()
+        self._watched_pages = []
         try:
             if browser is not None:
                 await browser.close()

@@ -255,6 +255,57 @@ The server gives the agent 11 tools: `start_session`, `observe`, `tap`, `type_te
 
 </details>
 
+## Network response assertions
+
+Optics can watch the requests a web page makes and assert on what comes back. It reads the page's own XHR, fetch and EventSource traffic; the test does not call the API itself, it observes what the page already did. Only the Playwright driver captures it.
+
+A captured response is a record with `url`, `method`, `status`, `resource_type`, `headers` and `body`. `url` is the response's own URL, its path and query included, and `get_network_responses()` returns it as captured, not redacted. Records are kept oldest first in a buffer of 200. A second start clears the buffer, and stopping keeps what was already recorded. Only text bodies (JSON, text, XML, JavaScript, form-encoded) are kept, so a binary body is not captured, and sensitive headers (`authorization`, `cookie`, `set-cookie`, `proxy-authorization`) are dropped from the record. An assertion failure message never contains the body, and it shows the URL cut to scheme and host, so a path, query or credential in the URL cannot leak through an error.
+
+| Keyword | What it does |
+|---|---|
+| `Start Network Capture` | Start recording, discarding anything captured before. |
+| `Stop Network Capture` | Stop recording, keeping the responses already captured. |
+| `Get Network Responses` | The captured responses, oldest first; a URL pattern filters them. |
+| `Wait For Network Response` | Wait for a response whose URL holds the pattern and return its record. |
+| `Assert Network Response` | Assert a matching response's HTTP status and/or a JSON body value. |
+
+`Get Network Responses` with no pattern returns everything; with a pattern it returns the responses whose URL holds it as a case-insensitive substring. `Wait For Network Response` waits up to its `timeout` in seconds (default 30) for a match. `Get`, `Wait` and `Assert` accept `store_as` to keep their result for a later step, and `Assert` records an `event_name` for the assertion.
+
+```python
+from optics_framework import Optics
+
+optics = Optics()
+optics.setup(
+    driver_sources=[{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+    elements_sources=[{"playwright_find_element": {"enabled": True}}],
+)
+optics.launch_app(app_identifier="https://shop.example.com/orders")
+
+optics.start_network_capture()          # record the page's requests...
+optics.press_element("#load-orders")    # ...before the action that triggers them
+
+response = optics.wait_for_network_response("/api/orders", timeout="10")
+response["status"]                      # 200
+
+optics.assert_network_response("/api/orders", status="200", timeout="10")
+
+# The expected text is read as JSON, so 42 is the number 42.
+optics.assert_network_response("/api/orders", json_path="order.id", expected="42")
+optics.assert_network_response("/api/orders", json_path="order.items[0].name", expected="pen")
+
+# Quote it to mean the string "42" instead of the number 42.
+optics.assert_network_response("/api/orders", json_path="order.id", expected='"42"')
+
+optics.get_network_responses("/api/orders", store_as="orders")   # keep it for a later step
+
+optics.stop_network_capture()
+optics.quit()
+```
+
+`assert_network_response` takes a URL pattern and a `status`, a `json_path` with its `expected`, or both. `json_path` is JSONPath, and a bare `order.id` is read as `$.order.id`. When the expected text reads as JSON it is compared as that value, so `42` matches the number 42 (write `"42"`, quoted, for the string) and `true`/`false`/`null` match the boolean and null; text that is not JSON, and a JSON object, are compared as text, so an object is not matched field by field — assert a scalar path instead.
+
+Network response capture is currently implemented for Playwright. Other drivers retain their existing unsupported-capability behaviour.
+
 ## Keywords
 
 In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they are in snake case (`press_element`).
@@ -263,6 +314,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 |---|---|
 | **Actions** | Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Get Text · Sleep · Execute Script |
 | **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
+| **Network** | Start Network Capture · Stop Network Capture · Get Network Responses · Wait For Network Response · Assert Network Response |
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 

@@ -354,6 +354,22 @@ class DriverInterface(ABC):
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
 
+    def start_network_capture(self) -> None:
+        """Start recording the page's XHR, fetch and eventsource responses."""
+        self._unsupported("start_network_capture")
+
+    def stop_network_capture(self) -> None:
+        """Stop recording network responses."""
+        self._unsupported("stop_network_capture")
+
+    def network_responses(self, url_pattern: Optional[str] = None) -> list[dict]:
+        """Return recorded network responses, optionally filtered by URL."""
+        self._unsupported("network_responses")
+
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float) -> dict:
+        """Wait for a recorded network response matching the URL pattern."""
+        self._unsupported("wait_for_network_response")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 

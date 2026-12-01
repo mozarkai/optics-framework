@@ -1109,6 +1109,41 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout, store_as=store_as)
 
+    @keyword("Start Network Capture")
+    def start_network_capture(self) -> None:
+        """Start recording the page's XHR, fetch and eventsource responses, discarding earlier ones."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.start_network_capture()
+
+    @keyword("Stop Network Capture")
+    def stop_network_capture(self) -> None:
+        """Stop recording network responses, keeping the ones already recorded."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.stop_network_capture()
+
+    @keyword("Get Network Responses")
+    def get_network_responses(
+        self, url_pattern: Optional[str] = None, store_as: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """The network responses recorded since capture started, oldest first, or only those whose URL holds
+        ``url_pattern``."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.get_network_responses(url_pattern=url_pattern, store_as=store_as)
+
+    @keyword("Wait For Network Response")
+    def wait_for_network_response(
+        self, url_pattern: str, timeout: str = "30", store_as: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Wait for a network response whose URL holds ``url_pattern`` and return its record."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.wait_for_network_response(
+            url_pattern=url_pattern, timeout=timeout, store_as=store_as
+        )
+
     ### Verifier Methods ###
     @keyword("Validate Element")
     @fallback_params
@@ -1247,6 +1282,30 @@ class Optics:
             expected=cast(str, expected),
             timeout=cast(str, timeout),
             event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Assert Network Response")
+    def assert_network_response(
+        self,
+        url_pattern: str,
+        status: Optional[str] = None,
+        json_path: Optional[str] = None,
+        expected: Optional[str] = None,
+        timeout: str = "30",
+        event_name: Optional[str] = None,
+        store_as: Optional[str] = None,
+    ) -> bool:
+        """Assert a captured network response, chosen by URL, on its HTTP status and/or a JSON body value."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        return self.verifier.assert_network_response(
+            url_pattern=url_pattern,
+            status=status,
+            json_path=json_path,
+            expected=expected,
+            timeout=timeout,
+            event_name=event_name,
+            store_as=store_as,
         )
 
     @keyword("Get Interactive Elements")

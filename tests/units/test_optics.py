@@ -1,9 +1,13 @@
 """End-to-end smoke tests for the public ``Optics`` SDK facade."""
+import inspect
 import os
+from unittest.mock import MagicMock
 
 import pytest
 import yaml
 
+from optics_framework.api.action_keyword import ActionKeyword
+from optics_framework.api.verifier import Verifier
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.optics import Optics
 from tests.units.popup_helpers import rule, rule_dict
@@ -87,3 +91,94 @@ class TestAddPopupRules:
         with pytest.raises(OpticsError) as caught:
             optics.add_popup_rules(rules)
         assert (caught.value.code, caught.value.message) == (Code.E0101, "Setup not complete. Call setup() first.")
+
+
+class TestNetworkSdkExposure:
+    """The public SDK exposes the network operations and forwards every argument to the layer below."""
+
+    @pytest.fixture
+    def sdk(self):
+        """A bare Optics whose ActionKeyword and Verifier are doubles that record how the SDK called them."""
+        optics = Optics()
+        optics.action_keyword = MagicMock(spec=ActionKeyword)
+        optics.verifier = MagicMock(spec=Verifier)
+        return optics
+
+    def test_the_five_network_operations_are_public(self):
+        exposed = {"start_network_capture", "stop_network_capture", "get_network_responses",
+                   "wait_for_network_response", "assert_network_response"}
+        assert exposed <= set(dir(Optics))
+
+    def test_start_and_stop_network_capture_delegate(self, sdk):
+        assert sdk.start_network_capture() is None
+        assert sdk.stop_network_capture() is None
+        sdk.action_keyword.start_network_capture.assert_called_once_with()
+        sdk.action_keyword.stop_network_capture.assert_called_once_with()
+
+    def test_get_network_responses_forwards_the_pattern_and_store_as(self, sdk):
+        sdk.action_keyword.get_network_responses.return_value = [{"url": "https://api.test/x"}]
+
+        assert sdk.get_network_responses("orders", store_as="got") == [{"url": "https://api.test/x"}]
+        sdk.action_keyword.get_network_responses.assert_called_once_with(url_pattern="orders", store_as="got")
+
+    def test_get_network_responses_keeps_its_defaults(self, sdk):
+        sdk.get_network_responses()
+        sdk.action_keyword.get_network_responses.assert_called_once_with(url_pattern=None, store_as=None)
+
+    def test_wait_for_network_response_forwards_the_timeout_and_store_as(self, sdk):
+        sdk.action_keyword.wait_for_network_response.return_value = {"url": "https://api.test/x"}
+
+        assert sdk.wait_for_network_response("orders", timeout="5", store_as="got") == {"url": "https://api.test/x"}
+        sdk.action_keyword.wait_for_network_response.assert_called_once_with(
+            url_pattern="orders", timeout="5", store_as="got")
+
+    def test_wait_for_network_response_defaults_to_thirty_seconds(self, sdk):
+        sdk.wait_for_network_response("orders")
+        sdk.action_keyword.wait_for_network_response.assert_called_once_with(
+            url_pattern="orders", timeout="30", store_as=None)
+
+    def test_assert_network_response_forwards_every_check_and_event_name(self, sdk):
+        sdk.verifier.assert_network_response.return_value = True
+
+        assert sdk.assert_network_response("orders", status="200", json_path="a.b", expected="42",
+                                           timeout="5", event_name="checked", store_as="ok") is True
+        sdk.verifier.assert_network_response.assert_called_once_with(
+            url_pattern="orders", status="200", json_path="a.b", expected="42",
+            timeout="5", event_name="checked", store_as="ok")
+
+    def test_assert_network_response_keeps_its_defaults(self, sdk):
+        sdk.assert_network_response("orders", status="200")
+        sdk.verifier.assert_network_response.assert_called_once_with(
+            url_pattern="orders", status="200", json_path=None, expected=None,
+            timeout="30", event_name=None, store_as=None)
+
+    def test_an_existing_sdk_wrapper_still_delegates(self, sdk):
+        sdk.action_keyword.get_dialog_message.return_value = "hello"
+
+        assert sdk.get_dialog_message(store_as="x") == "hello"
+        sdk.action_keyword.get_dialog_message.assert_called_once_with(store_as="x")
+
+    def test_the_public_signatures_keep_their_defaults(self):
+        expected = {
+            "get_network_responses": [("url_pattern", None), ("store_as", None)],
+            "wait_for_network_response": [
+                ("url_pattern", inspect.Parameter.empty), ("timeout", "30"), ("store_as", None)],
+            "assert_network_response": [
+                ("url_pattern", inspect.Parameter.empty), ("status", None), ("json_path", None), ("expected", None),
+                ("timeout", "30"), ("event_name", None), ("store_as", None)],
+        }
+        for name, params in expected.items():
+            signature = inspect.signature(getattr(Optics, name))
+            assert [(p.name, p.default) for p in signature.parameters.values() if p.name != "self"] == params
+
+    def test_network_operations_before_setup_fail(self):
+        optics = Optics()
+        for call in (
+            lambda: optics.start_network_capture(),
+            lambda: optics.stop_network_capture(),
+            lambda: optics.get_network_responses(),
+            lambda: optics.wait_for_network_response("orders"),
+            lambda: optics.assert_network_response("orders", status="200"),
+        ):
+            with pytest.raises(ValueError, match="Setup not complete"):
+                call()
