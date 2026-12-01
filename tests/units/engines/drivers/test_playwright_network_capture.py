@@ -248,15 +248,22 @@ def test_reading_while_another_thread_changes_the_capture_does_not_raise():
     capture(driver, *[FakeResponse(f"https://api.test/{i}") for i in range(50)])
 
     stop = threading.Event()
+    # Set once the worker has run a full capture transition, so the reads below overlap live churn
+    # instead of racing a worker thread that may not have executed its first iteration yet.
+    first_transition = threading.Event()
 
     def churn():
         while not stop.is_set():
             driver.start_network_capture()
             driver.stop_network_capture()
+            first_transition.set()
 
     worker = threading.Thread(target=churn)
     worker.start()
     try:
+        # A started thread is not a thread that has run: wait for its first stop transition so a fast
+        # main thread cannot signal stop before the worker touches the capture state.
+        assert first_transition.wait(timeout=5) is True
         # Without a shared lock a clear mid-iteration would raise "deque mutated during iteration".
         for _ in range(1000):
             driver.network_responses("api.test")
