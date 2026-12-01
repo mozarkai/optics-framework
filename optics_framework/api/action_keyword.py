@@ -240,10 +240,12 @@ For system buttons use `press_keycode` with the Android keycode (HOME=3, BACK=4,
 RECENTS=187, ENTER=66). Use `press_by_percentage` only for a target that has no text and no \
 keycode.
 
-The two gesture keywords name directions differently:
+The gesture keywords name directions differently:
 - `scroll` names the way you move through the content: "down" reveals content further down.
 - `swipe_by_percentage` names the way the finger moves: "up" (finger drags bottom to top) reveals \
-content further down.""",
+content further down.
+- `pinch_element` zooms on an element: "out" spreads the fingers to zoom in, "in" brings them \
+together to zoom out.""",
 )
 
 
@@ -330,6 +332,7 @@ class ActionKeyword:
             "enter_text": self.enter_text,
             "scroll": self.scroll,
             "swipe_by_percentage": self.swipe_by_percentage,
+            "pinch_element": self.pinch_element,
             "press_keycode": self.press_keycode,
             "press_by_percentage": self.press_by_percentage,
         }
@@ -1208,6 +1211,45 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "swipe_from_element", act, (direction, swipe_length),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def pinch_element(self, element: str, direction: str = "out", percent: str = "50", index: str = "0",
+                      aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+                      event_name: Optional[str] = None) -> None:
+        """
+        Pinch a specified element in or out, to zoom.
+
+        ``direction`` "out" spreads the fingers apart, which zooms in; "in" brings
+        them together, which zooms out. The keyword succeeds whether or not the
+        app zooms.
+
+        :param element: The element to pinch (text, xpath or image).
+        :param direction: "out" to zoom in, "in" to zoom out.
+        :param percent: Pinch size as a percentage of the element's smaller side (0-100).
+        :param index: Index of the element if multiple matches are found.
+        :param event_name: The event triggering the pinch.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        """
+        choice = direction.strip().lower()
+        if choice not in ("in", "out"):
+            raise OpticsError(Code.E0403, f"direction must be in or out, not '{direction}'")
+        size = _percent(percent, "percent", int)
+
+        def act(located: Any) -> None:
+            if isinstance(located, tuple):
+                x, y = located
+                internal_logger.debug(f"Pinching at coordinates ({x}, {y})")
+                self.driver.pinch(x, y, choice, size, event_name=event_name)
+            else:
+                internal_logger.debug(f"Pinching element '{element}'")
+                self.driver.pinch_element(located, choice, size, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (direction, percent),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 

@@ -866,6 +866,25 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Pinch Element")
+    @fallback_params
+    def pinch_element(
+        self,
+        element: fallback_str,
+        direction: fallback_str = "out",
+        percent: fallback_str = "50",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Pinch an element in or out, to zoom."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.pinch_element(
+            element=cast(str, element),
+            direction=cast(str, direction),
+            percent=cast(str, percent),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Scroll")
     @fallback_params
     def scroll(

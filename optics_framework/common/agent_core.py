@@ -44,7 +44,7 @@ DIRECTIONS = ("up", "down", "left", "right")
 # Keywords that pass without proving the goal was reached; a run of them is flailing.
 NON_VERIFYING_KEYWORDS = (
     "press_by_percentage", "press_by_coordinates", "swipe", "swipe_by_percentage", "swipe_from_element",
-    "scroll", "scroll_from_element", "press_keycode", "sleep", "detect_and_press",
+    "pinch_element", "scroll", "scroll_from_element", "press_keycode", "sleep", "detect_and_press",
     "scroll_until_element_appears", "swipe_until_element_appears",
     "enter_text_direct", "enter_text_using_keyboard",
 )
