@@ -58,6 +58,8 @@ def server_url():
         chromedriver = SeleniumManager().binary_paths(["--browser", "chrome", "--offline"])["driver_path"]
     except Exception as e:
         pytest.skip(f"chromedriver is not installed: {e}")
+    if not chromedriver:
+        pytest.skip("chromedriver is not installed")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
