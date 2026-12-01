@@ -12,7 +12,7 @@ from optics_framework.common.visual_detection import (
     _validated_box,
     parse_visual_locator,
 )
-from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource
+from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_keywords
 
 
 class FakeVisionModel:
@@ -28,7 +28,10 @@ class FakeVisionModel:
             "system": system,
             "temperature": temperature,
         })
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 def _manager(phone, model=None, template_resolver=None):
@@ -131,6 +134,28 @@ def test_visual_strategy_can_back_assertion_visibility():
 
     assert passed is True
     assert len(model.calls) == 1
+
+
+def test_press_element_uses_visual_coordinates_through_the_existing_action_path(tmp_path):
+    model = FakeVisionModel(_found_box())
+    phone = Phone([Node("Pay", (30, 40))])
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+
+    action.press_element("visual:the blue Pay button")
+
+    assert phone.taps == [(30, 40)]
+    assert len(model.calls) == 1
+
+
+def test_visual_provider_errors_are_not_reported_as_element_not_found():
+    failure = OpticsError(Code.E0801, message="vision endpoint unavailable")
+    manager, _ = _manager(Phone([Node("Pay", (30, 40))]), FakeVisionModel(failure))
+
+    with pytest.raises(OpticsError) as caught:
+        list(manager.locate("visual:the blue Pay button"))
+
+    assert caught.value.code == Code.E0801
+    assert "vision endpoint unavailable" in caught.value.message
 
 
 def test_visual_not_found_does_not_return_click_coordinates():
