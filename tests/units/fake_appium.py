@@ -9,11 +9,26 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium import Appium
 
 
-class Element:
-    """A node of the server's page, as the client gets it back from a lookup."""
+# The Flutter Integration driver's lookups, over the attributes of a widget node on the fake page.
+FLUTTER_LOOKUPS = {
+    AppiumBy.FLUTTER_INTEGRATION_KEY: "//*[@key=$value]",
+    AppiumBy.FLUTTER_INTEGRATION_TEXT: "//*[@text=$value]",
+    AppiumBy.FLUTTER_INTEGRATION_TEXT_CONTAINING: "//*[contains(@text, $value)]",
+    AppiumBy.FLUTTER_INTEGRATION_SEMANTICS_LABEL: "//*[@label=$value]",
+    AppiumBy.FLUTTER_INTEGRATION_TYPE: "//*[@widget=$value]",
+}
 
-    def __init__(self, server, node):
-        self.server, self.node = server, node
+
+class Element:
+    """A node of the server's page, as the client gets it back from a lookup. ``parent`` and ``id`` are what a
+    WebElement the client builds for it holds, so its commands reach the server as ``element_command``."""
+
+    def __init__(self, server, node, parent=None):
+        self.server, self.node, self.parent = server, node, parent
+
+    @property
+    def id(self):
+        return self.server.element_id(self.node)
 
     @property
     def text(self):
@@ -35,6 +50,9 @@ class Element:
 
     def send_keys(self, text):
         self.server.received("send_keys", self.node.get("bounds"), text)
+
+    def click(self):
+        self.server.received("clickElement", self.id)
 
 
 class AppiumServer:
@@ -75,7 +93,24 @@ class AppiumServer:
     def commands(self, *names):
         return [entry for entry in self.log if entry[0] in names]
 
+    def element_id(self, node):
+        return node.getroottree().getpath(node)
+
+    def element_command(self, command, params):
+        """A W3C element command, answered from the node it names; any command is logged with that node's id."""
+        element_id = params["id"]
+        node = etree.fromstring(self.page.encode()).getroottree().xpath(element_id)[0]
+        self.received(command, element_id, *(params[key] for key in ("text", "name") if key in params))
+        element = Element(self, node)
+        answers = {"getElementRect": lambda: element.rect, "getElementText": lambda: element.text,
+                   "isElementDisplayed": element.is_displayed,
+                   "getElementAttribute": lambda: element.get_attribute(params.get("name"))}
+        return {"value": answers[command]() if command in answers else None}
+
     def nodes(self, by, value):
+        if by in FLUTTER_LOOKUPS:
+            root = etree.fromstring(self.page.encode()).getroottree()
+            return [Element(self, node) for node in root.xpath(FLUTTER_LOOKUPS[by], value=value)]
         if by == AppiumBy.CLASS_NAME:
             value = f"//*[@class='{value}']"
         elif by == AppiumBy.ACCESSIBILITY_ID:
@@ -112,6 +147,8 @@ class AppiumServer:
                 pass
 
             def execute(self, command, params=None):
+                if params and "id" in params:
+                    return server.element_command(command, params)
                 if command == "newSession":
                     server.sessions += 1
                     requested = params["capabilities"]
@@ -136,13 +173,17 @@ class AppiumServer:
                 return server.page
 
             def find_element(self, by, value):
-                found = server.nodes(by, value)
+                found = self.find_elements(by, value)
                 if not found:
                     raise NoSuchElementException(value)
                 return found[0]
 
             def find_elements(self, by, value):
-                return server.nodes(by, value)
+                server.received("find_elements", by, value)
+                found = server.nodes(by, value)
+                for element in found:
+                    element.parent = self
+                return found
 
             def get_window_size(self):
                 return server.received("get_window_size") or {"width": 1000, "height": 2000}

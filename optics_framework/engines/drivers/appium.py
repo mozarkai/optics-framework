@@ -41,7 +41,7 @@ from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
-from optics_framework.engines.drivers import appium_fields
+from optics_framework.engines.drivers import appium_fields, appium_flutter
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
 from optics_framework.engines.drivers.appium_platforms import (
@@ -411,6 +411,10 @@ class Appium(DriverInterface):
         if platform == ANDROID:
             return platform  # browser and autoWebview sessions are parked in NATIVE_APP on creation
         return platform if platform in MOBILE and not _starts_in_web(self._session_capabilities()) else None
+
+    def finds_flutter_widgets(self) -> bool:
+        """Whether the session runs the Flutter Integration driver, which finds widgets by key, text, semantics label and type."""
+        return appium_flutter.runs_flutter(self._session_capabilities())
 
     def is_web_ui(self) -> bool:
         """Whether the app is a web page in the session's own context (a TV), so its DOM is the element tree."""
@@ -1474,7 +1478,9 @@ class Appium(DriverInterface):
 
     @staticmethod
     def _takes_text(element: Any) -> bool:
-        """A text field by its class, or a desktop control that the driver marks editable, such as a combo box."""
+        """A text field by its class, a desktop control that the driver marks editable, such as a combo box, or a Flutter widget."""
+        if isinstance(element, appium_flutter.FlutterWidget):
+            return True
         class_name = element.get_attribute("className") or element.get_attribute("type") or ""
         return appium_fields.is_field(class_name) or element.get_attribute("editable") == "true"
 

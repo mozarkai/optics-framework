@@ -27,6 +27,8 @@ OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's ex
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
+FLUTTER_PREFIX = "flutter:"
+FLUTTER_FINDERS = ("key", "text", "text-containing", "semantics", "type")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
@@ -318,6 +320,8 @@ def determine_element_type(element):
     element = element.strip()
     el = element.lower()
 
+    if el.startswith(FLUTTER_PREFIX):
+        return "Flutter"
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
     if el.startswith(ID_PREFIX):
@@ -424,9 +428,27 @@ def xpath_problem(xpath: str) -> Optional[str]:
     return None
 
 
+def flutter_finder(element: str) -> tuple[str, str]:
+    """The finder and the value of a ``flutter:<finder>=<value>`` locator."""
+    finder, equals, value = without_prefix(element.strip(), FLUTTER_PREFIX).partition("=")
+    finder = finder.strip().lower()
+    if finder not in FLUTTER_FINDERS or not equals or not value:
+        raise OpticsError(
+            Code.E0205,
+            message=f"'{element}' is not a Flutter locator.",
+            hint=f"Write it as flutter:<finder>=<value>, where the finder is one of {', '.join(FLUTTER_FINDERS)}.",
+        )
+    return finder, value
+
+
 def resolve_locator(element: str) -> str:
-    """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
+    """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop.
+
+    A ``flutter:`` locator is checked and kept as written, since only the Flutter driver reads it."""
     stripped = element.strip()
+    if stripped.lower().startswith(FLUTTER_PREFIX):
+        flutter_finder(stripped)
+        return element
     if not stripped.lower().startswith(ID_PREFIX):
         return element
     element_id = stripped[len(ID_PREFIX):].strip()

@@ -10,11 +10,13 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code, pl
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.engines.drivers import appium_flutter
 from optics_framework.engines.drivers.appium import largest_part
 
 
 class AppiumFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
+    FINDS_FLUTTER_WIDGETS = True
     """
     Appium Find Element Class
     """
@@ -94,10 +96,13 @@ class AppiumFindElement(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
-        return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
+        return element_type in ("Text", "Class", "Flutter") or (element_type == "CSS" and self._web_ui())
 
     def _web_ui(self) -> bool:
         return bool(getattr(self.driver, "is_web_ui", lambda: False)())
+
+    def _flutter_session(self) -> bool:
+        return bool(getattr(self.driver, "finds_flutter_widgets", lambda: False)())
 
     def _query(self, element: str, element_type: str) -> tuple[str, str]:
         """How the driver looks ``element`` up; on a TV the app's DOM holds the text."""
@@ -105,6 +110,8 @@ class AppiumFindElement(ElementSourceInterface):
             return AppiumBy.CSS_SELECTOR, utils.without_prefix(element, "css=")
         if element_type == "Class":
             return AppiumBy.CLASS_NAME, element
+        if element_type == "Flutter":
+            return appium_flutter.query(element)
         text = utils.without_prefix(element, "text=")
         if self._web_ui():
             return AppiumBy.XPATH, utils.dom_text_xpath(text)
@@ -127,6 +134,8 @@ class AppiumFindElement(ElementSourceInterface):
             return None
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
+        elif element_type == 'Flutter':
+            return self._locate_flutter(driver, element, index)
         elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
             by, value = self._query(element, element_type)
             position = 0 if index is None else index
@@ -141,6 +150,25 @@ class AppiumFindElement(ElementSourceInterface):
                 raise ElementNotFound(element)
             return found_element
         return None
+
+    def _locate_flutter(self, driver: WebDriver, element: str, index: Optional[int]) -> appium_flutter.FlutterWidget:
+        by, value = appium_flutter.query(element)
+        # A native session misses at once, so the element's next locator (text, XPath, image) runs on that build.
+        if not self._flutter_session():
+            unsupported = OpticsError(
+                Code.E0104, message=appium_flutter.NOT_A_FLUTTER_SESSION, hint=appium_flutter.NOT_A_FLUTTER_SESSION_HINT
+            )
+            raise ElementNotFound(element, cause=unsupported)
+        try:
+            found = self._find_nth(driver, by, value, index or 0)
+        except NoSuchElementException as e:
+            raise ElementNotFound(element, cause=e) from e
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            raise ElementNotFound(element, cause=e) from e
+        if found is None:
+            raise ElementNotFound(element)
+        return appium_flutter.widget(found)
 
     def _locate_xpath(self, driver: Any, element: str) -> Any:
         try:

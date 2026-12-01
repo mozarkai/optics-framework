@@ -38,6 +38,8 @@ class ElementSourceInterface(ABC):
 
     #: True when this source's elements sit inside another source's screen (a web page in an app) and add to it.
     SUPPLEMENTS_SCREEN_ELEMENTS: bool = False
+    #: True when ``locate`` reads ``flutter:`` locators: widgets of a Flutter app, by key, text, semantics label or type.
+    FINDS_FLUTTER_WIDGETS: bool = False
 
     @abstractmethod
     def capture(self) -> numpy.ndarray:
