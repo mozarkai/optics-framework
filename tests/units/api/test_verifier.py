@@ -92,6 +92,47 @@ class TestIsElement:
         expect_failure(lambda: verifier(Node("Submit", SUBMIT, ocr=True), ocr=True).is_element("Submit", "enabled", 0), Code.E0401,
               "Cannot check the enabled state of 'Submit': it was found only by OCR or image.")
 
+    @pytest.mark.parametrize(("locators", "passes"), [
+        (["Sign in", "Login"], True),
+        (["Sign in", "Log on"], False),
+    ])
+    def test_visible_tries_every_locator_of_an_element(self, tmp_path, locators, passes):
+        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
+                                  modules={"check": [("Is Element", ["${login}", "visible", "0"])]})
+        for locator in locators:
+            keywords.flow_control.session.elements.add_element("login", locator)
+        if passes:
+            assert keywords.flow_control.execute_module("check") == [None]
+        else:
+            expect_failure(lambda: keywords.flow_control.execute_module("check"), Code.E0401,
+                           "check › Is Element: Element 'Log on' is not visible.")
+
+    @pytest.mark.parametrize(("locators", "passes"), [
+        (["Sign in", "Login"], False),
+        (["Login", "Sign in"], False),
+        (["Sign in", "Log on"], True),
+    ])
+    def test_invisible_checks_every_locator_of_an_element(self, tmp_path, locators, passes):
+        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
+                                  modules={"check": [("Is Element", ["${login}", "invisible", "0"])]})
+        for locator in locators:
+            keywords.flow_control.session.elements.add_element("login", locator)
+        if passes:
+            assert keywords.flow_control.execute_module("check") == [None]
+        else:
+            expect_failure(lambda: keywords.flow_control.execute_module("check"), Code.E0401,
+                           "check › Is Element: Element 'Login' is visible but expected invisible.")
+
+
+class TestValidateScreen:
+    @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
+    def test_tries_every_locator_of_an_element(self, tmp_path, locators, found):
+        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
+                                  modules={"check": [("Validate Screen", ["${login}", "timeout=0"])]})
+        for locator in locators:
+            keywords.flow_control.session.elements.add_element("login", locator)
+        assert keywords.flow_control.execute_module("check") == [found]
+
 
 class TestAssertText:
     @pytest.mark.parametrize("node", [

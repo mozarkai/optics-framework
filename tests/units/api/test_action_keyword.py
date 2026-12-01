@@ -95,3 +95,18 @@ class TestScrollUntilElementAppears:
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
+
+
+class TestDetectAndPress:
+    @pytest.mark.parametrize(("locators", "taps"), [
+        (["Sign in", "Login"], [(50, 50)]),
+        (["Sign in", "Log on"], []),
+    ])
+    def test_tries_every_locator_of_an_element(self, tmp_path, locators, taps):
+        phone = Phone([Node("Login", (50, 50))])
+        keywords = phone_keywords(phone, tmp_path,
+                                  modules={"tap": [("Detect And Press", ["${login}", "0"])]})
+        for locator in locators:
+            keywords.flow_control.session.elements.add_element("login", locator)
+        keywords.flow_control.execute_module("tap")
+        assert phone.taps == taps
