@@ -17,6 +17,11 @@ _POPUP_ENDS = (*POPUP_STOPS, Code.E0601)
 _GONE_POLL_S = 0.5
 
 
+def _one_line_ending(text: str) -> str:
+    """A Windows field reports CRLF where a suite writes \\n."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
 
@@ -181,14 +186,15 @@ class Verifier:
 
     def _wait_for_text(self, element: str, expected: str, timeout: float) -> None:
         sensitive = expected.startswith(SENSITIVE_PREFIX)
-        want = utils.strip_sensitive_prefix(expected).strip()
+        written = utils.strip_sensitive_prefix(expected).strip()
+        want = _one_line_ending(written)
         deadline = time.monotonic() + timeout
         while True:
             actual, result, miss = self._read_text(element, max(deadline - time.monotonic(), self._TEXT_MIN_LOOKUP_S))
-            if actual is not None and actual.strip() == want:
+            if actual is not None and _one_line_ending(actual.strip()) == want:
                 return
             if time.monotonic() >= deadline:
-                raise self._text_failure(element, want, sensitive, actual, result, miss)
+                raise self._text_failure(element, written, sensitive, actual, result, miss)
             time.sleep(self._TEXT_POLL_INTERVAL_S)
 
     def _text_failure(
