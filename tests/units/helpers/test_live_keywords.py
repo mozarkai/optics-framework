@@ -32,6 +32,7 @@ def _controller(keyword_map):
     ctrl._action_keyword = None
     ctrl.recorded = []
     ctrl.saved = True
+    ctrl._trace, ctrl._trace_secrets, ctrl._thought = [], set(), None
     ctrl._focus = Focus()
     ctrl._elements_loaded = True
     ctrl.session = SimpleNamespace(elements=ElementData())
