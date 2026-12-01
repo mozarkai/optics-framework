@@ -851,12 +851,17 @@ class ActionKeyword:
         :param event_name: The event triggering the drag.
         """
         def locate_destination():
-            return self._locate_and_act(destination, "drag_element", lambda located: located, index=destination_index)
+            def look():
+                return self._locate_and_act(destination, "drag_element", lambda located: located, index=destination_index)
 
-        # None means self-heal acted instead of locating; look again so a missing destination raises here.
-        target = locate_destination() or locate_destination()
+            # None means self-heal acted instead of locating; look again so a missing destination raises here.
+            return look() or look()
+
+        # Looked up first so a missing destination fails before anything is touched, and again once the source
+        # is located, because locating a web source can scroll the page and move the destination.
+        locate_destination()
         self._locate_and_act(
-            element, "drag_element", lambda located: self.driver.drag(located, target, event_name=event_name),
+            element, "drag_element", lambda located: self.driver.drag(located, locate_destination(), event_name=event_name),
             (destination,), index=index,
         )
 
