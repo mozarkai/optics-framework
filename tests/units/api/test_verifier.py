@@ -103,6 +103,16 @@ class TestIsElement:
         expect_failure(lambda: check.is_element("Loading", "invisible", 0), Code.E0401,
                        "Element 'Loading' is visible but expected invisible.")
 
+    def test_each_locator_of_a_value_gets_the_check_its_sources_can_make(self, verifier, monkeypatch):
+        check = verifier(Node("Loading", SUBMIT, hidden=True), Node("Spinner", (30, 40), hidden=True))
+        # Only "Loading" has no source that tells shown from present, as native text under a web source.
+        monkeypatch.setattr(check.strategy_manager, "can_tell_visible", lambda locators, kind: locators != ["Loading"])
+        check.is_element("Missing|Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Missing|Spinner", "visible", 0), Code.E0401,
+                       "Element 'Missing|Spinner' is not visible.")
+        expect_failure(lambda: check.is_element("Spinner|Loading", "invisible", 0), Code.E0401,
+                       "Element 'Spinner|Loading' is visible but expected invisible.")
+
     def test_a_source_that_cannot_tell_shown_from_present_reads_presence(self, verifier, monkeypatch):
         monkeypatch.delattr(PhoneSource, "assert_elements_visible")
         check = verifier(Node("Loading", SUBMIT, hidden=True))

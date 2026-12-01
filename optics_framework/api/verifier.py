@@ -109,11 +109,34 @@ class Verifier:
 
     def _shown(self, element: str, seconds: float) -> bool:
         """Whether ``element`` is shown: in the page and rendered, so a web element under ``display: none`` is not.
-        Where no configured source tells shown from present (a page-source-only setup), presence is the best read."""
-        groups = self._group_elements_by_type(utils.split_locators(element))
-        visible = all(self.strategy_manager.can_tell_visible(group, kind) for kind, group in groups.items() if group)
-        method = "assert_visibility" if visible else "assert_presence"
-        return self._assert_common(element, seconds, "any", None, False, method_name=method)
+        Each locator is checked for visibility where a configured source can tell shown from present, and for
+        presence where none can (a page-source-only setup), so one locator's sources never decide another's check."""
+        # The two checks share one deadline and run in turn, so a value mixing both kinds can spend it on the first.
+        deadline, misses = time.monotonic() + seconds, []
+        for method, groups in self._checks_by_locator(element).items():
+            if not groups:
+                continue
+            try:
+                parts, _ = self._process_element_groups(groups, max(0.0, deadline - time.monotonic()), "any", method)
+            except OpticsError as e:
+                if not _is_miss(e):
+                    raise
+                misses.append(e)
+                continue
+            if any(parts):
+                return True
+        if misses:
+            raise misses[0]
+        return False
+
+    def _checks_by_locator(self, element: str) -> dict[str, dict[str, list[str]]]:
+        """``element``'s locators by type under the check each gets: visibility where a source can tell, else presence."""
+        checks: dict[str, dict[str, list[str]]] = {"assert_visibility": {}, "assert_presence": {}}
+        for kind, locators in self._group_elements_by_type(utils.split_locators(element)).items():
+            for locator in locators:
+                method = "assert_visibility" if self.strategy_manager.can_tell_visible([locator], kind) else "assert_presence"
+                checks[method].setdefault(kind, []).append(locator)
+        return checks
 
     def _present(self, element: str, seconds: float, begin: bool = True) -> bool:
         try:
