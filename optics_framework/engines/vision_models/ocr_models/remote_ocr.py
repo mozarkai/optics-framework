@@ -23,8 +23,6 @@ class RemoteOCR(TextInterface):
             internal_logger.error(
                 f"No configuration found for {self.DEPENDENCY_TYPE}: {self.NAME}")
             raise ValueError("Remote OCR is not enabled in config")
-        internal_logger.debug(f"Using configuration for {self.DEPENDENCY_TYPE}: {self.NAME}")
-        internal_logger.debug(f"Remote OCR config: {config}")
         # Provide a unified getter for both dicts and Config objects
         self.ocr_url = config.get("url", None)
         caps = config.get("capabilities", {}) or {}

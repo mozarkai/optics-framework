@@ -42,7 +42,6 @@ class PlaywrightScreenshot(EncodedScreenshotSource):
         """
         page = self._require_page()
         try:
-            internal_logger.debug("Capturing Playwright screenshot")
             return self.driver.run(page.screenshot(full_page=False, scale="css"))
         except Exception as e:
             internal_logger.warning(

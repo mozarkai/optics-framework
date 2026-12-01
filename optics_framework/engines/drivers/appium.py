@@ -769,8 +769,6 @@ class Appium(DriverInterface):
 
         try:
             result = self._execute_script_with_args(driver, script, normalized_args)
-            internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
-            internal_logger.debug(f"Script execution result: {result}")
             return result
         except Exception as e:
             self._handle_script_execution_error(script, e)
@@ -1115,7 +1113,6 @@ class Appium(DriverInterface):
     def initialise_setup(self) -> None:
         """Initialize the Appium setup by starting the session."""
         self.start_session()
-        internal_logger.debug("Appium setup initialized.")
 
     def launch_app(
         self,
@@ -1142,7 +1139,6 @@ class Appium(DriverInterface):
             # With no app named, bring back the session's own app: launch_other_app may have put another in front.
             self._bring_to_front(app_identifier or self._own_app())
 
-        internal_logger.debug(f"Launched application with event: {event_name}")
         return session_id if session_id else None
 
     def _own_app(self) -> Optional[str]:
@@ -1193,7 +1189,6 @@ class Appium(DriverInterface):
                 return
 
             self._activate_app(driver, app_name)
-            internal_logger.debug(f"Activated app: {app_name}")
 
         except OpticsError:
             # Preserve original OpticsError without wrapping
@@ -1217,7 +1212,6 @@ class Appium(DriverInterface):
             element.click()
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-                internal_logger.debug(f"Clicked on element: {element} at {timestamp}")
         except Exception as e:
             internal_logger.debug(e)
 
@@ -1234,7 +1228,6 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"Failed to tap at ({x}, {y})", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-        internal_logger.debug(f"Tapped at coordinates ({x}, {y})")
 
     @supported_on(*POINTER)
     def swipe(
@@ -1442,7 +1435,6 @@ class Appium(DriverInterface):
         if isinstance(text, SpecialKey):
             self._press_special_key_in(element, text)
         else:
-            internal_logger.debug(f"Entering text into element: {element}")
             field = self._field_for(element)
             try:
                 field.send_keys(utils.strip_sensitive_prefix(str(text)))
@@ -1457,11 +1449,9 @@ class Appium(DriverInterface):
         if self._is_desktop():
             self._press_desktop_key_in(element, key)
         elif keycode:
-            internal_logger.debug(f"Pressing SpecialKey in element: {key}. Keycode: {keycode}")
             self._require_driver().press_keycode(keycode)
         else:
             internal_logger.warning(f"Unknown special key in element: {key}")
-            internal_logger.debug(f"Unknown special key in element, treating as text: {key}")
             element.send_keys(utils.strip_sensitive_prefix(str(key)))
 
     @_on_tv
@@ -1469,7 +1459,6 @@ class Appium(DriverInterface):
     def clear_text_element(self, element: Any, event_name: Optional[str] = None) -> None:
         if event_name:
             self.event_sdk.capture_event(event_name)
-        internal_logger.debug(f"Clearing text in element: {element}")
         self._field_for(element).clear()
 
     @staticmethod
@@ -1684,19 +1673,13 @@ class Appium(DriverInterface):
         if isinstance(text, SpecialKey):
             keycode = self.KEYCODE_MAP.get(text)
             if keycode:
-                internal_logger.debug(
-                    f"Pressing Detected SpecialKey: {text}. Keycode: {keycode}"
-                )
-                internal_logger.debug(f"Pressing SpecialKey: {text}")
                 driver.press_keycode(keycode)
             else:
                 internal_logger.warning(f"Unknown special key: {text}")
-                internal_logger.debug(f"Unknown special key, treating as text: {text}")
                 text_to_send = utils.strip_sensitive_prefix(str(text))
                 driver.execute_script(self.MOBILE_TYPE_COMMAND, {"text": text_to_send})
         else:
             text_to_send = utils.strip_sensitive_prefix(str(text))
-            internal_logger.debug(f"Entering {len(text_to_send)} characters")
             driver.execute_script(self.MOBILE_TYPE_COMMAND, {"text": text_to_send})
 
     @supported_on(*POINTER)
@@ -1704,7 +1687,6 @@ class Appium(DriverInterface):
         driver = self._require_driver()
         if event_name:
             self.event_sdk.capture_event(event_name)
-        internal_logger.debug("Clearing text input")
         select_all = self._require_profile().select_all_chord
         if select_all:
             driver.execute_script(_XA11Y_CHORD, {"keys": select_all})
@@ -1716,12 +1698,10 @@ class Appium(DriverInterface):
         driver = self._require_driver()
         if event_name:
             self.event_sdk.capture_event(event_name)
-        internal_logger.debug(f"Pressing keycode: {keycode}")
         profile = self._require_profile()
         if profile.keycode_strategy == KEYCODE_RC_NAMED:
             rc_key = profile.resolve_rc_key(utils.strip_sensitive_prefix(str(keycode)))
             payload = {"key": rc_key, **profile.rc_extra_payload}
-            internal_logger.debug(f"{profile.rc_command} -> {payload}")
             driver.execute_script(profile.rc_command, payload)
         elif profile.keycode_strategy == KEYCODE_CHORD:
             driver.execute_script(_XA11Y_CHORD, {"keys": utils.strip_sensitive_prefix(str(keycode))})
@@ -1732,12 +1712,9 @@ class Appium(DriverInterface):
         """Send a SpecialKey via keycode or mobile:type fallback."""
         keycode = self.KEYCODE_MAP.get(text)
         if keycode is not None:
-            internal_logger.debug(f"Pressing Detected SpecialKey: {text}. Keycode: {keycode}")
-            internal_logger.debug(f"Pressing SpecialKey: {text}")
             driver.press_keycode(keycode)
             return
         internal_logger.warning(f"Unknown special key: {text}")
-        internal_logger.debug(f"Unknown special key, treating as text: {text}")
         driver.execute_script(
             self.MOBILE_TYPE_COMMAND, {"text": utils.strip_sensitive_prefix(str(text))}
         )
@@ -1745,7 +1722,6 @@ class Appium(DriverInterface):
     def _handle_string_keyboard_input(self, driver: WebDriver, text_value: str) -> None:
         """Type a string character-by-character, flushing unmapped chars via mobile:type."""
         text_value = utils.strip_sensitive_prefix(text_value)
-        internal_logger.debug(f"Entering {len(text_value)} characters using keyboard (per-char)")
         buffer: List[str] = []
         for ch in text_value:
             keycode = self.get_char_as_keycode(ch)
@@ -1889,12 +1865,9 @@ class Appium(DriverInterface):
         window_size = driver.get_window_size()
         screen_width = window_size["width"]
         screen_height = window_size["height"]
-        internal_logger.debug(f"Appium Window Size: {screen_width, screen_height}")
         screenshot_height, screenshot_width = screenshot.shape[:2]
-        internal_logger.debug(f"screenshot size: {screenshot_width, screen_height}")
         scaled_x = int(x * screen_width / screenshot_width)
         scaled_y = int(y * screen_height / screenshot_height)
-        internal_logger.debug(f"scaled values : {scaled_x, scaled_y}")
         return scaled_x, scaled_y
 
     # action keywords
@@ -1911,7 +1884,6 @@ class Appium(DriverInterface):
                 raise OpticsError(Code.E0401, message=f"Error occurred while clicking on element: {plain(e)}", cause=e) from e
         if event_name and timestamp is not None:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-            internal_logger.debug("Clicked on element: %s at %s", element, timestamp)
 
     @supported_on(*POINTER)
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
@@ -1925,7 +1897,6 @@ class Appium(DriverInterface):
             event_name (str | None): The name of the event to trigger, if any.
         """
         coor_x, coor_y = int(coor_x), int(coor_y)
-        internal_logger.debug(f"Pressing at coordinates: ({coor_x}, {coor_y})")
         self.tap_at_coordinates(coor_x, coor_y, event_name=event_name)
 
     @supported_on(*POINTER)
@@ -2272,7 +2243,6 @@ class Appium(DriverInterface):
             driver.execute_script("mobile: deepLink", args)
         except WebDriverException as e:
             raise OpticsError(Code.E0401, message=f"Failed to open '{deeplink}': {e.msg}", cause=e) from e
-        internal_logger.debug(f"Android deep link launched: {deeplink}")
 
     def _open_ios_deeplink(
             self,
@@ -2286,7 +2256,3 @@ class Appium(DriverInterface):
         )
 
         driver.get(deeplink)
-
-        internal_logger.debug(
-            f"iOS deep link launched: {deeplink}"
-        )

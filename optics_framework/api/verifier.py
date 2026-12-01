@@ -70,8 +70,6 @@ class Verifier:
         :param rule: The rule used for verification ("all" or "any").
         :param event_name: The name of the event associated with the verification, if any.
         """
-        internal_logger.debug(f"Validating element: {element}")
-        internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         seconds, rule = int(timeout), checked_rule(rule)
         self._popup_step("validate_element", element, lambda: self._assert_common(
             element, seconds, rule, event_name, True, method_name="assert_presence"))
@@ -406,8 +404,6 @@ class Verifier:
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the verification, if any.
         """
-        internal_logger.debug(f"Validating screen for elements: {elements}")
-        internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         try:
             seconds, rule = int(timeout), checked_rule(rule)
             self._popup_step("validate_screen", elements, lambda: self._assert_common(
@@ -430,10 +426,8 @@ class Verifier:
         :param event_name: The name of the event associated with the screenshot capture, if any.
         :return: The path to the captured screenshot.
         """
-        internal_logger.debug("Capturing screenshot")
         screenshot = self.strategy_manager.capture_screenshot()
         if screenshot is not None:
-            internal_logger.debug("Screenshot captured successfully")
             utils.save_screenshot(screenshot, "capture_screenshot", output_dir=self.capture_output_dir)
             screenshot = utils.encode_numpy_to_base64(screenshot)
         else:
@@ -452,11 +446,9 @@ class Verifier:
         :param event_name: The name of the event associated with the page source capture, if any.
         :return: Dict with "page_source" and "timestamp" keys.
         """
-        internal_logger.debug("Capturing page source")
         result = self.strategy_manager.capture_pagesource()
         if result is not None:
             page_source, timestamp = result
-            internal_logger.debug(f"Page source captured at timestamp: {timestamp}")
             utils.save_page_source(page_source, timestamp, self.capture_output_dir)
             if event_name:
                 self.event_sdk.capture_event(event_name)

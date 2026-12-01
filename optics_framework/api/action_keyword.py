@@ -1200,10 +1200,8 @@ class ActionKeyword:
         def act(located: Any) -> None:
             if isinstance(located, tuple):
                 x, y = located
-                internal_logger.debug(f"Swiping from coordinates ({x}, {y})")
                 self.driver.swipe(x, y, direction, length, event_name=event_name)
             else:
-                internal_logger.debug(f"Swiping from element '{element}'")
                 self.driver.swipe_element(located, direction, length, event_name=event_name)
 
         self._locate_and_act(
@@ -1277,10 +1275,8 @@ class ActionKeyword:
         def act(located: Any) -> None:
             if isinstance(located, tuple):
                 x, y = located
-                internal_logger.debug(f"Swiping from coordinates ({x}, {y})")
                 self.driver.swipe(x, y, direction, length, event_name=event_name)
             else:
-                internal_logger.debug(f"Swiping from element '{element}'")
                 self.driver.swipe_element(located, direction, length, event_name=event_name)
 
         self._locate_and_act(
@@ -1309,11 +1305,9 @@ class ActionKeyword:
         def act(located: Any) -> None:
             if isinstance(located, tuple):
                 x, y = located
-                internal_logger.debug(f"Entering text at coordinates ({x}, {y})")
                 self.driver.press_coordinates(x, y, event_name=event_name)
                 self.driver.enter_text(typed, event_name=event_name)
             else:
-                internal_logger.debug(f"Entering text into element '{element}'")
                 self.driver.enter_text_element(located, typed, event_name=event_name)
 
         self._locate_and_act(
@@ -1370,11 +1364,9 @@ class ActionKeyword:
         def act(located: Any) -> None:
             if isinstance(located, tuple):
                 x, y = located
-                internal_logger.debug(f"Entering a number at coordinates ({x}, {y})")
                 self.driver.press_coordinates(x, y, event_name=event_name)
                 self.driver.enter_text(str(number), event_name=event_name)
             else:
-                internal_logger.debug(f"Entering a number into element '{element}'")
                 self.driver.enter_text_element(located, str(number), event_name=event_name)
 
         self._locate_and_act(
@@ -1420,12 +1412,10 @@ class ActionKeyword:
         def act(located: Any) -> None:
             if isinstance(located, tuple):
                 x, y = located
-                internal_logger.debug(f"Clearing text at coordinates ({x}, {y})")
                 self.driver.press_coordinates(
                     x, y, event_name=event_name)
                 self.driver.clear_text(event_name=event_name)
             else:
-                internal_logger.debug(f"Clearing text from element '{element}'")
                 self.driver.clear_text_element(located, event_name=event_name)
 
         self._locate_and_act(
@@ -1501,8 +1491,6 @@ class ActionKeyword:
                 args = [args_value]
             else:
                 args = [args_value] if not isinstance(args_value, list) else args_value
-
-            internal_logger.debug(f'Parsed JSON: script="{script}", args={args}')
         except json.JSONDecodeError as e:
             internal_logger.debug(f'Not valid JSON, using as script directly: {e}')
 
@@ -1543,5 +1531,4 @@ class ActionKeyword:
             result = self.driver.execute_script(script, *args, event_name=event_name)
         else:
             result = self.driver.execute_script(script, event_name=event_name)
-        internal_logger.debug(f'Script execution result: {result}')
         return result

@@ -43,8 +43,6 @@ class JUnitHandlerRegistry:
             event_manager.subscribe("junit", handler)
 
             self._handlers[session_id] = handler
-            internal_logger.debug(f"Setup JUnit handler for session {session_id}: {junit_path}")
-            internal_logger.debug(f"Session {session_id} EventManager has {len(event_manager.subscribers)} subscribers: {list(event_manager.subscribers.keys())}")
 
     def _get_session_junit_path(self, session_id: str, config: Config) -> Path:
         """Generate the canonical JUnit XML output path.
@@ -76,7 +74,6 @@ class JUnitHandlerRegistry:
             if session_id in self._handlers:
                 self._handlers[session_id].close()
                 del self._handlers[session_id]
-                internal_logger.debug(f"Cleaned up JUnit handler for session {session_id}")
 
     def get_handler(self, session_id: str) -> Optional["JUnitEventHandler"]:
         """Get the JUnit handler for a specific session."""
@@ -94,7 +91,6 @@ class JUnitHandlerRegistry:
             handler = self.get_handler(session_id)
             if handler:
                 handler.close()
-                internal_logger.debug(f"Flushed JUnit handler for session {session_id}")
 
 _junit_handler_registry = JUnitHandlerRegistry()
 on_shutdown(_junit_handler_registry.close_all)
@@ -207,8 +203,6 @@ class JUnitEventHandler(EventSubscriber):
         self.started_names: Dict[str, set[str]] = {}
         self.start_errors: Dict[str, tuple[str, str]] = {}
 
-        internal_logger.debug(f"Initialized JUnitEventHandler with output: {self.output_path}")
-
     def plan_run(
         self, session_id: str, plan: List[PlannedCase], start_error: str | None = None, start_code: str = "",
     ) -> None:
@@ -221,8 +215,6 @@ class JUnitEventHandler(EventSubscriber):
             self.start_errors[session_id] = (start_error, start_code)
 
     async def on_event(self, event: Event) -> None:
-        internal_logger.debug(
-            f"JUnitEventHandler received event: {event.model_dump()}")
         self.json_events.append(event.model_dump())
         session_id = event.extra.get("session_id") if event.extra else None
         if not session_id and event.entity_type == EntityType.TEST_CASE:
@@ -257,8 +249,6 @@ class JUnitEventHandler(EventSubscriber):
 
     def _handle_test_case_event(self, event: Event, session_suite: ET.Element, session_id: str) -> None:
         event_time = getattr(event, 'timestamp', time.time())
-        internal_logger.debug(
-            f"Handling test_case event: id={event.entity_id}, status={event.status}, timestamp={event_time}")
         if event.status == EventStatus.NOT_RUN and event.entity_id not in self.testcase_cases:
             self.started_names.setdefault(session_id, set()).add(event.name)
             self._add_not_run(session_suite, session_id, self._planned(session_id, event.name), event.message)
@@ -275,8 +265,6 @@ class JUnitEventHandler(EventSubscriber):
             self.started_names.setdefault(session_id, set()).add(event.name)
             session_suite.set("tests", str(
                 int(session_suite.get("tests", "0")) + 1))
-            internal_logger.debug(
-                f"Created testcase: id={event.entity_id}, start_time={event_time}")
         elif event.entity_id in self.testcase_cases:
             testcase = self.testcase_cases[event.entity_id]
             elapsed = event_time - self.start_times.get(event.entity_id, event_time)
@@ -322,7 +310,6 @@ class JUnitEventHandler(EventSubscriber):
                 ET.SubElement(args_element, "arg").text = str(arg)
 
         if event.logs:
-            internal_logger.debug(f"Keyword {event.name} has logs: {event.logs}")
             for message in event.logs:
                 ET.SubElement(kw_element, "log").text = message
 
@@ -387,7 +374,6 @@ class JUnitEventHandler(EventSubscriber):
 
     def flush(self):
         try:
-            internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
             _mask_tree(self.testsuites)

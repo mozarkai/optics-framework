@@ -124,7 +124,6 @@ class Runner:
 
 async def queue_event(event: Event, event_manager) -> None:
     """Queue an event for async processing."""
-    internal_logger.debug(f"Queueing event: {event.model_dump()}")
     await event_manager.publish_event(event)
 
 
@@ -135,7 +134,6 @@ _STOPS = (KeyboardInterrupt, SystemExit)
 def queue_event_sync(event: Event, event_manager) -> None:
     """Queue an event synchronously for pytest."""
     event = redact_event(event)
-    internal_logger.debug(f"Queueing event (sync): {event.model_dump()}")
     for _, subscriber in event_manager.subscribers.items():
         try:
             _run_to_completion(subscriber.on_event(event))
@@ -326,11 +324,6 @@ class TestRunner(Runner):
             test_state[current_test.name] = test_result
             current_test = current_test.next
         self.result_printer.test_state = test_state
-        internal_logger.debug(
-            "Initialized test_state: %s with %d modules",
-            test_state.keys(),
-            sum(len(m.modules) for m in test_state.values())
-        )
 
     def _extra(
         self, test_case: str, module: str = "N/A", keyword: str = "N/A"
@@ -349,7 +342,6 @@ class TestRunner(Runner):
         resolved_value = self.elements.get_first(var_name)
         if resolved_value is None:
             raise undefined_element(var_name)
-        internal_logger.debug(f"Resolved '{param}' to '{resolved_value}'")
         return resolved_value
 
     def _init_test_case(self, test_case: str) -> TestCaseResult:
@@ -378,9 +370,6 @@ class TestRunner(Runner):
                     return module_result
                 for keyword_result in module_result.keywords:
                     if keyword_result.id == keyword_id:
-                        internal_logger.debug(
-                            f"Found keyword: {keyword_result.name} (id: {keyword_id})"
-                        )
                         return keyword_result
                 raise ValueError(
                     f"Keyword id {keyword_id} not found in module {module.name}"
@@ -409,9 +398,6 @@ class TestRunner(Runner):
         if elapsed is not None:
             result.elapsed = f"{elapsed:.2f}s"
         if test_case_name:
-            internal_logger.debug(
-                f"Updating status for {result.__class__.__name__}: {result.name} -> {status}"
-            )
             test_case_result = self.result_printer.test_state.get(test_case_name)
             if test_case_result:
                 self.result_printer.print_tree_log(test_case_result)
@@ -765,7 +751,6 @@ class TestRunner(Runner):
         try:
             screenshot = strategy_manager.capture_screenshot()
             utils.save_screenshot(screenshot, "end_of_run", output_dir)
-            internal_logger.debug("End-of-run screenshot saved.")
         except Exception as e:
             internal_logger.warning("End-of-run screenshot skipped: %s", e)
 
@@ -781,7 +766,6 @@ class TestRunner(Runner):
                 return page_source, timestamp
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
             save(mask_secrets(page_source), timestamp, output_dir)
-            internal_logger.debug("End-of-run page source saved.")
             return page_source, timestamp
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
@@ -797,7 +781,6 @@ class TestRunner(Runner):
             searchable = extract_visible_text(page_source)
             matched = detect_errors_in_text(searchable, error_defs.get_all(), context_label="end_of_run")
             if not matched:
-                internal_logger.debug("No user-defined errors detected in end-of-run page source.")
                 return
             for m in matched:
                 execution_logger.warning(
@@ -808,7 +791,6 @@ class TestRunner(Runner):
             out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
             with open(out_path, "w", encoding="utf-8") as f:
                 json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
-            internal_logger.debug("Detected errors written to %s", out_path)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
             self.result_printer.print_tree_log(detection)
@@ -1534,9 +1516,6 @@ class PytestRunner(Runner):
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
         conftest_path = f"{temp_dir}/conftest.py"
-        extra = {"test_cases": ", ".join(test_cases)}
-
-        internal_logger.debug(f"Generating test file: {test_file_path}", extra=extra)
 
         with open(conftest_path, "w") as f:
             f.write("""
@@ -1554,7 +1533,6 @@ def runner():
             f"    assert result.status == 'PASS', 'Test case failed with status: ' + result.status\n"
             for i, tc in enumerate(test_cases)
         )
-        internal_logger.debug(f"Generated test code:\n{test_code}", extra=extra)
         with open(test_file_path, "w") as f:
             f.write(test_code)
 

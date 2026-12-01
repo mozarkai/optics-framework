@@ -1,5 +1,4 @@
 from optics_framework.common.text_interface import TextInterface
-from optics_framework.common.logging_config import internal_logger
 import pytesseract
 import cv2
 
@@ -22,7 +21,6 @@ class PytesseractHelper(TextInterface):
         :raises RuntimeError: If Pytesseract fails to initialize.
         """
         self.pytesseract_config = "--oem 3 --psm 6"
-        # internal_logger.debug(f"Pytesseract initialized with config: {self.pytesseract_config}")
 
     def detect_text(self, image):
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -47,5 +45,4 @@ class PytesseractHelper(TextInterface):
 
                 detected_texts.append((bbox, text, conf))
 
-        internal_logger.debug(f"Pytesseract detected texts: {detected_texts}")
         return binary_image, detected_texts

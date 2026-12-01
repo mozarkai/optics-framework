@@ -76,11 +76,7 @@ class SeleniumDriver(DriverInterface):
                 options=options
             )
             if event_name:
-                internal_logger.debug(
-                    f"Starting Selenium session with event: {event_name}")
                 self.event_sdk.capture_event(event_name)
-            internal_logger.debug(
-                f"Started Selenium session at {self.selenium_server_url} with browser: {browser_name_val}")
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
             raise
@@ -133,10 +129,7 @@ class SeleniumDriver(DriverInterface):
         if self.driver is not None:
             try:
                 self.driver.quit()
-                internal_logger.debug("Selenium session ended")
                 if event_name:
-                    internal_logger.debug(
-                        f"Ending Selenium session with event: {event_name}")
                     self.event_sdk.capture_event(event_name)
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
@@ -157,7 +150,6 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         try:
             self.driver.close()
-            internal_logger.debug(f"Forcefully terminated app: {app_name}")
             if event_name:
                 self.event_sdk.capture_event(event_name)
         except Exception as e:
@@ -180,11 +172,7 @@ class SeleniumDriver(DriverInterface):
         try:
             self.driver.get(self.browser_url)
             if event_name:
-                internal_logger.debug(
-                    f"Launching app at {self.browser_url} with event: {event_name}")
                 self.event_sdk.capture_event(event_name)
-            internal_logger.debug(
-                f"Launched web app at {self.browser_url} with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to launch app at {self.browser_url}: {e}")
             raise
@@ -195,10 +183,7 @@ class SeleniumDriver(DriverInterface):
                 raise RuntimeError(self.SETUP_NOT_INITIALIZED)
             self.driver.get(app_name)
             if event_name:
-                internal_logger.debug(
-                    f"Launching other app at {app_name} with event: {event_name}")
                 self.event_sdk.capture_event(event_name)
-            internal_logger.debug(f"Launched other app at {app_name} with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to launch other app at {app_name}: {e}")
             raise RuntimeError(f"Selenium failed to launch other app: {e}")
@@ -286,8 +271,6 @@ class SeleniumDriver(DriverInterface):
             for _ in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
                 element.click()
-            internal_logger.debug(
-                f"Pressed element {repeat} times with event: {event_name}")
             if event_name and timestamp is not None:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
@@ -310,7 +293,6 @@ class SeleniumDriver(DriverInterface):
             self.driver.execute_script(script)
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-            internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to click at coordinates: {e}")
             raise
@@ -343,7 +325,6 @@ class SeleniumDriver(DriverInterface):
                 active_element.send_keys(strip_sensitive_prefix(text))
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-            internal_logger.debug(f"Typed '{text}' into active element with event: {event_name}")
         else:
             internal_logger.error("No active element to type into.")
             raise RuntimeError("No active element to type into.")
@@ -357,8 +338,6 @@ class SeleniumDriver(DriverInterface):
             element.clear()  # Clear existing text first
             timestamp = self.event_sdk.get_current_time_for_events()
             element.send_keys(strip_sensitive_prefix(text))
-            internal_logger.debug(
-                f"Entered text '{text}' into element with event: {event_name}")
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
@@ -398,7 +377,6 @@ class SeleniumDriver(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event(event_name)
             active_element.clear()
-            internal_logger.debug(f"Cleared text in active element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear active element: {e}")
             raise
@@ -409,7 +387,6 @@ class SeleniumDriver(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event(event_name)
             element.clear()
-            internal_logger.debug(f"Cleared text in specified element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
             raise
@@ -436,7 +413,6 @@ class SeleniumDriver(DriverInterface):
                 self.driver.execute_script("window.scrollBy(window.innerWidth, 0);")
             elif direction == "left":
                 self.driver.execute_script("window.scrollBy(-window.innerWidth, 0);")
-            internal_logger.debug(f"Scrolled {direction} with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to scroll {direction}: {e}")
             raise
@@ -485,10 +461,7 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
         try:
-            result = self.driver.execute_script(script, *args)
-            internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
-            internal_logger.debug(f"Script execution result: {result}")
-            return result
+            return self.driver.execute_script(script, *args)
         except Exception as e:
             internal_logger.error(f"Failed to execute script: {e}")
             raise

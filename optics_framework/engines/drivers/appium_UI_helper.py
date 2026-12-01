@@ -110,7 +110,6 @@ class UIHelper:
         page_source = self.driver.driver.page_source
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
         self.root = self.tree.getroot()
-        internal_logger.debug(f"Page source fetched at: {time_stamp}")
         return page_source, time_stamp
 
     # fetching page source and handling UI tree
@@ -124,15 +123,11 @@ class UIHelper:
         new_hash = utils.compute_hash(page_source)
 
         if self.prev_hash == new_hash:
-            internal_logger.debug(
-                "\nPage source unchanged. Skipping further processing.\n"
-            )
             return None, time_stamp
 
         self.prev_hash = new_hash
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
         self.root = self.tree.getroot()
-        internal_logger.debug(f"Page source fetched at: {time_stamp}")
         return page_source, time_stamp
 
     def find_xpath_from_text(self, text):
@@ -158,18 +153,15 @@ class UIHelper:
         """
         Process the given XPath and return the exact path from the UI tree after applying various matching strategies.
         """
-        internal_logger.debug(f"Finding Xpath {xpath}...")
         _, time_stamp = (
             self.get_page_source()
         )  # Fetch UI tree when processing the XPath
         try:
             # 1. Exact Match
             try:
-                # internal_logger.debug(f'Finding Xpath using exact match')
                 found_xpath = self.find_exact(xpath)
 
                 if found_xpath:
-                    internal_logger.debug("Xpath found using exact match")
                     return found_xpath, time_stamp
             except Exception as e:
                 internal_logger.debug(
@@ -180,7 +172,6 @@ class UIHelper:
             try:
                 found_xpath = self.find_relative(xpath)
                 if found_xpath:
-                    internal_logger.debug("Xpath found using relative match")
                     return found_xpath, time_stamp
             except Exception as e:
                 internal_logger.debug(
@@ -192,7 +183,6 @@ class UIHelper:
                 try:
                     found_xpath = self.find_partial(xpath)
                     if found_xpath:
-                        internal_logger.debug("Xpath found using partial match")
                         return found_xpath, time_stamp
                 except Exception as e:
                     internal_logger.debug(
@@ -203,7 +193,6 @@ class UIHelper:
                 try:
                     found_xpath = self.find_attribute_match(xpath)
                     if found_xpath:
-                        internal_logger.debug("Xpath found using attribute match")
                         return found_xpath, time_stamp
                 except Exception as e:
                     internal_logger.debug(
@@ -211,9 +200,6 @@ class UIHelper:
                     )
 
             # If no match is found
-            internal_logger.debug(
-                f"No match found for XPath '{xpath}' after applying all strategies."
-            )
             return None, None
         except Exception as e:
             internal_logger.debug(
@@ -226,7 +212,6 @@ class UIHelper:
         try:
             elements = self.root.xpath(xpath)
             if elements:
-                internal_logger.debug(f"Exact XPath: {xpath}")
                 return xpath
         except Exception as e:
             internal_logger.debug(f"Exact match error: {e}")
@@ -235,13 +220,9 @@ class UIHelper:
     def find_relative(self, xpath):
         """Attempts to match a simplified, relative XPath."""
         relative_xpath = self.make_relative(xpath)
-        internal_logger.debug(f"Relative XPath: {relative_xpath}")
         try:
             elements = self.root.xpath(relative_xpath)
             if elements:
-                internal_logger.debug(
-                    f"Relative match found, element type: {type(elements[0])}"
-                )
                 # Use ElementTree.getpath()
                 return self.simplify_xpath(elements[0])
         except Exception as e:
@@ -314,13 +295,9 @@ class UIHelper:
     def find_partial(self, xpath):
         """Attempts partial matching using `contains()` in XPath."""
         partial_xpath = self.make_partial_match(xpath)
-        internal_logger.debug(f"Partial XPath: {partial_xpath}")
         try:
             elements = self.root.xpath(partial_xpath)
             if elements:
-                internal_logger.debug(
-                    f"Partial match found, element type: {type(elements[0])}"
-                )
                 # Use ElementTree.getpath()
                 return self.simplify_xpath(elements[0])
         except Exception as e:
@@ -359,12 +336,8 @@ class UIHelper:
                 best_match = element
 
         if best_fuzzy_score >= 70:
-            internal_logger.debug(
-                f"Fuzzy match found with score {best_fuzzy_score}, element: {best_match}"
-            )
             return self.simplify_xpath(best_match)
 
-        internal_logger.debug("No match found using attribute matching.")
         return None
 
     def _element_match(self, element, input_attributes):
@@ -384,14 +357,12 @@ class UIHelper:
     def _attribute_match(self, attr, input_value, elem_value):
         """True for a match to take at once, the suffix score when only the prefixes are close, else None."""
         if input_value == elem_value:
-            internal_logger.debug(f"Exact match found for {attr}: {elem_value}")
             return True
         input_prefix, input_suffix = self.split_element(input_value)
         elem_prefix, elem_suffix = self.split_element(elem_value)
         if not self.fuzzy_match_prefix(input_prefix, elem_prefix):
             return None
         if input_suffix == elem_suffix:
-            internal_logger.debug(f"Attribute match found for {attr} with exact suffix match: {elem_value}")
             return True
         return fuzz.ratio(input_suffix or "", elem_suffix or "")
 
@@ -419,9 +390,7 @@ class UIHelper:
         described = next((attr for attr in ("content-desc", "label", "text", "value") if attr in attributes), None)
         if described:
             parts.append(f"[contains(@{described}, {utils.xpath_literal(attributes[described])})]")
-        simplified_xpath = "".join(parts)
-        internal_logger.debug(f"Simplified XPath: {simplified_xpath}")
-        return simplified_xpath
+        return "".join(parts)
 
     def extract_key_attributes(self, element):
         """
@@ -467,8 +436,6 @@ class UIHelper:
                 if not value:
                     continue
                 if value == element:
-                    internal_logger.debug("Exact match found.")
-                    internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
                         "strategy": strategy_name,
                         "locator": value,
@@ -476,8 +443,6 @@ class UIHelper:
                         "timestamp": time_stamp,
                     }
                 if "/" in value and value.rsplit("/", 1)[-1] == element:
-                    internal_logger.debug("Exact suffix match found.")
-                    internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
                         "strategy": strategy_name,
                         "locator": value,
@@ -508,7 +473,6 @@ class UIHelper:
             return exact
 
         if strict:
-            internal_logger.debug(f"Strict matching enabled; no exact match found for '{element}'.")
             return None
 
         return self._find_best_fuzzy_candidate(element, strategies, time_stamp)
@@ -535,15 +499,9 @@ class UIHelper:
                     best_candidate = (strategy_name, value, elem.attrib)
 
         if not best_candidate or best_score < 80:
-            internal_logger.debug(
-                f"No matching element found in any of the locator strategies for '{element}'."
-            )
             return None
 
         strategy_name, value, attributes = best_candidate
-        internal_logger.debug(
-            f"Fuzzy match selected (score={best_score}) using '{strategy_name}': '{value}'"
-        )
         return {
             "strategy": strategy_name,
             "locator": value,
@@ -558,11 +516,9 @@ class UIHelper:
             if strategy == "xpath":
                 return locator
             if strategy not in _LOCATOR_ATTRIBUTES:
-                internal_logger.debug(f"Unsupported strategy: {strategy}")
                 return None
             elements = self.tree.xpath(f"//*[@{strategy}=$value]", value=locator)
             if not elements:
-                internal_logger.debug(f"No element found for '{locator}' in the UI tree.")
                 return None
             final_xpath, _ = self.find_xpath(_element_xpath(elements[0]))
             return final_xpath
@@ -620,20 +576,12 @@ class UIHelper:
 
         matches = self._index_matches(tree, all_elements, element, strict)
 
-        # Log matches
-        internal_logger.debug(
-            f"Found {len(matches)} matches for '{element}': {matches}"
-        )
-
         if not matches:
             raise ElementNotFound(element)
         if index >= len(matches):
             raise OpticsError(Code.E0201, message=f"'{element}' matched {len(matches)} element(s); index {index} is out of range.")
 
         desired_match = matches[index]
-        internal_logger.debug(
-            f"Found the matches for {element} and returning {index} index match: {desired_match} "
-        )
 
         strategy = desired_match["strategy"]
         locator = desired_match["value"]
@@ -641,7 +589,6 @@ class UIHelper:
         node_path = tree.getpath(desired_match["node"])
         occurrence = same_value.index(node_path) + 1 if node_path in same_value else 1
 
-        internal_logger.debug(f"Returning strategy: {strategy}, locator: {locator}")
         return {"strategy": strategy, "locator": locator, "count": len(matches), "occurrence": occurrence}
 
     @staticmethod
@@ -704,21 +651,17 @@ class UIHelper:
             top_left = tuple(map(int, bounds[0].split(",")))
             bottom_right = tuple(map(int, bounds[1].split(",")))
 
-            internal_logger.debug(f"Bounding box extracted: {top_left}, {bottom_right}")
             return (top_left, bottom_right)
-        else:
-            internal_logger.debug(f"Bounds not available in attributes: {attributes}")
+        return None
 
     def get_bounding_box_for_xpath(self, xpath):
         # refresh page source tree and root
         self.get_page_source()
         if not xpath:
-            internal_logger.debug("Invalid Xpath, bounding box cannot be fetched.")
             return None
 
         # Get the element attributes based on the xpath
         attributes = self.get_element_attributes_by_xpath(xpath)
-        internal_logger.debug(attributes)
 
         try:
             if attributes:
@@ -730,9 +673,6 @@ class UIHelper:
                     top_left = tuple(map(int, bounds[0].split(",")))
                     bottom_right = tuple(map(int, bounds[1].split(",")))
 
-                    internal_logger.debug(
-                        f"Bounding box for element with xpath '{xpath}': {top_left}, {bottom_right}"
-                    )
                     return (top_left, bottom_right)
 
                 # If bounds key is not available, calculate using x, y, width, and height
@@ -745,20 +685,11 @@ class UIHelper:
                     top_left = (x, y)
                     bottom_right = (x + width, y + height)
 
-                    internal_logger.debug(
-                        f"Bounding box calculated for element with xpath '{xpath}': {top_left}, {bottom_right}"
-                    )
                     return (top_left, bottom_right)
 
                 else:
-                    internal_logger.debug(
-                        f"Required attributes (x, y, width, height) not found in element attributes: {attributes}"
-                    )
                     return None  # Graceful exit if required keys are missing
             else:
-                internal_logger.debug(
-                    f"Element with xpath '{xpath}' not found or attributes unavailable."
-                )
                 return None  # Graceful exit if attributes are missing
 
         except Exception as e:
@@ -786,9 +717,7 @@ class UIHelper:
             if elements:
                 # If an element is found, return its attributes as a dictionary
                 return dict(elements[0].attrib)
-            else:
-                internal_logger.debug(f"No element found with XPath: {xpath}")
-                return None
+            return None
         except etree.XPathSyntaxError as e:
             internal_logger.debug(f"Invalid XPath syntax: {xpath} - Error: {str(e)}")
 

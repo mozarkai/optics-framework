@@ -604,35 +604,25 @@ def compare_text(given_text, target_text, strict: bool = False):
 
     # Check if either of the strings is empty and return False if so
     if not given_text or not target_text:
-        internal_logger.debug(f"One or both texts are empty: given_text='{given_text}', target_text='{target_text}'")
         return False
 
     # 1. Exact Match (return immediately)
     if given_text == target_text:
-        internal_logger.debug(f"Exact match found: '{given_text}' == '{target_text}'")
-        internal_logger.debug(f'Exact match found for text: {given_text}')
         return True
 
     if strict:
-        internal_logger.debug(f"Strict match required; no exact match for '{given_text}' and '{target_text}'.")
         return False
 
     # 2. Partial Match (substring, return immediately)
     if target_text in given_text:
-        internal_logger.debug(f"Partial match found: '{target_text}' in '{given_text}'")
-        internal_logger.debug(f'Partial match found for text: {target_text}')
         return True
 
     # 3. Fuzzy Match (only if exact and partial checks fail)
     fuzzy_match_score = fuzz.ratio(given_text, target_text)
-    internal_logger.debug(f"Fuzzy match score for '{given_text}' and '{target_text}': {fuzzy_match_score}")
     if fuzzy_match_score >= 80:  # Threshold for "close enough"
-        internal_logger.debug(f"Fuzzy match found: score {fuzzy_match_score}")
-        internal_logger.debug(f"Fuzzy match found for text: {given_text}, matched text '{target_text}' with fuzzy score {fuzzy_match_score} ")
         return True
 
     # If no matches found, return False
-    internal_logger.debug(f"No match found for '{given_text}' and '{target_text}' using all matching algorithms.")
     return False
 
 def capture_time_stamp() -> str:
@@ -669,7 +659,6 @@ def save_screenshot(img, name, output_dir, time_stamp=None):
         time_stamp: Optional timestamp, will be generated if not provided
     """
     if img is None:
-        internal_logger.debug("Image is empty. Cannot save screenshot.")
         raise ValueError("Image is empty. Cannot save screenshot.")
     if output_dir is None:
         internal_logger.info(OUTPUT_PATH_NOT_SET_MSG)
@@ -677,7 +666,6 @@ def save_screenshot(img, name, output_dir, time_stamp=None):
     screenshot_file_path = _capture_file_path(name, output_dir, "jpg", time_stamp)
     try:
         cv2.imwrite(screenshot_file_path, img)
-        internal_logger.debug(f"Screenshot saved to :{screenshot_file_path}")
 
     except Exception as e:
         internal_logger.debug(f"Error writing screenshot to file : {e}")
@@ -713,18 +701,15 @@ def annotate(screenshot, bboxes):
     # Iterate over each bounding box and annotate it on the image
     for bbox in bboxes:
         if bbox is None or len(bbox) != 2:
-            internal_logger.debug(f"Invalid bounding box: {bbox}")
             continue
 
         top_left, bottom_right = bbox
         if top_left is None or bottom_right is None:
-            internal_logger.debug(f"Invalid coordinates in bounding box: {bbox}")
             continue
 
         # Draw a rectangle around the bounding box
         cv2.rectangle(screenshot, tuple(top_left), tuple(
             bottom_right), color=(0, 255, 0), thickness=3)
-        internal_logger.debug(f"Bounding box {top_left} to {bottom_right} annotated.")
     return screenshot
 
 def is_black_screen(image):
@@ -899,20 +884,15 @@ def save_page_source(tree, time_stamp, output_dir):
     if not os.path.exists(page_source_file_path):
         with open(page_source_file_path, 'wb') as f:
             f.write(b"<logs>\n" + entry_block.encode('utf-8') + closing)
-        internal_logger.debug(f"Created new page source log file with first entry at: {time_stamp}")
     else:
         # Overwrite only the closing tag, so each save costs the size of its own entry.
         with open(page_source_file_path, 'r+b') as f:
             size = f.seek(0, os.SEEK_END)
             f.seek(max(size - len(closing), 0))
             if f.read() != closing:
-                internal_logger.debug("Invalid log file: missing closing </logs> tag.")
                 return
             f.seek(size - len(closing))
             f.write(entry_block.encode('utf-8') + closing)
-        internal_logger.debug(f"Page source appended at: {time_stamp}")
-
-    internal_logger.debug(f"Page source saved to: {page_source_file_path}")
 
 
 def save_page_source_html(html: str, time_stamp, output_dir):
@@ -934,13 +914,9 @@ def save_page_source_html(html: str, time_stamp, output_dir):
     if not os.path.exists(page_source_file_path):
         with open(page_source_file_path, 'w', encoding='utf-8') as f:
             f.write(f"<!-- HTML Page Source Logs -->\n{entry_block}")
-        internal_logger.debug(f"Created new HTML page source log file at: {time_stamp}")
     else:
         with open(page_source_file_path, 'a', encoding='utf-8') as f:
             f.write(entry_block)
-        internal_logger.debug(f"Appended new page source entry at: {time_stamp}")
-
-    internal_logger.debug(f"HTML page source saved to: {page_source_file_path}")
 
 def strip_sensitive_prefix(value: str) -> str:
     register_marked_secret(value)
@@ -1046,7 +1022,6 @@ def calculate_aoi_bounds(screenshot_shape, aoi_x, aoi_y, aoi_width, aoi_height):
     x2 = max(x1 + 1, min(x2, width))
     y2 = max(y1 + 1, min(y2, height))
 
-    internal_logger.debug(f"AOI bounds calculated: ({x1}, {y1}, {x2}, {y2}) for {aoi_x}%,{aoi_y}% + {aoi_width}%x{aoi_height}%")
     return x1, y1, x2, y2
 
 
@@ -1075,7 +1050,6 @@ def crop_screenshot_to_aoi(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
     if cropped.size == 0:
         raise ValueError(f"Cropped AOI is empty - bounds ({x1}, {y1}, {x2}, {y2}) invalid for image shape {screenshot.shape}")
 
-    internal_logger.debug(f"Screenshot cropped from {screenshot.shape} to {cropped.shape} using AOI bounds ({x1}, {y1}, {x2}, {y2})")
     return cropped, (x1, y1, x2, y2)
 
 
@@ -1103,7 +1077,6 @@ def adjust_coordinates_for_aoi(coordinates, aoi_bounds):
     adjusted_x = x + x1
     adjusted_y = y + y1
 
-    internal_logger.debug(f"Coordinates adjusted from AOI ({x}, {y}) to full screenshot ({adjusted_x}, {adjusted_y}) using bounds {aoi_bounds}")
     return adjusted_x, adjusted_y
 
 
@@ -1146,7 +1119,6 @@ def annotate_aoi_region(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
 
         cv2.putText(annotated, label, (x1, label_y), font, font_scale, aoi_color, font_thickness)
 
-        internal_logger.debug(f"AOI region annotated on screenshot at bounds ({x1}, {y1}, {x2}, {y2})")
         return annotated
 
     except ValueError as e:

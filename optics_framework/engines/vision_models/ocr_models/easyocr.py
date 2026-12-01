@@ -27,7 +27,6 @@ class EasyOCRHelper(TextInterface):
 
         try:
             self.reader = easyocr.Reader([language])
-            # internal_logger.debug(f"EasyOCR initialized with language: {language}")
         except Exception as e:
             internal_logger.error(f"Failed to initialize EasyOCR: {e}")
             raise RuntimeError("EasyOCR initialization failed.") from e
@@ -53,5 +52,4 @@ class EasyOCRHelper(TextInterface):
             ):
                 results.append((item[0], item[1], item[2]))
         detected_text = ' '.join(result[1] for result in results)
-        internal_logger.debug(f"Detected texts using easyocr: {detected_text}")
         return detected_text, results

@@ -94,17 +94,12 @@ class EventManager:
         self.subscribers: Dict[str, EventSubscriber] = {}
         self._running = False
         self._process_task = None
-        internal_logger.debug(f"EventManager initialized: {id(self)}")
 
     def start(self):
         """Start the event processing loop."""
         if not self._running:
             self._running = True
-            loop = asyncio.get_event_loop()
-            internal_logger.debug(f"Event loop running: {loop.is_running()}")
             self._process_task = asyncio.create_task(self._process_events())
-            internal_logger.debug(
-                f"EventManager started, process_task: {self._process_task}")
 
     def stop(self):
         """Stop the event processing loop."""
@@ -112,19 +107,13 @@ class EventManager:
         if self._process_task:
             self._process_task.cancel()
             self._process_task = None
-        internal_logger.debug("EventManager stopped")
 
     async def _process_events(self):
         """Background task to process events and notify subscribers."""
-        internal_logger.debug("Starting event processing loop")
         while self._running:
             try:
                 event = await self.event_queue.get()
-                internal_logger.debug(
-                    f"Processing event: {event.model_dump()}")
                 for subscriber_id, subscriber in self.subscribers.items():
-                    internal_logger.debug(
-                        f"Dispatching to subscriber {subscriber_id}: {subscriber}")
                     try:
                         await subscriber.on_event(event)
                     except Exception as e:
@@ -132,16 +121,13 @@ class EventManager:
                             f"Error in subscriber {subscriber_id}: {e}")
                 self.event_queue.task_done()
             except asyncio.CancelledError:
-                internal_logger.debug("Event processing loop cancelled")
                 raise
             except Exception as e:
                 internal_logger.exception(f"Error processing event: {e}")
-        internal_logger.debug("Event processing loop stopped")
 
     async def publish_event(self, event: Event):
         """Publish an event to the queue."""
         event = redact_event(event)
-        internal_logger.debug(f"Publishing event: {event.model_dump()}")
         await self.event_queue.put(event)
         # The put never suspends, and a runner calls its keywords inside the loop: the subscribers get the event now.
         await asyncio.sleep(0)
@@ -152,18 +138,15 @@ class EventManager:
             params = []
         cmd = Command(command=command, entity_id=entity_id,
                       params=params, parent_id=parent_id)
-        internal_logger.debug(f"Publishing command: {cmd.model_dump()}")
         await self.command_queue.put(cmd)
 
     def subscribe(self, subscriber_id: str, subscriber: EventSubscriber):
         """Register a subscriber to receive events."""
         self.subscribers[subscriber_id] = subscriber
-        internal_logger.debug(f"Subscribed {subscriber_id}: {subscriber}")
 
     def unsubscribe(self, subscriber_id: str):
         """Remove a subscriber."""
         self.subscribers.pop(subscriber_id, None)
-        internal_logger.debug(f"Unsubscribed {subscriber_id}")
 
     async def get_command(self) -> Optional[Command]:
         """Retrieve the next command from the queue, if available."""
@@ -178,17 +161,13 @@ class EventManager:
 
     def shutdown(self):
         """Shutdown EventManager and cleanup subscribers."""
-        internal_logger.debug("Shutting down EventManager...")
-
         for subscriber_id, subscriber in self.subscribers.items():
             if hasattr(subscriber, 'close'):
-                internal_logger.debug(f"Closing subscriber {subscriber_id}")
                 try:
                     subscriber.close()
                 except Exception as e:
                     internal_logger.exception(f"Error while closing subscriber {subscriber_id}: {e}")
 
-        self.dump_state()
         self.stop()
 
 
@@ -204,7 +183,6 @@ class EventManagerRegistry:
         with self._lock:
             if session_id not in self._managers:
                 manager = EventManager()
-                internal_logger.debug(f"Created new EventManager for session {session_id}: {id(manager)}")
                 self._managers[session_id] = manager
             return self._managers[session_id]
 
@@ -214,7 +192,6 @@ class EventManagerRegistry:
             if session_id in self._managers:
                 manager = self._managers[session_id]
                 manager.stop()
-                internal_logger.debug(f"Removed EventManager for session {session_id}: {id(manager)}")
                 del self._managers[session_id]
 
     def get_active_sessions(self) -> list[str]:
