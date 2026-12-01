@@ -715,15 +715,21 @@ class Recorder:
                     values[name] = self._literal(value)
             self._rows.append((n, call.keyword, runner_params(self.keywords.get(call.keyword), values)))
 
-    def add_check(self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot) -> None:
+    def add_check(
+        self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot, strict: bool = False,
+    ) -> None:
         """Record a passed check as ``assert_presence``; what has no keyword form becomes a note."""
-        items, notes = recordable_present(present, snap)
+        items, notes = recordable_present(present, snap, strict=strict)
         if absent:
             notes.append("absent checks are not recordable as keywords")
         self._notes += [(n, note) for note in notes]
         if items:
             values = {"elements": self._literal("|".join(items)), "rule": "all"}
             self._rows.append((n, "assert_presence", runner_params(self.keywords.get("assert_presence"), values)))
+
+    def add_note(self, n: int, note: str) -> None:
+        """Record a note associated with step ``n``."""
+        self._notes.append((n, note))
 
     def keep(self, numbers: Collection[int]) -> None:
         """Keep only the rows of steps ``numbers`` and the elements they still use."""
@@ -798,10 +804,11 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, strict_element_match: bool = False,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
         self.loop_limit = loop_limit
+        self.strict_element_match = strict_element_match
         self.refs = RefTable()
         self.steps: list[Step] = []
         self.recorder = Recorder(keywords, elements)
@@ -999,7 +1006,9 @@ class AgentSession:
         step = Step(Action("check", present=tuple(present), absent=tuple(absent)), passed, verdict, after=snap)
         if record:
             if passed:
-                self.recorder.add_check(len(self.steps) + 1, present, absent, snap)
+                self.recorder.add_check(
+                    len(self.steps) + 1, present, absent, snap, strict=self.strict_element_match,
+                )
             self.steps.append(step)
         self._fresh = len(self.steps)
         return step

@@ -79,6 +79,7 @@ class AgentResult:
     successful_steps: list[tuple[str, list[str]]] = field(default_factory=list)
     elements: dict[str, list[str]] = field(default_factory=dict)
     secrets: set[str] = field(default_factory=set)
+    notes: list[str] = field(default_factory=list)
 
 
 StepCallback = Callable[[AgentStep], None]
@@ -143,7 +144,7 @@ until that text shows (up and down only).
 - open: open the app id or URL in `text`.
 - check: look at SCREEN for expect_present/expect_absent. It presses nothing and gives YES or NO.
 - keyword: run `keyword` from the catalog below; `target` fills its element and `params` the rest.
-- done: the GOAL is reached. Put the goal state in expect_present/expect_absent.
+- done: the GOAL is reached. Put the goal state in expect_present/expect_absent; for expect_present, give the whole text of a screen row or its element ref (e12).
 - fail: you cannot go on. Say why in `thought`.
 
 EXPECTATIONS:
@@ -253,6 +254,7 @@ class NaturalLanguageAgent:
     max_steps: int = 15
     curate_on_done: bool = False
     assert_on_done: bool = False
+    strict_element_match: bool = False
     vision: Vision = "auto"
     escalation_llm: LLMInterface | None = None
 
@@ -261,7 +263,8 @@ class NaturalLanguageAgent:
     ) -> AgentResult:
         elements, catalog = self.elements(), keyword_catalog(self.keywords)
         read, run = partial(asyncio.to_thread, self.screen_reader), partial(asyncio.to_thread, self.keyword_runner)
-        state = _RunState(AgentSession(read, run, catalog, elements), on_step or (lambda step: None))
+        session = AgentSession(read, run, catalog, elements, strict_element_match=self.strict_element_match)
+        state = _RunState(session, on_step or (lambda step: None))
         system = self._system_prompt(catalog, elements)
         for number in range(1, self.max_steps + 1):
             if should_abort is not None and should_abort():
@@ -452,11 +455,19 @@ class NaturalLanguageAgent:
     def _append_done_assertion(
         self, state: _RunState, a: Action, check_step: Step | None, snap: Snapshot | None,
     ) -> None:
-        if not (self.assert_on_done and snap is not None and a.present):
+        if not self.assert_on_done:
+            return
+        n = len(state.session.steps) + 1
+        recorder = state.session.recorder
+        if snap is None:
+            recorder.add_note(n, "screen snapshot unavailable, so no Assert Presence check was recorded")
+            return
+        if not (a.present or a.absent):
+            recorder.add_note(n, "done had no expectations, so no Assert Presence check was recorded")
             return
         after = check_step.after if check_step is not None else None
-        state.session.recorder.add_check(
-            len(state.session.steps) + 1, a.present, a.absent, after if after is not None else snap
+        recorder.add_check(
+            n, a.present, a.absent, after if after is not None else snap, strict=self.strict_element_match,
         )
 
     @staticmethod
@@ -530,7 +541,9 @@ class NaturalLanguageAgent:
     @staticmethod
     def _result(status: str, state: _RunState, message: str) -> AgentResult:
         recorder = state.session.recorder
-        return AgentResult(status, state.turns, message, recorder.steps, recorder.elements, recorder.secrets)
+        return AgentResult(
+            status, state.turns, message, recorder.steps, recorder.elements, recorder.secrets, recorder.notes,
+        )
 
     def _prompt(
         self, instruction: str, number: int, state: _RunState, snap: Snapshot | None, source: str | None, notes: list[str],

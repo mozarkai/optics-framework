@@ -1,7 +1,10 @@
 import pytest
 
+from optics_framework.common import utils
+from optics_framework.common.agent_core import Recorder
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.nl_agent import NaturalLanguageAgent
+from optics_framework.common.screen_snapshot import RefTable
 from optics_framework.common.step_curation import CURATION_SCHEMA
 from optics_framework.engines.llm_models import gemini
 
@@ -55,12 +58,21 @@ class _ScriptedLLM:
         return self._actions.pop(0)
 
 
-def _agent(llm, rows_ref, *, assert_on_done=False, curate_on_done=False, readable=True):
+def _agent(
+    llm,
+    rows_ref,
+    *,
+    assert_on_done=False,
+    curate_on_done=False,
+    readable=True,
+    strict_element_match=False,
+    after_label="Saved",
+):
     def runner(keyword, params):
         if keyword == "press_element":
             target = params.get("element")
             if target == '//button[@id="go"]' or (isinstance(target, list) and '//button[@id="go"]' in target):
-                rows_ref[0] = [_btn("Go", "go"), _label("Saved")]
+                rows_ref[0] = [_btn("Go", "go"), _label(after_label)]
         return True, "XPath"
 
     return NaturalLanguageAgent(
@@ -72,6 +84,7 @@ def _agent(llm, rows_ref, *, assert_on_done=False, curate_on_done=False, readabl
         pagesource_provider=(lambda: "<hierarchy/>") if not readable else None,
         assert_on_done=assert_on_done,
         curate_on_done=curate_on_done,
+        strict_element_match=strict_element_match,
     )
 
 
@@ -123,21 +136,101 @@ class TestAssertOnDone:
         ]
 
     @pytest.mark.parametrize(
-        ("done_reply", "readable", "expected_status"),
+        ("replies", "readable", "expected_status", "expected_steps", "expected_note"),
         [
-            ({"last_step": "pass", "thought": "Done", "action": "done"}, True, "done_unverified"),
-            ({"last_step": "pass", "thought": "Done", "action": "done", "expect_absent": ["Loading"]}, True, "done"),
-            ({"last_step": "pass", "thought": "Done", "action": "done", "expect_present": ["Saved"]}, False, "done_unverified"),
+            (
+                [
+                    {"last_step": "none", "thought": "Tap Go", "action": "tap", "target": "e1"},
+                    {"last_step": "pass", "thought": "Done", "action": "done"},
+                ],
+                True,
+                "done_unverified",
+                [("press_element", ["${go_button}"])],
+                "no expectations",
+            ),
+            (
+                [
+                    {"last_step": "none", "thought": "Tap Go", "action": "tap", "target": "e1"},
+                    {"last_step": "pass", "thought": "Done", "action": "done", "expect_absent": ["Loading"]},
+                ],
+                True,
+                "done",
+                [("press_element", ["${go_button}"])],
+                "absent checks",
+            ),
+            (
+                [{"last_step": "pass", "thought": "Done", "action": "done", "expect_present": ["Saved"]}],
+                False,
+                "done_unverified",
+                [],
+                "snapshot unavailable",
+            ),
         ],
         ids=["no_expectations", "only_expect_absent", "no_snapshot"],
     )
     def test_done_without_recordable_present_does_not_fail_or_append_assertion(
-        self, fake_time, done_reply, readable, expected_status,
+        self, fake_time, replies, readable, expected_status, expected_steps, expected_note,
     ):
-        rows = [[_label("Ready")]]
-        llm = _ScriptedLLM([done_reply, done_reply])
+        rows = [[_btn("Go", "go")]]
+        llm = _ScriptedLLM([*replies, replies[-1]])
 
-        result = _agent(llm, rows, assert_on_done=True, readable=readable).run("Check ready")
+        result = _agent(llm, rows, assert_on_done=True, readable=readable).run("Complete goal")
 
         assert result.status == expected_status
-        assert result.successful_steps == []
+        assert result.successful_steps == expected_steps
+        assert any(expected_note in note for note in result.notes)
+
+    def test_partial_row_expect_present_appends_when_not_strict_and_warns_when_strict(self, fake_time):
+        replies = [
+            {"last_step": "none", "thought": "Tap Go", "action": "tap", "target": "e1"},
+            {"last_step": "pass", "thought": "Done", "action": "done", "expect_present": ["Purchase Complete"]},
+        ]
+        non_strict = _agent(
+            _ScriptedLLM(replies),
+            [[_btn("Go", "go")]],
+            assert_on_done=True,
+            strict_element_match=False,
+            after_label="Purchase Complete – Order #4821",
+        ).run("Finish checkout")
+
+        assert non_strict.status == "done"
+        assert non_strict.successful_steps == [
+            ("press_element", ["${go_button}"]),
+            ("assert_presence", ["Purchase Complete", "rule=all"]),
+        ]
+        assert non_strict.notes == []
+
+        strict = _agent(
+            _ScriptedLLM(replies),
+            [[_btn("Go", "go")]],
+            assert_on_done=True,
+            strict_element_match=True,
+            after_label="Purchase Complete – Order #4821",
+        ).run("Finish checkout")
+
+        assert strict.status == "done"
+        assert strict.successful_steps == [("press_element", ["${go_button}"])]
+        assert strict.notes == ['"Purchase Complete" is not the whole text of a row, so it was not recorded']
+
+    def test_pipe_in_expected_label_stays_single_locator_on_replay(self):
+        snap = RefTable().snapshot([_label("Pay | $50"), _label("Receipt")])
+        recorder = Recorder(_keywords())
+
+        recorder.add_check(1, ["Pay | $50"], [], snap)
+
+        assert len(recorder.steps) == 1
+        keyword, tokens = recorder.steps[0]
+        assert keyword == "assert_presence"
+        split = utils.split_locators(tokens[0])
+        assert len(split) == 1
+        assert utils.determine_element_type(split[0]) == "XPath"
+        assert utils.xpath_problem(split[0]) is None
+        assert "Pay | $50" in split[0]
+        assert not utils.is_native_xpath(split[0])
+        assert not utils.is_dom_only_xpath(split[0])
+
+        recorder_multi = Recorder(_keywords())
+        recorder_multi.add_check(1, ["Pay | $50", "Receipt"], [], snap)
+        multi = utils.split_locators(recorder_multi.steps[0][1][0])
+        assert len(multi) == 2
+        assert multi[1] == "Receipt"

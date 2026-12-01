@@ -264,7 +264,7 @@ project_path: "./tests"
   - `vision`: `"auto"` (default), `"always"`, or `"never"`.
   - `max_steps`: Maximum turns per instruction (default `15`).
   - `escalation_model`: Optional model name used when a turn needs escalation.
-  - `assert_on_done`: Auto-append an `Assert Presence` step from the `done` turn's `expect_present` when saving NL runs (default `true`; set `false` to disable).
+  - `assert_on_done`: Auto-append an `Assert Presence` step from the `done` turn's `expect_present` when saving NL runs (default `true`; set `false` to disable). Partial-row `expect_present` text is saved when `strict_element_match` is `false`; `/save` prints a warning if no check could be saved (such as `strict_element_match: true` with partial text, `expect_absent` only, or `done_unverified`). Replay relies on `optics execute` to capture failure screenshots and page source.
 ```yaml
 nl_agent:
   vision: auto

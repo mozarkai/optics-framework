@@ -696,22 +696,26 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
 
 
 def _text_rung(label: str) -> str:
+    if "|" in label:
+        lit = utils.xpath_literal(label)
+        match = f"contains(normalize-space(), {lit}) or @*[contains(., {lit})]"
+        return f"//*[{match}][not(.//*[{match}])]"
     return label if utils.determine_element_type(label) == "Text" else f"text={label}"
 
 
-def recordable_present(present: Sequence[str], snap: Snapshot) -> tuple[list[str], list[str]]:
+def recordable_present(present: Sequence[str], snap: Snapshot, strict: bool = False) -> tuple[list[str], list[str]]:
     """``present`` items as ``assert_presence`` elements, and notes for the items left out."""
     items: list[str] = []
     notes: list[str] = []
     for item in (raw.strip() for raw in present):
         if item:
-            element, note = _recordable(item, snap)
+            element, note = _recordable(item, snap, strict=strict)
             items += [element] if element else []
             notes += [note] if note else []
     return items, notes
 
 
-def _recordable(item: str, snap: Snapshot) -> tuple[str, str]:
+def _recordable(item: str, snap: Snapshot, strict: bool = False) -> tuple[str, str]:
     """One ``present`` item as an element, or the note on why it is left out."""
     if REF_RE.match(item):
         row = snap.row(item)
@@ -722,10 +726,13 @@ def _recordable(item: str, snap: Snapshot) -> tuple[str, str]:
         return "", f"{item} {why}, so it was not recorded"
     if utils.determine_element_type(item) != "Text":
         return item, ""
-    text = fold(item.removeprefix("text="))
+    plain = item.removeprefix("text=")
+    text = fold(plain)
     row = next((r for r in snap.all_rows if r.label and fold(r.label) == text), None)
     if row is not None:
         return _text_rung(row.label), ""
+    if not strict and text and any(text in fold(r.label) for r in snap.all_rows if r.label):
+        return _text_rung(plain), ""
     return "", f'"{item}" is not the whole text of a row, so it was not recorded'
 
 

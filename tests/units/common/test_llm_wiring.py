@@ -2,8 +2,6 @@ import types
 from unittest.mock import MagicMock
 
 
-from optics_framework.common.config_handler import Config, NLAgentConfig
-from optics_framework.common.models import ElementData
 from optics_framework.common.nl_agent import AgentStep, AgentResult, ExecResult
 from optics_framework.helper.live import LiveController
 from optics_framework.common.error import OpticsError, Code
@@ -114,23 +112,18 @@ class TestRunNaturalLanguage:
         assert summary.status == "FAIL"
         assert "llm_models" in (summary.message or "")
 
+    def test_committed_done_with_notes_succeeds_on_bare_controller(self, monkeypatch):
+        ctrl = _bare_controller()
+        d1, e1 = _keyword_step("press_element", ["A"], ok=True)
+        result = AgentResult(
+            status="done",
+            successful_steps=[("press_element", ["A"])],
+            notes=["absent checks are not recordable as keywords"],
+            message="Done",
+        )
+        monkeypatch.setattr(ctrl, "_get_nl_agent", lambda: FakeAgent(result, [d1, e1]))
 
-def _agent_shell(config=None):
-    ctrl = LiveController.__new__(LiveController)
-    ctrl._nl_agent = None
-    ctrl.keyword_map = {}
-    ctrl._action_keyword = None
-    ctrl._elements_loaded = True
-    ctrl.session = types.SimpleNamespace(
-        optics=types.SimpleNamespace(get_llm=lambda: types.SimpleNamespace(instances=[object()])),
-        elements=ElementData(),
-    )
-    if config is not None:
-        ctrl.config = config
-    return ctrl
-
-
-def test_get_nl_agent_wires_assert_on_done_from_config_and_guards_missing_config():
-    assert _agent_shell()._get_nl_agent().assert_on_done is False
-    assert _agent_shell(Config())._get_nl_agent().assert_on_done is True
-    assert _agent_shell(Config(nl_agent=NLAgentConfig(assert_on_done=False)))._get_nl_agent().assert_on_done is False
+        summary = ctrl.run_natural_language("do it", on_step=lambda s: None)
+        assert summary.status == "PASS"
+        assert ctrl.recorded == [("press_element", ["A"])]
+        assert ctrl.saved is False

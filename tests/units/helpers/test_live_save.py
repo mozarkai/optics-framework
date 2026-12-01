@@ -9,6 +9,7 @@ from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.config_handler import Config, NLAgentConfig
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.helper import live_tui
 from optics_framework.helper.live import LiveController, NLRunStatus, SaveConflictError
 
 
@@ -108,12 +109,19 @@ class Verifier:
         return True
 
 
-def _nl_save_controller(tmp_path, config, replies):
+def _nl_save_controller(tmp_path, config, replies, after_label="Saved"):
     rows = [[{"text": "Go", "act": ["tap"], "bounds": [0, 0, 50, 20], "loc": '//button[@id="go"]', "extra": {"class": "Button"}}]]
 
     ctrl = _Controller(str(tmp_path))
-    ctrl.config = config
-    ctrl.keyword_map = {"press_element": ActionKeyword(rows).press_element, "assert_presence": Verifier().assert_presence}
+    if config is not None:
+        ctrl.config = config
+    action = ActionKeyword(rows)
+    if after_label != "Saved":
+        action.press_element = lambda element, repeat="1", offset_x="0", offset_y="0", index="0": (
+            rows[0].append({"text": after_label, "act": [], "bounds": [0, 30, 80, 50], "extra": {"class": "StaticText"}})
+            or element
+        )
+    ctrl.keyword_map = {"press_element": action.press_element, "assert_presence": Verifier().assert_presence}
     ctrl._action_keyword = SimpleNamespace(ai_self_heal_enabled=False)
     ctrl._focus = Focus()
     ctrl._nl_agent = None
@@ -125,19 +133,24 @@ def _nl_save_controller(tmp_path, config, replies):
 
 
 @pytest.mark.parametrize(
-    ("assert_on_done", "expected_steps"),
+    ("config", "expected_steps"),
     [
-        (True, [("Press Element", "${go_button}", ""), ("Assert Presence", "Saved", "rule=all")]),
-        (False, [("Press Element", "${go_button}", "")]),
+        (None, [("Press Element", "${go_button}", ""), ("Assert Presence", "Saved", "rule=all")]),
+        (Config(), [("Press Element", "${go_button}", ""), ("Assert Presence", "Saved", "rule=all")]),
+        (
+            Config(nl_agent=NLAgentConfig(assert_on_done=True)),
+            [("Press Element", "${go_button}", ""), ("Assert Presence", "Saved", "rule=all")],
+        ),
+        (Config(nl_agent=NLAgentConfig(assert_on_done=False)), [("Press Element", "${go_button}", "")]),
     ],
-    ids=["default_enabled", "disabled_in_config"],
+    ids=["missing_config_attr", "default_config_no_nl_agent_block", "enabled_in_config", "disabled_in_config"],
 )
-def test_nl_run_save_appends_assert_presence_according_to_config(tmp_path, fake_time, assert_on_done, expected_steps):
+def test_nl_run_save_appends_assert_presence_according_to_config(tmp_path, fake_time, config, expected_steps):
     replies = [
         {"last_step": "none", "thought": "Tap Go", "action": "tap", "target": "e1", "expect_present": ["Saved"]},
         {"last_step": "pass", "thought": "Done", "action": "done", "expect_present": ["Saved"]},
     ]
-    ctrl = _nl_save_controller(tmp_path, Config(nl_agent=NLAgentConfig(assert_on_done=assert_on_done)), replies)
+    ctrl = _nl_save_controller(tmp_path, config, replies)
 
     summary = ctrl.run_natural_language("Tap Go until Saved", on_step=lambda _s: None)
     saved = ctrl.save("Checkout", "OpenSaved")
@@ -145,3 +158,59 @@ def test_nl_run_save_appends_assert_presence_according_to_config(tmp_path, fake_
     assert summary.status is NLRunStatus.PASS
     module_rows = [(r["module_step"], r.get("param_1", ""), r.get("param_2", "")) for r in _rows(saved.modules_path)]
     assert module_rows == expected_steps
+    assert saved.notes == []
+
+
+class _FakeApp:
+    def invalidate(self):
+        pass
+
+
+@pytest.mark.usefixtures("pt_app_session")
+def test_nl_save_warns_when_no_check_could_be_recorded_and_clears_notes(tmp_path, fake_time, monkeypatch):
+    replies = [
+        {"last_step": "none", "thought": "Tap Go", "action": "tap", "target": "e1"},
+        {"last_step": "pass", "thought": "Done", "action": "done", "expect_present": ["Purchase Complete"]},
+    ]
+    ctrl = _nl_save_controller(
+        tmp_path,
+        Config(strict_element_match=True),
+        replies,
+        after_label="Purchase Complete – Order #4821",
+    )
+    summary = ctrl.run_natural_language("Tap Go until Purchase Complete", on_step=lambda _s: None)
+    assert summary.status is NLRunStatus.PASS
+
+    tui = live_tui.LiveTUI(ctrl)
+    monkeypatch.setattr(live_tui, "get_app", lambda: _FakeApp())
+    tui._cmd_save("Checkout OpenFlow")
+
+    assert any(
+        "⚠ No success check was added:" in e.raw
+        and "Purchase Complete" in e.raw
+        and "Add an Assert Presence step by hand." in e.raw
+        for e in tui.entries
+    )
+
+    # Notes must be cleared on /save so a later save stays clean.
+    ctrl.recorded = [("Press Element", ["${go_button}"])]
+    second = ctrl.save("Checkout2", "SecondFlow")
+    assert second.notes == []
+
+
+@pytest.mark.usefixtures("pt_app_session")
+def test_tui_save_distinguishes_general_notes_when_assert_presence_present(tmp_path, monkeypatch):
+    ctrl = _Controller(str(tmp_path))
+    ctrl.recorded = [("press_element", ["${go_button}"]), ("assert_presence", ["Saved", "rule=all"])]
+    ctrl._nl_notes = [
+        "replace <redacted> for pin_value before running: write it as @:value or set it with Read Data,${pin_value},ENV:NAME"
+    ]
+
+    tui = live_tui.LiveTUI(ctrl)
+    monkeypatch.setattr(live_tui, "get_app", lambda: _FakeApp())
+    tui._cmd_save("Auth LoginPin")
+
+    warnings = [e.raw for e in tui.entries if e.raw.startswith("⚠")]
+    assert len(warnings) == 1
+    assert "No success check was added" not in warnings[0]
+    assert "<redacted>" in warnings[0]

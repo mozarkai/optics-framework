@@ -199,6 +199,8 @@ class SaveResult:
     step_count: int
     appended_module: bool
     appended_test_case: bool
+    notes: List[str] = field(default_factory=list)
+    has_assert: bool = False
 
 
 _CONFIG_KEYS = frozenset({
@@ -382,6 +384,7 @@ class LiveController:
         self._nl_available: Optional[bool] = None
         self._agent_elements: set[str] = set()
         self._secret_names: set[str] = set()
+        self._nl_notes: List[str] = []
         self._focus = Focus()
 
     # -- Logging ------------------------------------------------------------------
@@ -816,8 +819,11 @@ class LiveController:
             shutil.copytree(self._artifacts_dir, destination)
             artifacts_path = destination
 
+        notes = list(getattr(self, "_nl_notes", ()))
+        has_assert = any(kw.lower().replace(" ", "_") == "assert_presence" for kw, _ in self.recorded)
         # One module per /save; clear the buffer for the next one.
         self.recorded = []
+        self._nl_notes = []
         self.saved = True
         return SaveResult(
             modules_path=modules_path,
@@ -829,6 +835,8 @@ class LiveController:
             step_count=step_count,
             appended_module=module_exists,
             appended_test_case=test_case_exists,
+            notes=notes,
+            has_assert=has_assert,
         )
 
     @staticmethod
@@ -1210,7 +1218,8 @@ class LiveController:
                 message="No LLM engine enabled. Enable a gemini, openai or anthropic entry "
                 "under llm_models in config.yaml.",
             )
-        nl_cfg = getattr(getattr(self, "config", None), "nl_agent", None)
+        cfg = getattr(self, "config", None)
+        nl_cfg = getattr(cfg, "nl_agent", None)
         settings = nl_cfg or NLAgentConfig()
         self._nl_agent = NaturalLanguageAgent(
             llm,
@@ -1222,7 +1231,8 @@ class LiveController:
             pagesource_provider=self.page_source,
             max_steps=settings.max_steps,
             curate_on_done=True,
-            assert_on_done=bool(nl_cfg and nl_cfg.assert_on_done),
+            assert_on_done=settings.assert_on_done,
+            strict_element_match=bool(getattr(cfg, "strict_element_match", False)),
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
         )
@@ -1343,6 +1353,13 @@ class LiveController:
         if steps:
             self.recorded.extend(steps)
             self.saved = False
+        notes = getattr(self, "_nl_notes", None)
+        if notes is None:
+            notes = []
+            self._nl_notes = notes
+        for note in result.notes:
+            if note not in notes:
+                notes.append(note)
 
     def _elements_to_save(self, present: set[str], only: set[str] | None = None) -> Iterator[tuple[str, str]]:
         """Session element rows not in ``present`` (and in ``only`` when given), with secrets redacted."""

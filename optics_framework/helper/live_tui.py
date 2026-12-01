@@ -842,6 +842,12 @@ class LiveTUI:
         if result.artifacts_path:
             count = len(os.listdir(result.artifacts_path))
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
+        has_assert = getattr(result, "has_assert", False)
+        for note in getattr(result, "notes", ()):
+            if not has_assert and "not record" in note:
+                self._info(f"⚠ No success check was added: {note.rstrip('.')}. Add an Assert Presence step by hand.")
+            else:
+                self._info(f"⚠ {note}")
 
     def _cmd_device(self, arg: str) -> None:
         if not self.controller.supports_device_switching():
