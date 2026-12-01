@@ -1180,12 +1180,13 @@ def run_project(
     return not _has_failed_results(results)
 
 
-_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+# Ctrl-Break is SIGBREAK, on Windows only: the second stop of a GitHub Actions cancel there, as SIGTERM is elsewhere.
+_STOP_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name))
 
 
 @contextmanager
 def stops(handler):
-    """Ctrl-C and SIGTERM call ``handler`` in the main thread for as long as the block runs."""
+    """Ctrl-C, SIGTERM and Ctrl-Break call ``handler`` in the main thread for as long as the block runs."""
     in_main_thread = threading.current_thread() is threading.main_thread()
     previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS} if in_main_thread else {}
     try:
@@ -1196,7 +1197,7 @@ def stops(handler):
 
 
 def run_until_stopped(coroutine):
-    """Run ``coroutine``; Ctrl-C and SIGTERM raise in it at once, so the cleanup that writes the JUnit report and ends
+    """Run ``coroutine``; Ctrl-C, SIGTERM and Ctrl-Break raise in it at once, so the cleanup that writes the JUnit report and ends
     the sessions runs."""
     with stops(_stop_run):
         return asyncio.run(coroutine)

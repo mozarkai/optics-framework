@@ -162,11 +162,13 @@ def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch, test
     assert f"more than one {kind}" in err
 
 
-def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL) -> subprocess.Popen:
+def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL, group: bool = False) -> subprocess.Popen:
+    """The run; with ``group`` on Windows, in a console process group of its own, which a test can send Ctrl-Break."""
     env = {k: v for k, v in os.environ.items() if k != "OPTICS_SKIP_PREFLIGHT"}
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if group and sys.platform == "win32" else 0
     return subprocess.Popen(  # nosec B603
         [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(tmp_path), *args],
-        stdout=stdout, stderr=subprocess.DEVNULL, env=env, text=True,
+        stdout=stdout, stderr=subprocess.DEVNULL, env=env, text=True, creationflags=flags,
     )
 
 
@@ -211,6 +213,21 @@ def test_a_stopped_run_gives_the_running_test_case_e0706(tmp_path, slow_api, sig
     assert hang.find("error").get("code") == "E0706"
     assert hang.find("kw/kw").get("code") == "E0706"
     assert cases["Suite Teardown"].get("status") == "NOT_RUN"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Ctrl-Break is a Windows console event")
+def test_ctrl_break_stops_a_run_on_windows_with_its_report(tmp_path, slow_api):
+    """Ctrl-Break, the second stop of a GitHub Actions cancel on Windows, stops a run as SIGTERM does elsewhere.
+
+    Windows wakes a socket read for no signal, so the stop takes effect when the API answers, 30 s in; without a handler
+    for SIGBREAK, the run ended at once with no report."""
+    run = _execute(tmp_path, group=True)
+    assert slow_api.called.wait(60), "the run never reached Invoke API"
+    os.kill(run.pid, signal.CTRL_BREAK_EVENT)
+    assert run.wait(90) == 128 + signal.SIGBREAK
+    cases, _ = _report(tmp_path)
+    hang = cases["TC Hang"]
+    assert (hang.get("status"), hang.find("error").get("code"), cases["Suite Teardown"].get("status")) == ("ERROR", "E0706", "NOT_RUN")
 
 
 @_RUNNERS
