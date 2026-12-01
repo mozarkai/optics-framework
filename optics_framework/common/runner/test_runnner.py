@@ -743,6 +743,8 @@ class TestRunner(Runner):
             self.session.optics.get_element_source(),
             self.session.optics.get_text_detection(),
             self.session.optics.get_image_detection(),
+            llm_provider=self.session.optics.get_llm,
+            template_resolver=getattr(self.session, "_template_resolver", None),
         )
 
     def _capture_failure_artifacts(self, test_case: str) -> None:

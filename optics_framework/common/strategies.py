@@ -16,6 +16,7 @@ from optics_framework.engines.vision_models.base_methods import match_and_annota
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.visual_detection import locate_visual_element
 
 # Constants
 TEXT_DETECTION_NOT_AVAILABLE_MSG = "No text detection (OCR) engine is configured."
@@ -544,6 +545,86 @@ class ImageDetectionStrategy(LocatorStrategy):
         return element_type == "Image" and LocatorStrategy._is_method_implemented(element_source, "capture")
 
 
+
+class VisualDetectionStrategy(LocatorStrategy):
+    """Locate one described or reference-image target in a captured frame."""
+
+    def __init__(self, element_source: ElementSourceInterface, llm_provider=None,
+                 template_resolver=None, strategy_manager=None):
+        self._element_source = element_source
+        self._llm_provider = llm_provider
+        self._template_resolver = template_resolver
+        self._strategy_manager = strategy_manager
+        self._llm = None
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def _require_llm(self):
+        """Resolve the configured model only after an explicit visual locator is used."""
+        if self._llm is None:
+            if self._llm_provider is None:
+                raise OpticsError(
+                    Code.E0501,
+                    message="Visual locators require a configured multimodal LLM in llm_models.",
+                    hint="Enable a vision-capable provider in config.yaml before using a visual: locator.",
+                )
+            llm = self._llm_provider()
+            if llm is None or (hasattr(llm, "instances") and not llm.instances):
+                raise OpticsError(
+                    Code.E0501,
+                    message="No multimodal LLM is configured for visual element detection.",
+                    hint="Enable a vision-capable provider in config.yaml before using a visual: locator.",
+                )
+            self._llm = llm
+        return self._llm
+
+    def _find(self, element: str, screenshot: np.ndarray):
+        return locate_visual_element(
+            self._require_llm(), screenshot, element, self._template_resolver
+        )
+
+    def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
+        if index != 0:
+            raise OpticsError(
+                Code.E0205,
+                message="Visual locators return one target; index must be 0.",
+            )
+        screenshot = screen_of(self.element_source)
+        if screenshot is None:
+            return None
+        found = self._find(element, screenshot)
+        if found is None:
+            return None
+        centre, bbox = found
+        annotated = utils.annotate(screenshot.copy(), [bbox])
+        window_point = utils.screenshot_point_to_window(self.element_source, screenshot, centre)
+        return LocateValueWithFrame(window_point, annotated)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        if frame is None:
+            return [False] * len(elements), None
+        hits: list[bool] = []
+        boxes = []
+        for element in elements:
+            found = self._find(element, frame)
+            hits.append(found is not None)
+            if found is not None:
+                boxes.append(found[1])
+        annotated = utils.annotate(frame.copy(), boxes) if boxes else None
+        return hits, annotated
+
+    def can_assert(self, element: str) -> bool:
+        return isinstance(element, str) and element.strip().lower().startswith("visual:")
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type == "Visual" and LocatorStrategy._is_method_implemented(element_source, "capture")
+
+
 _SAME_ELEMENT_OVERLAP = 0.6
 _SAME_TEXT_INSIDE = 0.9
 _ASSERT_POLL_INTERVAL_S = 0.5
@@ -552,7 +633,7 @@ _SAME_SCREEN_TOLERANCE = 8
 
 
 def _is_vision(strategy: LocatorStrategy) -> bool:
-    return isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy))
+    return isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy, VisualDetectionStrategy))
 
 
 def _run_locate(strategy: LocatorStrategy, element: str, index: int, aoi: tuple | None) -> Any:
@@ -741,15 +822,23 @@ class ScreenshotStrategy:
 
 class StrategyFactory:
     """Factory for creating locator strategies with priority ordering."""
-    def __init__(self, text_detection, image_detection, strategy_manager):
+    def __init__(self, text_detection, image_detection, strategy_manager,
+                 llm_provider=None, template_resolver=None):
         self.text_detection = text_detection
         self.image_detection = image_detection
         self.strategy_manager = strategy_manager
+        self.llm_provider = llm_provider
+        self.template_resolver = template_resolver
         self._registry = [
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),
             (ImageDetectionStrategy, "Image", {"image_detection": self.image_detection, "strategy_manager": self.strategy_manager}, 4),
+            (VisualDetectionStrategy, "Visual", {
+                "llm_provider": self.llm_provider,
+                "template_resolver": self.template_resolver,
+                "strategy_manager": self.strategy_manager,
+            }, 5),
         ]
 
     def create_strategies(self, element_source: ElementSourceInterface) -> List[LocatorStrategy]:
@@ -795,7 +884,7 @@ class LocateResult:
 class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
-        annotate_assertions: bool = True,
+        annotate_assertions: bool = True, llm_provider=None, template_resolver=None,
     ):
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
@@ -803,7 +892,10 @@ class StrategyManager:
         self.element_source = element_source
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
-        self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
+        self.locator_factory = StrategyFactory(
+            text_detection, image_detection, strategy_manager=self,
+            llm_provider=llm_provider, template_resolver=template_resolver,
+        )
         self.screenshot_factory = ScreenshotFactory()
         self.pagesource_factory = PagesourceFactory()
         self.locator_strategies = self._build_locator_strategies()

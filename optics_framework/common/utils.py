@@ -340,6 +340,8 @@ def determine_element_type(element):
     element = element.strip()
     el = element.lower()
 
+    if el.startswith("visual:"):
+        return "Visual"
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
     if el.startswith(ID_PREFIX):
