@@ -78,40 +78,40 @@ class TestEvaluate:
     @pytest.mark.parametrize("expr", ['__import__("os")', "open('x')", "(1).__class__"])
     def test_rejects_unsafe_expression(self, flow_control, expr):
         with pytest.raises(OpticsError):
-            flow_control.evaluate(expr)
+            flow_control.evaluate("${result}", expr)
 
 
 class TestReadData:
     def test_json_single_object(self, tmp_path, flow_control):
         (tmp_path / "s.json").write_text(json.dumps({"serialId": "123", "foo": "bar"}))
         flow_control.session.config_handler.config.project_path = str(tmp_path)
-        assert flow_control.read_data("s.json", "select=serialId") == "123"
+        assert flow_control.read_data("e", "s.json", "select=serialId") == ["123"]
 
     def test_2d_list(self, flow_control):
         data = [["col1", "col2"], ["a", "b"], ["c", "d"]]
-        assert flow_control.read_data(data, "col1 == 'c';select=col2") == "d"
+        assert flow_control.read_data("e", data, "col1 == 'c';select=col2") == ["d"]
 
     def test_variable_resolved_in_query(self, tmp_path, flow_control):
         (tmp_path / "d.csv").write_text("serial,pkg\nAAA,com.a\nBBB,com.b")
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         flow_control.session.elements.add_element("target", "BBB")
-        assert flow_control.read_data("d.csv", "serial == '${target}';select=pkg") == "com.b"
+        assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
     @pytest.mark.parametrize(
         "env_value, expected",
         [
-            ("simplevalue", "simplevalue"),
-            ("12345", "12345"),
-            ("3.14159", "3.14159"),
+            ("simplevalue", ["simplevalue"]),
+            ("12345", ["12345"]),
+            ("3.14159", ["3.14159"]),
         ],
     )
     def test_env_scalar(self, flow_control, monkeypatch, env_value, expected):
         monkeypatch.setenv("SCALAR", env_value)
-        assert flow_control.read_data("ENV:SCALAR") == expected
+        assert flow_control.read_data("e", "ENV:SCALAR") == expected
 
     def test_env_csv_with_filter(self, flow_control, monkeypatch):
         monkeypatch.setenv("MYCSV", "x,y\n7,8\n9,10")
-        assert flow_control.read_data("ENV:MYCSV", "x == '9';select=y") == "10"
+        assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
@@ -166,7 +166,7 @@ class TestExpressionCondition:
     def test_a_stored_number_compares_as_a_number(self, flow_control, cond):
         run = _module_runner({"modA": ["ran:modA"]})
         _register(flow_control, run)
-        flow_control.evaluate("1 + 2", store_as="count")
+        flow_control.evaluate("${count}", "1 + 2")
         flow_control.session.elements.add_element("ratio", "0.75")
         flow_control.session.elements.add_element("code", "007")
         assert flow_control.condition(cond, "modA") == ["ran:modA"]
@@ -228,5 +228,6 @@ class TestDateEvaluate:
         ],
     )
     def test_valid_expressions(self, flow_control, input_date, expression, out_fmt, expected):
-        result = flow_control.date_evaluate(input_date, expression, out_fmt)
+        result = flow_control.date_evaluate("${d}", input_date, expression, out_fmt)
         assert result == expected
+        assert flow_control.session.elements.get_first("d") == expected
