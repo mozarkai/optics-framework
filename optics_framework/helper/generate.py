@@ -37,7 +37,18 @@ def _sdk_parameters(method_name: str) -> Optional[frozenset]:
         return None
 
 
-def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tuple[str, str]]:
+_API_TO_SDK_PARAM_ALIASES: dict[str, dict[str, str]] = {
+    "assert_presence": {"timeout_str": "timeout"},
+    "assert_visibility": {"timeout_str": "timeout"},
+    "invoke_api": {"api_identifier": "api"},
+    "launch_other_app": {"app_name": "bundleid"},
+    "read_data": {"input_element": "element", "file_path": "source"},
+}
+
+
+def _keyword_argument(
+    param: str, accepted: Optional[frozenset], method_name: str = ""
+) -> Optional[Tuple[str, str]]:
     """Split ``name=value`` when ``name`` is a parameter of the target method.
 
     Locators such as ``css=#login`` or ``text=Login`` also look like ``name=value``
@@ -45,11 +56,14 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     passes it: the YAML reader has already dropped one layer of quotes, a CSV cell none.
     """
     match = _KWARG.match(param)
-    if not match or (accepted is not None and match.group(1) not in accepted):
-        return None
-    if not match.group(1).isidentifier() or keyword_module.iskeyword(match.group(1)):
+    if not match:
         return None
     name, value = match.groups()
+    name = _API_TO_SDK_PARAM_ALIASES.get(method_name, {}).get(name, name)
+    if accepted is not None and name not in accepted:
+        return None
+    if not name.isidentifier() or keyword_module.iskeyword(name):
+        return None
     return name, value
 
 TestCaseKey = "Test Cases"
@@ -177,7 +191,7 @@ class TestFrameworkGenerator(ABC):
         self, params: list[str], elements: Mapping[str, Any], method_name: str
     ) -> list[_Arg]:
         accepted = _sdk_parameters(method_name)
-        kwargs = [_keyword_argument(param, accepted) for param in params]
+        kwargs = [_keyword_argument(param, accepted, method_name) for param in params]
         # Named arguments can only follow the positional ones, so only a trailing run
         # counts: in `Enter Text text=Email hello`, `text=Email` is the element.
         first_named = len(params)
