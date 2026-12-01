@@ -2,7 +2,7 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Node, Phone, phone_keywords
+from tests.units.fakes import Node, Phone, PhoneOCR, phone_keywords
 
 SUBMIT = (10, 20)
 
@@ -43,6 +43,21 @@ class TestAssertVisibility:
     def test_any_of_two_kinds_passes_on_the_kind_shown(self, verifier, check, elements):
         shown = verifier(Node("Submit", SUBMIT), Node("", (50, 60), image="button.png"), images=True)
         assert getattr(shown, check)(elements, "0") is True
+
+    @pytest.mark.parametrize("elements", ["Hello|TEXT_ONLY:Hello", "TEXT_ONLY:Hello|Hello"])
+    @pytest.mark.parametrize(("ocr_enabled", "ocr_reads_hello", "visible"), [
+        pytest.param(True, True, True, id="ocr_hit"),
+        pytest.param(True, False, False, id="ocr_miss"),
+        pytest.param(False, False, False, id="ocr_unconfigured"),
+    ])
+    def test_all_requires_an_ocr_match_even_when_the_tree_finds_the_same_text(
+        self, verifier, monkeypatch, elements, ocr_enabled, ocr_reads_hello, visible,
+    ):
+        if not ocr_reads_hello:
+            monkeypatch.setattr(PhoneOCR, "detect_text", lambda self, frame: ("", []))
+        shown = verifier(Node("Hello", SUBMIT), ocr=ocr_enabled)
+
+        assert shown.assert_visibility(elements, "0", rule="all", fail=False) is visible
 
 
 class TestAssertPresence:
