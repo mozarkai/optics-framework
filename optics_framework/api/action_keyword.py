@@ -9,7 +9,6 @@ from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
-    mask_secrets,
     register_marked_secret,
 )
 from optics_framework.common.optics_builder import OpticsBuilder
@@ -1415,9 +1414,7 @@ class ActionKeyword:
         value is masked in logs and reports.
         """
         internal_logger.info("Reading clipboard text")
-        text = self.driver.get_clipboard_text()
-        internal_logger.debug("Clipboard text: %s", mask_secrets(text))
-        return text
+        return self.driver.get_clipboard_text()
 
     def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
         """
