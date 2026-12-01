@@ -4,8 +4,8 @@ import yaml
 import re
 import inspect
 from abc import ABC, abstractmethod
-from functools import lru_cache
-from typing import Iterable, Optional, Dict, Set, List, Tuple, cast
+from functools import lru_cache, partial
+from typing import Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -16,8 +16,8 @@ from optics_framework.common.models import (
     PopupRule,
     parse_popup_rules,
 )
-from optics_framework.common.runner.step_params import readable_signature
-from optics_framework.common.utils import unescape_csv_value
+from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature
+from optics_framework.common.utils import STORE_AS_PATTERN, unescape_csv_value
 
 
 # A quoted run is one token. Applied to the whole step, so a locator keeps the quotes inside
@@ -367,14 +367,54 @@ def modules_from_rows(rows: list) -> dict:
         if "module_step" not in row or not row["module_step"]:
             internal_logger.warning(f"Warning: Row missing 'module_step': {row}")
             continue
-        params = [
-            unescape_csv_value(str(row[key]).strip())
-            for key in row
-            if key is not None
-            if key.startswith("param_") and row[key] and str(row[key]).strip()
-        ]
-        modules.setdefault(row["module_name"].strip(), []).append((row["module_step"].strip(), params))
+        cells = [unescape_csv_value(str(row[key] or "").strip()) for key in row if key is not None and key.startswith("param_")]
+        step = row["module_step"].strip()
+        modules.setdefault(row["module_name"].strip(), []).append((step, _params_of_cells(step, cells)))
     return modules
+
+
+def _keyword_method(step: str) -> Optional[Callable]:
+    """The keyword a step names, as a session holds it, for reading its params; nothing for a module."""
+    from optics_framework.api.keywords import KEYWORD_SOURCES
+
+    slug = _keyword_slug(step)
+    method = next((getattr(cls, slug) for cls in KEYWORD_SOURCES if callable(getattr(cls, slug, None))), None)
+    return partial(method, None) if method else None
+
+
+def _params_of_cells(step: str, cells: List[str]) -> List[str]:
+    """A step's params from its ``param_n`` cells.
+
+    An empty cell gives its param no value, so the keyword's default applies, as it does to a cell
+    left off the end. The cells after it are written by name (``index=2``): dropping the empty cell
+    alone would move each of them one param to the left. Where a cell has no param of its own to
+    name, the empty cells are only dropped, as they always were: before the first value, in a step
+    that is not a keyword, and in a row with a cell past the keyword's last named param (``*args``).
+    """
+    filled = [cell for cell in cells if cell]
+    cells = cells[cells.index(filled[0]):] if filled else []
+    if cells[: len(filled)] == filled:
+        return filled
+    method = _keyword_method(step)
+    if method is None:
+        return filled
+    store_as = [cell for cell in cells if STORE_AS_PATTERN.match(cell)]
+    positional, named = split_params_by_signature(method, [cell for cell in cells if cell not in store_as])
+    names = [p.name for p in inspect.signature(method).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
+    params: List[str] = []
+    place, after_empty = 0, False
+    for cell in positional:
+        if not cell:
+            after_empty = True
+        else:
+            # A param the row also writes by name is that cell's, so this one takes the next.
+            while after_empty and names[place:] and names[place] in named:
+                place += 1
+            if place >= len(names):
+                return filled
+            params.append(f"{names[place]}={cell}" if after_empty else cell)
+        place += 1
+    return params + [f"{key}={value}" for key, value in named.items()] + store_as
 
 
 def elements_from_rows(rows: list) -> dict:
