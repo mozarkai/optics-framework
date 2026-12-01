@@ -23,6 +23,10 @@ def set_clipboard_text(text: str, event_name: str | None = None) -> None:
     return None
 
 
+def assert_text(element: str, expected: str, timeout: str = "10", event_name: str | None = None) -> None:
+    return None
+
+
 def press_element(element, repeat="1", offset_x="0", offset_y="0", index="0"):
     return None
 
@@ -95,3 +99,37 @@ def test_a_plain_clipboard_value_stays_public_when_a_password_field_has_focus():
     assert not step.secret
     assert "public invitation" in modules_csv
     assert REDACTED not in elements_csv
+
+
+def test_assert_text_on_a_password_field_masks_an_unmarked_expected_value():
+    async def read(png=None):
+        return [_PASSWORD_ROW]
+
+    async def run(keyword, params):
+        return None, None
+
+    async def go():
+        session = AgentSession(
+            read,
+            run,
+            {"press_element": press_element, "assert_text": assert_text},
+        )
+        step = await session.act(
+            Action(
+                "keyword",
+                keyword="assert_text",
+                params={"element": "Password", "expected": "hunter2"},
+            )
+        )
+        modules_csv, elements_csv = session.recorder.csv()
+        held = next(iter(session.recorder.secrets))
+        return step, modules_csv, elements_csv, held
+
+    step, modules_csv, elements_csv, held = asyncio.run(go())
+    dumped = modules_csv + elements_csv
+
+    assert step.ok
+    assert step.secret
+    assert "${" + held + "}" in modules_csv
+    assert "hunter2" not in dumped
+    assert REDACTED in elements_csv
