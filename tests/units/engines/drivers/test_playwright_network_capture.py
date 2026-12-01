@@ -499,3 +499,10 @@ def test_charset_aware_and_binary_body_decoding(content_type, payload, expected_
     if not expected_ok:
         assert entry.body_error is not None
 
+
+def test_follow_pages_noop_when_context_is_none():
+    driver = Playwright({})
+    driver._follow_pages()
+    assert driver._network_context is None
+    assert driver.get_network_responses() == []
+

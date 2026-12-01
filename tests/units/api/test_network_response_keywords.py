@@ -100,8 +100,9 @@ def test_terminated_session_during_active_wait_surfaces_e0106(monkeypatch):
             await driver._cleanup_resources()
             return await waiter
 
+        coro = flow()
         with pytest.raises(OpticsError) as caught:
-            driver.run(flow())
+            driver.run(coro)
         assert caught.value.code == Code.E0106
     finally:
         cleanup()

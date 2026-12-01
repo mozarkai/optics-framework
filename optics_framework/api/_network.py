@@ -178,6 +178,26 @@ def validate_assertion_params(
         raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{jsonpath}': {plain(e)}", cause=e) from e
 
 
+def _assert_expected_status(payload: dict[str, Any], safe_url: str, expected_status: Optional[int]) -> None:
+    if expected_status is not None and payload.get("status") != expected_status:
+        raise OpticsError(
+            Code.E0401,
+            message=(
+                f"Network response from '{safe_url}' returned status {payload.get('status')}, "
+                f"expected {expected_status}."
+            ),
+        )
+
+
+def _resolve_body_text(payload: dict[str, Any], raw_body: Optional[str]) -> str:
+    if raw_body is not None:
+        return raw_body
+    body_obj = payload.get("body")
+    if isinstance(body_obj, str):
+        return body_obj
+    return json.dumps(body_obj)
+
+
 def assert_network_payload(
     payload: dict[str, Any],
     *,
@@ -198,14 +218,7 @@ def assert_network_payload(
     )
 
     safe_url = utils.redact_url(str(payload.get("url", "")))
-    if expected_status is not None and payload.get("status") != expected_status:
-        raise OpticsError(
-            Code.E0401,
-            message=(
-                f"Network response from '{safe_url}' returned status {payload.get('status')}, "
-                f"expected {expected_status}."
-            ),
-        )
+    _assert_expected_status(payload, safe_url, expected_status)
 
     expr = _normalize_jsonpath(jsonpath) if jsonpath is not None else ""
     envelope_only = allow_envelope_query and contains_text is None and jsonpath is not None and _targets_envelope(expr, payload)
@@ -217,10 +230,7 @@ def assert_network_payload(
     if needs_body:
         _require_usable_body(payload, safe_url, jsonpath)
 
-    body_obj = payload.get("body")
-    body_text = raw_body if raw_body is not None else (
-        body_obj if isinstance(body_obj, str) else json.dumps(body_obj)
-    )
+    body_text = _resolve_body_text(payload, raw_body)
 
     if contains_text is not None and contains_text not in body_text:
         raise OpticsError(

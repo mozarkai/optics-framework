@@ -469,15 +469,19 @@ def redact_url(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname}"
 
 
+_EXACT_URL_PREFIX = "exact:"
+_REGEX_URL_PREFIX = "regex:"
+
+
 def compile_url_matcher(pattern: str) -> Callable[[str], bool]:
     """Compile a URL pattern supporting substring (default), ``exact:``, or ``regex:`` prefixes."""
     if not isinstance(pattern, str) or not pattern.strip():
         raise OpticsError(Code.E0403, message="url_pattern must be a non-empty string")
-    if pattern.startswith("exact:"):
-        target = pattern[len("exact:"):]
+    if pattern.startswith(_EXACT_URL_PREFIX):
+        target = pattern[len(_EXACT_URL_PREFIX):]
         return lambda url: url == target
-    if pattern.startswith("regex:"):
-        raw = pattern[len("regex:"):]
+    if pattern.startswith(_REGEX_URL_PREFIX):
+        raw = pattern[len(_REGEX_URL_PREFIX):]
         if not raw:
             raise OpticsError(Code.E0403, message="Invalid url_pattern regex '': pattern must not be empty")
         try:
@@ -490,14 +494,14 @@ def compile_url_matcher(pattern: str) -> Callable[[str], bool]:
 
 def redact_url_pattern(pattern: str) -> str:
     """Redact credentials and query parameters from a URL pattern for safe diagnostics."""
-    if pattern.startswith("exact:"):
-        return f"exact:{redact_url(pattern[len('exact:'):])}"
-    if pattern.startswith("regex:"):
-        raw = pattern[len("regex:"):]
+    if pattern.startswith(_EXACT_URL_PREFIX):
+        return f"{_EXACT_URL_PREFIX}{redact_url(pattern[len(_EXACT_URL_PREFIX):])}"
+    if pattern.startswith(_REGEX_URL_PREFIX):
+        raw = pattern[len(_REGEX_URL_PREFIX):]
         redacted = re.sub(r"://[^/@\s]+@", "://***@", raw)
         if "?" in redacted:
             redacted = redacted.split("?", 1)[0] + "?..."
-        return mask_secrets(f"regex:{redacted}")
+        return mask_secrets(f"{_REGEX_URL_PREFIX}{redacted}")
     if "://" in pattern:
         return mask_secrets(redact_url(pattern))
     if "?" in pattern:

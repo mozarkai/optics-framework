@@ -332,7 +332,9 @@ class Playwright(DriverInterface):
 
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
-        if self._context is not None and self._network_context is not self._context:
+        if self._context is None:
+            return
+        if self._network_context is not self._context:
             self._context.on("page", self._on_page_opened)
             self._context.on("response", self._on_response)
             self._network_context = self._context
@@ -421,7 +423,7 @@ class Playwright(DriverInterface):
             raw_bytes = await asyncio.wait_for(response.body(), timeout=self._NETWORK_BODY_READ_TIMEOUT_S)
         except asyncio.CancelledError:
             raise
-        except (PlaywrightError, TimeoutError, OSError, ValueError) as e:
+        except (PlaywrightError, OSError, ValueError) as e:
             internal_logger.debug("[Playwright] Could not read response body for %s: %s", utils.redact_url(record.url), e)
             record.body_ok = False
             record.body_error = str(e)
@@ -528,6 +530,58 @@ class Playwright(DriverInterface):
             timeout_s=self._call_budget_s(timeout_s),
         )
 
+    async def _await_event_until(
+        self,
+        event: asyncio.Event,
+        deadline: float,
+        url_pattern: str,
+        timeout_s: float,
+        wanted_method: Optional[str],
+        expected_status: Optional[int],
+    ) -> None:
+        """Wait for ``event`` until ``deadline`` or raise E0401 timeout."""
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise self._network_timeout_error(url_pattern, timeout_s, wanted_method, expected_status)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=remaining)
+        except TimeoutError as e:
+            raise self._network_timeout_error(url_pattern, timeout_s, wanted_method, expected_status) from e
+
+    def _ensure_network_session_active(self) -> None:
+        if self.page is None and self._context is None:
+            raise OpticsError(Code.E0106, message="Playwright session ended while waiting for network response")
+
+    async def _resolve_claimed_response(
+        self,
+        found: CapturedNetworkResponse,
+        deadline: float,
+        url_pattern: str,
+        timeout_s: float,
+        wanted_method: Optional[str],
+        expected_status: Optional[int],
+    ) -> Optional[CapturedNetworkResponse]:
+        """Claim ``found``, await any pending body read, and return it if still valid."""
+        claimed_id = id(found)
+        gen = self._network_clear_generation
+        self._consumed_response_ids.add(claimed_id)
+        try:
+            pending = self._pending_body_events.get(claimed_id)
+            if pending is not None:
+                await self._await_event_until(
+                    pending, deadline, url_pattern, timeout_s, wanted_method, expected_status
+                )
+            self._ensure_network_session_active()
+            if self._network_clear_generation != gen:
+                return None
+            self._consume_response(found)
+            claimed_id = 0
+            return found
+        finally:
+            if claimed_id:
+                self._consumed_response_ids.discard(claimed_id)
+                self._notify_network_waiters()
+
     async def _wait_for_network_response_async(
         self,
         url_pattern: str,
@@ -537,54 +591,25 @@ class Playwright(DriverInterface):
         expected_status: Optional[int],
         since: Optional[float],
     ) -> CapturedNetworkResponse:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout_s
+        deadline = asyncio.get_running_loop().time() + timeout_s
         waiter = asyncio.Event()
         self._network_waiters.append(waiter)
-        claimed_id: Optional[int] = None
         try:
             while True:
                 waiter.clear()
-                if self.page is None and self._context is None:
-                    raise OpticsError(Code.E0106, message="Playwright session ended while waiting for network response")
+                self._ensure_network_session_active()
                 found = self._find_eligible_response(matcher, wanted_method, expected_status, since)
                 if found is not None:
-                    claimed_id = id(found)
-                    gen = self._network_clear_generation
-                    self._consumed_response_ids.add(claimed_id)
-                    pending = self._pending_body_events.get(claimed_id)
-                    if pending is not None:
-                        remaining = deadline - loop.time()
-                        if remaining <= 0:
-                            raise self._network_timeout_error(url_pattern, timeout_s, wanted_method, expected_status)
-                        try:
-                            await asyncio.wait_for(pending.wait(), timeout=remaining)
-                        except TimeoutError as e:
-                            raise self._network_timeout_error(
-                                url_pattern, timeout_s, wanted_method, expected_status
-                            ) from e
-                    if self.page is None and self._context is None:
-                        claimed_id = None
-                        raise OpticsError(Code.E0106, message="Playwright session ended while waiting for network response")
-                    if self._network_clear_generation != gen:
-                        claimed_id = None
-                        continue
-                    self._consume_response(found)
-                    claimed_id = None
-                    return found
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise self._network_timeout_error(url_pattern, timeout_s, wanted_method, expected_status)
-                try:
-                    await asyncio.wait_for(waiter.wait(), timeout=remaining)
-                except TimeoutError as e:
-                    raise self._network_timeout_error(
-                        url_pattern, timeout_s, wanted_method, expected_status
-                    ) from e
+                    resolved = await self._resolve_claimed_response(
+                        found, deadline, url_pattern, timeout_s, wanted_method, expected_status
+                    )
+                    if resolved is not None:
+                        return resolved
+                    continue
+                await self._await_event_until(
+                    waiter, deadline, url_pattern, timeout_s, wanted_method, expected_status
+                )
         finally:
-            if claimed_id is not None:
-                self._consumed_response_ids.discard(claimed_id)
-                self._notify_network_waiters()
             if waiter in self._network_waiters:
                 self._network_waiters.remove(waiter)
 
