@@ -199,9 +199,9 @@ class Runner:
         Subclasses must provide concrete logic for executing test cases."""
         pass
 
-    async def run_all(self) -> None:
+    async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
         """Empty implementation to satisfy the interface contract.
-        Subclasses must implement logic to run all test cases."""
+        Subclasses must implement logic to run all test cases, or with ``cases`` only those it yields."""
         pass
 
     async def dry_run_test_case(self, test_case: str) -> Optional[TestCaseResult]:
@@ -1485,7 +1485,9 @@ class PytestRunner(Runner):
     async def dry_run_test_case(self, test_case: str) -> TestCaseResult:
         return self.execute_test_case_sync(test_case, dry_run=True)
 
-    async def run_all(self) -> None:
+    async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
+        if cases is not None:
+            raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
         test_cases = [node.name for node in self._iter_test_cases()]
         result = self._run_pytest(test_cases, dry_run=False)
         if not result:

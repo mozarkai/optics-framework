@@ -74,7 +74,7 @@ class BatchExecutor(Executor):
             status = EventStatus.NOT_RUN
             message = "No test case to execute"
             if self.test_case:
-                await (runner.run_all() if self.cases is None else runner.run_all(self.cases))
+                await runner.run_all(self.cases)
                 all_passed = all(
                     tc.status == "PASS" for tc in runner.result_printer.test_state.values())
                 status = EventStatus.PASS if all_passed else EventStatus.FAIL
