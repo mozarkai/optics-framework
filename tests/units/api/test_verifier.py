@@ -66,6 +66,53 @@ class TestAssertPresence:
         assert verifier(Node("Submit", SUBMIT)).assert_presence(f"{first}|Submit", "0") is True
 
 
+def run_with_login(tmp_path, step, locators, shown="Login"):
+    """Run one module step on a phone showing ``shown``, with ``${login}`` holding ``locators`` in order."""
+    keywords = phone_keywords(Phone([Node(shown, SUBMIT)]), tmp_path, modules={"check": [step]})
+    for locator in locators:
+        keywords.flow_control.session.elements.add_element("login", locator)
+    return keywords.flow_control.execute_module("check")
+
+
+class TestValidateScreen:
+    @pytest.mark.parametrize(("locators", "found"), [
+        (["Sign in", "Login"], True),
+        (["Login", "Sign in"], True),
+        (["Sign in", "Log on"], False),
+    ])
+    def test_tries_every_locator_of_an_element(self, tmp_path, locators, found):
+        assert run_with_login(tmp_path, ("Validate Screen", ["${login}", "timeout=0"]), locators) == [found]
+
+    @pytest.mark.parametrize(("locators", "taps"), [(["Sign in", "Login"], [SUBMIT]), (["Sign in", "Log on"], [])])
+    def test_detect_and_press_tries_every_locator_of_an_element(self, tmp_path, locators, taps):
+        phone = Phone([Node("Login", SUBMIT)])
+        keywords = phone_keywords(phone, tmp_path, modules={"check": [("Detect And Press", ["${login}", "timeout=0"])]})
+        for locator in locators:
+            keywords.flow_control.session.elements.add_element("login", locator)
+        keywords.flow_control.execute_module("check")
+        assert phone.taps == taps
+
+
+class TestIsElementEveryLocator:
+    @pytest.mark.parametrize("locators", [["Sign in", "Login"], ["Login", "Sign in"]])
+    def test_visible_passes_when_a_later_locator_is_shown(self, tmp_path, locators):
+        assert run_with_login(tmp_path, ("Is Element", ["${login}", "visible", "0"]), locators) == [None]
+
+    def test_visible_fails_when_no_locator_is_shown(self, tmp_path):
+        with pytest.raises(OpticsError) as failure:
+            run_with_login(tmp_path, ("Is Element", ["${login}", "visible", "0"]), ["Sign in", "Log on"])
+        assert failure.value.code == Code.E0401
+
+    @pytest.mark.parametrize("locators", [["Sign in", "Login"], ["Login", "Sign in"]])
+    def test_invisible_fails_when_any_locator_is_shown(self, tmp_path, locators):
+        with pytest.raises(OpticsError) as failure:
+            run_with_login(tmp_path, ("Is Element", ["${login}", "invisible", "0"]), locators)
+        assert failure.value.code == Code.E0401
+
+    def test_invisible_passes_when_no_locator_is_shown(self, tmp_path):
+        assert run_with_login(tmp_path, ("Is Element", ["${login}", "invisible", "0"]), ["Sign in", "Log on"]) == [None]
+
+
 class TestIsElement:
     @pytest.mark.parametrize("node", [
         pytest.param(Node("Submit", SUBMIT), id="an element"),

@@ -107,22 +107,27 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
 
-    def _present(self, element: str, seconds: float, begin: bool = True) -> bool:
+    def _present(self, element: str, seconds: float, begin: bool = True, raise_miss: bool = False) -> bool:
         try:
             return self._popup_step("is_element", element, lambda: self._assert_common(
                 element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or (raise_miss and _is_miss(e)):
                 raise
             return False
 
     def _check_visibility(self, element: str, state: str, timeout: int) -> None:
         seconds = int(timeout)
         if state == "visible":
-            present = self._present(element, seconds)
+            # A miss while the element has later locators is raised, so the fallback ladder tries them.
+            present = self._present(element, seconds, raise_miss=fallback.more_to_try())
         else:
             # One guarded step around the whole wait, so a popup that comes back counts against max_per_step.
             present = self._popup_step("is_element", element, lambda: self._wait_gone(element, seconds))
+            if not present and fallback.more_to_try():
+                # Invisible holds only when no locator of the element is shown: this one is gone, so let the
+                # ladder check the next. The last locator passes or fails the step itself.
+                raise ElementNotFound(element)
         if state == "visible" and not present:
             raise OpticsError(Code.E0401, message=f"Element '{element}' is not visible.")
         if state == "invisible" and present:
@@ -410,7 +415,7 @@ class Verifier:
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
