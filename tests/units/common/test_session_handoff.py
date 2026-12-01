@@ -79,7 +79,7 @@ def test_http_handoff_continues_the_same_remote_session(handoff, monkeypatch):
         "keyword": "Launch Other App", "params": ["com.example.other"], "mode": "keyword"
     }).status_code == 200
     assert client.post(path + "/action", json={
-        "keyword": "Get Driver Session Id", "params": ["store_as=driver"], "mode": "keyword"
+        "keyword": "Evaluate", "params": ["${counter}", "6 * 7"], "mode": "keyword"
     }).status_code == 200
     raw = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()
     image = base64.b64encode(raw).decode("ascii")
@@ -103,7 +103,7 @@ def test_http_handoff_continues_the_same_remote_session(handoff, monkeypatch):
     assert imported.json()["driver_id"] == "remote-session"
     assert client.post("/v1/sessions/import", json=moved.json()).json() == imported.json()
     assert client.post("/v1/sessions/import", json={**moved.json(), "driver_id": "different"}).status_code == 409
-    assert client.get(path + "/variables").json() == {"variables": {"driver": ["remote-session"]}}
+    assert client.get(path + "/variables").json() == {"variables": {"counter": ["42"]}}
     assert client.post(path + "/export").json()["inline_templates"] == {"button": image}
     assert client.delete(path + "/stop").status_code == 200
     assert (backend.launches, backend.quits, backend.foreground) == (1, 1, "com.example.other")
