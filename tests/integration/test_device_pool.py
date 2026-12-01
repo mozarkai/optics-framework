@@ -16,8 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-pytestmark = [pytest.mark.black_box,
-              pytest.mark.skipif(sys.platform == "win32", reason="--on refuses Windows; test_device_pool_windows.py")]
+pytestmark = pytest.mark.black_box
 
 STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
 SOURCES = ("elements_sources:\n  - playwright_find_element: {enabled: true}\n"
@@ -174,8 +173,10 @@ def test_a_device_that_cannot_start_leaves_its_share_to_the_others_when_they_spl
 
 
 def _chrome_binary():
+    windows = [os.path.join(os.environ[root], "Google", "Chrome", "Application", "chrome.exe")
+               for root in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if root in os.environ]
     for found in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", shutil.which("google-chrome"),
-                  shutil.which("google-chrome-stable"), shutil.which("chrome")):
+                  shutil.which("google-chrome-stable"), shutil.which("chrome"), *windows):
         if found and os.path.exists(found):
             return found
     pytest.skip("Google Chrome is not on this machine")
@@ -214,9 +215,83 @@ FARM_CASES = [("Long", "Open Store"), ("Long", "Wait"), ("Long", "Open Store"), 
 
 
 def _execute(folder, *arguments):
+    """The run in a process group of its own, which a test can stop as a terminal stops its foreground group."""
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
     return subprocess.Popen(  # nosec B603
         [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(folder), *arguments],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **group)
+
+
+def _stop_group(run, stop):
+    """Stop every process of the run's group, as Ctrl-C in a terminal does; Windows sends a group only Ctrl-Break."""
+    if sys.platform == "win32":
+        os.kill(run.pid, signal.CTRL_BREAK_EVENT)
+    else:
+        os.killpg(run.pid, stop)
+
+
+def _kill(pid):
+    """End ``pid`` at once: SIGKILL, or on Windows TerminateProcess, which os.kill calls for a signal like SIGTERM."""
+    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
+def _kill_all(run):
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True, check=False)  # nosec B603 B607
+    else:
+        os.killpg(run.pid, signal.SIGKILL)
+
+
+def _processes():
+    """Every running process: its parent's pid and its command line, by its pid."""
+    if sys.platform == "win32":
+        listing = subprocess.run(  # nosec B603 B607
+            ["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object "
+             "{ \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }"],
+            capture_output=True, text=True, check=True).stdout
+    else:
+        listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="],  # nosec B603 B607
+                                 capture_output=True, text=True, check=True).stdout
+    found = {}
+    for line in listing.splitlines():
+        pid, parent, *command = line.split(None, 2)
+        found[int(pid)] = (int(parent), command[0] if command else "")
+    return found
+
+
+def _pool_and_devices(run):
+    """The pid of the run's pool and those of its device processes.
+
+    The pool is the parent of the devices: in a virtual environment on Windows, ``run`` is a launcher that starts the
+    pool as its child."""
+    processes = _processes()
+    tree, below = set(), {run.pid}
+    while below:
+        tree |= below
+        below = {pid for pid, (parent, _) in processes.items() if parent in below} - tree
+    devices = sorted(pid for pid in tree if "spawn_main" in processes[pid][1])
+    pools = {processes[pid][0] for pid in devices}
+    assert len(pools) == 1, f"the device processes {devices} have the parents {pools}"
+    return pools.pop(), devices
+
+
+def _still_running(pids, within):
+    """Those of ``pids`` still running ``within`` seconds from now, checked until none is."""
+    deadline = time.monotonic() + within
+    while (left := sorted(set(pids) & _processes().keys())) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return left
+
+
+def _until_running(run, case_pattern, devices=2):
+    """Read the run's lines until ``devices`` devices print RUNNING for a test case whose name matches ``case_pattern``;
+    the devices that did."""
+    running: set[str] = set()
+    for line in _lines(run):
+        running.update(re.findall(rf'RUNNING +test case "{case_pattern}" on (PH\d)', line))
+        if len(running) == devices:
+            break
+    return running
 
 
 def _lines(run, timeout=120):
@@ -234,7 +309,7 @@ def _lines(run, timeout=120):
         try:
             line = read.get(timeout=max(0.0, deadline - time.monotonic()))
         except queue.Empty:
-            os.killpg(run.pid, signal.SIGKILL)
+            _kill_all(run)
             pytest.fail(f"The run did not end within {timeout} s. It printed:\n{''.join(seen)}")
         if line is None:
             return
@@ -283,22 +358,24 @@ def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_
         [(name, "PASS", None) for name in ("Long", "Quick A", "Quick B")])
 
 
-@pytest.mark.parametrize(("arguments", "stop", "group", "code"), [
-    ([], signal.SIGINT, False, 130),
-    ([], signal.SIGINT, True, 130),
-    (["--split"], signal.SIGTERM, False, 143),
-], ids=["Ctrl-C to the pool", "Ctrl-C to the terminal's group", "SIGTERM to the pool while it splits"])
+if sys.platform == "win32":
+    # A console event goes to a process group, and the only one a group can be sent is Ctrl-Break: SIGBREAK, 128 + 21.
+    STOPS = [pytest.param([], signal.SIGBREAK, True, 149, id="Ctrl-Break to the run's group"),
+             pytest.param(["--split"], signal.SIGBREAK, True, 149, id="Ctrl-Break to the run's group while it splits")]
+else:
+    STOPS = [pytest.param([], signal.SIGINT, False, 130, id="Ctrl-C to the pool"),
+             pytest.param([], signal.SIGINT, True, 130, id="Ctrl-C to the terminal's group"),
+             pytest.param(["--split"], signal.SIGTERM, False, 143, id="SIGTERM to the pool while it splits")]
+
+
+@pytest.mark.parametrize(("arguments", "stop", "group", "code"), STOPS)
 def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(tmp_path, chrome, arguments, stop, group, code):
     modules = SHOP_MODULES + "Hold,Sleep,30\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [SHOP[0], ("Hold", "Hold"), ("Also Hold", "Hold"), SHOP[-1]], modules)
     run = _execute(folder, "--on", "PH1", "PH2", *arguments, "--output", "plain")
-    running: set[str] = set()
-    for line in _lines(run):
-        running.update(re.findall(r'RUNNING +test case "(?:Also )?Hold" on (PH\d)', line))
-        if len(running) == 2:
-            break
+    _until_running(run, "(?:Also )?Hold")
     if group:
-        os.killpg(run.pid, stop)
+        _stop_group(run, stop)
     else:
         run.send_signal(stop)
     held = sorted((device, status) for device, suite in _wait_for_report(run, folder).items()
@@ -309,6 +386,81 @@ def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(
 def _wait_for_report(run, folder):
     run.wait(60)
     return _suites(folder)
+
+
+def _own_results(folder, device):
+    """Each test case of ``device``'s own report as (name, status, code); none when it wrote no report."""
+    report = folder / "execution_output" / device / "junit_output.xml"
+    if not report.exists():
+        return []
+    cases = ET.parse(report).getroot().iter("testcase")  # nosec B314
+    return [(case.get("name"), case.get("status"), next((found.get("code") for found in case if found.tag in ("error", "failure")), None))
+            for case in cases]
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["each device in a test case",
+                                                     "one device in a test case, the other waiting for one"])
+def test_a_pool_killed_outright_stops_each_device_with_its_own_report(tmp_path, chrome, split):
+    """A pool that ends with no stop (SIGKILL, TerminateProcess, a crash) tells its devices by closing their stop pipes.
+
+    Each device stops as a SIGTERM stops it, ends its session and writes its own report; before, each ran its test case
+    to the end with no pool, and on Windows nothing ends a process's children with it. With ``split`` and one test case,
+    the other device is waiting for the pool's answer, so the pipe it waits on closes too."""
+    modules = SHOP_MODULES + "Hold,Sleep,30\n"
+    folder = _project(tmp_path, _devices("PH1", "PH2"), [SHOP[0], ("Hold", "Hold"), SHOP[-1]], modules)
+    run = _execute(folder, "--on", "PH1", "PH2", *(["--split"] if split else []), "--output", "plain")
+    holding = _until_running(run, "Hold", devices=1 if split else 2)
+    pool, devices = _pool_and_devices(run)
+    _kill(pool)
+    run.wait(60)
+    left = _still_running(devices, within=15)
+    reports = {device: _own_results(folder, device) for device in ("PH1", "PH2")}
+    stopped = [("Suite Setup", "PASS", None), ("Hold", "ERROR", "E0706")]
+    assert (len(devices), left, reports) == (2, [], {device: stopped if device in holding else [] for device in ("PH1", "PH2")})
+
+
+class _Silent(BaseHTTPRequestHandler):
+    """A browser's DevTools endpoint that takes the request and never answers it, as a hung device does."""
+
+    def do_GET(self):
+        self.server.asked.release()
+        self.server.release.wait(60)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def silent_devices():
+    """The config of PH1 and PH2, each a browser whose connect hangs; the semaphore counts the connects begun."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Silent)
+    server.asked, server.release = threading.Semaphore(0), threading.Event()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    config = SOURCES + "devices:\n" + "".join(
+        f"  {device}:\n    driver_sources:\n      - playwright: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
+        "capabilities: {context: existing}}\n" for device in ("PH1", "PH2"))
+    yield config, server.asked
+    server.release.set()
+    server.shutdown()
+
+
+def test_stops_that_come_again_end_devices_that_hold_the_first_one_for_their_connect(tmp_path, silent_devices):
+    """A device holds the first stop while its session starts, so the server is not left a session nothing ends; the
+    next stop ends it at once. Two devices whose connect hangs are stopped from the terminal until the run ends."""
+    config, asked = silent_devices
+    folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
+    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
+    assert all(asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
+    devices = _pool_and_devices(run)[1]
+    # Ctrl-C exits 130 as KeyboardInterrupt does; Ctrl-Break, Windows' only stop for a group, exits 128 + SIGBREAK.
+    stop, code = (signal.SIGBREAK, 149) if sys.platform == "win32" else (signal.SIGINT, 130)
+    stopped, stops = time.monotonic(), 0
+    while run.poll() is None and time.monotonic() - stopped < 20:
+        _stop_group(run, stop)
+        stops += 1
+        time.sleep(0.5)
+    took = time.monotonic() - stopped
+    assert (run.wait(5), stops > 1, took < 10, _still_running(devices, within=5)) == (code, True, True, [])
 
 
 def test_test_cases_no_device_could_start_are_errors_in_a_suite_of_their_own(tmp_path, cli):
@@ -331,9 +483,7 @@ def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(t
         running.update(re.findall(r'RUNNING +test case "Slow \d" on (PH\d)', line))
         if len(running) == 2:
             break
-    workers = subprocess.run(["pgrep", "-P", str(run.pid), "-f", "spawn_main"],  # nosec B603 B607
-                             capture_output=True, text=True, check=True).stdout.split()
-    os.kill(int(workers[0]), signal.SIGKILL)
+    _kill(_pool_and_devices(run)[1][0])
     lines += printed
     cases = [case for suite in _suites(folder).values() for case in suite]
     assert (run.wait(120), sorted(name for name, status, _ in cases if status == "PASS"),

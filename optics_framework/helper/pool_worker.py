@@ -1,9 +1,13 @@
 """One device of a pool run, in a process of its own: the project runs as a devices run of that device alone.
 
-Messages are tuples on one pipe, each led by an ``Ask`` from the device or an ``Answer`` from the pool.
+Messages are tuples on one pipe, each led by an ``Ask`` from the device or an ``Answer`` from the pool. A second pipe
+carries the meetings of ``Wait For Devices`` and ``Check Across Devices``, and a third the pool's stop (``_Stops``).
 """
 import asyncio
 import itertools
+import signal
+import sys
+import threading
 import time
 from enum import StrEnum
 from multiprocessing.connection import Connection
@@ -49,12 +53,54 @@ class _DeviceRun(ExecuteRunner):
         self._open_session()
 
 
-class _Forward(EventSubscriber):
+class _Stops:
+    """Stop this device when the pool asks, over a pipe of its own, or when the pool is gone.
+
+    A thread waits on the pipe and stops the main thread with a real signal, which wakes a keyword's sleep, a driver's
+    socket read or the wait for the pool's answer, as a stop from the terminal does. ``_thread.interrupt_main`` only
+    marks the handler as due, so it would run when the blocking call returns. On Windows, only SIGINT wakes a wait of
+    the main thread, so a stop there is SIGINT whatever stopped the pool; the pool's exit code keeps the real signal.
+
+    A pipe that closes while the device runs means the pool ended without a stop, so the device stops as SIGTERM stops
+    it. A stop waits until the device runs (its first event), as the pool's does: one still connecting gets it then."""
+
     def __init__(self, link: Connection):
         self.link = link
+        self.main = threading.get_ident()
+        self.running = threading.Event()
+        self.ended = threading.Event()
+
+    def start(self) -> None:
+        threading.Thread(target=self._wait, name="pool stops", daemon=True).start()
+
+    def _wait(self) -> None:
+        try:
+            (signum,) = self.link.recv()
+        except (EOFError, OSError):
+            signum = signal.SIGTERM
+        self.running.wait()
+        if self.ended.is_set():
+            return
+        if sys.platform == "win32":
+            signal.raise_signal(signal.SIGINT)
+        else:
+            signal.pthread_kill(self.main, signum)
+
+
+class _Forward(EventSubscriber):
+    def __init__(self, link: Connection, stops: _Stops):
+        self.link, self.stops = link, stops
+        self.pool_gone = False
 
     async def on_event(self, event: Event) -> None:
-        self.link.send((Ask.EVENT, event.model_dump(mode="json")))
+        self.stops.running.set()
+        if self.pool_gone:
+            return
+        try:
+            self.link.send((Ask.EVENT, event.model_dump(mode="json")))
+        except OSError:
+            # The pool ended: the stop pipe closed with it, and the device stops, ends its session and writes its report.
+            self.pool_gone = True
 
 
 class PulledCases:
@@ -132,7 +178,7 @@ def _meeting(link: Connection, cases: PulledCases) -> Callable[[str, Optional[st
     return meet
 
 
-def work(link: Connection, meeting: Connection, assignment: Assignment) -> None:
+def work(link: Connection, meeting: Connection, stop_link: Connection, assignment: Assignment) -> None:
     """The body of a device's process."""
     silence_console_logs()
     args = RunnerArgs(
@@ -144,6 +190,8 @@ def work(link: Connection, meeting: Connection, assignment: Assignment) -> None:
     except OpticsError as error:
         link.send((Ask.PROBLEM, [error.summary], error.code.value))
         return
+    stops = _Stops(stop_link)
+    stops.start()
     problem = start_problem(runner, assignment.folder_path)
     if problem is not None:
         link.send((Ask.PROBLEM, problem.lines, problem.code))
@@ -151,7 +199,7 @@ def work(link: Connection, meeting: Connection, assignment: Assignment) -> None:
             runner.report_no_start(problem)
         runner.cleanup()
         return
-    get_event_manager(runner.session_id).subscribe("device_pool", _Forward(link))
+    get_event_manager(runner.session_id).subscribe("device_pool", _Forward(link, stops))
     cases = PulledCases(runner.execution_queue, link, hands_back=assignment.split)
     runner.cases = cases
     test_context.devices_meeting.set(_meeting(meeting, cases))
@@ -160,3 +208,5 @@ def work(link: Connection, meeting: Connection, assignment: Assignment) -> None:
     except KeyboardInterrupt:
         # The device's run ended its sessions and wrote its report; the pool reports the stop.
         pass
+    finally:
+        stops.ended.set()
