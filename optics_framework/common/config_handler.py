@@ -373,7 +373,13 @@ class ConfigHandler:
                 config.execution_output_path = os.path.join(
                     os.getcwd(), "execution_output"
                 )
+        try:
             os.makedirs(config.execution_output_path, exist_ok=True)
+        except (OSError, ValueError) as error:
+            raise OpticsError(
+                Code.E0501,
+                message=f"Cannot create execution_output_path {config.execution_output_path}: {error}",
+            ) from error
 
         self.config: Config = config
         self._enabled_configs: Dict[str, List[str]] = {}

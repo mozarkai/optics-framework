@@ -142,6 +142,20 @@ def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch, test
     assert f"more than one {kind}" in err
 
 
+def test_configured_output_path_that_is_a_file_stops_the_run(tmp_path, cli, monkeypatch):
+    (tmp_path / "results").write_text("keep me")
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + "execution_output_path: ./results\n")
+    monkeypatch.setenv("COLUMNS", "300")
+
+    result = cli("execute", str(tmp_path), "--output", "none")
+
+    assert result.returncode == 1
+    assert "Cannot start: E0501" in result.stderr
+    assert "execution_output_path" in result.stderr
+    assert str(tmp_path / "results") in result.stderr
+    assert (tmp_path / "results").read_text() == "keep me"
+
+
 def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL) -> subprocess.Popen:
     env = {k: v for k, v in os.environ.items() if k != "OPTICS_SKIP_PREFLIGHT"}
     return subprocess.Popen(  # nosec B603
