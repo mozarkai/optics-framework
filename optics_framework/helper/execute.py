@@ -8,7 +8,7 @@ import subprocess  # nosec B404
 import sys
 import asyncio
 from contextlib import contextmanager
-from typing import Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, field_validator
@@ -691,6 +691,11 @@ def _first_start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem
     return None
 
 
+def start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem | None:
+    """Why ``runner`` cannot start: what the preflight finds, else a device of the run that does not connect."""
+    return _first_start_problem(runner, folder_path) or _connect_problem(runner)
+
+
 def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
     """Connect each device of the run before its first step; the first that cannot connect is the problem."""
     asked: list[int] = []
@@ -706,7 +711,7 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
         if asked:
             _stop_run(asked[0], None)
 
-    with _stops(hold):
+    with stops(hold):
         try:
             runner.manager.sessions[runner.session_id].connect(stop_if_asked)
         except BaseException as error:
@@ -714,7 +719,7 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
                 return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
                                     code=error.code.value)
             # A stop here would cut short the cleanup that ends the sessions that did start.
-            with _stops(signal.SIG_IGN):
+            with stops(signal.SIG_IGN):
                 runner.report_no_start()
                 runner.cleanup()
             stop_if_asked()
@@ -777,6 +782,7 @@ class RunnerArgs(BaseModel):
     output: OutputMode | None = None
     include: list[str] | None = None
     exclude: list[str] | None = None
+    device: str | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -798,6 +804,7 @@ class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
     opens_devices = True
+    cases: AsyncIterable[TestCaseNode] | None = None
 
     def __init__(self, args: RunnerArgs):
         self.folder_path = args.folder_path
@@ -835,6 +842,8 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
+        if args.device is not None:
+            self._run_on(args.device)
         self._load_popup_rules()
 
         # Load templates after config is set
@@ -952,6 +961,17 @@ class BaseRunner:
             ", ".join(sorted(named)))
         self.test_cases_data = {case: [str(step) for step in steps] for case, steps in self.test_cases_data.items()}
 
+    def _run_on(self, device: str) -> None:
+        """Run as a devices run of ``device`` alone: every step on it, and its outputs in a folder of its own.
+
+        The block keeps its other devices: only a named device gets a session, and a device's shared element sources
+        leave out those of a driver that only another device enables."""
+        output = self.config.execution_output_path or os.path.join(self.folder_path, "execution_output")
+        self.config.execution_output_path = os.path.join(output, device)
+        # A failure's screenshot is saved into it before any report creates it.
+        os.makedirs(self.config.execution_output_path, exist_ok=True)
+        self.test_cases_data = {case: [DeviceStep(step, device) for step in steps] for case, steps in self.test_cases_data.items()}
+
     def _exit_wrong_devices(self) -> None:
         problems = device_problems(self.filtered_test_cases, self.config.devices)
         if problems:
@@ -992,25 +1012,28 @@ class BaseRunner:
                 f"No driver enabled in {config_path}.",
                 f"Run `optics configure {self.folder_path}`, then re-run.",
             ], Code.E0104.value)
-        self.manager: SessionManager = SessionManager()
         try:
-            self.session_id: str = self.manager.create_session(
-                self.config,
-                self.execution_queue,
-                self.modules_data,
-                self.elements_data,
-                self.api_data,
-                self.templates_data,
-                self.error_definitions_data,
-                open_devices=self.opens_devices,
-                devices=self.named_devices(),
-            )
+            self._open_session()
         except OpticsError as error:
             abort_with_panel([
                 error.summary,
                 "",
                 f"Check the setup with:  optics doctor {self.folder_path}",
             ], error.code.value)
+
+    def _open_session(self) -> None:
+        self.manager: SessionManager = SessionManager()
+        self.session_id: str = self.manager.create_session(
+            self.config,
+            self.execution_queue,
+            self.modules_data,
+            self.elements_data,
+            self.api_data,
+            self.templates_data,
+            self.error_definitions_data,
+            open_devices=self.opens_devices,
+            devices=self.named_devices(),
+        )
         self.engine: ExecutionEngine = ExecutionEngine(self.manager)
 
     def named_devices(self) -> List[str]:
@@ -1054,6 +1077,7 @@ class BaseRunner:
                 mode=mode,
                 runner_type=self.runner,
                 output=self.output,
+                cases=self.cases,
             )
             internal_logger.debug(
                 f"Executing with runner_type: {self.runner}, output: {self.output.value}"
@@ -1146,13 +1170,13 @@ def run_project(
         output=output, include=include, exclude=exclude,
     )
     runner_instance = ExecuteRunner(args)
-    problem = _first_start_problem(runner_instance, folder_path) or _connect_problem(runner_instance)
+    problem = start_problem(runner_instance, folder_path)
     if problem is not None:
         show_start_panel(problem.lines, problem.code)
         runner_instance.report_no_start(problem)
         runner_instance.cleanup()
         return False
-    results = _run_until_stopped(runner_instance.execute())
+    results = run_until_stopped(runner_instance.execute())
     return not _has_failed_results(results)
 
 
@@ -1160,7 +1184,7 @@ _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 @contextmanager
-def _stops(handler):
+def stops(handler):
     """Ctrl-C and SIGTERM call ``handler`` in the main thread for as long as the block runs."""
     in_main_thread = threading.current_thread() is threading.main_thread()
     previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS} if in_main_thread else {}
@@ -1171,10 +1195,10 @@ def _stops(handler):
             signal.signal(stop, earlier)
 
 
-def _run_until_stopped(coroutine):
+def run_until_stopped(coroutine):
     """Run ``coroutine``; Ctrl-C and SIGTERM raise in it at once, so the cleanup that writes the JUnit report and ends
     the sessions runs."""
-    with _stops(_stop_run):
+    with stops(_stop_run):
         return asyncio.run(coroutine)
 
 
@@ -1202,7 +1226,7 @@ def dryrun_main(
         output=output, include=include, exclude=exclude,
     )
     runner_instance = DryRunRunner(args)
-    results = _run_until_stopped(runner_instance.execute())
+    results = run_until_stopped(runner_instance.execute())
     note_stream = sys.stderr if prints_lines(output) else sys.stdout
     print("\ndry_run checks the keywords, their params and the names they use. "
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
