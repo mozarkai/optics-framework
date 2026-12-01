@@ -93,8 +93,10 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "OPTICS_E2E_SIMULATOR=$udid" >> "$GITHUB_ENV"
       - name: Start Appium
+        env:
+          npm_config_ignore_scripts: 'true'
         run: |
-          npm install --global appium@3.1.2
+          npm install --global --ignore-scripts appium@3.1.2
           appium driver install xcuitest@10.1.0
           # A cold WebDriverAgent build can take longer than the default 60 seconds.
           appium --address 127.0.0.1 \
