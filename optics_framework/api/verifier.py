@@ -3,7 +3,7 @@ from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import utils
+from optics_framework.common import fallback, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -297,7 +297,7 @@ class Verifier:
         try:
             return self._popup_step(keyword, elements, look)
         except OpticsError as e:
-            if str(fail).strip().lower() != "false" or not _is_miss(e):
+            if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
                 raise
             internal_logger.info(f"{keyword}: {e.summary}")
             return False
