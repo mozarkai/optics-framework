@@ -4,6 +4,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
 
 # Schemes that open resources of the machine running the browser rather than a web page.
 _LOCAL_RESOURCE_SCHEMES = frozenset({
@@ -23,8 +24,11 @@ def refuse_server_read(config: Any, what: str) -> None:
 
 
 def refuse_host_clipboard(config: Any, driver: Any) -> None:
-    """Refuse a remote caller the clipboard of a headed browser: it is the server machine's own, secrets included."""
-    if _is_remote(config) and driver.uses_host_clipboard():
+    """Refuse a remote caller the clipboard of a headed browser: it is the server machine's own, secrets included.
+
+    A fallback chain is checked whole, since a call that fails on one driver moves on to the next."""
+    drivers = driver.instances if isinstance(driver, InstanceFallback) else [driver]
+    if _is_remote(config) and any(each.uses_host_clipboard() for each in drivers):
         raise OpticsError(
             Code.E0501,
             "A remote session cannot use the clipboard of a headed browser, which is the server's own; run it headless",

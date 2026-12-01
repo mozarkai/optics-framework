@@ -5,6 +5,7 @@ import pytest
 from optics_framework.common import utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.models import ElementData
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, use_secrets
 from optics_framework.optics import Optics
@@ -90,14 +91,16 @@ def test_optics_clipboard_keywords_raise_e0105_when_driver_lacks_them(method, ar
 class _HostClipboard(DriverInterface):
     """A driver whose clipboard is ``host``'s or its own; it keeps the clipboard calls that reached it."""
 
-    def __init__(self, host):
-        self.host, self.calls = host, []
+    def __init__(self, host, fail=False):
+        self.host, self.fail, self.calls = host, fail, []
 
     def uses_host_clipboard(self):
         return self.host
 
     def get_clipboard_text(self):
         self.calls.append("get")
+        if self.fail:
+            raise OpticsError(Code.E0401, "Could not read the clipboard")
         return "REF-2026"
 
     def set_clipboard_text(self, text, event_name=None):
@@ -127,3 +130,17 @@ def test_a_remote_session_cannot_reach_the_servers_own_clipboard(optics, remote,
     else:
         use(facade)
         assert len(driver.calls) == 1
+
+
+@pytest.mark.parametrize("use", [lambda o: o.get_clipboard_text(), lambda o: o.set_clipboard_text("x")], ids=["get", "set"])
+def test_a_remote_session_cannot_fall_back_to_a_headed_browser_for_the_clipboard(optics, use):
+    _, facade = optics()
+    headless, headed = _HostClipboard(False, fail=True), _HostClipboard(True)
+    facade.action_keyword.driver = InstanceFallback([headless, headed])
+    facade.action_keyword._config.remote_caller = True
+
+    with pytest.raises(OpticsError) as refusal:
+        use(facade)
+
+    assert refusal.value.code == Code.E0501
+    assert headless.calls == headed.calls == []
