@@ -5,7 +5,7 @@ from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
-from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.strategies import StrategyManager, changing_screen
 
 _WINDOW_POLL_S = 0.25
 
@@ -45,7 +45,12 @@ class AppManagement:
             return
         text_detection = builder.get_text_detection()
         screen = StrategyManager(builder.get_element_source(), text_detection, builder.get_image_detection(), annotate_assertions=False)
-        read = screen.get_interactive_elements if screen.sees_screen and text_detection is not None else None
+
+        def _read_fresh_screen() -> list[dict]:
+            with changing_screen():
+                return screen.get_interactive_elements()
+
+        read = _read_fresh_screen if screen.sees_screen and text_detection is not None else None
         for driver in self.driver.instances:
             driver.attach_screen(read)
 
