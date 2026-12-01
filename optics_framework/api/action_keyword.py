@@ -821,6 +821,41 @@ class ActionKeyword:
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 
+    def long_press_element(
+        self, element: str, duration: str = "1000", index: str = "0", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Hold a finger on an element, to open a context menu for example.
+
+        :param element: The element to be held (text, xpath or image).
+        :param duration: Milliseconds to hold, from 100 to 10000.
+        :param index: Index of the element if multiple matches are found.
+        :param event_name: The event triggering the press.
+        """
+        ms = _bounded(duration, "duration", 100, 10000)
+        self._locate_and_act(
+            element, "long_press_element", lambda located: self.driver.long_press(located, ms, event_name=event_name),
+            (duration,), index=index,
+        )
+
+    def drag_element(
+        self, element: str, destination: str, index: str = "0", destination_index: str = "0", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Pick up an element and drop it on another one, to reorder a list for example.
+
+        :param element: The element to be dragged (text, xpath or image).
+        :param destination: The element to drop it on.
+        :param index: Index of the dragged element if multiple matches are found.
+        :param destination_index: Index of the destination if multiple matches are found.
+        :param event_name: The event triggering the drag.
+        """
+        target = self._locate_and_act(destination, "drag_element", lambda located: located, index=destination_index)
+        self._locate_and_act(
+            element, "drag_element", lambda located: self.driver.drag(located, target, event_name=event_name),
+            (destination,), index=index,
+        )
+
     def upload_file(self, element: str, paths: str, index: str = "0", event_name: Optional[str] = None) -> None:
         """
         Give files to a file field, or to the file chooser that an element opens when pressed.

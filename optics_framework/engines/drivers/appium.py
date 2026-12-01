@@ -1913,6 +1913,42 @@ class Appium(DriverInterface):
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             internal_logger.debug("Clicked on element: %s at %s", element, timestamp)
 
+    @supported_on(*MOBILE)
+    def long_press(self, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        self._touch_path([self._center(target)], int(duration_ms) / 1000, event_name)
+
+    @supported_on(*MOBILE)
+    def drag(self, source: Any, destination: Any, event_name: Optional[str] = None) -> None:
+        # The hold before the move is what makes a list pick the item up instead of scrolling.
+        self._touch_path([self._center(source), self._center(destination)], 0.6, event_name)
+
+    def _center(self, target: Any) -> tuple[int, int]:
+        """The point of an (x, y) target, or the middle of the visible part of an element."""
+        if isinstance(target, tuple):
+            return int(target[0]), int(target[1])
+        part = self._visible_part(target)
+        return part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
+
+    def _touch_path(self, points: list[tuple[int, int]], hold_s: float, event_name: Optional[str]) -> None:
+        """One finger down on the first point for ``hold_s``, then along the rest, then up."""
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions = ActionBuilder(driver, mouse=PointerInput(interaction.POINTER_TOUCH, "touch"))
+            finger = actions.pointer_action
+            finger.move_to_location(*points[0])
+            finger.pointer_down()
+            finger.pause(hold_s)
+            for point in points[1:]:
+                finger.move_to_location(*point)
+                finger.pause(0.2)
+            finger.pointer_up()
+            actions.perform()
+        except WebDriverException as e:
+            raise OpticsError(Code.E0401, message=f"Failed to touch along {points}: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
     @supported_on(*POINTER)
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
         """

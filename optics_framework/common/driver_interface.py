@@ -314,6 +314,14 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    def long_press(self, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        """Hold a finger on ``target`` (an element or an (x, y) point) for ``duration_ms``."""
+        self._unsupported("long_press")
+
+    def drag(self, source: Any, destination: Any, event_name: Optional[str] = None) -> None:
+        """Hold ``source`` (an element or an (x, y) point), drag it to ``destination`` and let go."""
+        self._unsupported("drag")
+
     def device_platform(self) -> Optional[str]:
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None

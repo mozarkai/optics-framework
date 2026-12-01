@@ -50,6 +50,30 @@ class TestPressElement:
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
 
 
+class TestGestures:
+    def test_a_long_press_holds_the_element_for_the_duration(self, keywords):
+        phone, action = keywords(Node("Item", (60, 80)))
+        action.long_press_element("Item", duration="800", event_name="held")
+        assert (phone.holds, phone.named) == ([((60, 80), 800)], ["held"])
+
+    def test_a_duration_outside_the_range_is_refused(self, keywords):
+        phone, action = keywords(Node("Item", (60, 80)))
+        with pytest.raises(OpticsError) as refused:
+            action.long_press_element("Item", duration="5")
+        assert (refused.value.code, phone.holds) == (Code.E0403, [])
+
+    def test_a_drag_goes_from_the_element_to_the_destination(self, keywords):
+        phone, action = keywords(Node("Item", (60, 80)), Node("Slot", (10, 20)))
+        action.drag_element("Item", "Slot")
+        assert phone.drags == [((60, 80), (10, 20))]
+
+    def test_a_drag_to_a_missing_destination_does_nothing(self, keywords):
+        phone, action = keywords(Node("Item", (60, 80)))
+        with pytest.raises(OpticsError) as missed:
+            action.drag_element("Item", "Slot")
+        assert (missed.value.code, phone.drags) == (Code.E0201, [])
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 

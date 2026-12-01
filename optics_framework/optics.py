@@ -756,6 +756,40 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Long Press Element")
+    @fallback_params
+    def long_press_element(
+        self,
+        element: fallback_str,
+        duration: fallback_str = "1000",
+        index: fallback_str = "0",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Hold a finger on an element for ``duration`` milliseconds."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.long_press_element(
+            element=element, duration=duration, index=index, event_name=cast(Optional[str], event_name)
+        )
+
+    @keyword("Drag Element")
+    @fallback_params
+    def drag_element(
+        self,
+        element: fallback_str,
+        destination: fallback_str,
+        index: fallback_str = "0",
+        destination_index: fallback_str = "0",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Pick up an element and drop it on the destination element."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.drag_element(
+            element=element, destination=destination, index=index,
+            destination_index=destination_index, event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Press Element With Index")
     @fallback_params
     def press_element_with_index(
