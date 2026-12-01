@@ -228,7 +228,7 @@ Pay,Press Element,${pay}
 Pay,Assert Spoken Text,Payment done,10
 ```
 
-Case and punctuation do not count, and each check hears only what was said after the words that the previous check matched. A failed check names what the device said and saves the sound it heard as a `.wav` file in `execution_output/`. Install both engines with `optics setup --install speech`.
+Case and punctuation do not count, and each check hears only what was said after the words that the previous check matched. A failed check moves on past everything it heard, so a later check never reuses it. A failed check names what the device said and saves the sound it heard as a `.wav` file in `execution_output/`. Install both engines with `optics setup --install speech`.
 
 ## Use the keywords from code
 
