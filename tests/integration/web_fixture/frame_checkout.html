@@ -6,7 +6,7 @@
   <input aria-label="Card number">
   <button onclick="pay()">Pay now</button>
   <p id="status"></p>
-  <iframe id="terms" title="Terms" src="frame_terms.html" width="300" height="100"></iframe>
+  <iframe title="Terms &gt;&gt; conditions" src="frame_terms.html" width="300" height="100"></iframe>
   <script>
     function pay() {
       document.getElementById('status').textContent = 'Paid with ' + document.querySelector('input').value;

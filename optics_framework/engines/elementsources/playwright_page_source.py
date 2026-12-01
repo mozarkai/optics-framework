@@ -1164,6 +1164,9 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             entry["bounds"] = {"x1": b["x1"] + dx, "y1": b["y1"] + dy, "x2": b["x2"] + dx, "y2": b["y2"] + dy}
             if entry.get("loc"):
                 entry["loc"] = prefix + entry["loc"]
+            # An xpath is only unique in its own document; callers compare rows by it and act on it without a loc.
+            if prefix and entry.get("xpath"):
+                entry["xpath"] = f"{prefix}xpath={entry['xpath']}"
         return entries
 
     def _frame_prefix(self, shown: Any, trees: Dict[Any, Any], prefixes: Dict[Any, str]) -> str:

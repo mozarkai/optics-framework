@@ -290,7 +290,13 @@ async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(cross_ori
             rows = {(el["label"], el.get("loc", "").startswith("frame=")): el for el in json.loads(resource[0].text)}
             checkout, frame_pay, terms = rows[("Checkout", False)], rows[("Pay now", True)], rows[("Accept terms", True)]
 
-            assert terms["loc"].count("frame=") == 2
+            # The nested iframe's title holds " >> ", so its frame step must keep the quoted selector whole.
+            assert terms["loc"].startswith('frame=css=#checkout >> frame=css=iframe[title="Terms >> conditions"] >> ')
+            screen = await client.read_resource(f"optics://session/{session_id}/screen_elements")
+            framed = [el for el in json.loads(screen[0].text)["elements"] if el.get("loc", "").startswith("frame=")]
+            # An xpath is unique only in its own document, so a frame row's carries its frame steps too.
+            assert framed
+            assert all(el["xpath"].startswith("frame=css=#checkout >> ") for el in framed)
             left, top, right, bottom = checkout["bounds"]
             for row in (frame_pay, terms):
                 x1, y1, x2, y2 = row["bounds"]
