@@ -92,6 +92,7 @@ class ActionStatus(str, Enum):
     FAIL = "FAIL"
     INFO = "INFO"
     RUNNING = "RUNNING"
+    QUEUED = "QUEUED"
     WARN = "WARN"
 
 

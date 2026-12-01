@@ -9,8 +9,9 @@ accumulate in a scrollable history pane above that auto-scrolls to the newest en
 import asyncio
 import functools
 import os
+from collections import deque
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Deque, Dict, Iterable, List, Optional, Tuple
 
 from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.buffer import Buffer
@@ -52,6 +53,12 @@ _META = "class:meta"
 # Style class for in-progress / AI-mode indicators, reused across history and overlays.
 _RUNNING = "class:running"
 
+# Commands typed while one runs wait in a queue of at most this many.
+_QUEUE_LIMIT = 20
+
+# Commands that only open a view or end the session, so they never wait behind a running command.
+_AT_ONCE = ("/help", "/elements", "/quit", "quit", "exit")
+
 # Popup body bounds; the terminal is the real bound, these only cap it.
 _POPUP_MAX_ROWS = 30
 _POPUP_MAX_COLS = 72
@@ -88,6 +95,12 @@ Slash commands (work in both modes)
   /help          Show this reference
   /quit          End the session (driver teardown) and exit
 
+Commands typed while one runs
+  They wait in a queue (up to 20) and run in order, each in the mode it was typed in.
+  The status bar shows how many wait. A failed command does not stop the ones behind it.
+  /help, /elements and /quit run at once. A running command cannot be interrupted;
+  Ctrl-C only clears the queue behind it.
+
 Keys
   Enter          Run the command / accept the highlighted completion
   Tab / S-Tab    Cycle completions
@@ -97,7 +110,7 @@ Keys
   Ctrl-N         Toggle natural-language (AI) mode
   Ctrl-X         Abort a running AI run (stops at the next step)
   Esc            Close any popup or the keyword browser
-  Ctrl-C         Quit
+  Ctrl-C         Clear the queue, or quit when nothing is queued
 
 Press Esc to close this help.
 """
@@ -227,6 +240,15 @@ class LiveCompleter(Completer):
         yield from self._keyword_completions(before)
 
 
+@dataclass
+class _Queued:
+    """A line typed while a command ran: its text, the mode it was typed in, and the history entry that shows it."""
+
+    text: str
+    nl: bool
+    entry: ActionResult
+
+
 class LiveTUI:
     """Wires the controller to a full-screen prompt_toolkit application."""
 
@@ -234,6 +256,7 @@ class LiveTUI:
         self.controller = controller
         self.entries: List[ActionResult] = []
         self._busy = False
+        self._queue: Deque[_Queued] = deque()
         self._quit_armed = False
         # Set to the (test_case, module_name) of the last /save that hit a name
         # conflict; re-running the identical /save then confirms the append.
@@ -288,6 +311,7 @@ class LiveTUI:
             "FAIL": ("class:fail", "✗"),
             "WARN": ("class:warn", "!"),
             "RUNNING": (_RUNNING, "⋯"),
+            "QUEUED": (_META, "…"),
             "INFO": ("class:info", "•"),
         }
         style, icon = icon_map.get(result.status, ("class:info", "•"))
@@ -301,6 +325,9 @@ class LiveTUI:
         ]
         if result.status == ActionStatus.RUNNING:
             out.append((_RUNNING, f"{detail_lead}running…\n"))
+            return out
+        if result.status == ActionStatus.QUEUED:
+            out.append((_META, f"{detail_lead}queued\n"))
             return out
         if result.status == ActionStatus.INFO:
             if result.message:
@@ -348,13 +375,10 @@ class LiveTUI:
             mode = (_RUNNING, "AI …" if self._nl_running else "AI ●")
         else:
             mode = ("class:status.rec", "rec ●")
-        return [
-            ("class:status.device", device),
-            ("class:status.sep", "  ·  "),
-            mode,
-            ("class:status.sep", "  ·  "),
-            ("class:status", _STATUS_HINT),
-        ]
+        fragments: StyleAndTextTuples = [("class:status.device", device), ("class:status.sep", "  ·  "), mode]
+        if self._queue:
+            fragments += [("class:status.sep", "  ·  "), (_RUNNING, f"{len(self._queue)} queued")]
+        return fragments + [("class:status.sep", "  ·  "), ("class:status", _STATUS_HINT)]
 
     # -- Overlay (selection list) -------------------------------------------------
 
@@ -637,6 +661,9 @@ class LiveTUI:
             self.close_overlays()
 
         @kb.add("c-c")
+        def _(event):
+            self._on_interrupt()
+
         @kb.add("c-d")
         def _(event):
             self._request_quit()
@@ -656,21 +683,60 @@ class LiveTUI:
         text = text.strip()
         if not text:
             return
-        if self._busy:
-            self._info("Busy — wait for the current action to finish.")
+        if self._busy and text.split()[0].lower() not in _AT_ONCE:
+            self._enqueue(text)
             return
+        self._dispatch(text, self._nl_mode)
+
+    def _dispatch(self, text: str, nl: bool, entry: Optional[ActionResult] = None) -> None:
+        """Run ``text`` now; ``entry`` is the queued line that shows it, which becomes the running one."""
         if text.startswith("/"):
+            self._drop(entry)
             self._handle_command(text)
         elif text.lower() in ("quit", "exit"):
             self._handle_command("/quit")
-        elif self._nl_mode:
-            self._run_nl_async(text)
+        elif nl:
+            self._run_nl_async(text, entry)
         else:
-            self._run_keyword_async(text)
+            self._run_keyword_async(text, entry)
 
-    def _run_keyword_async(self, text: str) -> None:
-        pending = ActionResult(raw=text, status=ActionStatus.RUNNING)
-        self.entries.append(pending)
+    def _start(self, raw: str, entry: Optional[ActionResult]) -> ActionResult:
+        if entry is None:
+            entry = ActionResult(raw=raw)
+            self.entries.append(entry)
+        entry.status = ActionStatus.RUNNING
+        return entry
+
+    def _drop(self, entry: Optional[ActionResult]) -> None:
+        self.entries[:] = [e for e in self.entries if e is not entry]
+
+    def _enqueue(self, text: str) -> None:
+        if len(self._queue) >= _QUEUE_LIMIT:
+            self._info(f"The queue is full ({_QUEUE_LIMIT} commands). Wait for it to drain, or press Ctrl-C to clear it.")
+            return
+        entry = ActionResult(raw=f"[ai] {text}" if self._nl_mode else text, status=ActionStatus.QUEUED)
+        self.entries.append(entry)
+        self._queue.append(_Queued(text, self._nl_mode, entry))
+        get_app().invalidate()
+
+    def _run_next(self) -> None:
+        while self._queue and not self._busy:
+            queued = self._queue.popleft()
+            self._dispatch(queued.text, queued.nl, queued.entry)
+
+    def _on_interrupt(self) -> None:
+        """Ctrl-C: clear the queue, or, with nothing queued, quit. The running command cannot be interrupted."""
+        if not self._queue:
+            self._request_quit()
+            return
+        count = len(self._queue)
+        for queued in self._queue:
+            self._drop(queued.entry)
+        self._queue.clear()
+        self._info(f"Cleared {count} queued command{'s' if count != 1 else ''}.")
+
+    def _run_keyword_async(self, text: str, entry: Optional[ActionResult] = None) -> None:
+        pending = self._start(text, entry)
         self._busy = True
         app = get_app()
 
@@ -689,6 +755,7 @@ class LiveTUI:
                 pending.message = f"{type(exc).__name__}: {exc}"
             finally:
                 self._busy = False
+                self._run_next()
                 app.invalidate()
 
         app.create_background_task(task())
@@ -740,9 +807,8 @@ class LiveTUI:
             parts.append(summary.message)
         return " · ".join(parts)
 
-    def _run_nl_async(self, instruction: str) -> None:
-        header = ActionResult(raw=f"[ai] {instruction}", status=ActionStatus.RUNNING)
-        self.entries.append(header)
+    def _run_nl_async(self, instruction: str, entry: Optional[ActionResult] = None) -> None:
+        header = self._start(f"[ai] {instruction}", entry)
         self._busy = True
         self._nl_running = True
         self._nl_abort = False
@@ -786,6 +852,7 @@ class LiveTUI:
             finally:
                 self._busy = False
                 self._nl_running = False
+                self._run_next()
                 app.invalidate()
 
         app.create_background_task(task())
@@ -894,9 +961,6 @@ class LiveTUI:
         get_app().invalidate()
 
     def _cmd_screenshot(self, _arg: str) -> None:
-        if self._busy:
-            self._info("Busy — wait for the current action to finish.")
-            return
         self._busy = True
         app = get_app()
         pending = ActionResult(raw="/screenshot", status=ActionStatus.RUNNING)
@@ -913,6 +977,7 @@ class LiveTUI:
                 pending.message = f"Screenshot failed: {exc}"
             finally:
                 self._busy = False
+                self._run_next()
                 app.invalidate()
 
         app.create_background_task(task())
