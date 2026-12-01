@@ -967,11 +967,20 @@ class AgentSession:
         return after, verdict, error
 
     def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
-        """Whether the value ``p`` writes is secret (typed into a secret field, or marked ``@:``); if so, mask it."""
-        written = _value(p.calls, VALUE_PARAMS)
+        """Whether the value ``p`` writes is secret; if so, mask it.
+
+        Focus-based secrecy applies only to typed text. Clipboard (and other non-typed
+        VALUE_PARAMS writes) are secret only when marked ``@:`` or already registered.
+        """
+        typed = _value(p.calls, TYPED_VALUE_PARAMS)
+        written = typed or _value(p.calls, VALUE_PARAMS)
         if not written:
             return False
-        secret = typed_secret(into, written, self.elements or ()) or is_secret_value(written)
+        secret = (
+            typed_secret(into, written, self.elements or ()) or is_secret_value(written)
+            if typed
+            else is_secret_value(written)
+        )
         if secret:
             mask_typed_secret(utils.strip_sensitive_prefix(written))
         return secret
