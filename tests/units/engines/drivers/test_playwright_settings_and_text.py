@@ -8,12 +8,34 @@ from optics_framework.common.utils import SpecialKey  # noqa: E402
 from optics_framework.engines.drivers import playwright as pw_driver  # noqa: E402
 from optics_framework.engines.drivers.playwright import Playwright  # noqa: E402
 
+_HEADLESS_CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) HeadlessChrome/149.0.0.0 Safari/537.36"
+)
+
+
+class LaunchedPage:
+    """A page the launch double hands back: enough for follow-page wiring."""
+
+    def is_closed(self):
+        return False
+
+    def on(self, event, handler):
+        return None
+
+    async def bring_to_front(self):
+        return None
+
 
 class PlaywrightProcess:
     """The Playwright process: it starts and stops, and launches a browser of any type that closes when asked."""
 
     def __init__(self):
         self.log = []
+        self.devices = {}
+        self.last_context_options = {}
+        self.cdp_opened = False
+        self.headless_ua = _HEADLESS_CHROME_UA
 
     async def start(self):
         self.log.append("start")
@@ -25,9 +47,40 @@ class PlaywrightProcess:
     def __getattr__(self, browser_type):
         process = self
 
+        class Context:
+            def __init__(self):
+                self.pages = []
+
+            def set_default_timeout(self, ms):
+                return None
+
+            def on(self, event, handler):
+                return None
+
+            async def new_page(self):
+                page = LaunchedPage()
+                self.pages.append(page)
+                return page
+
+        class Session:
+            async def send(self, method):
+                assert method == "Browser.getVersion"
+                return {"userAgent": process.headless_ua}
+
+            async def detach(self):
+                return None
+
         class Browser:
             async def close(self):
                 process.log.append("close")
+
+            async def new_browser_cdp_session(self):
+                process.cdp_opened = True
+                return Session()
+
+            async def new_context(self, **options):
+                process.last_context_options = dict(options)
+                return Context()
 
         class BrowserType:
             async def launch(self, **options):
@@ -93,6 +146,16 @@ def test_storage_state_is_refused_with_the_browsers_own_context(process):
     assert process.log == []
 
 
+def test_user_agent_is_refused_with_the_browsers_own_context(process):
+    driver = Playwright({"url": "http://127.0.0.1:9222",
+                         "capabilities": {"context": "existing", "user_agent": "CustomAgent/1.0"}})
+    with pytest.raises(OpticsError) as caught:
+        driver.launch_app()
+    assert caught.value.code == Code.E0501
+    assert "user_agent" in str(caught.value)
+    assert process.log == []
+
+
 def test_special_keys_are_pressed_not_typed():
     driver = on_page()
     driver.enter_text_using_keyboard(SpecialKey.ENTER)
@@ -129,81 +192,47 @@ def test_headless_firefox_does_not_force_chromium_channel():
 
 def test_headless_chrome_user_agent_drops_headless_label():
     driver = Playwright({"capabilities": {"headless": True}})
-    raw = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) HeadlessChrome/149.0.0.0 Safari/537.36"
-    )
+    raw = _HEADLESS_CHROME_UA
     assert "HeadlessChrome" not in driver._headless_chrome_user_agent(raw)
     assert "Chrome/149.0.0.0" in driver._headless_chrome_user_agent(raw)
 
 
 def test_device_pack_keeps_its_own_user_agent():
     driver = Playwright({"capabilities": {"headless": True, "device": "Pixel 7"}})
-    raw = "Mozilla/5.0 HeadlessChrome/149.0.0.0 Safari/537.36"
-    assert driver._headless_chrome_user_agent(raw) is None
+    assert driver._headless_chrome_user_agent(_HEADLESS_CHROME_UA) is None
 
 
 def test_explicit_user_agent_capability_is_not_rewritten():
     driver = Playwright({"capabilities": {"headless": True, "user_agent": "CustomAgent/1.0"}})
-    raw = "Mozilla/5.0 HeadlessChrome/149.0.0.0 Safari/537.36"
-    assert driver._headless_chrome_user_agent(raw) is None
+    assert driver._headless_chrome_user_agent(_HEADLESS_CHROME_UA) is None
 
 
-def test_open_new_context_rewrites_headless_user_agent():
-    import asyncio
-
+def test_launch_app_rewrites_headless_chromium_user_agent(process):
     driver = Playwright({"capabilities": {"headless": True}})
-    captured = {}
-
-    class Session:
-        async def send(self, method):
-            assert method == "Browser.getVersion"
-            return {
-                "userAgent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) HeadlessChrome/149.0.0.0 Safari/537.36"
-                )
-            }
-
-        async def detach(self):
-            return None
-
-    class Context:
-        async def new_page(self):
-            return Page()
-
-    class Browser:
-        async def new_browser_cdp_session(self):
-            return Session()
-
-        async def new_context(self, **options):
-            captured.update(options)
-            return Context()
-
-    driver._browser = Browser()
-    asyncio.run(driver._open_new_context())
-    assert "HeadlessChrome" not in captured["user_agent"]
-    assert "Chrome/149.0.0.0" in captured["user_agent"]
+    driver.launch_app()
+    assert process.cdp_opened
+    assert "HeadlessChrome" not in process.last_context_options["user_agent"]
+    assert "Chrome/149.0.0.0" in process.last_context_options["user_agent"]
+    assert process.log == ["start", "launch chromium"]
 
 
-def test_firefox_open_new_context_skips_chromium_cdp():
-    import asyncio
-
-    driver = Playwright({"capabilities": {"browser": "firefox", "headless": True}})
-    captured = {}
-
-    class Context:
-        async def new_page(self):
-            return Page()
-
-    class Browser:
-        async def new_browser_cdp_session(self):
-            raise AssertionError("Firefox must not open a Chromium CDP session")
-
-        async def new_context(self, **options):
-            captured.update(options)
-            return Context()
-
-    driver._browser = Browser()
-    asyncio.run(driver._open_new_context())
-    assert "user_agent" not in captured
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        {"browser": "firefox", "headless": True},
+        {"browser": "webkit", "headless": True},
+        {"browser": "chromium", "headless": False},
+        {"browser": "chromium", "headless": True, "user_agent": "CustomAgent/1.0"},
+    ],
+    ids=["firefox-headless", "webkit-headless", "chromium-headed", "chromium-explicit-ua"],
+)
+def test_launch_app_skips_chromium_cdp_when_ua_mask_does_not_apply(process, capabilities):
+    driver = Playwright({"capabilities": capabilities})
+    driver.launch_app()
+    assert not process.cdp_opened
+    if "user_agent" in capabilities:
+        assert process.last_context_options["user_agent"] == capabilities["user_agent"]
+    else:
+        assert "user_agent" not in process.last_context_options
+    assert process.log[0] == "start"
+    assert process.log[1].startswith("launch ")

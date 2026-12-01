@@ -526,7 +526,7 @@ class Playwright(DriverInterface):
         if remote.context not in ("new", "existing"):
             raise OpticsError(Code.E0501, f'context must be "new" or "existing", not {remote.context!r}')
         if remote.context == "existing":
-            for key in ("device", "storage_state"):
+            for key in ("device", "storage_state", "user_agent"):
                 if self._setting(key, None):
                     raise OpticsError(Code.E0501, f'{key} applies to a new context; it cannot change the browser\'s own (context: existing)')
         return remote
