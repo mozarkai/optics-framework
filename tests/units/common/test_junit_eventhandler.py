@@ -73,6 +73,11 @@ class TestDetectedErrorsBeforeTestCaseEvents:
             "severity": "high",
             "match_string": "session expired",
             "description": "Session expired banner",
+        }, {
+            "error_code": "ERR_NETWORK",
+            "severity": "high",
+            "match_string": "network unavailable",
+            "description": "Network unavailable banner",
         }])
         await _run_testcase(handler, sid, "tc-1", "Login")
         await _run_testcase(handler, sid, "tc-2", "Checkout")
@@ -88,7 +93,7 @@ class TestDetectedErrorsBeforeTestCaseEvents:
         cases = {tc.get("name"): tc for tc in suite.iter("testcase")}
         assert set(cases) == {"on-screen-error-detection", "Login", "Checkout"}
         failures = cases["on-screen-error-detection"].findall("failure")
-        assert len(failures) == 1
+        assert [failure.get("code") for failure in failures] == ["ERR_SESSION", "ERR_NETWORK"]
         assert failures[0].get("type") == "OnScreenError"
         assert failures[0].get("message").startswith("ERR_SESSION | high")
         assert cases["Login"].find("failure") is None

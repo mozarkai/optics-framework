@@ -373,7 +373,7 @@ class JUnitEventHandler(EventSubscriber):
             failure = ET.SubElement(testcase, "failure", message=msg, type="OnScreenError", code=err["error_code"])
             failure.text = msg
         session_suite.set("tests", str(int(session_suite.get("tests", "0")) + 1))
-        session_suite.set("failures", str(int(session_suite.get("failures", "0")) + len(detected)))
+        session_suite.set("failures", str(int(session_suite.get("failures", "0")) + 1))
 
     def _flush_json(self):
         if self.json_output_path is None:
