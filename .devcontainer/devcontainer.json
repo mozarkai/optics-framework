@@ -1,6 +1,6 @@
 {
 	"name": "Optics Framework",
-	"image": "mcr.microsoft.com/devcontainers/python:1-3.12-bullseye",
+	"image": "mcr.microsoft.com/devcontainers/python:3-3.12-bookworm",
 	"features": {
 		"ghcr.io/devcontainers/features/common-utils:2": {},
 		"ghcr.io/devcontainers/features/docker-outside-of-docker:1": {},
