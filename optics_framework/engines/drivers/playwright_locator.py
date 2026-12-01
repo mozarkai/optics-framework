@@ -2,6 +2,7 @@
 
 import json
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from playwright.async_api import Error as PlaywrightError
@@ -10,6 +11,19 @@ from optics_framework.common import poll_wait, utils
 from optics_framework.engines.drivers.playwright import Playwright
 
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
+# "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
+FRAME_PREFIX = "frame="
+FRAME_SEPARATOR = " >> "
+# Where a frame's viewport starts in its parent's, or null when the iframe does not show.
+_FRAME_BOX_JS = """el => {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return null;
+    return {
+        index: Array.from(el.ownerDocument.querySelectorAll('iframe, frame')).indexOf(el),
+        x: r.x + el.clientLeft + parseFloat(s.paddingLeft),
+        y: r.y + el.clientTop + parseFloat(s.paddingTop),
+    };
+}"""
 # Other agent browsers' spellings of the same locators.
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
@@ -57,9 +71,17 @@ def _unquote(value: str) -> str | None:
     return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
 
 
+def _framed(scope: Any, element: str) -> tuple[Any, str]:
+    """The frame the ``frame=`` steps of ``element`` name inside ``scope``, and the locator left after them."""
+    while (rest := _strip_prefix(element, FRAME_PREFIX)) is not None and FRAME_SEPARATOR in rest:
+        frame, element = rest.split(FRAME_SEPARATOR, 1)
+        scope, element = scope.frame_locator(frame.strip()), element.strip()
+    return scope, element
+
+
 def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
-    """The locators ``element`` may mean, most specific first."""
-    element = element.strip()
+    """The locators ``element`` may mean, most specific first; ``page`` may also be a frame."""
+    page, element = _framed(page, element.strip())
     for alias, prefix in _ALIASES.items():
         if (value := _strip_prefix(element, alias)) is not None:
             element = prefix + value
@@ -107,7 +129,7 @@ def find(
     while True:
         page = driver.page
         try:
-            match, count = _first_match(candidates(page, element, exact=exact), index, visible_only, on_screen, driver.run)
+            match, count = _first_in_frames(page, element, exact, index, visible_only, on_screen, driver.run)
         except PlaywrightError:
             if driver.page is page:
                 raise
@@ -125,7 +147,26 @@ def find(
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
     """How many visible nodes the first matching candidate of ``element`` has."""
-    return _first_match(candidates(driver.page, element, exact=exact), 0, True, False, driver.run)[1]
+    return _first_in_frames(driver.page, element, exact, 0, True, False, driver.run)[1]
+
+
+def _frames(page: Any, element: str) -> list[Any]:
+    """Where to look for ``element``: the top document, then every frame, unless ``frame=`` names one."""
+    if FRAME_SEPARATOR in (_strip_prefix(element.strip(), FRAME_PREFIX) or ""):
+        return [page]
+    # ponytail: an absent element costs a lookup per frame, so a page full of ad frames polls slower.
+    return [page, *(frame for frame in page.frames if frame is not page.main_frame and not frame.is_detached())]
+
+
+def _first_in_frames(
+    page: Any, element: str, exact: bool, index: int, visible_only: bool, on_screen: bool, run: Callable,
+) -> tuple[Any | None, int]:
+    count = 0
+    for scope in _frames(page, element):
+        match, count = _first_match(candidates(scope, element, exact=exact), index, visible_only, on_screen, run)
+        if match is not None:
+            return match, count
+    return None, count
 
 
 def _first_match(options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
@@ -143,3 +184,38 @@ def is_present(driver: Playwright, element: str, *, exact: bool = False) -> bool
 
 def is_visible(driver: Playwright, element: str, *, exact: bool = False) -> bool:
     return find(driver, element, exact=exact, on_screen=True) is not None
+
+
+@dataclass
+class ShownFrame:
+    """A child frame that shows on the page; ``x``/``y`` is where its viewport starts in the page's."""
+
+    frame: Any
+    parent: Any
+    index: int  # among the parent document's iframe and frame elements, in document order
+    x: float
+    y: float
+
+
+async def shown_frames(page: Any) -> list[ShownFrame]:
+    """The child frames of ``page`` that show, each after its parent; a hidden iframe hides its own frames too."""
+    shown: list[ShownFrame] = []
+    pending = [(page.main_frame, 0.0, 0.0)]
+    while pending:
+        parent, x, y = pending.pop(0)
+        for frame in parent.child_frames:
+            box = await _frame_box(frame)
+            if box is not None:
+                shown.append(ShownFrame(frame, parent, box["index"], x + box["x"], y + box["y"]))
+                pending.append((frame, x + box["x"], y + box["y"]))
+    return shown
+
+
+async def _frame_box(frame: Any) -> dict | None:
+    try:
+        element = await frame.frame_element()
+        return await element.evaluate(_FRAME_BOX_JS)
+    except PlaywrightError as e:
+        if Playwright.is_dead_session_error(e):
+            raise
+        return None  # detached while we looked

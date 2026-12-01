@@ -1,3 +1,4 @@
+import copy
 import re
 import time
 from collections.abc import Callable
@@ -248,6 +249,37 @@ SUGGEST_LOCATORS_JS = r"""
     });
 }
 """
+
+
+_FRAME_NODES = "//iframe | //frame"
+
+
+def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
+    """Each child frame of ``page`` that shows, parents first, with its parsed document; one that detaches is left out."""
+    from playwright.async_api import Error as PlaywrightError  # here, so AppiumWeb can import this module without playwright
+    from optics_framework.engines.drivers import playwright_locator
+    read = []
+    for shown in driver.run(playwright_locator.shown_frames(page)):
+        try:
+            tree = etree.HTML(driver.run(shown.frame.content()))
+        except PlaywrightError as e:
+            internal_logger.debug("[PlaywrightPageSource] Skipping a frame that went away: %s", e)
+            continue
+        if tree is not None:
+            read.append((shown, tree))
+    return read
+
+
+def html_with_frames(page: Any, tree: Any, frames: List[Tuple[Any, Any]]) -> str:
+    """The page's HTML with each frame's document inside the iframe element that shows it."""
+    documents = {page.main_frame: copy.deepcopy(tree)} | {shown.frame: copy.deepcopy(doc) for shown, doc in frames}
+    # Iframe nodes are listed before any frame is put inside one, so the indexes stay those of each document.
+    slots = {frame: doc.xpath(_FRAME_NODES) for frame, doc in documents.items()}
+    for shown, _ in frames:
+        nodes = slots.get(shown.parent, [])
+        if 0 <= shown.index < len(nodes):
+            nodes[shown.index].append(documents[shown.frame])
+    return etree.tostring(documents[page.main_frame], method="html", encoding="unicode")
 
 
 _WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "name")
@@ -993,6 +1025,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.page = None
         self.tree = None
         self.root = None
+        self._frames: List[Tuple[Any, Any]] = []
+        self._scope = None  # the frame being inspected; None for the top document
 
     # ---------------------------------------------------------
     # Internal helpers
@@ -1068,6 +1102,9 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         )
         self.tree = etree.HTML(html)
         self.root = self.tree
+        self._frames = read_frames(self.driver, page) if self.tree is not None else []
+        if self._frames:
+            html = html_with_frames(page, self.tree, self._frames)
         return html, str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
@@ -1099,7 +1136,45 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             internal_logger.error("[PlaywrightPageSource] Tree is None, cannot extract elements")
             return []
 
-        return self._web_interactive_elements(filter_config, compact)
+        page, top = self.page, self.tree
+        entries = self._web_interactive_elements(filter_config, compact)
+        trees = {page.main_frame: top} | {shown.frame: tree for shown, tree in self._frames}
+        prefixes = {page.main_frame: ""}
+        try:
+            for shown, tree in self._frames:
+                prefixes[shown.frame] = self._frame_prefix(shown, trees, prefixes)
+                self.tree, self._scope = tree, shown.frame
+                entries += self._frame_elements(shown, prefixes[shown.frame], filter_config, compact)
+        finally:
+            self.tree, self._scope = top, None
+        return entries
+
+    def _frame_elements(
+        self, shown: Any, prefix: str, filter_config: Optional[List[str]], compact: bool
+    ) -> List[Dict]:
+        """The elements of the frame being inspected, placed on the page and located through their iframe."""
+        try:
+            entries = self._web_interactive_elements(filter_config, compact)
+        except OpticsError as e:
+            internal_logger.debug("[PlaywrightPageSource] Skipping a frame whose bounds lookup failed: %s", e)
+            return []
+        dx, dy = round(shown.x), round(shown.y)
+        for entry in entries:
+            b = entry["bounds"]
+            entry["bounds"] = {"x1": b["x1"] + dx, "y1": b["y1"] + dy, "x2": b["x2"] + dx, "y2": b["y2"] + dy}
+            if entry.get("loc"):
+                entry["loc"] = prefix + entry["loc"]
+        return entries
+
+    def _frame_prefix(self, shown: Any, trees: Dict[Any, Any], prefixes: Dict[Any, str]) -> str:
+        """``frame=<iframe locator> >> `` steps from the top document to ``shown``, so a loc names that frame only."""
+        from optics_framework.engines.drivers import playwright_locator
+        nodes = trees[shown.parent].xpath(_FRAME_NODES) if shown.parent in trees else []
+        if shown.parent not in prefixes or not 0 <= shown.index < len(nodes):
+            return ""
+        xpath = self._build_simple_xpath(nodes[shown.index])
+        locator = self._suggest_locators(shown.parent, [xpath])[0] or f"xpath={xpath}"
+        return f"{prefixes[shown.parent]}{playwright_locator.FRAME_PREFIX}{locator}{playwright_locator.FRAME_SEPARATOR}"
 
     # ---------------------------------------------------------
     # Browser side of the shared web inspector
@@ -1108,11 +1183,11 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     def _inspect_nodes(
         self, xpaths: List[Optional[str]], locate: List[Optional[str]]
     ) -> Tuple[Optional[List[Optional[Dict[str, Any]]]], List[Optional[str]]]:
-        page = self._require_page()
-        rects = self._resolve_bounds_batch(page, xpaths)
+        document = self._scope or self._require_page()
+        rects = self._resolve_bounds_batch(document, xpaths)
         if rects is None or not any(locate):
             return rects, [None] * len(xpaths)
-        return rects, self._suggest_locators(page, locate)
+        return rects, self._suggest_locators(document, locate)
 
     def _resolve_bounds_batch(
         self, page: Any, xpaths: List[Optional[str]]
@@ -1149,13 +1224,13 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         :param node: Element node
         :return: Tuple of (text_value, attribute_used) or (None, None)
         """
-        page = self._require_page()
+        document = self._scope or self._require_page()
         try:
             xpath = self._build_simple_xpath(node)
             if not xpath:
                 return None, None
 
-            locator = page.locator(f"xpath={xpath}")
+            locator = document.locator(f"xpath={xpath}")
             count = self.driver.run(locator.count())
             if count > 0:
                 inner_text = self.driver.run(locator.first.inner_text())

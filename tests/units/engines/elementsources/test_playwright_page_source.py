@@ -8,11 +8,18 @@ from optics_framework.engines.drivers.playwright import Playwright
 from optics_framework.engines.elementsources import playwright_page_source as pw
 
 
+class MainFrame:
+    """The top frame of a page with no iframes."""
+
+    child_frames = ()
+
+
 class Page:
     """A page that serves ``html`` and answers each script it runs with ``answer(script, xpaths)``."""
 
     def __init__(self, html, answer):
         self.html, self.answer, self.scripts = html, answer, []
+        self.main_frame = MainFrame()
 
     async def content(self):
         return self.html
