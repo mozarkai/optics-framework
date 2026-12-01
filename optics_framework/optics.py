@@ -1238,7 +1238,12 @@ class Optics:
         )
 
     @keyword("Get Interactive Elements")
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
+    def get_interactive_elements(
+        self,
+        filter_config: Optional[List[str]] = None,
+        compact: bool = False,
+        scale_bounds: bool = True,
+    ) -> List:
         """
         Get interactive elements on the screen.
 
@@ -1254,10 +1259,15 @@ class Optics:
             with an ``act`` list) plus read-only text, as
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}``.
             Implemented for the Appium, Appium web and Playwright page sources.
+        :param scale_bounds: When True (the default), return Appium bounds in screenshot
+            pixel space. Set False only when bounds are not consumed; returned Appium
+            bounds then remain in driver window coordinates.
         """
         if not self.verifier:
             raise ValueError(INVALID_SETUP)
-        return self.verifier.get_interactive_elements(filter_config, compact=compact)
+        return self.verifier.get_interactive_elements(
+            filter_config, compact=compact, scale_bounds=scale_bounds
+        )
 
     @keyword("Capture Screenshot")
     def capture_screenshot(self):

@@ -536,13 +536,20 @@ class Verifier:
         utils.scale_interactive_element_bounds(elements, self.element_source, screenshot_np)
         return elements
 
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
+    def get_interactive_elements(
+        self,
+        filter_config: Optional[List[str]] = None,
+        compact: bool = False,
+        scale_bounds: bool = True,
+    ) -> list:
         """
         Retrieves a list of interactive elements on the current screen.
 
         XPath and text fields are converted to one-line, CSV-friendly form (newlines
         as \\n, tabs as \\t, etc.) so output can be pasted into elements.csv or similar.
-        On Appium sources, element bounds are returned in the screenshot's pixel space.
+        On Appium sources, element bounds are returned in the screenshot's pixel space
+        unless ``scale_bounds`` is false. Unscaled Appium bounds are in the driver's
+        window coordinate space, which is points on iOS and usually pixels on Android.
 
         :param filter_config: Optional list of filter types (e.g., ["buttons", "inputs"]).
         :param compact: When True, return only actionable elements (labels folded in,
@@ -551,10 +558,18 @@ class Verifier:
             locator matching only that element; ``offscreen``: in the page but scrolled out of
             view). Implemented by the Appium, Appium web and Playwright page sources; sources
             without it return their full list.
+        :param scale_bounds: When True (the default), scale Appium bounds into screenshot
+            pixel space. Set False only when callers do not consume bounds; it avoids the
+            screenshot capture and window-size query used solely for scaling.
         :return: A list of interactive elements.
         """
         compact = utils.to_bool(compact)
-        screenshot_np = self._safe_capture_screenshot_np() if self._bounds_need_screenshot() else None
+        scale_bounds = utils.to_bool(scale_bounds)
+        screenshot_np = (
+            self._safe_capture_screenshot_np()
+            if scale_bounds and self._bounds_need_screenshot()
+            else None
+        )
         elements = self._collect_interactive_elements(filter_config, screenshot_np, compact=compact)
         if compact:
             elements = self._to_compact_shape(elements)
