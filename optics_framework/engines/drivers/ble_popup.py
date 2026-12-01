@@ -4,10 +4,21 @@ import json
 from optics_framework.common import utils
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.popup_screen import BlankScreen
-from optics_framework.common.text_match import find_text
+from optics_framework.common.text_match import TextMatch, find_text
 
 _DISMISS = frozenset({"dismiss", "close", "not now", "maybe later"})
 _TEXT_LIMIT = 200
+
+
+def _whole_label(rows: list[tuple], match: TextMatch) -> bool:
+    """Only complete detections form a dismiss control; 'close' inside a sentence is not one."""
+    (left, top), (right, bottom) = match.box
+    boxes = [box for box, _, _ in rows if left <= box[0][0] and top <= box[0][1]
+             and box[2][0] <= right and box[2][1] <= bottom]
+    return bool(boxes) and match.box == (
+        (min(box[0][0] for box in boxes), min(box[0][1] for box in boxes)),
+        (max(box[2][0] for box in boxes), max(box[2][1] for box in boxes)),
+    )
 
 
 class OCRPopupScreen(BlankScreen):
@@ -65,7 +76,8 @@ class OCRPopupScreen(BlankScreen):
         body = [row for row in rows if row not in banner]
         if not 2 <= len(banner) <= 4 or not body:
             return []
-        if not any(" ".join(row[1].split()).casefold() in _DISMISS for row in banner):
+        if not any(_whole_label(banner, match) for label in _DISMISS
+                   for match in find_text(banner, label, strict=True)):
             return []
         bottom = max(row[0][2][1] for row in banner)
         gap = min(row[0][0][1] for row in body) - bottom

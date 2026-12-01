@@ -109,6 +109,10 @@ def guard(rig, *rules):
 
 @pytest.mark.parametrize(("rows", "unknown"), [
     (BANNER, True),
+    ([text("New message", 30, 60), text("Not now", 300, 100), *BODY], True),
+    ([text("New message", 30, 60), text("Not", 300, 100, width=35), text("now", 340, 95, width=45, height=25), *BODY], True),
+    ([text("New message", 30, 60), text("Not", 100, 100, width=35), text("now", 340, 100, width=45), *BODY], False),
+    ([text("Settings", 20, 65), text("Please close account", 20, 100, width=300), *BODY], False),
     ([text("12:30", 10, 5), text("Settings", 20, 65), *BODY], False),
     ([text("Settings", 20, 65)], False),
     ([text("Settings", 20, 65), text("Wi-Fi", 20, 100), *BODY], False),
@@ -122,7 +126,8 @@ def test_only_a_separated_top_banner_is_an_unknown_popup(rig, rows, unknown):
     assert outcome.code == (Code.E0206 if unknown else None)
     assert bool(run.unknown) is unknown
     if unknown:
-        assert run.events[-1]["popup_text"] == "New message Dismiss"
+        assert "New message" in run.events[-1]["popup_text"]
+        assert "Pay" not in run.events[-1]["popup_text"]
 
 
 @pytest.mark.parametrize(("after", "verdict", "reads"), [
