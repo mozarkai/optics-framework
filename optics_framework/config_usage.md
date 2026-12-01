@@ -191,7 +191,7 @@ text_detection:
 Image detection methods for visual element recognition.
 
 ### templatematch
-- What it does: Finds images within screenshots using template matching (OpenCV). A template cut on one device also matches on screens 20% smaller or 25% larger; set `scale_range` to change that range. The fast pass uses `corr_threshold`, the normalised correlation floor (higher is stricter); the rotation-tolerant fallback uses `sift_ratio`, the Lowe ratio-test factor (lower is stricter). Set them independently: each falls back to the search's `confidence_level` (0.85 by default) when omitted. `corr_threshold: 1.0` requires a pixel-perfect copy at the template's own size.
+- What it does: Finds images within screenshots using template matching (OpenCV). A template cut on one device also matches on screens 20% smaller or 25% larger; set `scale_range` to change that range. The fast pass uses `corr_threshold`, the normalised correlation floor (higher is stricter); the rotation-tolerant fallback uses `sift_ratio`, the Lowe ratio-test factor (lower is stricter). Set them independently: each falls back to the search's `confidence_level` (0.85 by default) when omitted. `corr_threshold: 1.0` requires a pixel-perfect copy in the fast correlation pass at the template's own size; a miss still reaches the SIFT fallback, which can accept scaled or rotated occurrences through `sift_ratio`.
 ```bash
 image_detection:
   - templatematch:

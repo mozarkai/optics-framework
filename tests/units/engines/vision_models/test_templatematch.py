@@ -100,6 +100,54 @@ class TestPerfectMatch:
 
         assert make_helper()._match_template_fast(frame, template, 1.0, None) is None
 
+    def test_changed_pixel_with_same_grayscale_is_not_a_perfect_match(self, rng):
+        # Grayscale collapses (128, 128, 128) and (129, 128, 128) to the same
+        # value; verifying on grayscale would falsely accept the change.
+        template = np.full((16, 24, 3), 128, dtype=np.uint8)
+        frame = noise(rng, 120, 150, 3)
+        y, x = 40, 50
+        frame_with(frame, template, [(y, x)])
+        frame[y + 8, x + 12] = np.uint8(129)
+
+        assert make_helper()._match_template_fast(frame, template, 1.0, None) is None
+
+    def test_constant_template_exact_copy_matches_at_full_confidence(self, rng):
+        # A constant template correlates at ~1.0 everywhere, so peak-based
+        # discovery alone cannot locate its exact copies.
+        template = np.full((10, 10, 3), 128, dtype=np.uint8)
+        frame = noise(rng, 120, 150, 3)
+        y, x = 33, 47
+        frame_with(frame, template, [(y, x)])
+
+        found = make_helper()._match_template_fast(frame, template, 1.0, None)
+
+        assert found is not None
+        assert found[1] == (x + 5, y + 5)
+
+    def test_constant_template_no_exact_copy_is_not_a_perfect_match(self, rng):
+        template = np.full((10, 10, 3), 128, dtype=np.uint8)
+        frame = noise(rng, 120, 150, 3)
+        # No region is uniformly 128.
+        assert make_helper()._match_template_fast(frame, template, 1.0, None) is None
+
+    def test_index_beyond_refine_cap_finds_exact_copy(self, rng):
+        # More exact copies than _REFINE_CAP: indexed selection must not be
+        # truncated by the refinement cap.
+        template = noise(rng, 8, 8, 3)
+        frame = noise(rng, 200, 200, 3)
+        spots = [(y, x) for y in range(0, 180, 10) for x in range(0, 180, 10)]
+        frame_with(frame, template, spots)
+        helper = make_helper()
+
+        # 18x18 = 324 copies; index 300 should select one of them.
+        found = helper._match_template_fast(frame, template, 1.0, 300)
+
+        assert found is not None
+        # 300th copy in reading order: row 300 // 18 = 16, col 300 % 18 = 12
+        expected_y = (300 // 18) * 10
+        expected_x = (300 % 18) * 10
+        assert found[1] == (expected_x + 4, expected_y + 4)
+
 
 class TestElementExist:
     def test_offset_applied_to_fast_path_center(self, rng, helper):
