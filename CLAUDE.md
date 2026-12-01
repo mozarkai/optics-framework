@@ -81,6 +81,12 @@ Evidence (`popup_<run id>_<n>_before.png`, `_after.png`, `_source.xml`) is writt
 
 Device features are Appium only, for Android and iOS: `list_devices` (`live.py:1088`) shells out to `adb` and `idevice_id` and `switch_device` (`:1095`) rebuilds the session with the chosen `udid`, gated by `supports_device_switching` (`:1017`). The `adb` hot-plug monitor is Android only (`supports_adb_hotplug`). If device hot-swap should generalise, it belongs behind `DriverInterface`, not in `helper/live.py`.
 
+The live TUI queues up to 20 pending commands in submission order, retaining each command's keyword/AI mode. Keywords, screenshots and device switches share the busy state; a failed action or aborted AI run clears pending work. `Ctrl-C` clears the queue and requests an AI abort, but lets an active driver call finish. `/quit` and `Ctrl-D` clear pending work and wait for the active operation before checking for unsaved recordings and exiting. A deliberate `/device <id>` switches the target for commands after it; hot-plug auto-init never interrupts an active operation.
+
+The interactive `/device` picker pauses dispatch until a selection is made, then switches before running the remaining commands. Esc or Ctrl-C cancels selection and clears pending work. A failed `/save`, invalid save arguments or a save-name conflict pauses dispatch; a newly submitted `/save` runs ahead of pending commands so it can resolve the failure. A successful retry resumes the queue. Ctrl-C clears pending work without deleting the recording. Hot-plug auto-init also waits while either prompt is unresolved.
+
+If the TUI cancels an active background task (for example, on terminal EOF), `_finish_command` clears the queue, requests an AI abort, and stops accepting or dispatching commands. Cancelling an executor await does not stop its running device call, so this path must not release the busy state and start another operation.
+
 ## MCP server journey (`optics mcp`)
 
 `optics mcp` exposes the keywords over MCP. It is a **thin in-process wrapper over `common/expose_api.py`**: it does only transport and rendering, never its own session or execution logic. The agent logic lives in three core modules that the NL agent shares:
