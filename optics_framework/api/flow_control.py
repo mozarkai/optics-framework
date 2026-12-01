@@ -16,7 +16,7 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiData, ElementData
+from optics_framework.common.models import ApiData, ElementData, JsonPathAssertion
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
@@ -1326,18 +1326,11 @@ class FlowControl:
         return runner_elements
 
     def _evaluate_jsonpath_assertions(
-    self, data: Any, assertions: list[dict[str, Any]]
+    self, data: Any, assertions: list[JsonPathAssertion]
     ) -> None:
         """Evaluates JSONPath assertions against the response data."""
         for assertion in assertions:
-            path = assertion.get("path")
-            condition = assertion.get("condition")
-            if not path or not condition:
-                internal_logger.warning(
-                    f"Skipping malformed JSONPath assertion: {assertion}"
-                )
-                continue
-
+            path, condition = assertion.path, assertion.condition
             try:
                 jsonpath_expr = jsonpath_parse(path)
                 match = jsonpath_expr.find(data)

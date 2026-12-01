@@ -2,7 +2,9 @@ from uuid import uuid4
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng.exceptions import JSONPathError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
 
@@ -256,21 +258,47 @@ class ElementData(BaseModel):
         raise OpticsError(Code.X0201, f"None of the {attempts} values of {name} worked{last}", cause=last_exc)
 
 
-class RequestDefinition(BaseModel):
+class _ApiModel(BaseModel):
+    # A key the API format does not have is a typo, and ignoring it would drop the check it names.
+    model_config = ConfigDict(extra="forbid")
+
+
+class RequestDefinition(_ApiModel):
     method: str
     headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = None
 
 
-class ExpectedResultDefinition(BaseModel):
+class JsonPathAssertion(_ApiModel):
+    path: str
+    condition: str
+
+    @field_validator("path")
+    @classmethod
+    def _parses(cls, path: str) -> str:
+        try:
+            jsonpath_parse(path)
+        except JSONPathError as e:
+            raise ValueError(f"not a valid JSONPath: {e}") from e
+        return path
+
+    @field_validator("condition")
+    @classmethod
+    def _not_blank(cls, condition: str) -> str:
+        if not condition.strip():
+            raise ValueError("must not be blank")
+        return condition
+
+
+class ExpectedResultDefinition(_ApiModel):
     expected_status: Optional[int] = None
     json_schema: Optional[Dict[str, Any]] = None
-    jsonpath_assertions: Optional[List[Dict[str, Any]]] = None
+    jsonpath_assertions: Optional[List[JsonPathAssertion]] = None
     extract: Optional[Dict[str, str]] = None
 
 
-class ApiDefinition(BaseModel):
+class ApiDefinition(_ApiModel):
     name: str
     description: Optional[str] = None
     endpoint: str
@@ -278,7 +306,7 @@ class ApiDefinition(BaseModel):
     expected_result: Optional[ExpectedResultDefinition] = None
 
 
-class ApiCollection(BaseModel):
+class ApiCollection(_ApiModel):
     name: str
     base_url: str
     global_headers: Dict[str, str] = Field(default_factory=dict)
@@ -295,7 +323,7 @@ class ApiCollection(BaseModel):
         return self.apis.get(api_name)
 
 
-class ApiData(BaseModel):
+class ApiData(_ApiModel):
     global_defaults: Dict[str, Any] = Field(default_factory=dict)
     collections: Dict[str, ApiCollection] = Field(default_factory=dict)
 
@@ -395,9 +423,9 @@ class PopupRule(BaseModel):
         return self
 
 
-def invalid_fields(error: ValidationError, data: Any, root: str = "") -> str:
+def invalid_fields(error: ValidationError, data: Any, root: str = "", show_values: bool = True) -> str:
     """Each problem in ``error`` as ``path: reason (got value)``, naming a list item by its ``name`` when it has one."""
-    return "; ".join(_invalid_field(problem, data, root) for problem in error.errors())
+    return "; ".join(_invalid_field(problem, data, root, show_values) for problem in error.errors())
 
 
 def _child(node: Any, key: Any) -> Any:
@@ -408,7 +436,7 @@ def _child(node: Any, key: Any) -> Any:
     return None
 
 
-def _invalid_field(problem: Any, data: Any, path: str) -> str:
+def _invalid_field(problem: Any, data: Any, path: str, show_values: bool) -> str:
     node = data
     for key in problem["loc"]:
         node = _child(node, key)
@@ -421,7 +449,7 @@ def _invalid_field(problem: Any, data: Any, path: str) -> str:
             path = str(key)
     reason = problem["msg"].removeprefix("Value error, ")
     value = problem.get("input")
-    shown = problem["type"] != "missing" and isinstance(value, (str, int, float, bool))
+    shown = show_values and problem["type"] != "missing" and isinstance(value, (str, int, float, bool))
     return f"{path}: {reason} (got {value!r})" if shown else f"{path}: {reason}"
 
 
@@ -439,6 +467,25 @@ def parse_popup_rules(raw: Any, source: str = "") -> List[PopupRule]:
         raise OpticsError(Code.E0501, message=prefix + invalid_fields(e, raw, "popup_rules")) from e
     require_unique_names(rules, source or "popup_rules")
     return rules
+
+
+def parse_api_data(raw: Any, source: str = "") -> ApiData:
+    """API definitions from a mapping with an ``api`` key, or from the api content itself.
+
+    A field the format does not have, or a check that cannot run, raises E0503 naming it, because
+    a misspelled ``expected_status`` would otherwise let any response pass.
+    """
+    prefix = f"{source}: " if source else ""
+    # The project loader routes a file by its keys in any case, so a near miss of `api` is named here.
+    near_miss = [k for k in raw if str(k).strip().lower() in ("api", "apis") and k != "api"] if isinstance(raw, dict) else []
+    if near_miss and "api" not in raw:
+        raise OpticsError(Code.E0503, message=f"{prefix}the top-level key is 'api', not {str(near_miss[0])!r}")
+    content = raw["api"] if isinstance(raw, dict) and "api" in raw else raw
+    try:
+        return ApiData.model_validate(content)
+    except ValidationError as e:
+        # An API file holds tokens and passwords, so the error names the field but neither it nor its cause shows the value.
+        raise OpticsError(Code.E0503, message=prefix + invalid_fields(e, content, "api", show_values=False)) from None
 
 
 def require_unique_names(rules: List[PopupRule], source: str) -> None:

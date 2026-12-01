@@ -40,6 +40,7 @@ from optics_framework.common.models import (
     ErrorDefinitions,
     PopupRule,
     merge_popup_rules,
+    parse_api_data,
 )
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
@@ -485,11 +486,10 @@ def load_api_data(file_path: str) -> ApiData:
     if not os.path.exists(file_path):
         raise OpticsError(Code.E0501, message=f"API specification file not found: {file_path}")
     try:
-        return ApiData(**load_project_yaml(file_path))
+        data = load_project_yaml(file_path)
     except yaml.YAMLError as e:
         raise OpticsError(Code.E0503, message=f"Error parsing YAML file: {e}", details={"exception": str(e)})
-    except Exception as e:
-        raise OpticsError(Code.E0503, message=f"Invalid API data structure: {e}", details={"exception": str(e)})
+    return parse_api_data(data, file_path)
 
 
 def build_linked_list(
@@ -824,8 +824,10 @@ class BaseRunner:
     def _load_api_data(self, api_files):
         self.api_data: ApiData = ApiData()
         for file_path in api_files:
-            reader = self.yaml_reader  # API files are expected to be YAML
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+            try:
+                self.api_data = self.yaml_reader.read_api_data(file_path, existing_api_data=self.api_data)
+            except OpticsError as e:
+                abort_with_panel([e.message, "", "Fix that API file, then re-run."], e.code.value)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()

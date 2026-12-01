@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -91,6 +93,132 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
         for text in expected:
             assert text in shown
 
+
+
+class _ApiServer(BaseHTTPRequestHandler):
+    """Answers /status/<code> with that status and records every request it gets."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.requests.append((self.path, self.headers.get("Authorization"), json.loads(body or b"null")))
+        self.send_response(int(self.path.rsplit("/", 1)[-1]))
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"order": {"id": "A-1"}}')
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def api_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ApiServer)
+    server.requests = []
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield server
+    server.shutdown()
+
+
+_ORDER_API = """\
+api:
+  global_defaults: {retries: 0}
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:{port}
+      global_headers: {content-type: application/json}
+      apis:
+        order:
+          name: Create order
+          description: Creates an order
+          endpoint: /status/{status}
+          request:
+            method: POST
+            timeout: 5
+            headers: {Authorization: "Bearer ${token}", X-Trace: "any-header-name"}
+            body: {sku: "${sku}", lines: [{qty: 2}]}
+          expected_result:
+            expected_status: {expected}
+            json_schema: {type: object}
+            jsonpath_assertions:
+              - {path: $.order.id, condition: "len($) > 0"}
+            extract: {order_id: $.order.id}
+"""
+
+def _api_project(tmp_path, api_yaml: str) -> str:
+    _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+    (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC Order,Order\n")
+    (tmp_path / "modules" / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\nOrder,Invoke API,shop.order,\n"
+    )
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\ntoken,t0k\nsku,SKU-9\n")
+    (tmp_path / "api.yaml").write_text(api_yaml)
+    return str(tmp_path)
+
+
+def _order_api(server, status: int, expected: int, edit: tuple[str, str] = ("", "")) -> str:
+    text = _ORDER_API.replace("{port}", str(server.server_port))
+    text = text.replace("{status}", str(status)).replace("{expected}", str(expected))
+    return text.replace(*edit) if edit[0] else text
+
+
+class TestApiFile:
+
+    @pytest.mark.parametrize("status, expected, passes", [
+        (200, 200, True),
+        (500, 500, True),
+        (500, 200, False),
+    ], ids=["200 as expected", "500 as expected", "500 when 200 is expected"])
+    def test_a_valid_file_with_every_field_runs_and_checks_the_status(self, tmp_path, api_server, status, expected, passes):
+        folder = _api_project(tmp_path, _order_api(api_server, status, expected))
+        assert execute_module.run_project(folder, use_printer=False) is passes
+        assert api_server.requests == [(f"/status/{status}", "Bearer t0k", {"sku": "SKU-9", "lines": [{"qty": 2}]})]
+
+    @pytest.mark.parametrize("edit, expected", [
+        (("expected_result:", "expected_results:"), ["api.collections.shop.apis.order.expected_results", "Extra inputs"]),
+        (("expected_status:", "expected_staus:"), ["expected_result.expected_staus", "Extra inputs"]),
+        (("jsonpath_assertions:", "jsonpath_assertion:"), ["expected_result.jsonpath_assertion", "Extra inputs"]),
+        (("condition:", "conditon:"), ["jsonpath_assertions.0.condition: Field required", "jsonpath_assertions.0.conditon"]),
+        (("{path: $.order.id, ", "{"), ["jsonpath_assertions.0.path: Field required"]),
+        (("path: $.order.id", 'path: "$.order["'), ["jsonpath_assertions.0.path: not a valid JSONPath"]),
+        (('condition: "len($) > 0"', 'condition: " "'), ["jsonpath_assertions.0.condition: must not be blank"]),
+        (("headers: {Auth", "header: {Auth"), ["apis.order.request.header", "Extra inputs"]),
+        (("timeout: 5", "timeout: soon"), ["request.timeout", "valid integer"]),
+        (("global_headers:", "global_header:"), ["api.collections.shop.global_header", "Extra inputs"]),
+        (("      base_url:", "      url:"), ["api.collections.shop.base_url: Field required", "api.collections.shop.url"]),
+        (("api:\n", "apis:\n"), ["the top-level key is 'api', not 'apis'"]),
+        (("api:\n", "API:\n"), ["the top-level key is 'api', not 'API'"]),
+    ], ids=["expected_result", "expected_status", "jsonpath_assertions", "condition", "no path", "bad path",
+            "blank condition", "request headers", "timeout type", "global_headers", "base_url", "top-level key",
+            "top-level key case"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_a_field_it_cannot_use_stops_the_run_before_any_request(
+        self, tmp_path, api_server, monkeypatch, capsys, entry, edit, expected
+    ):
+        monkeypatch.setenv("COLUMNS", "400")
+        folder = _api_project(tmp_path, _order_api(api_server, 500, 200, edit))
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0503" in shown
+        assert "api.yaml: " in shown
+        for text in expected:
+            assert text in shown
+        assert api_server.requests == []
+
+    @pytest.mark.parametrize("edit, field", [
+        (("timeout: 5", "Authorizaton: Bearer s3cr3t-T0KEN"), "request.Authorizaton"),
+        (("timeout: 5", "timeout: s3cr3t-T0KEN"), "request.timeout"),
+    ], ids=["misspelled header", "value of the wrong type"])
+    def test_the_error_names_the_field_but_not_its_value(self, tmp_path, api_server, monkeypatch, capsys, edit, field):
+        monkeypatch.setenv("COLUMNS", "400")
+        folder = _api_project(tmp_path, _order_api(api_server, 200, 200, edit))
+        with pytest.raises(SystemExit):
+            execute_module.run_project(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert field in shown
+        assert "s3cr3t" not in shown
 
 def _config_for(driver: str, **dep_kwargs) -> Config:
     return Config(driver_sources=[{driver: DependencyConfig(enabled=True, **dep_kwargs)}])
