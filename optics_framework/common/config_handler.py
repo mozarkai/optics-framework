@@ -364,6 +364,7 @@ class ConfigHandler:
 
     def __init__(self, config: Config):
         self.project_name: Optional[str] = None
+
         if config.execution_output_path is None:
             if config.project_path is not None:
                 config.execution_output_path = os.path.join(
@@ -373,12 +374,24 @@ class ConfigHandler:
                 config.execution_output_path = os.path.join(
                     os.getcwd(), "execution_output"
                 )
+
+        try:
             os.makedirs(config.execution_output_path, exist_ok=True)
+        except (OSError, ValueError) as e:
+            raise OpticsError(
+                Code.E0503,
+                message=(
+                    f"Could not create execution output directory: "
+                    f"{config.execution_output_path}"
+                ),
+            ) from e
 
         self.config: Config = config
         self._enabled_configs: Dict[str, List[str]] = {}
         self._precompute_enabled_configs()
         initialize_handlers(self.config)
+
+
 
     def set_project(self, project_name: str) -> None:
         self.project_name = project_name
