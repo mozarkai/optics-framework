@@ -169,7 +169,7 @@ def test_stored_response_assertions_json_and_plaintext(network_server):
     with _optics_browser(network_server) as app:
         app.clear_network_responses()
         app.execute_script("fetch('/api/network/users').then(r => r.json())")
-        users_resp = app.wait_for_network_response("/api/network/users", timeout="5", store_as="users_res")
+        users_resp = app.wait_for_network_response("/api/network/users", timeout="5")
         users_json = json.dumps(users_resp)
 
         res = app.assert_network_response(
@@ -182,7 +182,7 @@ def test_stored_response_assertions_json_and_plaintext(network_server):
         assert res["status"] == 200
 
         app.execute_script("fetch('/api/network/plain-text').then(r => r.text())")
-        plain_resp = app.wait_for_network_response("/api/network/plain-text", timeout="5", store_as="plain_res")
+        plain_resp = app.wait_for_network_response("/api/network/plain-text", timeout="5")
         plain_json = json.dumps(plain_resp)
 
         plain_checked = app.assert_network_response(

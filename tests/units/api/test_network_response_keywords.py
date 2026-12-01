@@ -288,10 +288,9 @@ def test_optics_sdk_facade_exposes_network_methods(monkeypatch):
         optics.verifier = keywords.verifier
 
         driver.run(page.emit_async("response", FakeResponse("https://shop.test/api/sdk", status=200, body='{"ok": "yes"}')))
-        res = optics.wait_for_network_response("/api/sdk", timeout="1", store_as="sdk_resp")
+        res = optics.wait_for_network_response("/api/sdk", timeout="1")
         assert res["status"] == 200
-        stored = json.loads(session.elements.get_first("sdk_resp"))
-        assert stored["body"]["ok"] == "yes"
+        assert res["body"]["ok"] == "yes"
 
         driver.run(page.emit_async("response", FakeResponse("https://shop.test/api/sdk2", status=200, body='{"ok": "two"}')))
         checked = optics.assert_network_response(url_pattern="/api/sdk2", expected_status="200", jsonpath="$.ok", expected_value="two", timeout="1")
@@ -557,7 +556,7 @@ def test_stored_plaintext_response_supports_envelope_jsonpath(monkeypatch):
                 ),
             )
         )
-        stored = keywords.action_keyword.wait_for_network_response("/api/health", timeout="1", store_as="health")
+        stored = keywords.action_keyword.wait_for_network_response("/api/health", timeout="1")
         stored_json = json.dumps(stored)
 
         res_status = keywords.verifier.assert_network_response(
@@ -597,6 +596,37 @@ def test_clear_network_responses_refuses_store_as_via_runner(tmp_path, monkeypat
     )
 
     assert run_project(str(tmp_path), use_printer=False) is False
+
+
+def test_wait_for_network_response_stores_via_runner(tmp_path, monkeypatch):
+    from optics_framework.common.factories import DeviceFactory
+
+    driver = Playwright({})
+    driver.page = FakePage()
+    driver._watch(driver.page)
+    driver.run(
+        driver.page.emit_async(
+            "response",
+            FakeResponse("https://shop.test/api/runner-store", status=200, body='{"ok": true}'),
+        )
+    )
+    monkeypatch.setattr(DeviceFactory, "get_driver", lambda *_args, **_kwargs: InstanceFallback([driver]))
+
+    (tmp_path / "config.yaml").write_text(
+        "driver_sources:\n  - playwright:\n      enabled: true\nelements_sources: []\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_cases").mkdir()
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "test_cases" / "tc.csv").write_text("test_case,test_step\nTC,Store And Assert\n", encoding="utf-8")
+    (tmp_path / "modules" / "mod.csv").write_text(
+        "module_name,module_step,param_1,param_2,param_3,param_4\n"
+        "Store And Assert,Wait For Network Response,/api/runner-store,timeout=1,store_as=resp,\n"
+        "Store And Assert,Assert Network Response,response=${resp},jsonpath=$.ok,expected_value=True,\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(str(tmp_path), use_printer=False) is True
 
 
 def test_multidriver_no_capable_driver_raises_e0105():
