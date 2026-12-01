@@ -9,6 +9,33 @@ This guide outlines how to deploy the Optics API and MCP server using Docker:
 
 ---
 
+## Published images
+
+[`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml) publish the images to GitHub container registry. These replace the image that was pushed by hand to Docker Hub.
+
+| Image | Command | Port |
+| --- | --- | --- |
+| `ghcr.io/mozarkai/optics-api` | `optics serve` | 8000 |
+| `ghcr.io/mozarkai/optics-mcp` | `optics mcp --transport http` | 8090 |
+
+A GitHub release publishes `<version>` (the release tag, such as `1.11.6`) and moves `latest`. That build starts after the PyPI upload and uses `Docker/prod/Dockerfile` and `Docker/mcp/prod/Dockerfile` with the default `easyocr` backend.
+
+A merge to `main` publishes `main` and `sha-<commit>` from the wheel built for that commit (`Docker/dev/Dockerfile` and `Docker/mcp/dev/Dockerfile`). It does not move `latest`.
+
+```sh
+docker pull ghcr.io/mozarkai/optics-api:latest
+docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-api ghcr.io/mozarkai/optics-api:latest
+```
+
+```sh
+docker pull ghcr.io/mozarkai/optics-mcp:latest
+docker run -d -p 127.0.0.1:8090:8090 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-mcp ghcr.io/mozarkai/optics-mcp:latest
+```
+
+The first push creates a private package. A maintainer sets `optics-api` and `optics-mcp` to public once, in the package settings. A fork publishes under its own owner, `ghcr.io/<owner>/optics-api`.
+
+---
+
 ## 📦 Prerequisites
 
 - Docker Desktop installed and running
