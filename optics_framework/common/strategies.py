@@ -910,11 +910,15 @@ class StrategyManager:
         """Run one strategy; return LocateResult on success, None on skip; raise on failure."""
         if not strategy.supports(element_type, strategy.element_source) or not strategy.can_assert(element):
             return None
+        started = time.perf_counter()
         try:
             locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
             aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
             result = _run_locate(strategy, element, index, aoi)
             if result is None:
+                execution_tracer.log_attempt(
+                    strategy, element, "miss", duration=time.perf_counter() - started
+                )
                 return None
             value, annotated_frame = _value_and_frame(result)
             # Strategy can't scope to the AOI itself (accessibility/XPath/web) — enforce
@@ -923,12 +927,19 @@ class StrategyManager:
                 use_aoi and locate_with_aoi is None
                 and not self._within_aoi(strategy, value, aoi_x, aoi_y, aoi_width, aoi_height)
             ):
-                execution_tracer.log_attempt(strategy, element, "fail", error="match outside AOI")
+                execution_tracer.log_attempt(
+                    strategy, element, "fail", duration=time.perf_counter() - started,
+                    error="match outside AOI",
+                )
                 return None
-            execution_tracer.log_attempt(strategy, element, "success")
+            execution_tracer.log_attempt(
+                strategy, element, "success", duration=time.perf_counter() - started
+            )
             return LocateResult(value, strategy, annotated_frame=annotated_frame)
         except Exception as e:
-            execution_tracer.log_attempt(strategy, element, "fail", error=str(e))
+            execution_tracer.log_attempt(
+                strategy, element, "fail", duration=time.perf_counter() - started, error=str(e)
+            )
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
             raise
 
