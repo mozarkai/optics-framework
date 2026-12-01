@@ -16,6 +16,7 @@ import pytest
 playwright_api = pytest.importorskip("playwright.async_api")
 
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.helper.generate import generate_test_file  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -134,6 +135,36 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
+
+
+@pytest.mark.parametrize("passing", [True, False])
+def test_generated_pytest_runs_suite_wrappers_for_a_selected_case(tmp_path, passing):
+    target = "Sign in" if passing else "#missing-in-test"
+    project = _project(tmp_path, [f"Assert Presence,{target},1"])
+    cases = tmp_path / "test_cases/test_cases.csv"
+    cases.write_text(TEST_CASES.replace("Open Store", "Test Startup"), encoding="utf-8")
+    modules = tmp_path / "modules/modules.csv"
+    contents = modules.read_text(encoding="utf-8").replace("Open Store", "Test Startup")
+    if not passing:
+        contents = contents.replace(
+            "Close Store,Close And Terminate App",
+            "Close Store,Assert Presence,#missing-in-teardown,1",
+        )
+    modules.write_text(contents, encoding="utf-8")
+    generate_test_file(project, output_filename="test_exported.py")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "generated/Tests/test_exported.py", "-k", "shop or test_startup"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+
+    assert result.returncode == (0 if passing else 1), result.stdout + result.stderr
+    if passing:
+        assert "1 passed" in result.stdout
+    else:
+        assert "1 failed, 1 error" in result.stdout
+        assert "#missing-in-test" in result.stdout
+        assert "#missing-in-teardown" in result.stdout
 
 
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):

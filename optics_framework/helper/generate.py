@@ -16,7 +16,7 @@ from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import categorize_test_cases, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -63,8 +63,8 @@ _CONFIG_SECTIONS = {
     "permissions": {},
 }
 _PYTEST_RESERVED = frozenset(
-    {"os", "pytest", "Optics", "load_config", "optics", "CONFIG", "ELEMENTS", "POPUP_MODULES", "PROJECT_PATH",
-     "EXECUTION_OUTPUT_PATH"}
+    {"os", "pytest", "Optics", "load_config", "optics", "request", "case_lifecycle", "CONFIG", "ELEMENTS", "POPUP_MODULES", "PROJECT_PATH",
+     "EXECUTION_OUTPUT_PATH", "finish_wrappers"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _ROBOT_CONTROL_WORDS = frozenset(
@@ -220,11 +220,11 @@ from optics_framework.optics import Optics
 from optics_framework.common.utils import load_config
 """
 _PYTEST_SETUP = """@pytest.fixture(scope='module')
-def optics():
+def optics(request):
     optics = Optics()
+    request.addfinalizer(optics.quit)
     optics.setup(config=CONFIG)
-{popup}    yield optics
-    optics.quit()
+{popup}{lifecycle}    return optics
 """
 _PYTEST_POPUP_SETUP = """    for name, steps in POPUP_MODULES['modules'].items():
         optics.add_module(name, steps)
@@ -245,28 +245,54 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
+        suite_setup, suite_teardown, case_setup, case_teardown, regular_cases = categorize_test_cases(test_cases)
+        module_funcs = {name: names.module(name) for name in modules}
         popup = _popup_modules(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(config),
             self._generate_elements(elements),
             *([f"POPUP_MODULES = {_python_literal(popup)}\n"] if popup else []),
-            _PYTEST_SETUP.format(popup=_PYTEST_POPUP_SETUP if popup else ""),
-            "# Module functions\n",
+            _PYTEST_SETUP.format(
+                popup=_PYTEST_POPUP_SETUP if popup else "",
+                lifecycle=self._lifecycle(names, suite_setup, suite_teardown),
+            ),
         ]
-        module_funcs = {name: names.module(name) for name in modules}
+        case_lifecycle = self._lifecycle(names, case_setup, case_teardown)
+        if case_lifecycle:
+            code_parts.append(
+                "@pytest.fixture(autouse=True)\n"
+                "def case_lifecycle(optics, request):\n"
+                + case_lifecycle
+            )
+        code_parts.append("# Module functions\n")
         for module_name, steps in modules.items():
             code_parts.append(
                 self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs)
             )
         code_parts.append("# Test functions\n")
-        for test_case_name, module_names in test_cases.items():
+        for test_case_name, module_names in regular_cases.items():
             code_parts.append(
                 self._generate_test_function(
                     names.test(test_case_name), [names.module(m) for m in module_names]
                 )
             )
         return "\n".join(code_parts)
+
+    @staticmethod
+    def _lifecycle(
+        names: _Identifiers,
+        setup: tuple[str, list[str]] | None,
+        teardown: tuple[str, list[str]] | None,
+    ) -> str:
+        lines = []
+        if teardown and teardown[1]:
+            lines.append("    def finish_wrappers():\n")
+            lines.extend(f"        {names.module(module)}(optics)\n" for module in teardown[1])
+            lines.append("    request.addfinalizer(finish_wrappers)\n")
+        if setup:
+            lines.extend(f"    {names.module(module)}(optics)\n" for module in setup[1])
+        return "".join(lines)
 
     def _generate_config(self, config: Config) -> str:
         return "\n".join(
@@ -321,6 +347,8 @@ class PytestGenerator(TestFrameworkGenerator):
             method_name = self._method_name(keyword)
             param_str = ", ".join(self._resolve_params(params, elements, method_name))
             lines.append(f"    optics.{method_name}({param_str})")
+        if func_name.startswith("test"):
+            lines.append(f"{func_name}.__test__ = False")
         return "\n".join(lines) + "\n"
 
     def _generate_test_function(self, func_name: str, module_funcs: list[str]) -> str:
