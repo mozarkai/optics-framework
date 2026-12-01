@@ -67,6 +67,8 @@ class PulledCases:
 
     def __init__(self, queue: Optional[TestCaseNode], link: Connection, hands_back: bool):
         self.link, self.hands_back = link, hands_back
+        # The test case whose steps run now; None in the suite setup and teardown.
+        self.case: Optional[str] = None
         self.suite_setup: list[TestCaseNode] = []
         self.suite_teardown: list[TestCaseNode] = []
         self.units: dict[str, list[TestCaseNode]] = {}
@@ -95,8 +97,10 @@ class PulledCases:
         while answer[0] is Answer.RUN:
             unit = self.units[answer[1]]
             self.link.send((Ask.BEGIN, answer[1]))
+            self.case = answer[1]
             for node in unit:
                 yield node
+            self.case = None
             # The guard skipped its first step: a failed suite setup or a popup stopped this device for good.
             stopped = self.hands_back and unit[0].state is State.SKIPPED
             answer = await self._ask(Ask.GIVE_BACK, answer[1]) if stopped else await self._ask(Ask.TAKE)
@@ -109,15 +113,16 @@ class PulledCases:
         return await asyncio.to_thread(self.link.recv)
 
 
-def _meeting(link: Connection) -> Callable[[str, Optional[str], float], dict[str, Optional[str]]]:
+def _meeting(link: Connection, cases: PulledCases) -> Callable[[str, Optional[str], float], dict[str, Optional[str]]]:
     """Meet the other devices at a point over a pipe of its own, so a keyword's thread never shares the events' pipe.
 
-    Each meeting has a number: an answer to one that this device gave up on is dropped, not taken for the next."""
+    Each meeting has a number: an answer to one that this device gave up on is dropped, not taken for the next. It
+    names the test case it is in, since the pool may read it before the events that say which case has begun."""
     numbers = itertools.count()
 
     def meet(point: str, value: Optional[str], timeout_s: float) -> dict[str, Optional[str]]:
         number = next(numbers)
-        link.send((number, point, value))
+        link.send((number, cases.case, point, value))
         deadline = time.monotonic() + timeout_s
         while link.poll(max(0.0, deadline - time.monotonic())):
             answered, values = link.recv()
@@ -147,8 +152,9 @@ def work(link: Connection, meeting: Connection, assignment: Assignment) -> None:
         runner.cleanup()
         return
     get_event_manager(runner.session_id).subscribe("device_pool", _Forward(link))
-    runner.cases = PulledCases(runner.execution_queue, link, hands_back=assignment.split)
-    test_context.devices_meeting.set(_meeting(meeting))
+    cases = PulledCases(runner.execution_queue, link, hands_back=assignment.split)
+    runner.cases = cases
+    test_context.devices_meeting.set(_meeting(meeting, cases))
     try:
         run_until_stopped(runner.execute())
     except KeyboardInterrupt:

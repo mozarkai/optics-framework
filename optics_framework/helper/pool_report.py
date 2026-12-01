@@ -3,6 +3,7 @@
 One file with nothing to fetch, so it opens from a CI artifact as it does on the machine that ran. Every text comes
 from the run's ``junit_output.xml``, whose messages are already masked, and is escaped here.
 """
+import base64
 import glob
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -69,11 +70,13 @@ def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
 
 
 def _captures(output_dir: Path, device: str, case: str) -> list[str]:
-    """The screenshot and page source a device saved when ``case`` failed there, as links from the report."""
+    """The screenshot a device saved when ``case`` failed there, inside the report so it travels with the one file,
+    and a link to its page source, which stays beside it."""
     if not device:
         return []
     pattern = f"*-failure_{glob.escape(case)}_{glob.escape(device)}.*"
-    return sorted(f"{quote(device)}/{quote(path.name)}" for path in (output_dir / device).glob(pattern))
+    return [f"data:image/jpeg;base64,{base64.b64encode(path.read_bytes()).decode()}" if path.suffix == ".jpg"
+            else f"{quote(device)}/{quote(path.name)}" for path in sorted((output_dir / device).glob(pattern))]
 
 
 def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]]) -> str:
@@ -145,9 +148,9 @@ def _cell(outcome: Optional[Outcome], device: str, target: str, span: int) -> tu
 
 
 def _detail(target: str, device: str, outcome: Outcome, span: int) -> str:
-    shots = "".join(f'<a href="{src}"><img src="{src}" alt="{escape(device)} when {escape(outcome.name)} failed" loading="lazy"></a>'
-                    for src in outcome.captures if src.endswith(".jpg"))
-    sources = "".join(f'<a href="{src}">Page source</a>' for src in outcome.captures if not src.endswith(".jpg"))
+    shots = "".join(f'<img src="{src}" alt="{escape(device)} when {escape(outcome.name)} failed" loading="lazy">'
+                    for src in outcome.captures if src.startswith("data:image/"))
+    sources = "".join(f'<a href="{src}">Page source</a>' for src in outcome.captures if not src.startswith("data:"))
     where = escape(device) or "No device"
     return (f'<tr class="detail" id="{target}" hidden><td colspan="{span}"><p><b>{where}</b> {_pill(outcome.status)} '
             f'{escape(outcome.message)}{_code(outcome)}</p>{shots}{sources}</td></tr>')
