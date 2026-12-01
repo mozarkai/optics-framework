@@ -20,6 +20,8 @@ elements_sources:
 # Natural-language mode for `optics live` (Ctrl-N) and AI self-heal. Enable one engine and
 # install its extra: pip install 'optics-framework[gemini]' (or [openai], [anthropic]).
 # Keys come from capabilities.api_key or the environment; write api_key: ${MY_KEY} to keep them out of this file.
+# Explicit visual:<description> locators use the enabled multimodal provider above to inspect a screenshot.
+# Use them only when no useful element tree, OCR text or reference-image locator can identify the target.
 llm_models:
   - gemini:
       enabled: false

@@ -18,7 +18,7 @@
 
 </div>
 
-Optics is open-source test automation for Android, iOS, web, smart TV and desktop apps. You write a test as data, in CSV or YAML. Each element can have more than one way to find it, and Optics tries them in order: XPath, text, OCR, image, then an optional AI recovery. When the app changes and one way breaks, the next way finds the element and the test continues.
+Optics is open-source test automation for Android, iOS, web, smart TV and desktop apps. You write a test as data, in CSV or YAML. The default locator ladder tries XPath, text, OCR and reference images. For a screen with no useful element tree, an explicit `visual:<description>` locator can ask a configured multimodal model to ground a target in the screenshot. Optional AI self-healing remains a separate recovery step.
 
 ## Try it in your browser
 
@@ -129,7 +129,7 @@ sign_in,Sign in
 sign_in,sign_in_button.png
 ```
 
-A value can be an XPath, `text=…`, `css=…`, plain text, an image file from `input_templates/`, or `TEXT_ONLY:…` to search with OCR only.
+A value can be an XPath, `text=…`, `css=…`, plain text, an image file from `input_templates/`, `TEXT_ONLY:…` to search with OCR only, or `visual:<description>` to locate a visible target from a screenshot using a configured multimodal model.
 
 **`modules.csv`** holds the steps, one keyword for each row. `${name}` reads a value from `elements.csv`.
 
@@ -150,17 +150,18 @@ Sign in and buy,Add To Cart
 
 ## How Optics finds an element
 
-Each keyword that acts on an element tries these ways in order and stops at the first one that works:
+Normal locator values follow the standard fallback ladder. A `visual:` locator is a separate explicit lookup, not an automatic fallback:
 
-| # | Way | What it does |
-|---|---|---|
-| 1 | XPath | Queries the accessibility tree through the driver |
-| 2 | Text | Finds the visible text, CSS or class in the page source |
-| 3 | OCR | Reads the screenshot with Apple Vision, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
-| 4 | Image | Matches a reference picture of the element on the screenshot |
-| 5 | AI self-heal (optional) | An LLM reads the screen and recovers with the same keywords |
+| Way | What it does |
+|---|---|
+| XPath | Queries the accessibility tree through the driver |
+| Text | Finds the visible text, CSS or class in the page source |
+| OCR | Reads the screenshot with Apple Vision, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
+| Image | Matches a reference picture of the element on the screenshot |
+| `visual:<description>` (opt-in) | Asks a configured multimodal model to ground one target in the screenshot |
+| AI self-heal (optional) | An LLM reads the screen and recovers with the same keywords |
 
-The fast ways run first, so OCR and image matching cost time only when the tree cannot help. Two more fallbacks run next to this one: the values of one element name, and the drivers or element sources that you enable, in `config.yaml` order.
+Visual grounding is explicit, not an automatic fallback. A `visual:` locator sends the current screenshot and its description to the configured multimodal model; ordinary XPath, text, OCR and image locators do not invoke this visual-grounding strategy. The proposed box is validated before the existing action path receives its coordinates. This is separate from the existing `ai_self_heal` option, which can recover ordinary locator failures; a visual not-found or ambiguous result deliberately does not fall through to generic AI self-heal. The drivers or element sources you enable are tried in `config.yaml` order.
 
 ## Run a suite
 
@@ -265,6 +266,19 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 | **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
+
+### Screen-only visual targets
+
+When a screen has no useful DOM or accessibility tree, use an explicit natural-language locator:
+
+```python
+optics.press_element("visual:the blue Pay button")
+optics.validate_element("visual:the settings gear in the upper-right corner")
+```
+
+This requires an enabled multimodal provider under `llm_models`. The `visual:` prefix is an opt-in boundary for this feature: a visual-grounding request sends the current screenshot to that configured provider; ordinary XPath, text, OCR and template-image locators do not trigger this request. Other independently enabled AI features retain their own screenshot behavior. The model must explicitly return `found=true` with one normalized bounding box; Optics validates the box locally before coordinates reach the action path. A valid `found=false, bbox=null` response for an absent or ambiguous target yields no tap point, while malformed or out-of-frame geometry raises a response error. A failed visual lookup does not fall through to the generic AI self-heal agent, so it cannot silently choose a different target. The visual request is made once per applicable screen source for a locate-based action; it does not enter the automatic screenshot polling loop. Presence assertions use their explicit timeout and recheck only after the screen changes.
+
+The model's `found` decision is not a calibrated probability or an accuracy guarantee. Validate this behavior against representative screens before using it in production, and add independent checks before automating sensitive or irreversible actions. Review the configured provider's data-handling terms before sending screenshots.
 
 `optics list` prints every keyword, and `optics list press_element` prints the parameters of one. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
 
