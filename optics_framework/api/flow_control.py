@@ -540,9 +540,9 @@ class FlowControl:
         :param file_path: Data source. One of: (1) path to a ``.csv`` or ``.json`` file; (2) string
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
             (3) a 2D list with first row as headers (Python API only).
-        :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
-            (pandas-style). Any ``${varname}`` in the query is resolved from `session.elements` before
-            evaluation. Default ``""``.
+        :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or pandas-style filters.
+            A row must satisfy every filter. Any ``${varname}`` in the query is resolved from
+            `session.elements` before evaluation. Default ``""``.
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
         """
@@ -710,7 +710,7 @@ class FlowControl:
 
     def _parse_query_string(self, query):
         select_cols = None
-        filter_expr = None
+        filters = []
         if query:
             internal_logger.debug(f"[READ_DATA] Parsing query: {query}")
             parts = [p.strip() for p in query.split(';') if p.strip()]
@@ -721,9 +721,10 @@ class FlowControl:
                     select_cols = [c.strip() for c in resolved_part[7:].split(',') if c.strip()]
                     internal_logger.debug(f"[READ_DATA] Selected columns: {select_cols}")
                 else:
-                    filter_expr = resolved_part if filter_expr is None else f"{filter_expr} and {resolved_part}"
-                    internal_logger.debug(f"[READ_DATA] Filter expression: {filter_expr}")
-        return select_cols, filter_expr
+                    filters.append(resolved_part)
+        if len(filters) > 1:
+            return select_cols, " and ".join(f"({part})" for part in filters)
+        return select_cols, next(iter(filters), None)
 
     def _resolve_query_vars(self, q):
         runner_elements = self._get_or_create_session_elements()
