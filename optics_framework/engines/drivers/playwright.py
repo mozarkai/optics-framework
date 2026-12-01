@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections import deque
 import os
 import pathlib
 import re
@@ -14,6 +15,7 @@ from playwright.async_api import (
     Dialog,
     Download,
     Page,
+    Response,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
@@ -42,6 +44,9 @@ _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
+_RESPONSE_BUFFER_SIZE = 100
+_RESPONSE_BODY_CAP_BYTES = 1_000_000
+_RESPONSE_POLL_S = 0.25
 # The only field in the nearest container that holds one; none when that container holds several.
 _NEARBY_FIELD_JS = """(el, selector) => {
     for (let node = el; node; node = node.parentElement) {
@@ -165,6 +170,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._responses: deque[Response] = deque(maxlen=_RESPONSE_BUFFER_SIZE)
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -312,9 +318,63 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        page.on("response", self._on_response)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
+
+    def _on_response(self, response: Response):
+        self._responses.append(response)
+
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float = 10.0, event_name: Optional[str] = None) -> dict:
+        return self.run(
+            self._wait_for_network_response_async(url_pattern, timeout_s),
+            timeout_s=self._call_budget_s(timeout_s),
+            event_name=event_name,
+        )
+
+    async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float) -> dict:
+        try:
+            pattern = re.compile(url_pattern)
+        except re.error as e:
+            raise OpticsError(Code.E0201, f"'{url_pattern}' is not a valid URL pattern: {e}") from e
+        deadline = time.monotonic() + timeout_s
+        while True:
+            matched = next((r for r in reversed(self._responses) if pattern.search(r.url)), None)
+            if matched is not None:
+                return await self._read_response(matched)
+            if time.monotonic() >= deadline:
+                seen = [r.url for r in list(self._responses)[-5:]]
+                raise OpticsError(
+                    Code.E0401,
+                    f"No network response matching '{url_pattern}' arrived within {timeout_s:g}s. The page got: {', '.join(repr(u) for u in seen) or 'none'}.",
+                )
+            await asyncio.sleep(_RESPONSE_POLL_S)
+
+    @staticmethod
+    async def _read_response(response: Response) -> dict:
+        try:
+            raw = await response.body()
+        except Exception as e:
+            internal_logger.debug("[Playwright] The body of %s could not be read: %s", response.url, e)
+            raw = b""
+        truncated = len(raw) > _RESPONSE_BODY_CAP_BYTES
+        text = raw[:_RESPONSE_BODY_CAP_BYTES].decode("utf-8", errors="replace")
+        body: Any = text
+        try:
+            body = json.loads(text)
+        except (ValueError, TypeError):
+            pass
+        result: dict[str, Any] = {
+            "url": response.url,
+            "method": response.request.method,
+            "status_code": response.status,
+            "headers": dict(response.headers),
+            "body": body,
+        }
+        if truncated:
+            result["body_truncated"] = True
+        return result
 
     async def _on_dialog(self, dialog: Dialog):
         accept, text = self._dialog_answer
