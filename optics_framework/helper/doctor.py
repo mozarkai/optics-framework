@@ -282,8 +282,14 @@ def _playwright_row(browser: str | None = None) -> Check:
         return Check(_PLAYWRIGHT_BROWSER, "warn",
                      "Playwright package not installed",
                      "optics setup --install playwright")
-    if browser:
+    if browser in {"remote browser", "Electron app"}:
         return Check(_PLAYWRIGHT_BROWSER, "ok", f"{browser} configured; no local download needed")
+    if browser in {"firefox", "webkit"}:
+        if _playwright_executable_exists(browser):
+            return Check(_PLAYWRIGHT_BROWSER, "ok", f"{browser} download found")
+        return Check(_PLAYWRIGHT_BROWSER, "warn",
+                     f"package installed, but its {browser} build is not downloaded",
+                     f"playwright install {browser}")
     if _playwright_chromium_downloaded():
         return Check(_PLAYWRIGHT_BROWSER, "ok", "Chromium download found")
     return Check(_PLAYWRIGHT_BROWSER, "warn",
@@ -763,7 +769,7 @@ def _appium_target(folder: str) -> tuple[str, int] | None:
 
 
 def _playwright_browser(folder: str | None) -> str | None:
-    """The browser an enabled playwright entry brings, so no Chromium download is needed: a remote one or an Electron app."""
+    """The configured local engine, remote browser or Electron app."""
     data, _ = _load_project_yaml(folder) if folder else (None, None)
     cfg = _enabled_entries(data.get("driver_sources")).get("playwright") if data is not None else None
     if not isinstance(cfg, dict):
@@ -771,7 +777,22 @@ def _playwright_browser(folder: str | None) -> str | None:
     if cfg.get("url"):
         return "remote browser"
     caps = cfg.get("capabilities")
-    return "Electron app" if isinstance(caps, dict) and caps.get("app") else None
+    caps = caps if isinstance(caps, dict) else {}
+    if caps.get("app", cfg.get("app")):
+        return "Electron app"
+    browser = caps.get("browser", cfg.get("browser"))
+    return browser if browser in ("firefox", "webkit") else None
+
+
+def _playwright_executable_exists(browser: str) -> bool:
+    # Playwright also resolves platform-specific revisions and cache locations.
+    from playwright.sync_api import Error, sync_playwright
+
+    try:
+        with sync_playwright() as playwright:
+            return Path(getattr(playwright, browser).executable_path).is_file()
+    except (Error, OSError):
+        return False
 
 
 def _split_host_port(url: object) -> tuple[str, int] | None:

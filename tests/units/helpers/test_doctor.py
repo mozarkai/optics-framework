@@ -4,6 +4,7 @@ import io
 import json
 import os
 from importlib.metadata import PackageNotFoundError
+from pathlib import Path
 
 import pytest
 from rich.console import Console
@@ -184,6 +185,29 @@ class TestRunDoctor:
         code, out = _render(monkeypatch, doctor.run_doctor, check=True)
         assert code == 0
         assert "not found on PATH" in out
+
+    @pytest.mark.parametrize("browser", ["firefox", "webkit"])
+    def test_chromium_does_not_satisfy_another_browser(self, tmp_path, monkeypatch, browser):
+        playwright = pytest.importorskip("playwright.sync_api")
+        cache = tmp_path / "browsers"
+        with playwright.sync_playwright() as playwright_session:
+            chromium = Path(playwright_session.chromium.executable_path).relative_to(cache)
+        (cache / chromium.parts[0]).mkdir(parents=True)
+        folder = _write_config(tmp_path, raw=f"""\
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        browser: {browser}
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+""")
+
+        _, output = _render(monkeypatch, doctor.run_doctor, folder, check=True)
+
+        assert f"playwright install {browser}" in output
+        assert "Chromium download found" not in output
 
     @pytest.mark.parametrize(("check", "code"), [(False, 0), (True, 1)])
     def test_a_project_that_fails_its_checks(self, tmp_path, monkeypatch, check, code):
