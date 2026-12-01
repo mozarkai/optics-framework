@@ -334,7 +334,7 @@ class Optics:
             raise ValueError(f"Failed to create session: {e}") from e
 
         session = self.session_manager.sessions[self.session_id]
-        keywords = build_keywords(session)
+        keywords = build_keywords(session, device=session.driver is not None)
         self.action_keyword = keywords.action_keyword
         self.app_management = keywords.app_management
         self.verifier = keywords.verifier

@@ -14,9 +14,14 @@ import json
 
 from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import (
+    CSVDataReader,
+    YAMLDataReader,
+    is_elements_header,
+    read_api_files,
+)
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import identify_file_content, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -63,7 +68,7 @@ _CONFIG_SECTIONS = {
     "permissions": {},
 }
 _PYTEST_RESERVED = frozenset(
-    {"os", "pytest", "Optics", "load_config", "optics", "CONFIG", "ELEMENTS", "POPUP_MODULES", "PROJECT_PATH",
+    {"os", "pytest", "Optics", "load_config", "optics", "CONFIG", "ELEMENTS", "APIS", "POPUP_MODULES", "PROJECT_PATH",
      "EXECUTION_OUTPUT_PATH"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
@@ -149,6 +154,7 @@ TestCases = Dict[str, List[str]]
 Modules = Dict[str, List[Tuple[str, List[str]]]]
 Elements = Dict[str, str | List[str]]
 Config = Dict
+Apis = Dict[str, Any]
 
 
 class TestFrameworkGenerator(ABC):
@@ -164,6 +170,7 @@ class TestFrameworkGenerator(ABC):
         modules: Modules,
         elements: Elements,
         config: Config,
+        apis: Optional[Apis] = None,
     ) -> str:
         pass
 
@@ -223,9 +230,10 @@ _PYTEST_SETUP = """@pytest.fixture(scope='module')
 def optics():
     optics = Optics()
     optics.setup(config=CONFIG)
-{popup}    yield optics
+{apis}{popup}    yield optics
     optics.quit()
 """
+_PYTEST_API_SETUP = "    optics.add_api(APIS)\n"
 _PYTEST_POPUP_SETUP = """    for name, steps in POPUP_MODULES['modules'].items():
         optics.add_module(name, steps)
     for name, values in POPUP_MODULES['elements'].items():
@@ -243,6 +251,7 @@ class PytestGenerator(TestFrameworkGenerator):
         modules: Modules,
         elements: Elements,
         config: Config,
+        apis: Optional[Apis] = None,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
         popup = _popup_modules(modules, elements, config)
@@ -250,8 +259,9 @@ class PytestGenerator(TestFrameworkGenerator):
             _PYTEST_HEADER,
             self._generate_config(config),
             self._generate_elements(elements),
+            *([f"APIS = {_python_literal(apis)}\n"] if apis else []),
             *([f"POPUP_MODULES = {_python_literal(popup)}\n"] if popup else []),
-            _PYTEST_SETUP.format(popup=_PYTEST_POPUP_SETUP if popup else ""),
+            _PYTEST_SETUP.format(apis=_PYTEST_API_SETUP if apis else "", popup=_PYTEST_POPUP_SETUP if popup else ""),
             "# Module functions\n",
         ]
         module_funcs = {name: names.module(name) for name in modules}
@@ -338,15 +348,16 @@ class RobotGenerator(TestFrameworkGenerator):
         modules: Modules,
         elements: Elements,
         config: Config,
+        apis: Optional[Apis] = None,
     ) -> str:
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
         popup = _popup_modules(modules, elements, config)
         code_parts = [
             self._generate_header(),
-            self._generate_variables(elements, keys, config, popup),
+            self._generate_variables(elements, keys, config, popup, apis),
             self._generate_test_cases(test_cases),
-            self._generate_keywords(modules, keys, popup),
+            self._generate_keywords(modules, keys, popup, bool(apis)),
         ]
         return "\n".join(code_parts)
 
@@ -378,7 +389,9 @@ class RobotGenerator(TestFrameworkGenerator):
                 transformed[key] = config[key]
         return transformed
 
-    def _generate_variables(self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any]) -> str:
+    def _generate_variables(
+        self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any], apis: Optional[Apis]
+    ) -> str:
         lists = {name: f"LOCATORS_{n}" for n, name in enumerate(
             (name for name, value in elements.items() if isinstance(value, list)), 1)}
         lines = ["*** Variables ***"]
@@ -396,6 +409,9 @@ class RobotGenerator(TestFrameworkGenerator):
         lines.append("")
         config_json = json.dumps(_plain(self._transform_config_structure(config)), separators=(',', ':'))
         lines.extend([f"${{OPTICS_CONFIG_JSON}}=    {_robot_cell(config_json)}", ""])
+        if apis:
+            apis_json = json.dumps(_plain(apis), separators=(",", ":"))
+            lines.extend([f"${{OPTICS_APIS_JSON}}=    {_robot_cell(apis_json)}", ""])
         if popup:
             popup_json = json.dumps(_plain(popup), separators=(",", ":"))
             lines.extend([f"${{OPTICS_POPUP_JSON}}=    {_robot_cell(popup_json)}", ""])
@@ -424,13 +440,14 @@ class RobotGenerator(TestFrameworkGenerator):
         # The name part is an identifier, so the first "=" is the one Robot would split on.
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
-    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any]) -> str:
+    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any], apis: bool) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
             "    ${config}=    BuiltIn.Evaluate    json.loads($OPTICS_CONFIG_JSON)    modules=json",
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
+            *(self._api_setup() if apis else []),
             *(self._popup_setup() if popup else []),
             "",
             "Quit Optics",
@@ -446,6 +463,13 @@ class RobotGenerator(TestFrameworkGenerator):
             lines.append("")
         return "\n".join(lines)
 
+
+    @staticmethod
+    def _api_setup() -> List[str]:
+        return [
+            "    ${apis}=    BuiltIn.Evaluate    json.loads($OPTICS_APIS_JSON)    modules=json",
+            "    Add API    ${apis}",
+        ]
 
     @staticmethod
     def _popup_setup() -> List[str]:
@@ -558,17 +582,35 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     scaffolds) are discovered, not only files sitting at the project root. Caches,
     generated code and run artefacts are skipped.
     """
+    for file_path in _project_paths(folder_path):
+        result = detect_file_type(file_path)
+        if not result:
+            continue
+        file_format, content_type = result
+        yield file_path, file_format, content_type
+
+
+def _project_paths(folder_path: str) -> Iterator[str]:
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [
             d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")
         ]
         for name in files:
-            file_path = os.path.join(root, name)
-            result = detect_file_type(file_path)
-            if not result:
-                continue
-            file_format, content_type = result
-            yield file_path, file_format, content_type
+            yield os.path.join(root, name)
+
+
+def find_api_files(folder_path: str) -> list[str]:
+    """The project's API definition files, told apart by the same content check ``optics execute`` uses."""
+    return [
+        path for path in _project_paths(folder_path)
+        if path.lower().endswith((".yaml", ".yml")) and "api" in identify_file_content(path)
+    ]
+
+
+def read_apis(folder_path: str) -> Apis:
+    """The project's API definitions merged as the runner merges them, as JSON data; empty without any."""
+    apis = read_api_files(find_api_files(folder_path))
+    return apis.model_dump(mode="json", exclude_none=True) if apis.collections else {}
 
 
 def find_all_files(folder_path: str) -> dict[str, list[str]]:
@@ -700,7 +742,7 @@ def generate_test_file(
 
     output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
-    code = generator.generate(test_cases, modules, elements, config)
+    code = generator.generate(test_cases, modules, elements, config, read_apis(folder_path))
     FileWriter().write(generated_folder, output_filename, code, framework)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)
