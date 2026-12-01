@@ -84,8 +84,9 @@ class TokenGuard:
     The token is read on each request, so the guard is always installed and does nothing while the variable is unset.
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, open_paths: frozenset[str] = OPEN_PATHS) -> None:
         self.app = app
+        self.open_paths = open_paths
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] == "http" and self._refuses(scope):
@@ -94,23 +95,23 @@ class TokenGuard:
             return
         await self.app(scope, receive, send)
 
-    @staticmethod
-    def _refuses(scope: Any) -> bool:
+    def _refuses(self, scope: Any) -> bool:
         token = api_token()
-        if not token or scope["path"] in OPEN_PATHS:
+        if not token or scope["path"] in self.open_paths:
             return False
         scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
         return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
 
 
-def http_guards() -> list[Middleware]:
+def http_guards(open_paths: frozenset[str] = OPEN_PATHS) -> list[Middleware]:
     """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
     origins = cors_origins()
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+        expose_headers=["mcp-session-id"],  # a browser MCP client reads its session from it
     )] if origins else []
     # The token runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
-    return [Middleware(HostGuard, hosts=allowed_hosts()), *cors, Middleware(TokenGuard)]
+    return [Middleware(HostGuard, hosts=allowed_hosts()), *cors, Middleware(TokenGuard, open_paths=open_paths)]
 
 
 def add_http_guards(app: Any) -> None:
