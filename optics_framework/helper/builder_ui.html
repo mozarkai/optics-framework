@@ -1,0 +1,1107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Optics Studio — Visual Test Builder</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0b0d11;
+      --surface: #12151b;
+      --surface-2: #181c24;
+      --surface-3: #1e2430;
+      --border: #252b38;
+      --border-strong: #323b4c;
+      --text: #eef1f6;
+      --text-dim: #95a0b3;
+      --text-faint: #677285;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --good: #16a34a;
+      --good-soft: rgba(22, 163, 74, 0.14);
+      --good-text: #4ade80;
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.14);
+      --warn-text: #fbbf24;
+      --bad: #dc2626;
+      --bad-soft: rgba(220, 38, 38, 0.14);
+      --bad-text: #f87171;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+
+    body {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.4;
+      letter-spacing: -0.016em;
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    h1, h2, h3, strong { letter-spacing: -0.025em; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    /* Top Bar */
+    .topbar {
+      height: 46px;
+      padding: 0 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .logo {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      font-size: 13.5px;
+      letter-spacing: -0.025em;
+      color: var(--text);
+    }
+    .logo-mark {
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      border: 1.5px solid var(--text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .divider-v { width: 1px; height: 18px; background: var(--border); }
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+      white-space: nowrap;
+    }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); }
+    .dot.live { background: var(--good-text); }
+    .tag.sync-in_sync { color: var(--good-text); border-color: rgba(74, 222, 128, 0.3); }
+    .tag.sync-builder_modified { color: var(--warn-text); border-color: rgba(251, 191, 36, 0.3); }
+    .tag.sync-conflict, .tag.sync-disk_modified { color: var(--bad-text); border-color: rgba(248, 113, 113, 0.3); }
+
+    .topbar-actions { display: flex; align-items: center; gap: 6px; }
+
+    /* Controls */
+    button, select, input, textarea {
+      font-family: inherit;
+      font-size: 12.5px;
+      letter-spacing: -0.012em;
+      color: var(--text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      height: 29px;
+      padding: 0 9px;
+      outline: none;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    button {
+      cursor: pointer;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    button:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    button.good { background: #166534; border-color: #15803d; color: #f0fdf4; }
+    button.good:hover:not(:disabled) { background: #15803d; }
+    button.ghost { background: transparent; border-color: transparent; color: var(--text-dim); padding: 0 6px; height: 24px; font-size: 11.5px; }
+    button.ghost:hover:not(:disabled) { background: var(--surface-3); color: var(--text); border-color: transparent; }
+    button.danger-ghost { background: transparent; border-color: transparent; color: var(--text-faint); padding: 0 6px; height: 24px; font-size: 11.5px; }
+    button.danger-ghost:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad-text); border-color: transparent; }
+
+    /* Layout */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 308px 1fr 416px;
+      min-height: 0;
+    }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+    }
+    .pane:last-child { border-right: none; }
+    .pane-header {
+      height: 36px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-dim);
+      flex-shrink: 0;
+    }
+    .pane-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .section {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .section-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-dim);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .row { display: flex; gap: 6px; align-items: center; }
+    .row > * { flex: 1; min-width: 0; }
+    .row > .fixed { flex: 0 0 auto; }
+
+    .field { display: flex; flex-direction: column; gap: 3px; }
+    .field > label { font-size: 11px; font-weight: 500; color: var(--text-dim); }
+
+    /* Center Stage */
+    .canvas-pane { background: #08090c; }
+    .stage-scroll {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 16px;
+    }
+    .stage {
+      position: relative;
+      display: inline-block;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      overflow: hidden;
+      background: #000;
+      max-width: 100%;
+      cursor: crosshair;
+    }
+    .stage img { display: block; max-width: 100%; height: auto; user-select: none; }
+    .overlay-layer { position: absolute; inset: 0; pointer-events: none; }
+    .overlay-layer.interactive { pointer-events: auto; }
+    .el-box {
+      position: absolute;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      background: rgba(59, 130, 246, 0.03);
+      cursor: pointer;
+    }
+    .el-box:hover {
+      border-color: #60a5fa;
+      background: rgba(59, 130, 246, 0.14);
+      z-index: 4;
+    }
+    .el-box.selected {
+      border: 1.5px solid var(--good-text);
+      background: rgba(74, 222, 128, 0.14);
+      z-index: 5;
+    }
+    .el-tip {
+      position: absolute;
+      bottom: calc(100% + 4px);
+      left: 0;
+      background: #0b0d11;
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 6px;
+      white-space: nowrap;
+      pointer-events: none;
+      display: none;
+    }
+    .el-box:hover .el-tip, .el-box.selected .el-tip { display: block; }
+
+    /* Step List */
+    .step-list { display: flex; flex-direction: column; gap: 5px; }
+    .step-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 8px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .step-card.pass { border-left: 2.5px solid var(--good-text); }
+    .step-card.fail { border-left: 2.5px solid var(--bad-text); }
+    .step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .step-name { font-weight: 600; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .step-args { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); word-break: break-all; }
+    .step-actions { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 2px; }
+    .step-meta { font-size: 11px; color: var(--text-faint); }
+
+    /* Segmented Tabs */
+    .seg-tabs {
+      height: 36px;
+      padding: 4px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .seg-btn {
+      height: 26px;
+      padding: 0 10px;
+      font-size: 12px;
+      font-weight: 500;
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-dim);
+      border-radius: 5px;
+    }
+    .seg-btn.active {
+      background: var(--surface-3);
+      border-color: var(--border);
+      color: var(--text);
+    }
+
+    /* Grades & Locator Candidates */
+    .grade {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .grade-A { background: var(--good-soft); color: var(--good-text); border: 1px solid rgba(74, 222, 128, 0.35); }
+    .grade-B { background: rgba(59, 130, 246, 0.14); color: #60a5fa; border: 1px solid rgba(96, 165, 250, 0.35); }
+    .grade-C { background: var(--warn-soft); color: var(--warn-text); border: 1px solid rgba(251, 191, 36, 0.35); }
+    .grade-D { background: var(--bad-soft); color: var(--bad-text); border: 1px solid rgba(248, 113, 113, 0.35); }
+
+    .cand-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .cand-card.active { border-color: var(--good-text); background: rgba(22, 163, 74, 0.05); }
+    .cand-code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      letter-spacing: -0.01em;
+      color: #dbeafe;
+      word-break: break-all;
+    }
+    .meter { height: 3px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+    .meter > span { display: block; height: 100%; background: var(--accent); }
+    .meter.A > span { background: var(--good-text); }
+    .meter.B > span { background: #60a5fa; }
+    .meter.C > span { background: var(--warn-text); }
+    .meter.D > span { background: var(--bad-text); }
+
+    .diag { font-size: 11px; display: flex; flex-direction: column; gap: 2px; }
+    .diag-ok { color: var(--text-dim); }
+    .diag-warn { color: var(--warn-text); }
+
+    .banner {
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .banner.pass { background: var(--good-soft); border-color: rgba(74, 222, 128, 0.35); color: var(--good-text); }
+    .banner.fail { background: var(--bad-soft); border-color: rgba(248, 113, 113, 0.35); color: var(--bad-text); }
+
+    .file-block { display: flex; flex-direction: column; gap: 4px; }
+    .file-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 500; color: var(--text-dim); }
+    pre.code {
+      margin: 0;
+      padding: 9px 10px;
+      background: #08090c;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      letter-spacing: -0.01em;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 240px;
+      overflow: auto;
+    }
+    .empty {
+      color: var(--text-faint);
+      font-size: 12px;
+      text-align: center;
+      padding: 20px 10px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="logo"><span class="logo-mark">O</span> Optics Builder</span>
+      <span class="divider-v"></span>
+      <span id="session-pill" class="tag"><span id="session-dot" class="dot"></span><span id="session-label">No session</span></span>
+      <span id="sync-pill" class="tag">unsaved</span>
+      <span id="project-pill" class="tag" style="display:none;"></span>
+    </div>
+    <div class="topbar-actions">
+      <label class="tag" style="cursor:pointer;gap:4px;">
+        <input id="toggle-boxes" type="checkbox" checked style="width:auto;height:auto;margin:0;padding:0;" />
+        Overlays
+      </label>
+      <select id="suite-format" aria-label="Suite format">
+        <option value="yaml">YAML</option>
+        <option value="csv">CSV</option>
+      </select>
+      <button id="btn-refresh" disabled>Refresh</button>
+      <button id="btn-reload" disabled>Reload</button>
+      <button id="btn-save" class="good" disabled>Save Suite</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Rail: Session & Steps -->
+    <aside class="pane">
+      <div class="pane-header">
+        <span>Target &amp; Suite</span>
+        <span id="step-count" class="num">0 steps</span>
+      </div>
+      <div class="pane-scroll">
+        <div class="section">
+          <div class="section-title"><span>Live Target</span></div>
+          <div class="row">
+            <select id="driver-select" aria-label="Driver">
+              <option value="playwright">Playwright</option>
+              <option value="selenium">Selenium</option>
+            </select>
+            <button id="btn-start-session" class="primary fixed">Start</button>
+            <button id="btn-stop-session" class="fixed" disabled>Stop</button>
+          </div>
+          <div class="field">
+            <label for="launch-url">URL</label>
+            <div class="row">
+              <input id="launch-url" type="text" placeholder="https://example.com" />
+              <button id="btn-launch" class="fixed" disabled>Go</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="attach-session-id">Attach Session ID</label>
+            <div class="row">
+              <input id="attach-session-id" type="text" placeholder="existing uuid" />
+              <button id="btn-attach" class="fixed">Attach</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-title"><span>Suite Structure</span></div>
+          <div class="row">
+            <div class="field">
+              <label for="tc-input">Test Case</label>
+              <input id="tc-input" type="text" value="Visual Test" />
+            </div>
+            <div class="field">
+              <label for="mod-input">Module</label>
+              <input id="mod-input" type="text" value="Main Flow" />
+            </div>
+          </div>
+          <div id="steps-list" class="step-list">
+            <div class="empty">No steps recorded in this module yet.</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center: Interactive Screen Canvas -->
+    <section class="pane canvas-pane">
+      <div class="pane-header">
+        <span>Live Viewport</span>
+        <span id="screen-meta" class="num">Idle</span>
+      </div>
+      <div class="stage-scroll">
+        <div id="stage" class="stage" style="display:none;">
+          <img id="screen-img" alt="Live screen capture" />
+          <div id="overlay-layer" class="overlay-layer interactive"></div>
+        </div>
+        <div id="canvas-empty" class="empty">Start a session or attach one to inspect elements on the live screen.</div>
+      </div>
+    </section>
+
+    <!-- Right Rail: Inspector & YAML/CSV Sync -->
+    <aside class="pane">
+      <div class="seg-tabs">
+        <button class="seg-btn active" data-tab="inspector">Inspector &amp; Step</button>
+        <button class="seg-btn" data-tab="preview">YAML / CSV Sync</button>
+      </div>
+
+      <div id="tab-inspector" class="pane-scroll">
+        <div class="section">
+          <div class="section-title">
+            <span id="sel-title">Element Inspector</span>
+            <span id="sel-grade" class="grade grade-D num" style="display:none;">-</span>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="el-var-name">Element Variable</label>
+              <input id="el-var-name" type="text" placeholder="sign_in_button" />
+            </div>
+            <div class="field fixed" style="width:94px;">
+              <label for="el-secret">Secret</label>
+              <select id="el-secret">
+                <option value="false">Normal</option>
+                <option value="true">Redact</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="chosen-locator">Locator</label>
+            <input id="chosen-locator" type="text" placeholder="Click an element on the screen or type a locator" />
+          </div>
+          <div id="candidates-list" style="display:flex;flex-direction:column;gap:6px;">
+            <div class="empty" style="padding:10px 4px;">Select an element on the live screen to inspect locator stability.</div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-title"><span>Step Builder</span></div>
+          <div class="field">
+            <label for="kw-select">Keyword</label>
+            <select id="kw-select"></select>
+          </div>
+          <div id="kw-desc" style="font-size:11.5px;color:var(--text-dim);"></div>
+          <div id="kw-params" style="display:flex;flex-direction:column;gap:6px;"></div>
+          <div class="row">
+            <button id="btn-run-step" class="primary" disabled>Run Step &amp; Add</button>
+            <button id="btn-add-only" class="fixed" disabled>Add Only</button>
+          </div>
+          <div id="step-feedback" class="banner" style="display:none;"></div>
+        </div>
+      </div>
+
+      <div id="tab-preview" class="pane-scroll" style="display:none;">
+        <div id="preview-files" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="empty">Suite files will preview here as you build.</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const state = {
+      sessionId: null,
+      keywords: [],
+      inspect: null,
+      selectedElement: null,
+      suite: null,
+      files: {},
+      boundProject: false,
+      projectName: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        ...opts,
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: text }; }
+      if (!res.ok) {
+        const msg = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data);
+        throw new Error(msg || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function setFeedback(msg, kind = "") {
+      const box = $("step-feedback");
+      box.style.display = msg ? "block" : "none";
+      box.className = "banner" + (kind ? " " + kind : "");
+      box.textContent = msg;
+    }
+
+    async function loadInitial() {
+      const [kws, proj] = await Promise.all([api("/v1/keywords"), api("/v1/builder/project")]);
+      state.keywords = kws;
+      state.boundProject = !!proj.bound;
+      state.projectName = proj.project_name || null;
+      if (state.projectName) {
+        $("project-pill").style.display = "inline-flex";
+        $("project-pill").textContent = state.projectName;
+      }
+      const sel = $("kw-select");
+      sel.innerHTML = "";
+      for (const kw of kws) {
+        const opt = document.createElement("option");
+        opt.value = kw.keyword;
+        opt.textContent = kw.keyword;
+        sel.appendChild(opt);
+      }
+      if (kws.some((k) => k.keyword === "Press Element")) sel.value = "Press Element";
+      renderKeywordForm();
+    }
+
+    function renderKeywordForm() {
+      const kwName = $("kw-select").value;
+      const info = state.keywords.find((k) => k.keyword === kwName);
+      $("kw-desc").textContent = info ? (info.description || "").split("\n")[0] : "";
+      const box = $("kw-params");
+      box.innerHTML = "";
+      if (!info) return;
+      for (let i = 0; i < info.parameters.length; i++) {
+        const p = info.parameters[i];
+        const wrap = document.createElement("div");
+        wrap.className = "field";
+        const lbl = document.createElement("label");
+        lbl.textContent = `${p.name}${p.required ? " *" : ""} · ${p.type}`;
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.dataset.paramName = p.name;
+        if (i === 0 && (p.name.includes("element") || p.name === "locator")) {
+          const elName = $("el-var-name").value.trim();
+          const chosen = $("chosen-locator").value.trim();
+          inp.value = elName ? `\${${elName}}` : chosen;
+        } else if (p.default !== null && p.default !== undefined && p.default !== "") {
+          inp.placeholder = String(p.default);
+        }
+        wrap.append(lbl, inp);
+        box.appendChild(wrap);
+      }
+    }
+
+    function collectKeywordParams() {
+      const raw = Array.from($("kw-params").querySelectorAll("input")).map((inp) => inp.value);
+      while (raw.length && raw[raw.length - 1] === "") raw.pop();
+      return raw;
+    }
+
+    function updateHeader() {
+      const active = !!state.sessionId;
+      $("session-label").textContent = active ? `Session ${state.sessionId.slice(0, 8)}` : "No session";
+      $("session-dot").className = "dot" + (active ? " live" : "");
+      for (const id of ["btn-stop-session", "btn-launch", "btn-refresh", "btn-run-step", "btn-add-only"]) {
+        $(id).disabled = !active;
+      }
+      $("btn-save").disabled = !(active && state.boundProject);
+      $("btn-reload").disabled = !(active && state.boundProject);
+    }
+
+    async function refreshScreen() {
+      if (!state.sessionId) return;
+      const data = await api(`/v1/builder/sessions/${state.sessionId}/inspect`);
+      state.inspect = data;
+      renderScreen(data);
+    }
+
+    function renderScreen(data) {
+      const stage = $("stage");
+      const empty = $("canvas-empty");
+      const img = $("screen-img");
+      const overlay = $("overlay-layer");
+      if (!data.screenshot) {
+        stage.style.display = "none";
+        empty.style.display = "block";
+        $("screen-meta").textContent = "No frame";
+        return;
+      }
+      stage.style.display = "inline-block";
+      empty.style.display = "none";
+      img.src = `data:image/png;base64,${data.screenshot}`;
+      $("screen-meta").textContent = `${data.elements.length} elements · ${data.image_width}×${data.image_height}`;
+      overlay.innerHTML = "";
+      overlay.style.display = $("toggle-boxes").checked ? "block" : "none";
+
+      const w = data.image_width || 1;
+      const h = data.image_height || 1;
+      for (const el of data.elements) {
+        if (!el.bounds || el.offscreen) continue;
+        const [x1, y1, x2, y2] = el.bounds;
+        if (x2 <= x1 || y2 <= y1) continue;
+        const box = document.createElement("div");
+        box.className = "el-box" + (state.selectedElement?.ref === el.ref ? " selected" : "");
+        box.style.left = `${(x1 / w) * 100}%`;
+        box.style.top = `${(y1 / h) * 100}%`;
+        box.style.width = `${((x2 - x1) / w) * 100}%`;
+        box.style.height = `${((y2 - y1) / h) * 100}%`;
+        box.dataset.ref = el.ref;
+
+        const tip = document.createElement("span");
+        tip.className = "el-tip num";
+        tip.textContent = `${el.ref} · ${el.best_grade} (${el.best_score}) ${el.label || el.cls}`;
+        box.appendChild(tip);
+        box.onclick = (ev) => {
+          ev.stopPropagation();
+          selectElement(el);
+        };
+        overlay.appendChild(box);
+      }
+    }
+
+    $("stage").onclick = async (ev) => {
+      if (!state.sessionId || !state.inspect?.image_width) return;
+      const img = $("screen-img");
+      const rect = img.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = Math.round(((ev.clientX - rect.left) / rect.width) * state.inspect.image_width);
+      const y = Math.round(((ev.clientY - rect.top) / rect.height) * state.inspect.image_height);
+      try {
+        const res = await api(`/v1/builder/sessions/${state.sessionId}/inspect/point`, {
+          method: "POST",
+          body: JSON.stringify({ x, y }),
+        });
+        if (res.inspect) {
+          state.inspect = res.inspect;
+          renderScreen(res.inspect);
+        }
+        if (res.element) selectElement(res.element);
+      } catch (err) {
+        setFeedback(err.message, "fail");
+      }
+    };
+
+    function selectElement(el) {
+      state.selectedElement = el;
+      $("sel-title").textContent = `${el.ref} · ${el.cls}${el.label ? ` "${el.label}"` : ""}`;
+      const badge = $("sel-grade");
+      badge.style.display = "inline-flex";
+      badge.textContent = `${el.best_grade} · ${el.best_score}`;
+      badge.className = `grade grade-${el.best_grade} num`;
+      $("el-var-name").value = el.suggested_name || el.ref;
+      $("el-secret").value = el.secret ? "true" : "false";
+      $("chosen-locator").value = el.recommended || "";
+      renderCandidates(el.candidates || []);
+      renderKeywordForm();
+      if (state.inspect) renderScreen(state.inspect);
+    }
+
+    function renderCandidates(candidates) {
+      const list = $("candidates-list");
+      list.innerHTML = "";
+      if (!candidates.length) {
+        list.innerHTML = `<div class="empty" style="padding:10px 4px;">No locator candidates detected.</div>`;
+        return;
+      }
+      const chosen = $("chosen-locator").value.trim();
+      for (const c of candidates) {
+        const card = document.createElement("div");
+        card.className = "cand-card" + (c.locator === chosen ? " active" : "");
+
+        const top = document.createElement("div");
+        top.className = "row";
+
+        const grade = document.createElement("span");
+        grade.className = `grade grade-${c.grade} num fixed`;
+        grade.textContent = `${c.grade} ${c.score}`;
+
+        const kind = document.createElement("span");
+        kind.className = "tag fixed";
+        kind.textContent = c.kind;
+
+        const matches = document.createElement("span");
+        matches.className = "tag num fixed";
+        matches.textContent = `${c.match_count ?? "?"} match`;
+
+        const spacer = document.createElement("span");
+
+        const verifyBtn = document.createElement("button");
+        verifyBtn.className = "ghost fixed";
+        verifyBtn.textContent = "Verify";
+        verifyBtn.onclick = async () => {
+          try {
+            const res = await api(`/v1/builder/sessions/${state.sessionId}/verify-locator`, {
+              method: "POST",
+              body: JSON.stringify({ locator: c.locator }),
+            });
+            setFeedback(
+              res.found
+                ? `Verified via ${res.strategy || "driver"} in ${res.duration_ms} ms`
+                : `Verify failed (${res.duration_ms} ms): ${res.error}`,
+              res.found ? "pass" : "fail",
+            );
+          } catch (err) {
+            setFeedback(err.message, "fail");
+          }
+        };
+
+        const useBtn = document.createElement("button");
+        useBtn.className = "ghost fixed";
+        useBtn.textContent = c.locator === chosen ? "Selected" : "Use";
+        useBtn.onclick = () => {
+          $("chosen-locator").value = c.locator;
+          renderCandidates(candidates);
+          renderKeywordForm();
+        };
+
+        top.append(grade, kind, matches, spacer, verifyBtn, useBtn);
+
+        const code = document.createElement("div");
+        code.className = "cand-code";
+        code.textContent = c.locator;
+
+        const meter = document.createElement("div");
+        meter.className = `meter ${c.grade}`;
+        const fill = document.createElement("span");
+        fill.style.width = `${c.score}%`;
+        meter.appendChild(fill);
+
+        const diag = document.createElement("div");
+        diag.className = "diag";
+        for (const r of c.reasons || []) {
+          const line = document.createElement("div");
+          line.className = "diag-ok";
+          line.textContent = `+ ${r}`;
+          diag.appendChild(line);
+        }
+        for (const w of c.warnings || []) {
+          const line = document.createElement("div");
+          line.className = "diag-warn";
+          line.textContent = `! ${w}`;
+          diag.appendChild(line);
+        }
+
+        card.append(top, code, meter, diag);
+        list.appendChild(card);
+      }
+    }
+
+    async function refreshSuite() {
+      if (!state.sessionId) return;
+      const data = await api(`/v1/builder/sessions/${state.sessionId}/suite`);
+      applySuitePayload(data);
+    }
+
+    function applySuitePayload(data) {
+      state.suite = data.suite;
+      state.files = data.files || {};
+      $("suite-format").value = data.suite.format;
+      const tc = Object.keys(data.suite.test_cases)[0];
+      if (tc && !$("tc-input").dataset.edited) $("tc-input").value = tc;
+      const mod = Object.keys(data.suite.modules)[0];
+      if (mod && !$("mod-input").dataset.edited) $("mod-input").value = mod;
+
+      const sync = data.sync || { status: "unsaved" };
+      const pill = $("sync-pill");
+      pill.textContent = sync.status.replace("_", " ");
+      pill.className = `tag sync-${sync.status}`;
+      renderSteps();
+      renderPreview();
+    }
+
+    function renderSteps() {
+      const box = $("steps-list");
+      const modName = $("mod-input").value.trim() || "Main Flow";
+      const steps = state.suite?.modules?.[modName] || [];
+      $("step-count").textContent = `${steps.length} step${steps.length === 1 ? "" : "s"}`;
+      box.innerHTML = "";
+      if (!steps.length) {
+        box.innerHTML = `<div class="empty">No steps in "${modName}" yet.</div>`;
+        return;
+      }
+      steps.forEach((s, idx) => {
+        const card = document.createElement("div");
+        const statusCls = s.last_status === "PASS" ? " pass" : s.last_status === "FAIL" ? " fail" : "";
+        card.className = "step-card" + statusCls;
+
+        const head = document.createElement("div");
+        head.className = "step-head";
+        const name = document.createElement("span");
+        name.className = "step-name";
+        name.textContent = `${idx + 1}. ${s.keyword}`;
+        const badge = document.createElement("span");
+        badge.className = "tag num";
+        badge.textContent = s.last_status
+          ? `${s.last_status}${s.last_duration_ms != null ? ` · ${s.last_duration_ms}ms` : ""}`
+          : "draft";
+        head.append(name, badge);
+
+        const args = document.createElement("div");
+        args.className = "step-args";
+        args.textContent = (s.params || []).join("  ");
+
+        const actions = document.createElement("div");
+        actions.className = "step-actions";
+
+        const leftBtns = document.createElement("div");
+        leftBtns.className = "row";
+        const upBtn = document.createElement("button");
+        upBtn.className = "ghost fixed";
+        upBtn.textContent = "Up";
+        upBtn.disabled = idx === 0;
+        upBtn.onclick = async () => {
+          [steps[idx - 1], steps[idx]] = [steps[idx], steps[idx - 1]];
+          await pushSuite();
+        };
+        const downBtn = document.createElement("button");
+        downBtn.className = "ghost fixed";
+        downBtn.textContent = "Down";
+        downBtn.disabled = idx === steps.length - 1;
+        downBtn.onclick = async () => {
+          [steps[idx + 1], steps[idx]] = [steps[idx], steps[idx + 1]];
+          await pushSuite();
+        };
+        leftBtns.append(upBtn, downBtn);
+
+        const rightBtns = document.createElement("div");
+        rightBtns.className = "row";
+        const runBtn = document.createElement("button");
+        runBtn.className = "ghost fixed";
+        runBtn.textContent = "Run";
+        runBtn.onclick = () => runOrAddStep(s.keyword, s.params, false, true, false);
+        const delBtn = document.createElement("button");
+        delBtn.className = "danger-ghost fixed";
+        delBtn.textContent = "Remove";
+        delBtn.onclick = async () => {
+          steps.splice(idx, 1);
+          await pushSuite();
+        };
+        rightBtns.append(runBtn, delBtn);
+
+        actions.append(leftBtns, rightBtns);
+        card.append(head, args, actions);
+        box.appendChild(card);
+      });
+    }
+
+    function renderPreview() {
+      const box = $("preview-files");
+      box.innerHTML = "";
+      const entries = Object.entries(state.files);
+      if (!entries.length) {
+        box.innerHTML = `<div class="empty">Suite files will preview here as you build.</div>`;
+        return;
+      }
+      for (const [rel, content] of entries) {
+        const block = document.createElement("div");
+        block.className = "file-block";
+        const head = document.createElement("div");
+        head.className = "file-head";
+        const title = document.createElement("span");
+        title.textContent = rel;
+        const copyBtn = document.createElement("button");
+        copyBtn.className = "ghost";
+        copyBtn.textContent = "Copy";
+        copyBtn.onclick = async () => {
+          await navigator.clipboard?.writeText(content);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+        };
+        head.append(title, copyBtn);
+        const pre = document.createElement("pre");
+        pre.className = "code";
+        pre.textContent = content;
+        block.append(head, pre);
+        box.appendChild(block);
+      }
+    }
+
+    async function pushSuite() {
+      if (!state.suite || !state.sessionId) return;
+      const data = await api(`/v1/builder/sessions/${state.sessionId}/suite`, {
+        method: "PUT",
+        body: JSON.stringify({
+          format: $("suite-format").value,
+          test_cases: state.suite.test_cases,
+          modules: state.suite.modules,
+          elements: state.suite.elements,
+          secret_elements: state.suite.secret_elements || [],
+        }),
+      });
+      applySuitePayload(data);
+    }
+
+    async function runOrAddStep(keyword, params, addToModule = true, execute = true, registerElement = true) {
+      const modName = $("mod-input").value.trim() || "Main Flow";
+      const tcName = $("tc-input").value.trim() || "Visual Test";
+      const elName = registerElement ? $("el-var-name").value.trim() : "";
+      const chosenLoc = registerElement ? $("chosen-locator").value.trim() : "";
+      setFeedback(execute ? `Running ${keyword}...` : `Adding ${keyword}...`, "");
+      const res = await api(`/v1/builder/sessions/${state.sessionId}/steps/run`, {
+        method: "POST",
+        body: JSON.stringify({
+          test_case: tcName,
+          module_name: modName,
+          keyword,
+          params,
+          execute,
+          add_to_module: addToModule,
+          element_name: elName || null,
+          locators: chosenLoc ? [chosenLoc] : [],
+          secret: registerElement && $("el-secret").value === "true",
+        }),
+      });
+      applySuitePayload(res);
+      if (res.execution) {
+        const ex = res.execution;
+        setFeedback(
+          ex.status === "PASS"
+            ? `PASS · ${ex.duration_ms} ms${ex.strategy ? ` via ${ex.strategy}` : ""}`
+            : `FAIL · ${ex.duration_ms} ms: ${ex.error || "Step failed"}`,
+          ex.status === "PASS" ? "pass" : "fail",
+        );
+      } else {
+        setFeedback(`Added "${keyword}" to ${modName}`, "pass");
+      }
+      if (res.inspect) {
+        state.inspect = res.inspect;
+        renderScreen(res.inspect);
+      }
+    }
+
+    $("btn-start-session").onclick = async () => {
+      try {
+        const driver = $("driver-select").value;
+        const caps = driver === "playwright" ? { headless: true } : {};
+        const sources = driver === "playwright"
+          ? ["playwright_find_element", "playwright_page_source", "playwright_screenshot"]
+          : ["selenium_find_element", "selenium_page_source", "selenium_screenshot"];
+        const res = await api("/v1/sessions/start", {
+          method: "POST",
+          body: JSON.stringify({
+            driver_sources: [{ [driver]: { enabled: true, capabilities: caps } }],
+            elements_sources: sources,
+          }),
+        });
+        state.sessionId = res.session_id;
+        updateHeader();
+        await refreshSuite();
+        const url = $("launch-url").value.trim();
+        if (url) {
+          await runOrAddStep("Launch App", [url], true, true, false);
+        } else {
+          await refreshScreen();
+        }
+      } catch (err) {
+        setFeedback(err.message, "fail");
+      }
+    };
+
+    $("btn-attach").onclick = async () => {
+      const sid = $("attach-session-id").value.trim();
+      if (!sid) return;
+      try {
+        state.sessionId = sid;
+        updateHeader();
+        await Promise.all([refreshSuite(), refreshScreen()]);
+      } catch (err) {
+        setFeedback(err.message, "fail");
+      }
+    };
+
+    $("btn-stop-session").onclick = async () => {
+      if (!state.sessionId) return;
+      await api(`/v1/sessions/${state.sessionId}/stop`, { method: "DELETE" });
+      state.sessionId = null;
+      state.inspect = null;
+      state.selectedElement = null;
+      updateHeader();
+      $("stage").style.display = "none";
+      $("canvas-empty").style.display = "block";
+      $("screen-meta").textContent = "Idle";
+    };
+
+    $("btn-launch").onclick = async () => {
+      const url = $("launch-url").value.trim();
+      if (!url) return;
+      runOrAddStep("Launch App", [url], true, true, false).catch((e) => setFeedback(e.message, "fail"));
+    };
+
+    $("btn-refresh").onclick = () => refreshScreen().catch((e) => setFeedback(e.message, "fail"));
+    $("toggle-boxes").onchange = () => { if (state.inspect) renderScreen(state.inspect); };
+    $("btn-run-step").onclick = () =>
+      runOrAddStep($("kw-select").value, collectKeywordParams(), true, true).catch((e) => setFeedback(e.message, "fail"));
+    $("btn-add-only").onclick = () =>
+      runOrAddStep($("kw-select").value, collectKeywordParams(), true, false).catch((e) => setFeedback(e.message, "fail"));
+    $("suite-format").onchange = () => pushSuite().catch((e) => setFeedback(e.message, "fail"));
+    $("kw-select").onchange = renderKeywordForm;
+    $("tc-input").oninput = () => { $("tc-input").dataset.edited = "1"; };
+    $("mod-input").oninput = () => { $("mod-input").dataset.edited = "1"; renderSteps(); };
+
+    $("btn-save").onclick = async () => {
+      try {
+        const res = await api(`/v1/builder/sessions/${state.sessionId}/suite/save`, {
+          method: "POST",
+          body: JSON.stringify({ force: false }),
+        });
+        setFeedback(`Saved ${res.saved_files.length} ${res.format.toUpperCase()} file(s)`, "pass");
+        await refreshSuite();
+      } catch (err) {
+        setFeedback(err.message, "fail");
+      }
+    };
+
+    $("btn-reload").onclick = async () => {
+      try {
+        const res = await api(`/v1/builder/sessions/${state.sessionId}/suite/reload`, { method: "POST" });
+        applySuitePayload(res);
+        setFeedback("Reloaded suite from disk", "pass");
+      } catch (err) {
+        setFeedback(err.message, "fail");
+      }
+    };
+
+    for (const btn of document.querySelectorAll(".seg-btn")) {
+      btn.onclick = () => {
+        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const tab = btn.dataset.tab;
+        $("tab-inspector").style.display = tab === "inspector" ? "flex" : "none";
+        $("tab-preview").style.display = tab === "preview" ? "flex" : "none";
+      };
+    }
+
+    loadInitial().then(updateHeader).catch((e) => setFeedback(e.message, "fail"));
+  </script>
+</body>
+</html>

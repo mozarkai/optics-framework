@@ -28,6 +28,7 @@ try:
     from optics_framework.helper.generate import generate_test_file as generate_framework_code
     from optics_framework.helper.setup import EngineInstallerApp, SetupError, list_engines, install_extras, resolve_engines, print_install_next_steps
     from optics_framework.helper.serve import run_uvicorn_server
+    from optics_framework.helper.builder_api import builder_workspace
     from optics_framework.helper.autocompletion import update_shell_rc
     from optics_framework.helper.config_manager import configure as configure_project
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
@@ -560,6 +561,53 @@ class LiveCommand(Command):
         live_main(live_args.project_folder)
 
 
+class BuilderArgs(BaseModel):
+    """Arguments for the visual builder command."""
+
+    project_folder: Optional[str] = None
+    host: str = "127.0.0.1"
+    port: int = 8080
+    no_browser: bool = False
+
+
+class BuilderCommand(Command):
+    def register(self, subparsers: argparse._SubParsersAction):
+        parser = subparsers.add_parser(
+            "builder", help="Open the Visual Test Builder UI bound to a local project folder"
+        )
+        parser.add_argument(
+            "project_folder",
+            type=str,
+            nargs="?",
+            default=None,
+            help="Path to the project folder to load and save YAML/CSV suites (defaults to cwd).",
+        )
+        parser.add_argument("--host", type=str, default="127.0.0.1", help="Host address to bind (default: 127.0.0.1)")
+        parser.add_argument("--port", type=int, default=8080, help="Port number to bind (default: 8080)")
+        parser.add_argument("--no-browser", action="store_true", help="Do not automatically open the browser")
+        parser.set_defaults(func=self.execute)
+
+    def execute(self, args):
+        builder_args = BuilderArgs(
+            project_folder=args.project_folder,
+            host=args.host,
+            port=args.port,
+            no_browser=args.no_browser,
+        )
+        project_path = os.path.abspath(builder_args.project_folder or ".")
+        builder_workspace.bind_project(project_path)
+        if not builder_args.no_browser:
+            import threading
+            import webbrowser
+
+            browser_host = "127.0.0.1" if builder_args.host in ("0.0.0.0", "::") else builder_args.host  # nosec B104
+            url = f"http://{browser_host}:{builder_args.port}/builder"
+            timer = threading.Timer(0.8, webbrowser.open, args=[url])
+            timer.daemon = True
+            timer.start()
+        run_uvicorn_server(host=builder_args.host, port=builder_args.port, workers=1)
+
+
 class EngineInstaller(Command):
     def register(self, subparsers: argparse._SubParsersAction):
         parser = subparsers.add_parser(
@@ -625,6 +673,7 @@ def main():
         InitCommand(),
         ExecuteCommand(),
         LiveCommand(),
+        BuilderCommand(),
         GenerateCommand(),
         EngineInstaller(),
         ServerCommand(),
@@ -675,7 +724,7 @@ def _run(args: argparse.Namespace) -> None:
 
 
 # Long-running or full-screen commands show the notice their own way; upgrade and doctor report the version.
-_OWN_NOTICE = frozenset({"mcp", "serve", "live", "upgrade", "doctor"})
+_OWN_NOTICE = frozenset({"mcp", "serve", "live", "builder", "upgrade", "doctor"})
 
 
 def _print_notice() -> None:
