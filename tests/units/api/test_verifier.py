@@ -36,6 +36,14 @@ class TestAssertVisibility:
         assert getattr(shown, check)(elements, "0") is True
 
 
+    @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
+    def test_a_class_name_locator_is_looked_for(self, verifier, check):
+        shown = verifier(Node("Submit", SUBMIT, kind="android.widget.Button"))
+        assert getattr(shown, check)("android.widget.Button", "0") is True
+        expect_failure(lambda: getattr(shown, check)("android.widget.Switch", "0"), Code.E0201,
+                       "'android.widget.Switch' is not on the screen.")
+
+
 class TestAssertPresence:
     @pytest.mark.parametrize("locator", [
         pytest.param('//*[@text="Tom | Jerry"]', id="in double quotes"),
