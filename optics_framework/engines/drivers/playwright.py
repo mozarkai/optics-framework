@@ -55,6 +55,28 @@ _NEARBY_FIELD_JS = """(el, selector) => {
 }"""
 
 
+# Key on a captured record meaning "the text body has been read, or there is none to read". A record
+# is published before its body is read, so a waiter that needs the body must be able to tell a body
+# still in flight from a body that is absent; the key is stripped from every copy handed to a caller.
+_BODY_READY_KEY = "_body_ready"
+
+# Key on a captured record holding the monotonic time, on the capture's loop clock, at which the
+# response arrived. A wait compares it with its deadline, so a response that arrived before the
+# deadline is still eligible when a later poll observes it, while one that arrived after it is never
+# returned; the key is internal and stripped from every copy handed to a caller.
+_ARRIVED_AT_KEY = "_arrived_at"
+
+
+def _cancel_task(task: "asyncio.Task") -> None:
+    """Cancel ``task`` from any thread; a closed loop means it can no longer run, so there is nothing to cancel."""
+    if task.done():
+        return
+    try:
+        task.get_loop().call_soon_threadsafe(task.cancel)
+    except RuntimeError:
+        pass
+
+
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
     """``target``, or ``name (n).ext`` as browsers name a repeated download, so an earlier file stays."""
     n = 0
@@ -182,6 +204,9 @@ class Playwright(DriverInterface):
         # caller's thread, so every access is taken under this lock; it is never held across an await.
         self._network_lock = threading.Lock()
         self._network_responses: deque[dict] = deque(maxlen=self.NETWORK_BUFFER_SIZE)
+        # Body reads still in flight, so a stop, restart or cleanup can cancel them rather than leave
+        # one awaiting a stream that may never end. Guarded by the same lock as the buffer.
+        self._pending_body_reads: set[asyncio.Task] = set()
         self._watched_pages: list[Page] = []
 
         internal_logger.info("[Playwright] Driver initialized")
@@ -362,7 +387,12 @@ class Playwright(DriverInterface):
         await self.page.bring_to_front()
 
     async def _on_response(self, response):
-        """Record an XHR, fetch or eventsource response; a failure here never reaches the page or stops the capture."""
+        """Record an XHR, fetch or eventsource response; a failure here never reaches the page or stops the capture.
+
+        The record is published as soon as the response's status and headers arrive, so a status-only
+        wait sees it at once even when the body is a stream that stays open. A text body is read off
+        that path and fills the record in when it arrives.
+        """
         try:
             request = response.request
             with self._network_lock:
@@ -372,19 +402,51 @@ class Playwright(DriverInterface):
                 # restart or cleanup cannot land in a later capture.
                 generation = self._capture_generation
             headers = self._safe_headers(response)
-            # An event source streams, so its body is never awaited; only a text body is read.
-            body = None
-            if request.resource_type != "eventsource" and self._is_text_body(headers):
-                body = await self._response_body_text(response)
+            # An event source streams, so its body is never awaited; only a text body is read. Whether
+            # that read is still pending is tracked on the record rather than guessed from its type,
+            # so a streaming text response is served by the same path as a finite one.
+            reads_body = request.resource_type != "eventsource" and self._is_text_body(headers)
             record = {
                 "url": response.url, "method": request.method, "status": response.status,
-                "resource_type": request.resource_type, "headers": headers, "body": body,
+                "resource_type": request.resource_type, "headers": headers, "body": None,
+                _BODY_READY_KEY: not reads_body,
+                # Stamped when the response arrives, so a wait can tell an arrival that beat its deadline
+                # from one that came after it, independently of when a poll happens to observe the record.
+                _ARRIVED_AT_KEY: asyncio.get_running_loop().time(),
             }
+            # Publishing the record and registering its body read share one critical section, so a
+            # capture transition cannot sweep its cancellations between the two: it either runs before
+            # this section -- the generation recheck below then drops the response -- or after it, when
+            # the task it registered is already in the sweep. The task is created on this loop, which
+            # the handler runs on, and no await is taken while the lock is held.
             with self._network_lock:
-                if self._capturing and self._capture_generation == generation:
-                    self._network_responses.append(record)
+                if not (self._capturing and self._capture_generation == generation):
+                    return
+                self._network_responses.append(record)
+                if reads_body:
+                    self._pending_body_reads.add(asyncio.ensure_future(self._body_read(response, record, generation)))
         except Exception as e:
             internal_logger.debug("[Playwright] A network response could not be recorded: %s", e)
+
+    async def _body_read(self, response, record: dict, generation: int) -> None:
+        """Fill in ``record``'s body, unless a stop, restart or cleanup has already moved the capture on."""
+        try:
+            body = await self._response_body_text(response)
+        finally:
+            with self._network_lock:
+                self._pending_body_reads.discard(asyncio.current_task())
+        with self._network_lock:
+            if self._capturing and self._capture_generation == generation:
+                record["body"] = body
+                record[_BODY_READY_KEY] = True
+
+    def _cancel_pending_body_reads(self) -> None:
+        """Cancel body reads still in flight, so a stop, restart or cleanup does not leave one awaiting a stream."""
+        with self._network_lock:
+            tasks = list(self._pending_body_reads)
+            self._pending_body_reads.clear()
+        for task in tasks:
+            _cancel_task(task)
 
     @classmethod
     def _safe_headers(cls, response) -> dict:
@@ -706,40 +768,74 @@ class Playwright(DriverInterface):
             self._capture_generation += 1
             self._network_responses.clear()
             self._capturing = True
+        self._cancel_pending_body_reads()
 
     def stop_network_capture(self) -> None:
         """Stop recording network responses, keeping the ones already recorded."""
         with self._network_lock:
             self._capture_generation += 1
             self._capturing = False
+        self._cancel_pending_body_reads()
 
     def network_responses(self, url_pattern: Optional[str] = None) -> list[dict]:
         """The recorded responses, oldest first, whose URL holds ``url_pattern`` (case-insensitive).
 
         An absent or empty pattern returns every record. Each returned record is independent
-        of the buffer, so a caller cannot alter what later reads or waits see.
+        of the buffer, so a caller cannot alter what later reads or waits see. A response whose
+        text body is still being read appears with ``body`` of None, which a wait can choose to
+        treat as complete by asking for the body.
         """
         return [self._copy_record(record) for record in self._snapshot_responses() if self._matches_url(record, url_pattern)]
 
-    def wait_for_network_response(self, url_pattern: str, timeout_s: float) -> dict:
-        """Wait up to ``timeout_s`` for a response whose URL holds ``url_pattern`` and return its record."""
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float, *, body_ready: bool = True) -> dict:
+        """Wait up to ``timeout_s`` for a response whose URL holds ``url_pattern`` and return its record.
+
+        By default the record is returned only once its text body has been read, which is what an
+        assertion on the body needs. Pass ``body_ready=False`` to return as soon as the status and
+        headers have arrived, so a streaming response whose body stays open is still usable.
+        """
         if not str(url_pattern or "").strip():
             # An empty pattern is a substring of every URL, so it would return the first response seen.
             raise OpticsError(Code.E0403, message="wait_for_network_response needs a URL pattern; an empty one would match every response")
         self._require_positive_timeout(timeout_s)
-        return self.run(self._wait_for_network_response_async(url_pattern, timeout_s), timeout_s=self._call_budget_s(timeout_s))
+        return self.run(
+            self._wait_for_network_response_async(url_pattern, timeout_s, body_ready),
+            timeout_s=self._call_budget_s(timeout_s),
+        )
 
-    async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float) -> dict:
+    async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float, body_ready: bool = True) -> dict:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
-        while (found := self._find_matching_response(url_pattern)) is None:
-            if loop.time() >= deadline:
-                raise self._no_matching_response_error(timeout_s)
-            await asyncio.sleep(self.SETTLE_POLL_S)
-        return self._copy_record(found)
+        while True:
+            # Match before testing the deadline, so a response that arrived before the deadline stays
+            # eligible even when this poll only observes it afterwards. The record's arrival stamp keeps
+            # one that arrived after the deadline out, however late a poll sees it.
+            found = self._find_matching_response(url_pattern, body_ready, deadline)
+            if found is not None:
+                return self._copy_record(found)
+            now = loop.time()
+            if now >= deadline:
+                raise self._no_matching_response_error(timeout_s, url_pattern, body_ready)
+            # Never sleep past the deadline, so the closing poll runs right at it rather than a fixed
+            # interval later, which would delay the match or the timeout by up to a whole poll.
+            await asyncio.sleep(min(self.SETTLE_POLL_S, deadline - now))
 
-    def _find_matching_response(self, url_pattern: Optional[str]) -> dict | None:
-        return next((record for record in self._snapshot_responses() if self._matches_url(record, url_pattern)), None)
+    def _find_matching_response(self, url_pattern: Optional[str], body_ready: bool = False, deadline: Optional[float] = None) -> dict | None:
+        """The first response matching ``url_pattern``; when ``body_ready``, only one whose body has been read.
+
+        With ``deadline`` set, a response that arrived after it is not a match, while one that arrived at
+        or before it stays eligible however late the poll runs. A record without an arrival stamp (only
+        hand-built records have none) counts as having arrived before any deadline.
+        """
+        return next(
+            (
+                record for record in self._snapshot_responses()
+                if self._matches_url(record, url_pattern)
+                and (not body_ready or record.get(_BODY_READY_KEY, True))
+                and (deadline is None or record.get(_ARRIVED_AT_KEY, float("-inf")) <= deadline)
+            ),
+            None,
+        )
 
     def _snapshot_responses(self) -> list[dict]:
         """A point-in-time copy of the buffer, taken under the lock so a concurrent clear or append cannot break a read."""
@@ -754,7 +850,12 @@ class Playwright(DriverInterface):
     @staticmethod
     def _copy_record(record: dict) -> dict:
         """A record a caller can change freely: the header map is copied too, so the buffer stays intact."""
-        return {**record, "headers": dict(record["headers"])}
+        copy = {**record, "headers": dict(record["headers"])}
+        # The body-readiness marker and the arrival stamp are internal to the capture, so a returned
+        # record carries neither.
+        copy.pop(_BODY_READY_KEY, None)
+        copy.pop(_ARRIVED_AT_KEY, None)
+        return copy
 
     @staticmethod
     def _require_positive_timeout(timeout_s: float) -> None:
@@ -763,12 +864,17 @@ class Playwright(DriverInterface):
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not math.isfinite(timeout_s) or timeout_s <= 0:
             raise OpticsError(Code.E0403, message=f"The network-response timeout must be a positive number of seconds, got {timeout_s!r}")
 
-    def _no_matching_response_error(self, timeout_s: float) -> OpticsError:
+    def _no_matching_response_error(self, timeout_s: float, url_pattern: Optional[str] = None, body_ready: bool = False) -> OpticsError:
         """The error a timed-out wait raises: the hosts seen, cut to scheme and host so no credential leaks.
 
         The supplied pattern is left out too, since it can hold a credential, a private path or a query.
+        A wait for the body that found the response but not its body says so, rather than claiming no
+        response came.
         """
-        seen = ", ".join(utils.redact_url(record["url"]) for record in self._snapshot_responses()) or "none"
+        records = self._snapshot_responses()
+        seen = ", ".join(utils.redact_url(record["url"]) for record in records) or "none"
+        if body_ready and url_pattern and any(self._matches_url(record, url_pattern) for record in records):
+            return OpticsError(Code.E0401, message=f"A network response matching the requested URL pattern arrived but its body was not read within {timeout_s:g}s; URLs seen: {seen}")
         return OpticsError(Code.E0401, message=f"No network response matching the requested URL pattern came within {timeout_s:g}s; URLs seen: {seen}")
 
     def execute_main_script(self, script: str) -> Any:
@@ -851,6 +957,8 @@ class Playwright(DriverInterface):
         return self.page.evaluate("visualViewport.scale")
 
     async def _tap_on_screen(self, locator, timeout_ms):
+        if self._setting("browser", "chromium") == "webkit":
+            return await self._tap_on_zoomed_webkit(locator, timeout_ms)
         # Playwright's tap misses on a page zoomed out to fit a phone, so tap the centre where the screen shows it,
         # after a trial tap has waited for the element to be visible, enabled and not covered.
         await locator.tap(trial=True, timeout=timeout_ms)
@@ -861,6 +969,81 @@ class Playwright(DriverInterface):
         await self._press_at(
             (box["x"] + box["width"] / 2 - left) * zoom, (box["y"] + box["height"] / 2 - top) * zoom
         )
+
+    async def _tap_on_zoomed_webkit(self, locator, timeout_ms):
+        # WebKit's trial tap hit-tests the wrong point at this zoom. Hit-test in layout pixels before sending a screen tap.
+        deadline = time.monotonic() + timeout_ms / 1000
+        reason = None
+        try:
+            while time.monotonic() < deadline:
+                await locator.scroll_into_view_if_needed(timeout=self._left_ms(deadline))
+                if await locator.is_enabled(timeout=self._left_ms(deadline)):
+                    result = await locator.evaluate("""el => {
+                        const rect = el.getBoundingClientRect();
+                        const {offsetLeft, offsetTop, width, height, scale} = visualViewport;
+                        const left = Math.max(rect.left, offsetLeft);
+                        const top = Math.max(rect.top, offsetTop);
+                        const right = Math.min(rect.right, offsetLeft + width);
+                        const bottom = Math.min(rect.bottom, offsetTop + height);
+                        if (right <= left || bottom <= top) {
+                            return {reason: "The element is outside the visible viewport."};
+                        }
+                        // Try the center first, then sample as close as one screen pixel to each edge.
+                        const points = (start, end) => {
+                            const span = end - start;
+                            const inset = Math.min(span / 4, 1 / scale);
+                            return new Set([start + span / 2, start + span / 4, end - span / 4, start + inset, end - inset]);
+                        };
+                        const xs = points(left, right);
+                        for (const y of points(top, bottom)) {
+                            for (const x of xs) {
+                                let hit = el.ownerDocument.elementFromPoint(x, y);
+                                while (hit && !el.contains(hit)) {
+                                    const nested = hit.shadowRoot?.elementFromPoint(x, y);
+                                    hit = nested === hit ? null : nested;
+                                }
+                                if (hit) {
+                                    if (window !== window.top) {
+                                        return {framePoint: [(x - rect.left) / rect.width, (y - rect.top) / rect.height]};
+                                    }
+                                    return {point: [(x - offsetLeft) * scale, (y - offsetTop) * scale]};
+                                }
+                            }
+                        }
+                        return {reason: "No tested point can receive a tap. Check for an overlay or pointer-events styling."};
+                    }""", timeout=self._left_ms(deadline))
+                    point = result.get("point")
+                    reason = result.get("reason")
+                    if "framePoint" in result:
+                        point = await self._webkit_frame_tap_point(locator, result["framePoint"], deadline)
+                        reason = "The frame target could not be mapped into the visible viewport."
+                    if point is not None:
+                        reason = None
+                        return await self._press_at(*point)
+                else:
+                    reason = "The element is disabled."
+                await asyncio.sleep(min(0.05, max(0, deadline - time.monotonic())))
+        except PlaywrightTimeoutError as error:
+            if reason is None:
+                raise
+            summary, newline, details = str(error).partition("\n")
+            # The run report only shows the first line of browser errors.
+            raise PlaywrightTimeoutError(f"{summary} (Last observed state: {reason}){newline}{details}") from error
+        raise PlaywrightTimeoutError(f"WebKit tap timed out after {timeout_ms:g}ms. {reason or 'No touch point was found.'}")
+
+    async def _webkit_frame_tap_point(self, locator, frame_point, deadline):
+        # Playwright's bounding box is relative to the main frame, even for an element inside an iframe.
+        box = await locator.bounding_box(timeout=self._left_ms(deadline))
+        if box is None:
+            return None
+        x = box["x"] + frame_point[0] * box["width"]
+        y = box["y"] + frame_point[1] * box["height"]
+        return await self.page.evaluate("""([x, y]) => {
+            const {offsetLeft, offsetTop, width, height, scale} = visualViewport;
+            const dx = x - offsetLeft, dy = y - offsetTop;
+            if (dx < 0 || dy < 0 || dx >= width || dy >= height) return null;
+            return [dx * scale, dy * scale];
+        }""", [x, y])
 
     async def _press_at(self, x, y):
         # A phone gets touch events; mobile WebKit ignores mouse clicks entirely.
@@ -1122,6 +1305,7 @@ class Playwright(DriverInterface):
             self._capture_generation += 1
             self._capturing = False
             self._network_responses.clear()
+        self._cancel_pending_body_reads()
         self._watched_pages = []
         try:
             if browser is not None:

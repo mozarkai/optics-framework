@@ -887,12 +887,15 @@ class ActionKeyword:
         """
         return self.driver.network_responses(url_pattern)
 
-    def wait_for_network_response(self, url_pattern: str, timeout: str = "30") -> dict:
+    def wait_for_network_response(self, url_pattern: str, timeout: str = "30", wait_for_body: bool = True) -> dict:
         """
         Wait for a network response whose URL holds ``url_pattern`` and return its record.
 
         :param url_pattern: A part of the URL to wait for.
         :param timeout: Seconds to wait.
+        :param wait_for_body: Wait for the response's text body to be read before returning (the
+            default), so a check on the body has it; pass False to return as soon as the status and
+            headers arrive, which suits a streaming response whose body stays open.
         :return: The matching response record.
         """
         pattern = str(url_pattern or "").strip()
@@ -904,7 +907,8 @@ class ActionKeyword:
             seconds = 0.0
         if not math.isfinite(seconds) or seconds <= 0:
             raise OpticsError(Code.E0403, message=f"The network-response timeout must be a positive number of seconds, got {timeout!r}")
-        return self.driver.wait_for_network_response(pattern, seconds)
+        # A step passes keyword parameters as text, so "false" must be read as opting out, not as truthy.
+        return self.driver.wait_for_network_response(pattern, seconds, body_ready=utils.to_bool(wait_for_body, True))
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """

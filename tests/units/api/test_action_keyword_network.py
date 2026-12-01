@@ -34,8 +34,8 @@ class NetworkDriver(DriverInterface):
         self.calls.append(("read", url_pattern))
         return [r for r in self._records if not url_pattern or url_pattern.casefold() in r["url"].casefold()]
 
-    def wait_for_network_response(self, url_pattern, timeout_s):
-        self.calls.append(("wait", url_pattern, timeout_s))
+    def wait_for_network_response(self, url_pattern, timeout_s, *, body_ready=True):
+        self.calls.append(("wait", url_pattern, timeout_s, body_ready))
         if self._error is not None:
             raise self._error
         return self._waited
@@ -103,7 +103,7 @@ def test_wait_for_network_response_returns_the_record_and_converts_the_timeout(n
     driver, action = network(waited=RECORD)
 
     assert action.wait_for_network_response("orders", "5") == RECORD
-    assert driver.calls == [("wait", "orders", 5.0)]
+    assert driver.calls == [("wait", "orders", 5.0, True)]
 
 
 def test_the_timeout_defaults_to_thirty_seconds(network):
@@ -111,7 +111,24 @@ def test_the_timeout_defaults_to_thirty_seconds(network):
 
     action.wait_for_network_response("orders")
 
-    assert driver.calls == [("wait", "orders", 30.0)]
+    assert driver.calls == [("wait", "orders", 30.0, True)]
+
+
+def test_wait_for_network_response_can_skip_waiting_for_the_body(network):
+    driver, action = network(waited=RECORD)
+
+    assert action.wait_for_network_response("orders", "5", wait_for_body=False) == RECORD
+    assert driver.calls == [("wait", "orders", 5.0, False)]
+
+
+@pytest.mark.parametrize("value, expected", [("false", False), ("0", False), ("no", False), ("true", True), ("yes", True)])
+def test_a_textual_wait_for_body_flag_is_read_as_a_boolean(network, value, expected):
+    driver, action = network(waited=RECORD)
+
+    # A step passes keyword parameters as text, so "false" must opt out rather than read as truthy.
+    action.wait_for_network_response("orders", "5", wait_for_body=value)
+
+    assert driver.calls == [("wait", "orders", 5.0, expected)]
 
 
 def test_wait_for_network_response_can_be_stored(network):
@@ -166,7 +183,7 @@ def test_a_driver_error_propagates(network):
         action.wait_for_network_response("orders", "5")
 
     assert caught.value is failure
-    assert driver.calls == [("wait", "orders", 5.0)]
+    assert driver.calls == [("wait", "orders", 5.0, True)]
 
 
 def test_the_new_keywords_join_the_keyword_map_beside_the_existing_ones(tmp_path):

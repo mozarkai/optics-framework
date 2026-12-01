@@ -366,8 +366,15 @@ class DriverInterface(ABC):
         """Return recorded network responses, optionally filtered by URL."""
         self._unsupported("network_responses")
 
-    def wait_for_network_response(self, url_pattern: str, timeout_s: float) -> dict:
-        """Wait for a recorded network response matching the URL pattern."""
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float, *, body_ready: bool = True) -> dict:
+        """Wait for a recorded network response matching the URL pattern.
+
+        ``body_ready`` asks for a response whose body has been read, so a check on the body waits for
+        it while a check on the status alone can use a response whose body is still being captured. It
+        is an optional, keyword-only interface parameter; a driver written before it existed must
+        accept it (``**kwargs`` or the parameter added), as a driver that rejects an unknown keyword
+        fails the call with a ``TypeError``. There is no interface version probe to fall back on.
+        """
         self._unsupported("wait_for_network_response")
 
     def read_alert(self) -> Optional[tuple[str, list[str]]]:

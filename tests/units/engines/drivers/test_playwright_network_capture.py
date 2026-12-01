@@ -1,6 +1,7 @@
 """Playwright network capture: the listener lifecycle, the bounded buffer, header redaction,
 and the retrieval and waiting that read it back."""
 import asyncio
+import json
 import threading
 from collections import deque
 
@@ -108,6 +109,24 @@ class _PausingDeque(deque):
         yield from iterator
 
 
+class _StepClock:
+    """A monotonic clock that advances a fixed step on every read.
+
+    The wait reads it once to set its deadline and once per poll, so a test fixes the exact order of the
+    record's arrival, the deadline, and each poll without a real sleep: the poll's read lands well past
+    the deadline while the record's arrival stays before it.
+    """
+
+    def __init__(self, start=1000.0, step=10.0):
+        self.value = start
+        self.step = step
+
+    def __call__(self):
+        current = self.value
+        self.value += self.step
+        return current
+
+
 def capturing_driver():
     """A driver with capture already started, as a step would leave it."""
     driver = Playwright({})
@@ -115,12 +134,120 @@ def capturing_driver():
     return driver
 
 
+async def drain_body_reads(driver):
+    """Await the body reads the handler started, until none remain, so a test sees the finished records."""
+    while driver._pending_body_reads:
+        await asyncio.gather(*list(driver._pending_body_reads), return_exceptions=True)
+
+
 def capture(driver, *responses):
-    """Feed responses to the handler the way Playwright's event loop delivers them."""
+    """Feed responses to the handler the way Playwright's event loop delivers them, then let the body reads finish."""
     async def feed():
         for response in responses:
             await driver._on_response(response)
+        await drain_body_reads(driver)
     asyncio.run(feed())
+
+
+class _TransitionWindowLock:
+    """A lock that lets a test drive the exact window the cancellation-registration race lived in.
+
+    It holds the handler inside one chosen critical section until the test releases it, reports when a
+    second thread is forced to wait for that section, and then holds the handler back after the section
+    until a capture transition has run to completion. A read the handler registers *after* that section
+    is therefore registered after the transition's cancellation sweep, which is the bug under test.
+    """
+
+    def __init__(self, *, entered, proceed, transition_done, pause_on):
+        self._lock = threading.Lock()
+        self._entered = entered
+        self._proceed = proceed
+        self._transition_done = transition_done
+        self._pause_on = pause_on
+        self._acquires = 0
+        self._releases = 0
+        self._count_lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def acquire(self, blocking=True, timeout=-1):
+        with self._count_lock:
+            self._acquires += 1
+            should_pause = self._acquires == self._pause_on
+        if self._lock.locked():
+            self.contended.set()
+        got = self._lock.acquire(blocking, timeout)
+        if got and should_pause:
+            self._entered.set()
+            if not self._proceed.wait(timeout=5):
+                raise RuntimeError("the paused critical section was never released")
+        return got
+
+    def release(self):
+        self._lock.release()
+        with self._count_lock:
+            self._releases += 1
+            hold = self._releases == self._pause_on
+        if hold and not self._transition_done.wait(timeout=5):
+            raise RuntimeError("the capture transition never completed")
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+
+
+class _RecordingSet(set):
+    """A task set that remembers what was added, so a test can inspect a task a later sweep has cleared."""
+
+    def __init__(self):
+        super().__init__()
+        self.added = []
+
+    def add(self, item):
+        self.added.append(item)
+        super().add(item)
+
+
+class _LoopThread:
+    """A background event loop, so a handler can run concurrently with a transition on the test thread."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True, name="test-network-loop")
+        self.thread.start()
+        if not self._ready.wait(timeout=5):
+            raise RuntimeError("the test loop never started")
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        self._ready.set()
+        self.loop.run_forever()
+
+    def submit(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def run(self, coro, timeout=5):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout=timeout)
+
+    def stop(self):
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(timeout=5)
+        self.loop.close()
+
+
+async def _pending_task(driver):
+    """The loop's pending body read, awaited so the read is running before the test proceeds."""
+    while not driver._pending_body_reads:
+        await asyncio.sleep(0)
+    return next(iter(driver._pending_body_reads))
+
+
+async def _await_task(task):
+    """Wait on the loop for ``task`` to finish, so a cancellation scheduled from another thread can land."""
+    await asyncio.wait([task])
 
 
 def test_watching_a_page_twice_registers_one_response_listener():
@@ -246,9 +373,10 @@ def test_a_body_read_across_a_capture_restart_does_not_leak_into_the_new_capture
     assert list(driver._network_responses) == []
 
 
-def test_a_body_read_across_a_stop_is_not_recorded():
+def test_a_body_read_stopped_by_a_stop_leaves_the_record_without_a_body():
+    """The response arrived while capturing, so its record is kept; the abandoned body read leaves it empty."""
     driver = capturing_driver()
-    response = BlockingResponse("https://api.test/late")
+    response = BlockingResponse("https://api.test/late", "xhr", body='{"late":true}')
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
@@ -256,10 +384,14 @@ def test_a_body_read_across_a_stop_is_not_recorded():
         driver.stop_network_capture()
         response.release.set()
         await handler
+        await drain_body_reads(driver)
 
     asyncio.run(scenario())
 
-    assert list(driver._network_responses) == []
+    records = list(driver._network_responses)
+    assert [r["url"] for r in records] == ["https://api.test/late"]
+    # The stop cancelled the read, so its body never lands even though it was released afterwards.
+    assert records[0]["body"] is None
 
 
 def test_a_body_read_within_one_capture_is_still_recorded():
@@ -271,10 +403,13 @@ def test_a_body_read_within_one_capture_is_still_recorded():
         await response.started.wait()
         response.release.set()
         await handler
+        await drain_body_reads(driver)
 
     asyncio.run(scenario())
 
-    assert [r["url"] for r in driver._network_responses] == ["https://api.test/kept"]
+    records = list(driver._network_responses)
+    assert [r["url"] for r in records] == ["https://api.test/kept"]
+    assert records[0]["body"] == '{"kept":true}'
 
 
 def test_a_snapshot_is_an_independent_copy_of_the_buffer():
@@ -547,3 +682,370 @@ def test_a_boolean_timeout_is_rejected(timeout):
         driver.wait_for_network_response("anything", timeout)
 
     assert caught.value.code == Code.E0403
+
+
+# A record is published before its body is read, so a stream that stays open cannot delay it. These
+# cover the arrival of metadata separately from the arrival of the body, using a body read that is
+# blocked on an event rather than on a sleep.
+def test_a_streaming_response_is_visible_before_its_body_completes():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/stream", "fetch", status=202,
+                                 headers={"content-type": "text/event-stream"}, body="data: one\n\n")
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        try:
+            # The status and headers are readable while the body read is still blocked.
+            records = driver.network_responses("stream")
+            assert [r["status"] for r in records] == [202]
+            assert records[0]["headers"] == {"content-type": "text/event-stream"}
+            assert records[0]["body"] is None
+        finally:
+            response.release.set()
+            await handler
+            await drain_body_reads(driver)
+
+    asyncio.run(scenario())
+
+    assert list(driver._network_responses)[0]["body"] == "data: one\n\n"
+
+
+def test_a_status_only_wait_succeeds_while_a_stream_body_stays_open():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/stream", "fetch", status=204,
+                                 headers={"content-type": "text/event-stream"})
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        try:
+            # With the body blocked, a wait for the body would time out; the status-only wait returns it.
+            return await driver._wait_for_network_response_async("stream", 1, body_ready=False)
+        finally:
+            response.release.set()
+            await handler
+            await drain_body_reads(driver)
+
+    record = asyncio.run(scenario())
+
+    assert record["status"] == 204
+    assert "_body_ready" not in record
+
+
+def test_a_body_wait_returns_only_once_the_body_is_read():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/orders", "fetch", body='{"ok":true}')
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        waiter = asyncio.ensure_future(driver._wait_for_network_response_async("orders", 5, body_ready=True))
+        # Let the waiter observe the record while its body is still pending: it must not return yet.
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        response.release.set()
+        record = await waiter
+        await handler
+        await drain_body_reads(driver)
+        return record
+
+    record = asyncio.run(scenario())
+
+    assert json.loads(record["body"]) == {"ok": True}
+
+
+def test_a_chunked_text_plain_stream_is_visible_before_its_body_completes():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/feed", "fetch",
+                                 headers={"content-type": "text/plain; charset=utf-8"}, body="line one\n")
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        try:
+            # Not content-type-specific: a chunked text/plain response is served by the same path.
+            records = driver.network_responses("feed")
+            assert [r["headers"]["content-type"] for r in records] == ["text/plain; charset=utf-8"]
+            assert records[0]["body"] is None
+        finally:
+            response.release.set()
+            await handler
+            await drain_body_reads(driver)
+
+    asyncio.run(scenario())
+
+    assert list(driver._network_responses)[0]["body"] == "line one\n"
+
+
+def test_a_finite_text_response_still_captures_its_body():
+    driver = capturing_driver()
+    response = FakeResponse("https://api.test/notes", "fetch",
+                            headers={"content-type": "text/plain"}, body="hello there")
+
+    capture(driver, response)
+
+    assert response.reads == 1
+    assert list(driver._network_responses)[0]["body"] == "hello there"
+
+
+def test_a_body_that_never_arrives_is_cancelled_and_leaves_metadata_usable():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/hang", "fetch", headers={"content-type": "text/event-stream"})
+
+    async def scenario():
+        await driver._on_response(response)
+        await response.started.wait()
+        # The response is usable by its status while its body read is still blocked.
+        record = await driver._wait_for_network_response_async("hang", 1, body_ready=False)
+        assert record["status"] == 200
+        task = next(iter(driver._pending_body_reads))
+        assert not task.done()
+        driver.stop_network_capture()
+        # Yield to the loop until the stop's cancellation has been delivered and the read has settled,
+        # so this proves the stop cancelled it here rather than leaving it for asyncio.run's teardown.
+        for _ in range(100):
+            await asyncio.sleep(0)
+            if task.done():
+                break
+        assert task.done()
+        assert task.cancelled()
+        assert driver._pending_body_reads == set()
+        assert driver._capturing is False
+
+    asyncio.run(scenario())
+
+
+def test_a_transition_overlapping_the_publish_and_register_window_leaks_no_body_read():
+    """A capture transition forced to wait for the handler's publish-and-register section cannot leave
+    an old-generation read behind: the read it registered is swept, and its body never lands."""
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/late", "fetch", body='{"late":true}')
+
+    entered = threading.Event()
+    proceed = threading.Event()
+    transition_done = threading.Event()
+    lock = _TransitionWindowLock(entered=entered, proceed=proceed, transition_done=transition_done, pause_on=2)
+    driver._network_lock = lock
+    driver._pending_body_reads = _RecordingSet()
+
+    loop = _LoopThread()
+    try:
+        handler = loop.submit(driver._on_response(response))
+        # The handler is now held inside its second critical section, the one that publishes the record
+        # and registers the body read, with the lock in hand.
+        assert entered.wait(timeout=5)
+
+        transition = threading.Thread(target=driver.start_network_capture)
+        transition.start()
+        try:
+            # The transition cannot complete its sweep while that section runs: it is forced to wait on
+            # it, so it either runs before the section (the generation recheck then drops the response)
+            # or after it, finding the registered read. This is the window the race lived in.
+            assert lock.contended.wait(timeout=5)
+        finally:
+            proceed.set()
+        transition.join(timeout=5)
+        # The handler is held back after that section until the transition has swept and cancelled; let it
+        # go now, which lets the lock's post-section hold outlast an old-generation read registered late.
+        transition_done.set()
+        handler.result(timeout=5)
+
+        # The transition's sweep found the read the handler had just registered and cancelled it.
+        assert len(driver._pending_body_reads.added) == 1
+        task = driver._pending_body_reads.added[0]
+        loop.run(_await_task(task))
+        assert task.cancelled()
+        assert set(driver._pending_body_reads) == set()
+        assert driver._capturing is True
+        assert list(driver._network_responses) == []
+    finally:
+        transition_done.set()
+        loop.stop()
+
+    # A new generation captures cleanly, and the abandoned body never enters it.
+    capture(driver, FakeResponse("https://api.test/new", "fetch", body='{"new":true}'))
+    records = list(driver._network_responses)
+    assert [r["url"] for r in records] == ["https://api.test/new"]
+    assert records[0]["body"] == '{"new":true}'
+
+
+def test_a_stop_from_another_thread_cancels_a_pending_body_read():
+    """A runner step stops the capture on its own thread while the body read lives on the loop, so the
+    cancellation has to be delivered across threads for the read to end."""
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/hang", "fetch", headers={"content-type": "text/event-stream"})
+
+    loop = _LoopThread()
+    try:
+        loop.run(driver._on_response(response))
+        task = loop.run(_pending_task(driver))
+        assert not task.done()
+
+        driver.stop_network_capture()
+
+        loop.run(_await_task(task))
+        assert task.cancelled()
+        assert driver._pending_body_reads == set()
+        assert driver._capturing is False
+    finally:
+        loop.stop()
+
+
+def test_a_wait_for_the_body_times_out_distinctly_when_the_body_never_arrives():
+    """A response that arrived but whose body never became ready is a distinct timeout, not "no response".
+
+    This is the path a JSONPath assertion takes, since it asks the driver for a body-ready response.
+    """
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/hang", "fetch", headers={"content-type": "text/event-stream"})
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        try:
+            with pytest.raises(OpticsError) as caught:
+                await driver._wait_for_network_response_async("hang", 0.2, body_ready=True)
+            return caught.value
+        finally:
+            response.release.set()
+            await handler
+            await drain_body_reads(driver)
+
+    error = asyncio.run(scenario())
+
+    assert error.code == Code.E0401
+    assert "arrived but its body was not read" in error.message
+
+
+def test_a_response_arriving_after_the_deadline_is_never_returned():
+    """A response stamped after the wait's deadline is not a match, whichever poll observes it.
+
+    Without the arrival stamp the loop returns it on the first poll that finds it, past the deadline;
+    the stamp is what keeps a late arrival out even though it is present for every poll.
+    """
+    driver = capturing_driver()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.time = _StepClock()
+        # The wait's deadline is the clock read plus its timeout; this arrival is many steps past that,
+        # so it is after the deadline though the record sits in the buffer for every poll.
+        arrived_at = loop.time() + 100.0
+        driver._network_responses.append({
+            "url": "https://api.test/late", "method": "GET", "status": 200,
+            "resource_type": "fetch", "headers": {}, "body": "{}",
+            "_body_ready": True, "_arrived_at": arrived_at,
+        })
+        with pytest.raises(OpticsError) as caught:
+            await driver._wait_for_network_response_async("late", 1, body_ready=False)
+        return caught.value
+
+    error = asyncio.run(scenario())
+
+    assert error.code == Code.E0401
+    assert "No network response matching" in error.message
+
+
+def test_a_response_arriving_before_the_deadline_is_accepted_when_observed_late():
+    """A response stamped before the deadline stays eligible even though the poll reads a later time.
+
+    The clock makes the record arrive one read before the wait sets its deadline, while the poll that
+    finds it reads a time well past that deadline. A loop that tested the deadline before matching would
+    reject it here; the match rests on the arrival stamp, not the poll timing.
+    """
+    driver = capturing_driver()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.time = _StepClock()
+        # Arrived one read before the wait reads the clock for its deadline, so before it.
+        arrived_at = loop.time()
+        driver._network_responses.append({
+            "url": "https://api.test/orders", "method": "GET", "status": 200,
+            "resource_type": "fetch", "headers": {}, "body": '{"ok":true}',
+            "_body_ready": True, "_arrived_at": arrived_at,
+        })
+        return await driver._wait_for_network_response_async("orders", 1, body_ready=True)
+
+    found = asyncio.run(scenario())
+
+    assert found["url"] == "https://api.test/orders"
+    assert found["body"] == '{"ok":true}'
+    # The arrival stamp stays internal, like the body-readiness marker.
+    assert "_arrived_at" not in found
+
+
+def test_a_status_only_wait_still_respects_url_matching():
+    """Opting out of the body wait does not opt out of the URL match: a non-matching response is not returned."""
+    driver = capturing_driver()
+    capture(driver, FakeResponse("https://api.test/other", "fetch"))
+
+    async def scenario():
+        with pytest.raises(OpticsError) as caught:
+            await driver._wait_for_network_response_async("orders", 0.2, body_ready=False)
+        return caught.value
+
+    error = asyncio.run(scenario())
+
+    assert error.code == Code.E0401
+    assert "No network response matching" in error.message
+    assert "arrived but its body" not in error.message
+
+
+def test_the_body_readiness_marker_is_not_exposed_on_a_pending_record():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/stream", "fetch", headers={"content-type": "text/event-stream"})
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        try:
+            # The record is handed out while its body read is still pending, and carries no marker.
+            records = driver.network_responses("stream")
+            assert records and records[0]["body"] is None
+            assert all("_body_ready" not in record for record in records)
+        finally:
+            response.release.set()
+            await handler
+            await drain_body_reads(driver)
+
+    asyncio.run(scenario())
+
+
+def test_a_stale_body_from_a_restarted_capture_never_reaches_the_new_generation():
+    driver = capturing_driver()
+    stale = BlockingResponse("https://api.test/old", "fetch", body='{"old":true}')
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(stale))
+        await stale.started.wait()
+        driver.start_network_capture()
+        # The restart discarded the old record and cancelled its read, so this body has nowhere to land.
+        stale.release.set()
+        await handler
+        await drain_body_reads(driver)
+
+    asyncio.run(scenario())
+    assert list(driver._network_responses) == []
+
+    capture(driver, FakeResponse("https://api.test/new", "fetch", body='{"new":true}'))
+    records = list(driver._network_responses)
+    assert [r["url"] for r in records] == ["https://api.test/new"]
+    assert records[0]["body"] == '{"new":true}'
+
+
+def test_the_body_readiness_marker_is_not_exposed_on_a_returned_record():
+    driver = capturing_driver()
+    capture(driver, FakeResponse("https://api.test/one", "fetch"))
+
+    assert "_body_ready" not in driver.network_responses()[0]
+    assert "_body_ready" not in driver.wait_for_network_response("one", 5)
+
+
+def test_the_arrival_stamp_is_not_exposed_on_a_returned_record():
+    driver = capturing_driver()
+    capture(driver, FakeResponse("https://api.test/one", "fetch"))
+
+    assert "_arrived_at" not in driver.network_responses()[0]
+    assert "_arrived_at" not in driver.wait_for_network_response("one", 5)

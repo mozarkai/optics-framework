@@ -266,10 +266,10 @@ A captured response is a record with `url`, `method`, `status`, `resource_type`,
 | `Start Network Capture` | Start recording, discarding anything captured before. |
 | `Stop Network Capture` | Stop recording, keeping the responses already captured. |
 | `Get Network Responses` | The captured responses, oldest first; a URL pattern filters them. |
-| `Wait For Network Response` | Wait for a response whose URL holds the pattern and return its record. |
+| `Wait For Network Response` | Wait for a response whose URL holds the pattern and return its record; `wait_for_body` (default true) can skip waiting for the body. |
 | `Assert Network Response` | Assert a matching response's HTTP status and/or a JSON body value. |
 
-`Get Network Responses` with no pattern returns everything; with a pattern it returns the responses whose URL holds it as a case-insensitive substring. `Wait For Network Response` waits up to its `timeout` in seconds (default 30) for a match. In a CSV or YAML step, `Get`, `Wait` and `Assert` take a `store_as` parameter to keep their result for a later step, and `Assert` records an `event_name` for the assertion. The Python API returns the value instead; the runner is what keeps it.
+`Get Network Responses` with no pattern returns everything; with a pattern it returns the responses whose URL holds it as a case-insensitive substring. `Wait For Network Response` waits up to its `timeout` in seconds (default 30) for a match. It waits for the response's body by default, so a check on the body has it; pass `wait_for_body=False` (or `wait_for_body="false"` in a CSV or YAML step) to return as soon as the status and headers arrive, which suits a streaming response whose body stays open, and the returned record then has a `body` of None. In a CSV or YAML step, `Get`, `Wait` and `Assert` take a `store_as` parameter to keep their result for a later step, and `Assert` records an `event_name` for the assertion. The Python API returns the value instead; the runner is what keeps it.
 
 ```python
 from optics_framework import Optics
@@ -287,13 +287,20 @@ optics.press_element("#load-orders")    # ...before the action that triggers the
 response = optics.wait_for_network_response("/api/orders", timeout="10")
 response["status"]                      # 200
 
+# For a streaming endpoint, return once the status and headers arrive, without waiting for the body.
+streaming = optics.wait_for_network_response("/api/stream", timeout="10", wait_for_body=False)
+streaming["body"]                       # None, the body is still being captured
+
 optics.assert_network_response("/api/orders", status="200", timeout="10")
 
-# The expected text is read as JSON, so 42 is the number 42.
-optics.assert_network_response("/api/orders", json_path="order.id", expected="42")
-optics.assert_network_response("/api/orders", json_path="order.items[0].name", expected="pen")
+# `expected` is read as JSON when it can be, so assert the value type you mean. These are separate
+# examples for different values, not two requirements on one value.
+optics.assert_network_response("/api/orders", json_path="order.items[0].name", expected="pen")  # the string "pen"
 
-# Quote it to mean the string "42" instead of the number 42.
+# When order.id holds the number 42:
+optics.assert_network_response("/api/orders", json_path="order.id", expected="42")
+# If order.id held the string "42" instead, quote it inside the expected text: the quotes are part of
+# the JSON, so this matches the string "42" and not the number 42.
 optics.assert_network_response("/api/orders", json_path="order.id", expected='"42"')
 
 optics.get_network_responses("/api/orders")   # a step keeps these as ${orders} with store_as=orders

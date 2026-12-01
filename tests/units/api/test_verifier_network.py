@@ -60,11 +60,13 @@ class NetworkDriver(DriverInterface):
     def __init__(self, record=None, error=None):
         self.calls = []
         self.events = []
+        self.ready_flags = []
         self._record = record
         self._error = error
 
-    def wait_for_network_response(self, url_pattern, timeout_s):
+    def wait_for_network_response(self, url_pattern, timeout_s, *, body_ready=True):
         self.calls.append(("wait", url_pattern, timeout_s))
+        self.ready_flags.append(body_ready)
         if self._error is not None:
             raise self._error
         return self._record
@@ -314,6 +316,28 @@ class TestBody:
         _, check = network(record={**RECORD, "body": "42"})
 
         assert check.assert_network_response("orders", json_path="$", expected="42") is True
+
+
+class TestBodyReadiness:
+    """A status check uses a response as soon as it arrives; a check on the body waits for the body."""
+
+    def test_a_status_only_check_does_not_ask_for_the_body(self, network):
+        driver, check = network()
+
+        assert check.assert_network_response("orders", status="200") is True
+        assert driver.ready_flags == [False]
+
+    def test_a_json_path_check_asks_for_the_body(self, network):
+        driver, check = network()
+
+        assert check.assert_network_response("orders", json_path="ok", expected="true") is True
+        assert driver.ready_flags == [True]
+
+    def test_a_status_beside_a_json_path_still_asks_for_the_body(self, network):
+        driver, check = network()
+
+        assert check.assert_network_response("orders", status="200", json_path="ok", expected="true") is True
+        assert driver.ready_flags == [True]
 
 
 class TestMalformedRecord:

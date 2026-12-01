@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,21 @@ class TestInstallExtras:
         assert ran()[1] == "python -m playwright install --with-deps chromium"
         assert capfd.readouterr().out.count("installed") == 2
 
+    @pytest.mark.parametrize(("tokens", "lines"), [
+        (["appium==6.1.2", "pytesseract"],
+         ["Installed Appium (appium-python-client==6.1.2), Pytesseract (pytesseract, pillow)."]),
+        (["playwright"],
+         ["Installed Playwright (playwright).", "Downloaded Playwright's Chromium browser."]),
+        (["apple-vision", "easyocr"],
+         ["Installed EasyOCR (easyocr).", "Skipped Apple Vision: not available on linux."]),
+    ])
+    def test_a_successful_install_names_what_it_installed(self, tools, monkeypatch, tokens, lines):
+        tools()
+        monkeypatch.setattr(sys, "platform", "linux")
+        ok, message = install_extras(resolve_engines(tokens)[0])
+        assert ok is True
+        assert message.splitlines()[:len(lines)] == lines
+
 
 def _pyproject_extras() -> dict:
     root = Path(__file__).resolve().parents[3]
@@ -82,7 +98,7 @@ class TestEngineInstallerApp:
             await pilot.click("#install")
             await app.workers.wait_for_complete()
             await pilot.pause()
-            assert "Engine packages installed" in str(app.query_one("#status", Static).render())
+            assert str(app.query_one("#status", Static).render()).startswith("Installed Appium (appium-python-client).")
         assert [line.split()[:4] for line in ran()] == [["python", "-m", "pip", "install"]]
 
 

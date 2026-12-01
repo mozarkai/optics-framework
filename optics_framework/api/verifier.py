@@ -7,7 +7,7 @@ from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found, plain
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import utils
+from optics_framework.common import fallback, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -344,7 +344,9 @@ class Verifier:
         seconds = self._network_timeout(timeout)
         want_status = self._expected_status(status)
         compiled = self._compiled_json_path(json_path)
-        record = self._matching_network_record(pattern, seconds)
+        # A status check only needs the response to have arrived; a JSONPath needs its body, so it waits
+        # for the body to be read instead of mistaking a body still in flight for an absent one.
+        record = self._matching_network_record(pattern, seconds, body_ready=compiled is not None)
         shown = self._shown_url(record)
         if want_status is not None and record.get("status") != want_status:
             raise OpticsError(Code.E0401, message=f"The response from '{shown}' returned status {record.get('status')!r}, expected {want_status}.")
@@ -394,9 +396,13 @@ class Verifier:
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
             raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{json_path}': {plain(e)}", cause=e) from e
 
-    def _matching_network_record(self, pattern: str, seconds: float) -> dict:
-        """The record the driver waited for, refused when it is not a readable record."""
-        record = self.driver.wait_for_network_response(pattern, seconds)
+    def _matching_network_record(self, pattern: str, seconds: float, body_ready: bool = False) -> dict:
+        """The record the driver waited for, refused when it is not a readable record.
+
+        ``body_ready`` asks the driver to return only a response whose body has been read, so a
+        JSONPath assertion never reads a body that is still being captured.
+        """
+        record = self.driver.wait_for_network_response(pattern, seconds, body_ready=body_ready)
         if not isinstance(record, dict):
             raise OpticsError(Code.E0401, message=f"The network response matching '{pattern}' is not a readable record.")
         return record
@@ -466,7 +472,7 @@ class Verifier:
         try:
             return self._popup_step(keyword, elements, look)
         except OpticsError as e:
-            if str(fail).strip().lower() != "false" or not _is_miss(e):
+            if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
                 raise
             internal_logger.info(f"{keyword}: {e.summary}")
             return False

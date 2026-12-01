@@ -130,12 +130,19 @@ class TestNetworkSdkExposure:
 
         assert sdk.wait_for_network_response("orders", timeout="5") == {"url": "https://api.test/x"}
         sdk.action_keyword.wait_for_network_response.assert_called_once_with(
-            url_pattern="orders", timeout="5")
+            url_pattern="orders", timeout="5", wait_for_body=True)
 
     def test_wait_for_network_response_defaults_to_thirty_seconds(self, sdk):
         sdk.wait_for_network_response("orders")
         sdk.action_keyword.wait_for_network_response.assert_called_once_with(
-            url_pattern="orders", timeout="30")
+            url_pattern="orders", timeout="30", wait_for_body=True)
+
+    def test_wait_for_network_response_can_skip_waiting_for_the_body(self, sdk):
+        sdk.action_keyword.wait_for_network_response.return_value = {"url": "https://api.test/x"}
+
+        assert sdk.wait_for_network_response("orders", wait_for_body=False) == {"url": "https://api.test/x"}
+        sdk.action_keyword.wait_for_network_response.assert_called_once_with(
+            url_pattern="orders", timeout="30", wait_for_body=False)
 
     def test_assert_network_response_forwards_every_check_and_event_name(self, sdk):
         sdk.verifier.assert_network_response.return_value = True
@@ -162,7 +169,7 @@ class TestNetworkSdkExposure:
         expected = {
             "get_network_responses": [("url_pattern", None)],
             "wait_for_network_response": [
-                ("url_pattern", inspect.Parameter.empty), ("timeout", "30")],
+                ("url_pattern", inspect.Parameter.empty), ("timeout", "30"), ("wait_for_body", True)],
             "assert_network_response": [
                 ("url_pattern", inspect.Parameter.empty), ("status", None), ("json_path", None), ("expected", None),
                 ("timeout", "30"), ("event_name", None)],

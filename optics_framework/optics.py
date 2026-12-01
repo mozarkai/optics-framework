@@ -1131,13 +1131,17 @@ class Optics:
 
     @keyword("Wait For Network Response")
     def wait_for_network_response(
-        self, url_pattern: str, timeout: str = "30"
+        self, url_pattern: str, timeout: str = "30", wait_for_body: bool = True
     ) -> Dict[str, Any]:
-        """Wait for a network response whose URL holds ``url_pattern`` and return its record."""
+        """Wait for a network response whose URL holds ``url_pattern`` and return its record.
+
+        ``wait_for_body`` defaults to True so a check on the body has it; pass False to return once the
+        status and headers arrive, which suits a stream whose body stays open.
+        """
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
         return self.action_keyword.wait_for_network_response(
-            url_pattern=url_pattern, timeout=timeout
+            url_pattern=url_pattern, timeout=timeout, wait_for_body=wait_for_body
         )
 
     ### Verifier Methods ###
