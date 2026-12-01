@@ -104,6 +104,19 @@ def _parse_scale_range(value) -> tuple[float, ...]:
     return _scale_grid(low, high)
 
 
+def _parse_threshold(value, name: str) -> float | None:
+    """A configured threshold in ``[0, 1]``, or ``None`` when it is not set."""
+    if value is None:
+        return None
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number between 0 and 1, got {value!r}.") from None
+    if not 0 <= threshold <= 1:
+        raise ValueError(f"{name} must be between 0 and 1, got {value!r}.")
+    return threshold
+
+
 def _coarse_scan(
     frame: np.ndarray, template: np.ndarray, factor: float, scales: tuple[float, ...]
 ) -> _Coarse | None:
@@ -167,6 +180,10 @@ class TemplateMatchingHelper(ImageInterface):
     nothing. The fallback reuses one feature-capped
     SIFT and one FLANN matcher per helper and releases large intermediates
     promptly, keeping per-call memory bounded under concurrent load.
+
+    ``capabilities.corr_threshold`` and ``capabilities.sift_ratio`` tune the
+    two stages separately; each falls back to the caller's ``confidence_level``
+    when it is not configured.
     """
 
     _DEFAULT_SIFT_NFEATURES = 2000
@@ -187,11 +204,23 @@ class TemplateMatchingHelper(ImageInterface):
             capabilities.get("sift_nfeatures", self._DEFAULT_SIFT_NFEATURES)
         )
         self._scales = _parse_scale_range(capabilities.get("scale_range"))
+        # Absent keys follow the caller's ``confidence_level``, so existing
+        # configs keep the old dual meaning until they opt into the split.
+        self._corr_threshold = _parse_threshold(
+            capabilities.get("corr_threshold"), "corr_threshold"
+        )
+        self._sift_ratio = _parse_threshold(capabilities.get("sift_ratio"), "sift_ratio")
 
         # Safe as singletons: the batch runner is sequential within a session,
         # and the concurrent serve/MCP path holds Session.keyword_lock.
         self._sift: cv2.SIFT | None = None
         self._flann: cv2.FlannBasedMatcher | None = None
+
+    def _thresholds(self, confidence_level: float) -> tuple[float, float]:
+        """Correlation floor and Lowe ratio, each falling back to ``confidence_level``."""
+        corr = self._corr_threshold if self._corr_threshold is not None else confidence_level
+        ratio = self._sift_ratio if self._sift_ratio is not None else confidence_level
+        return corr, ratio
 
     def _get_sift(self) -> cv2.SIFT:
         if self._sift is None:
@@ -207,13 +236,13 @@ class TemplateMatchingHelper(ImageInterface):
         return self._flann
 
     def _match_template_fast(
-        self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
+        self, frame: np.ndarray, template: np.ndarray, corr_threshold: float,
         index: int | None
     ) -> _MatchResult | _IndexMiss | None:
         """Locate ``template`` in ``frame`` via normalised cross-correlation.
 
         Returns the match tuple on success, ``None`` when nothing clears
-        ``confidence_level`` (caller may fall back to SIFT), or ``_INDEX_MISS``
+        ``corr_threshold`` (caller may fall back to SIFT), or ``_INDEX_MISS``
         when distinct matches exist but ``index`` selects none. ``index=None``
         takes the strongest match; an integer takes the n-th distinct match in
         reading order. The first pass matches at the template's own size; only
@@ -221,7 +250,7 @@ class TemplateMatchingHelper(ImageInterface):
         pass runs on contrast-equalised images, which keeps the many trial
         scales from lifting look-alike icons over the bar.
 
-        ``confidence_level >= 1.0`` asks for a pixel-perfect match. Normalised
+        ``corr_threshold >= 1.0`` asks for a pixel-perfect match. Normalised
         correlation cannot express that: it is computed in float32 and an
         identical patch lands a little below 1.0 (the deficit grows as the
         template's contrast falls), so the comparison could never be satisfied.
@@ -234,12 +263,12 @@ class TemplateMatchingHelper(ImageInterface):
             return None
         frame_gray = _gray(frame)
         template_gray = _gray(template)
-        if confidence_level >= 1.0:
+        if corr_threshold >= 1.0:
             return self._search_exact(frame_gray, template_gray, index)
-        found = self._search(frame_gray, template_gray, confidence_level, index, (1.0,))
+        found = self._search(frame_gray, template_gray, corr_threshold, index, (1.0,))
         if found is None:
             found = self._search(
-                _equalize(frame_gray), _equalize(template_gray), confidence_level, index, self._scales
+                _equalize(frame_gray), _equalize(template_gray), corr_threshold, index, self._scales
             )
         return found
 
@@ -267,13 +296,13 @@ class TemplateMatchingHelper(ImageInterface):
         return True, (hit.x + tw // 2, hit.y + th // 2), ((hit.x, hit.y), (hit.x + tw, hit.y + th))
 
     def _search(
-        self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
+        self, frame: np.ndarray, template: np.ndarray, corr_threshold: float,
         index: int | None, scales: tuple[float, ...]
     ) -> _MatchResult | _IndexMiss | None:
         """Pick the best scale on a coarse copy, then score each instance at full resolution."""
         factor = _coarse_factor(template)
         coarse = _coarse_scan(_resize(frame, factor), template, factor, scales)
-        floor = confidence_level - _COARSE_SLACK
+        floor = corr_threshold - _COARSE_SLACK
         if coarse is None or coarse.score < floor:
             return None
         ch, cw = coarse.template_shape
@@ -285,7 +314,7 @@ class TemplateMatchingHelper(ImageInterface):
         if len(scales) > 1:
             scale = _refine_scale(frame, template, scale, centers[0], margin)
         sized = _resize(template, scale)
-        hits = [h for h in (_refine(frame, sized, c, margin) for c in centers) if h and h.score >= confidence_level]
+        hits = [h for h in (_refine(frame, sized, c, margin) for c in centers) if h and h.score >= corr_threshold]
         hit = _pick(hits, index)
         if not isinstance(hit, _Hit):
             return hit
@@ -294,7 +323,7 @@ class TemplateMatchingHelper(ImageInterface):
 
     @staticmethod
     def _distinct_peaks(
-        res: np.ndarray, confidence_level: float, tw: int, th: int
+        res: np.ndarray, threshold: float, tw: int, th: int
     ) -> list[tuple[int, int]]:
         """Qualifying correlation peaks, one per matched instance, in reading order.
 
@@ -314,7 +343,7 @@ class TemplateMatchingHelper(ImageInterface):
         """
         dx, dy = max(1, tw // 2), max(1, th // 2)
         neighbourhood = np.ones((2 * dy + 1, 2 * dx + 1), np.uint8)
-        local_max = (res >= cv2.dilate(res, neighbourhood)) & (res >= confidence_level)
+        local_max = (res >= cv2.dilate(res, neighbourhood)) & (res >= threshold)
         ys, xs = np.nonzero(local_max)
 
         height, width = res.shape
@@ -334,12 +363,15 @@ class TemplateMatchingHelper(ImageInterface):
 
     def _sift_match(
         self, frame: np.ndarray, template: np.ndarray,
-        confidence_level: float, min_inliers: int
+        sift_ratio: float, min_inliers: int
     ) -> tuple[int, int, tuple[int, int], tuple[int, int]]:
         """SIFT + FLANN + RANSAC homography.
 
-        Returns ``(center_x, center_y, top_left, bottom_right)``; raises
-        ``RuntimeError`` on a miss (legacy contract).
+        ``sift_ratio`` is the Lowe ratio-test factor: a match survives when its
+        nearest neighbour is closer than ``sift_ratio`` times the second
+        nearest, so a lower value is stricter. Returns ``(center_x, center_y,
+        top_left, bottom_right)``; raises ``RuntimeError`` on a miss (legacy
+        contract).
         """
         sift = self._get_sift()
         flann = self._get_flann()
@@ -361,7 +393,7 @@ class TemplateMatchingHelper(ImageInterface):
             raise RuntimeError(f"FLANN matching failed: {e}") from e
 
         good_matches = [
-            m for m, n in matches if m.distance < confidence_level * n.distance
+            m for m, n in matches if m.distance < sift_ratio * n.distance
         ]
 
         # Descriptor matrices are the large allocations (tens of MB at 1080p);
@@ -423,16 +455,18 @@ class TemplateMatchingHelper(ImageInterface):
         ``None`` selects the strongest. Returns
         ``(True, center, (top_left, bottom_right))``, or ``None`` when distinct
         matches exist but ``index`` selects none of them -- not-found, never a
-        SIFT false positive. ``confidence_level`` is a correlation threshold
-        here (higher = stricter) but a Lowe ratio factor in ``_sift_match``
-        (higher = more lenient); ``1.0`` asks the fast path for a pixel-perfect
-        same-size match.
+        SIFT false positive. ``corr_threshold`` (capabilities) is the fast
+        path's correlation floor and ``sift_ratio`` the fallback's Lowe ratio;
+        a missing capability falls back to ``confidence_level``, which keeps
+        the old dual meaning. ``corr_threshold >= 1.0`` asks the fast path for
+        a pixel-perfect same-size match.
         """
         if input_data is None:
             raise ValueError("Input data is None.")
         template = load_template(image, self.templates)
+        corr_threshold, sift_ratio = self._thresholds(confidence_level)
 
-        fast = self._match_template_fast(input_data, template, confidence_level, index)
+        fast = self._match_template_fast(input_data, template, corr_threshold, index)
         if fast is _INDEX_MISS:
             # SIFT has no ``index`` notion; consulting it would return its
             # single best match -- a false positive at the wrong location.
@@ -445,7 +479,7 @@ class TemplateMatchingHelper(ImageInterface):
             return fast
 
         center_x, center_y, top_left, bottom_right = self._sift_match(
-            input_data, template, confidence_level, min_inliers
+            input_data, template, sift_ratio, min_inliers
         )
         return True, (center_x, center_y), (top_left, bottom_right)
 
@@ -505,20 +539,23 @@ class TemplateMatchingHelper(ImageInterface):
         """Match ``reference_data`` in ``input_data``; apply pixel ``offset`` to the center.
 
         Returns ``(True, (x, y), [top_left, bottom_right])``; raises
-        ``RuntimeError`` when no match is found.
+        ``RuntimeError`` when no match is found. The fast path and SIFT
+        fallback use ``corr_threshold`` and ``sift_ratio`` respectively, each
+        falling back to ``confidence_level`` when not configured.
         """
         if offset is None:
             offset = [0, 0]
 
         if reference_data is None or input_data is None:
             raise ValueError("Input image and reference image must be provided.")
+        corr_threshold, sift_ratio = self._thresholds(confidence_level)
 
-        fast = self._match_template_fast(input_data, reference_data, confidence_level, None)
+        fast = self._match_template_fast(input_data, reference_data, corr_threshold, None)
         if fast is not None:
             _, center, (top_left, bottom_right) = fast
             return self._apply_offset(center, top_left, bottom_right, offset)
 
         center_x, center_y, top_left, bottom_right = self._sift_match(
-            input_data, reference_data, confidence_level, min_inliers
+            input_data, reference_data, sift_ratio, min_inliers
         )
         return self._apply_offset((center_x, center_y), top_left, bottom_right, offset)
