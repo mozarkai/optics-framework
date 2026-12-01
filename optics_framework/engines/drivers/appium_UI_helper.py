@@ -31,6 +31,11 @@ DOM_TAP_INPUT_TYPES = frozenset({"button", "submit", "reset", "image"})
 DOM_TOGGLE_ROLES = frozenset({"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"})
 DOM_TOGGLE_INPUT_TYPES = frozenset({"checkbox", "radio"})
 DOM_EDITABLE_VALUES = frozenset({"", "true", "plaintext-only"})
+# Tags that read as part of the text around them; any other child breaks it, as a nested list does.
+DOM_INLINE_TAGS = frozenset({
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "label", "mark", "q", "s",
+    "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
+})
 _SIGNED_BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 
 # The only attributes get_xpath ever probes, so the only ones worth indexing.
@@ -82,24 +87,37 @@ def dom_strategies(root) -> tuple[str, ...]:
     return DOM_STRATEGIES if root is not None and root.tag == DOM_ROOT else ()
 
 
-def _dom_texts(node) -> list[str]:
-    """A DOM node's own text nodes, each as XPath's normalize-space() reads it in the app."""
-    texts = (_XPATH_SPACE.sub(" ", part).strip() for part in node.xpath("text()"))
-    return [text for text in texts if text]
+def _inline_text(node) -> str:
+    parts = [node.text or ""]
+    for child in node:
+        parts += [_inline_text(child) if child.tag in DOM_INLINE_TAGS else " ", child.tail or ""]
+    return "".join(parts)
+
+
+def dom_words(node) -> str:
+    """A TV page node's words when it holds text of its own, read in place with any span inside it."""
+    own = (node.text or "") + "".join(child.tail or "" for child in node)
+    return _XPATH_SPACE.sub(" ", _inline_text(node)).strip() if own.strip() else ""
+
+
+def _root_of(tree):
+    return tree.getroot() if hasattr(tree, "getroot") else tree
 
 
 def strategy_values(tree, strategy: str) -> list:
-    """Every (node, value) ``strategy`` can match, in document order."""
+    """Every (node, value) ``strategy`` can match, in document order. A TV page offers only what is on screen: a
+    hidden node keeps its attributes for XPath to count, not to be found by."""
     if strategy == DOM_TEXT:
-        return [(node, text) for node in tree.xpath("//*[text()]") for text in _dom_texts(node)]
-    return [(node, node.attrib[strategy].strip()) for node in tree.xpath(f"//*[@{strategy}]")]
+        return [(node, words) for node in tree.xpath("//*[text()]") if (words := dom_words(node))]
+    nodes = tree.xpath(f"//*[@{strategy}]")
+    if _root_of(tree).tag == DOM_ROOT:
+        nodes = [node for node in nodes if node.get("bounds")]
+    return [(node, node.attrib[strategy].strip()) for node in nodes]
 
 
-def strategy_condition(strategy: str, value_expression: str) -> str:
-    """The XPath predicate that matches ``strategy`` to a value, in the snapshot and in the app alike."""
-    if strategy == DOM_TEXT:
-        return f"text()[normalize-space()={value_expression}]"
-    return f"@{strategy}={value_expression}"
+def _suffix_match(strategy: str, value: str, element: str) -> bool:
+    """An Android id matches by its name alone (pkg:id/name); a TV page's words and labels match whole."""
+    return strategy not in DOM_STRATEGIES and "/" in value and value.rsplit("/", 1)[-1] == element
 
 
 class XPathUniquenessIndex(XPathIndex):
@@ -518,7 +536,7 @@ class UIHelper:
                         "attributes": elem.attrib,
                         "timestamp": time_stamp,
                     }
-                if "/" in value and value.rsplit("/", 1)[-1] == element:
+                if _suffix_match(strategy_name, value, element):
                     internal_logger.debug("Exact suffix match found.")
                     internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
@@ -595,10 +613,12 @@ class UIHelper:
             if strategy not in (*_LOCATOR_ATTRIBUTES, *dom_strategies(self.root)):
                 internal_logger.debug(f"Unsupported strategy: {strategy}")
                 return None
-            elements = self.tree.xpath(f"//*[{strategy_condition(strategy, '$value')}]", value=locator)
+            elements = self._nodes_with(strategy, locator)
             if not elements:
                 internal_logger.debug(f"No element found for '{locator}' in the UI tree.")
                 return None
+            if self._on_dom():
+                return self.tree.getpath(elements[0])
             final_xpath, _ = self.find_xpath(_element_xpath(elements[0]))
             return final_xpath
         except Exception as e:
@@ -671,7 +691,7 @@ class UIHelper:
 
         strategy = desired_match["strategy"]
         locator = desired_match["value"]
-        same_value = [tree.getpath(n) for n in tree.xpath(f"//*[{strategy_condition(strategy, '$value')}]", value=locator)]
+        same_value = [tree.getpath(n) for n in self._nodes_with(strategy, locator)]
         node_path = tree.getpath(desired_match["node"])
         occurrence = same_value.index(node_path) + 1 if node_path in same_value else 1
 
@@ -692,7 +712,7 @@ class UIHelper:
                 "position": elem["position"],
                 "node": elem["node"],
             }
-            if val == element or ("/" in val and val.rsplit("/", 1)[-1] == element):
+            if val == element or _suffix_match(elem["strategy"], val, element):
                 exact_matches.append(match)
             elif not strict and utils.compare_text(val, element):
                 fuzzy_matches.append(match)
@@ -1040,7 +1060,7 @@ class UIHelper:
 
             text, used_key = self._extract_display_text(node.attrib)
             if not text:
-                text, used_key = self._dom_label(node)
+                text, used_key = self._dom_label(node) if _is_dom_node(node) else (node.tag, None)
 
             xpath = self.get_xpath(node, index)
             extra = self._build_extra_metadata(node.attrib, used_key, node.tag)
@@ -1053,10 +1073,10 @@ class UIHelper:
 
     @staticmethod
     def _dom_words(node: etree.Element) -> Tuple[str, Optional[str]]:
-        """A TV page node's words: its text when it has its own (a span inside it reads in place), else the attribute
-        that names it."""
-        if _dom_texts(node):
-            return _XPATH_SPACE.sub(" ", "".join(node.itertext())).strip(), None
+        """A TV page node's words, else the attribute that names it."""
+        words = dom_words(node)
+        if words:
+            return words, None
         for attr in DOM_LABEL_ATTRIBUTES:
             value = (node.get(attr) or "").strip()
             if value:
@@ -1289,12 +1309,20 @@ class UIHelper:
         return candidate
 
     def nth_view_locator(self, strategy: str, locator: str, occurrence: int) -> str:
-        if strategy == DOM_TEXT:
-            # A hidden node has no text in the snapshot but keeps it in the app, so the nth text match there can be
-            # another node; its path by position is the same in both.
-            nodes = self.tree.xpath(f"//*[{strategy_condition(strategy, '$value')}]", value=locator)
-            return _element_xpath(nodes[occurrence - 1])
-        return f"(//*[{strategy_condition(strategy, utils.xpath_literal(locator))}])[{occurrence}]"
+        if self._on_dom():
+            return self.tree.getpath(self._nodes_with(strategy, locator)[occurrence - 1])
+        return f"(//*[@{strategy}={utils.xpath_literal(locator)}])[{occurrence}]"
+
+    def _nodes_with(self, strategy: str, locator: str) -> list:
+        """The nodes ``strategy`` finds for ``locator``. A TV page's are told apart by position: the app still counts
+        the nodes the snapshot leaves out (the head, an svg, a hidden menu), so an nth match or a shared name there
+        can be another node."""
+        if self._on_dom():
+            return [node for node, value in strategy_values(self.tree, strategy) if value == locator]
+        return self.tree.xpath(f"//*[@{strategy}=$value]", value=locator)
+
+    def _on_dom(self) -> bool:
+        return self.root is not None and self.root.tag == DOM_ROOT
 
     def _build_attribute_condition(self, attr: str, val: str) -> str:
         """
