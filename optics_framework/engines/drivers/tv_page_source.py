@@ -15,19 +15,21 @@ from lxml import etree  # type: ignore[import-untyped]
 
 # ES5 for webOS 4 (Chrome 53) and Tizen 5.5 (Chrome 69). Each node is [tag, attributes, box, focused, content], its
 # content the text and child nodes in document order. A node that is not drawn keeps its tag and attributes, since
-# XPath still counts it in the app, but has no text or box. An svg is left out with its subtree: Chromedriver's XPath
+# XPath still counts it in the app, but has no text or box; so does one outside the screen. An svg is left out with its subtree: Chromedriver's XPath
 # cannot name an SVG element by its tag, so no path through one would find its node in the app.
 # Whitespace collapses as XPath's normalize-space() collapses it, so a text read here matches the same text in the app.
 SNAPSHOT_JS = r"""
 var SKIP = {HEAD: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, LINK: 1, META: 1, svg: 1};
 var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, ELEMENT = 1, TEXT = 3;
-var active = document.activeElement;
+var ADDED = {bounds: 1, focused: 1};
+// With nothing focused the body is the active element, which a remote's cursor never is.
+var active = document.activeElement === document.body ? null : document.activeElement;
 function keeps(el) { return !SKIP[el.tagName] && XML_NAME.test(el.tagName); }
 function attributes(el) {
   var out = {};
   for (var i = 0; i < el.attributes.length; i++) {
     var name = el.attributes[i].name, value = el.attributes[i].value;
-    if (name !== 'style' && name.indexOf('xml') !== 0 && XML_NAME.test(name) && value.length <= MAX_VALUE) out[name] = value;
+    if (name !== 'style' && !ADDED[name] && name.indexOf('xml') !== 0 && XML_NAME.test(name) && value.length <= MAX_VALUE) out[name] = value;
   }
   return out;
 }
@@ -35,12 +37,13 @@ function snap(el, unlaid) {
   unlaid = unlaid || !el.getClientRects().length && getComputedStyle(el).display !== 'contents';
   var shown = !unlaid && getComputedStyle(el).visibility === 'visible';
   var content = [], r = shown ? el.getBoundingClientRect() : null;
+  if (r && (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight)) { shown = false; r = null; }
   for (var node = el.firstChild; node; node = node.nextSibling) {
     if (node.nodeType === TEXT && shown) content.push(node.nodeValue.replace(/[ \t\r\n]+/g, ' '));
     else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid));
   }
   var box = r && r.width && r.height ? [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)] : null;
-  return [el.tagName.toLowerCase(), attributes(el), box, el === active, content];
+  return [el.tagName.toLowerCase(), attributes(el), box, !!active && el === active, content];
 }
 return JSON.stringify(snap(document.documentElement, false));
 """
