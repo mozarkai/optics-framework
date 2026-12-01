@@ -694,7 +694,8 @@ def save_capture_sound(samples: np.ndarray, rate: int, name: str, output_dir: Op
         return None
     path = _capture_file_path(name, output_dir, "wav")
     try:
-        with wave.open(path, "wb") as sound:
+        # wave.open on a path that cannot be created leaves a half-built writer whose __del__ prints a traceback.
+        with open(path, "wb") as file, wave.open(file, "wb") as sound:
             sound.setnchannels(1)
             sound.setsampwidth(2)
             sound.setframerate(rate)
