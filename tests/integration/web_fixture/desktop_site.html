@@ -3,9 +3,19 @@
 <head>
   <meta charset="utf-8">
   <title>Desktop site</title>
+  <style>
+    .partial-cover { display: none; position: absolute; background: gray; }
+    .partial-cover:target { display: block; }
+    #center-column { inset: 0 35%; }
+    #center-row { inset: 35% 0; }
+  </style>
 </head>
 <body>
-  <button id="buy" style="margin-top: 3000px">Buy</button>
+  <div style="position: relative; width: max-content; margin-top: 3000px">
+    <button id="buy">Buy</button>
+    <div class="partial-cover" id="center-column"></div>
+    <div class="partial-cover" id="center-row"></div>
+  </div>
   <script src="phone.js"></script>
 </body>
 </html>

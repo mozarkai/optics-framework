@@ -709,6 +709,8 @@ class Playwright(DriverInterface):
         return self.page.evaluate("visualViewport.scale")
 
     async def _tap_on_screen(self, locator, timeout_ms):
+        if self._setting("browser", "chromium") == "webkit":
+            return await self._tap_on_zoomed_webkit(locator, timeout_ms)
         # Playwright's tap misses on a page zoomed out to fit a phone, so tap the centre where the screen shows it,
         # after a trial tap has waited for the element to be visible, enabled and not covered.
         await locator.tap(trial=True, timeout=timeout_ms)
@@ -719,6 +721,53 @@ class Playwright(DriverInterface):
         await self._press_at(
             (box["x"] + box["width"] / 2 - left) * zoom, (box["y"] + box["height"] / 2 - top) * zoom
         )
+
+    async def _tap_on_zoomed_webkit(self, locator, timeout_ms):
+        # WebKit's trial tap hit-tests the wrong point at this zoom. Hit-test in layout pixels before sending a screen tap.
+        deadline = time.monotonic() + timeout_ms / 1000
+        reason = None
+        try:
+            while time.monotonic() < deadline:
+                await locator.scroll_into_view_if_needed(timeout=self._left_ms(deadline))
+                if await locator.is_enabled(timeout=self._left_ms(deadline)):
+                    result = await locator.evaluate("""el => {
+                        const rect = el.getBoundingClientRect();
+                        const {offsetLeft, offsetTop, width, height, scale} = visualViewport;
+                        const left = Math.max(rect.left, offsetLeft);
+                        const top = Math.max(rect.top, offsetTop);
+                        const right = Math.min(rect.right, offsetLeft + width);
+                        const bottom = Math.min(rect.bottom, offsetTop + height);
+                        if (right <= left || bottom <= top) {
+                            return {reason: "The element is outside the visible viewport."};
+                        }
+                        // Start at the center and look for an exposed point if an overlay covers it.
+                        const offsets = [0.5, 0.25, 0.75];
+                        for (const dy of offsets) {
+                            for (const dx of offsets) {
+                                const x = left + (right - left) * dx;
+                                const y = top + (bottom - top) * dy;
+                                let hit = el.ownerDocument.elementFromPoint(x, y);
+                                while (hit && !el.contains(hit)) {
+                                    const nested = hit.shadowRoot?.elementFromPoint(x, y);
+                                    hit = nested === hit ? null : nested;
+                                }
+                                if (hit) return {point: [(x - offsetLeft) * scale, (y - offsetTop) * scale]};
+                            }
+                        }
+                        return {reason: "No tested point can receive a tap. Check for an overlay or pointer-events styling."};
+                    }""", timeout=self._left_ms(deadline))
+                    if "point" in result:
+                        reason = None
+                        return await self._press_at(*result["point"])
+                    reason = result["reason"]
+                else:
+                    reason = "The element is disabled."
+                await asyncio.sleep(min(0.05, max(0, deadline - time.monotonic())))
+        except PlaywrightTimeoutError:
+            # A final locator call can time out before it can update the last observed reason.
+            if reason is None:
+                raise
+        raise PlaywrightTimeoutError(f"WebKit tap timed out after {timeout_ms:g}ms. {reason or 'No touch point was found.'}")
 
     async def _press_at(self, x, y):
         # A phone gets touch events; mobile WebKit ignores mouse clicks entirely.
