@@ -1020,7 +1020,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.page = None
         self.tree = None
         self.root = None
-        self._placement: Optional[_FramePlacement] = None
+        self._placement: _FramePlacement | None = None
 
     # ---------------------------------------------------------
     # Internal helpers
@@ -1138,12 +1138,12 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     # Frames
     # ---------------------------------------------------------
 
-    def _frame_placements(self) -> List[_FramePlacement]:
+    def _frame_placements(self) -> list[_FramePlacement]:
         """Every rendered iframe of the page, parents before their children; one that is not rendered hides its children."""
         page = self._require_page()
-        placed: Dict[Any, Optional[_FramePlacement]] = {page.main_frame: _FramePlacement(page.main_frame, 0.0, 0.0, True, "")}
+        placed: dict[Any, _FramePlacement | None] = {page.main_frame: _FramePlacement(page.main_frame, 0.0, 0.0, True, "")}
 
-        def place(frame: Any) -> Optional[_FramePlacement]:
+        def place(frame: Any) -> _FramePlacement | None:
             if frame not in placed:
                 parent = place(frame.parent_frame) if frame.parent_frame is not None else None
                 placed[frame] = self._place_frame(frame, parent) if parent is not None else None
@@ -1153,7 +1153,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             place(frame)
         return [placement for frame, placement in placed.items() if placement is not None and frame is not page.main_frame]
 
-    def _place_frame(self, frame: Any, parent: _FramePlacement) -> Optional[_FramePlacement]:
+    def _place_frame(self, frame: Any, parent: _FramePlacement) -> _FramePlacement | None:
         """Where ``frame`` shows on the page, or ``None`` for an iframe that is not rendered or has gone."""
         from optics_framework.engines.drivers import playwright_locator  # here, so AppiumWeb can import this module without playwright
         try:
@@ -1170,7 +1170,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return _FramePlacement(frame, box["x"] + left, box["y"] + top, parent.shown and bool(shown), prefix)
 
     @staticmethod
-    def _iframe_value(locator: Optional[str], xpath: str) -> str:
+    def _iframe_value(locator: str | None, xpath: str) -> str:
         """The iframe as ``frame=`` names it: its unique CSS selector or XPath when one was found, else its path."""
         value = locator or xpath
         for prefix in ("css=", "xpath="):
@@ -1178,7 +1178,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
                 return value[len(prefix):]
         return value
 
-    def _frame_elements(self, placement: _FramePlacement, filter_config: Optional[List[str]], compact: bool) -> List[Dict]:
+    def _frame_elements(self, placement: _FramePlacement, filter_config: list[str] | None, compact: bool) -> list[dict]:
         """The rows of one iframe's document, placed on the page and named from it."""
         try:
             tree = etree.HTML(self.driver.run(placement.frame.content()))
@@ -1205,7 +1205,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         """The document being inspected: the iframe's frame while its rows are listed, else the page."""
         return self._placement.frame if self._placement is not None else self._require_page()
 
-    def _on_page(self, rects: Optional[List[Optional[Dict[str, Any]]]]) -> Optional[List[Optional[Dict[str, Any]]]]:
+    def _on_page(self, rects: list[dict[str, Any] | None] | None) -> list[dict[str, Any] | None] | None:
         """Frame-relative rects moved onto the page; off screen when the frame itself is."""
         placement = self._placement
         if placement is None or rects is None:
@@ -1219,7 +1219,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             placed.append(rect)
         return placed
 
-    def _named_from_page(self, locators: List[Optional[str]]) -> List[Optional[str]]:
+    def _named_from_page(self, locators: list[str | None]) -> list[str | None]:
         placement = self._placement
         if placement is None:
             return locators
