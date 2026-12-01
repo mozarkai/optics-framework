@@ -198,19 +198,23 @@ class UIHelper:
         """
         Fetch the current UI tree (page source) from the Appium driver.
         """
+        page_source, time_stamp, _ = self.read()
+        return page_source, time_stamp
+
+    def read(self):
+        """``(page_source, time_stamp, tree)`` from one read, kept together whatever another thread reads meanwhile."""
         held = getattr(self._held, "read", None)
         if held is not None:
-            page_source, time_stamp, self.tree = held
-            self.root = self.tree.getroot()
-            return page_source, time_stamp
-        time_stamp = utils.get_timestamp()
-        page_source = self.driver.page_source()
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
-        self.root = self.tree.getroot()
-        if getattr(self._held, "depth", 0):
-            self._held.read = (page_source, time_stamp, self.tree)
-        internal_logger.debug(f"Page source fetched at: {time_stamp}")
-        return page_source, time_stamp
+            page_source, time_stamp, tree = held
+        else:
+            time_stamp = utils.get_timestamp()
+            page_source = self.driver.page_source()
+            tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+            if getattr(self._held, "depth", 0):
+                self._held.read = (page_source, time_stamp, tree)
+            internal_logger.debug(f"Page source fetched at: {time_stamp}")
+        self.tree, self.root = tree, tree.getroot()
+        return page_source, time_stamp, tree
 
     # fetching page source and handling UI tree
     def get_distinct_page_source(self):

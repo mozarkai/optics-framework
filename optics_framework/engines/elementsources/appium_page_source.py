@@ -65,8 +65,7 @@ class AppiumPageSource(ElementSourceInterface):
         """
         ui_helper = self._ui_helper()
         if ui_helper is not None:
-            page_source, time_stamp = ui_helper.get_page_source()
-            self.tree = ui_helper.tree
+            page_source, time_stamp, self.tree = ui_helper.read()
             self.root = self.tree.getroot()
             return str(page_source), str(time_stamp)
         time_stamp = utils.get_timestamp()
