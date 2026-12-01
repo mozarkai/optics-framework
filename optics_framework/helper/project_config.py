@@ -42,14 +42,14 @@ _DRIVER_BY_PLATFORM = {
 }
 
 _ELEMENTS_SOURCES_BY_DRIVER = {
-    "appium": ["appium_find_element", "appium_page_source", "appium_web", "appium_screenshot"],
+    "appium": ["appium_find_element", "appium_page_source", "appium_web", "appium_screenshot", "appium_flutter"],
     "selenium": ["selenium_find_element", "selenium_page_source", "selenium_screenshot"],
     "playwright": ["playwright_find_element", "playwright_page_source", "playwright_screenshot"],
     "ble": ["camera_screenshot", "usb_screenshot"],
 }
 
 _SOURCE_GROUP_TITLES = {
-    "appium": "Appium locators / page source / web pages / screenshots:",
+    "appium": "Appium locators / page source / web pages / screenshots / Flutter widgets:",
     "selenium": "Selenium locators / page source / screenshots:",
     "playwright": "Playwright locators / page source / screenshots:",
     "ble": "A camera over the screen, or USB screenshots of a phone (work with any driver):",

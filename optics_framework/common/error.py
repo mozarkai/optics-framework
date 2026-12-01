@@ -131,7 +131,7 @@ _SPECS = (
     (Code.W0203, Category.ELEMENT, 200, "The element has an unexpected format", None),
     (Code.E0204, Category.ELEMENT, 504, "Timed out while looking for the element", _NOT_FOUND_HINT),
     (Code.E0205, Category.ELEMENT, 400, "The element locator is not valid",
-     "Use text, an XPath, css=, id: or the file name of an image."),
+     "Use text, an XPath, css=, id:, flutter:key= or the file name of an image."),
     (Code.E0206, Category.ELEMENT, 409, "Unknown popup on screen",
      "Add a rule for this popup to popup_rules.json, or close it before this step."),
     (Code.E0301, Category.SCREENSHOT, 400, "Screenshots are off", None),

@@ -269,6 +269,7 @@ class Config(BaseModel):
                 {"appium_find_element": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"appium_page_source": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"appium_screenshot": DependencyConfig(enabled=False, url=None, capabilities={})},
+                {"appium_flutter": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"camera_screenshot": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"selenium_find_element": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"selenium_screenshot": DependencyConfig(enabled=False, url=None, capabilities={})},

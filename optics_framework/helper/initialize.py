@@ -133,7 +133,7 @@ driver_sources:
         headless: false
 
 elements_sources:
-  # Appium locators / page source / web pages / screenshots:
+  # Appium locators / page source / web pages / screenshots / Flutter widgets:
   - appium_find_element:
       enabled: false
   - appium_page_source:
@@ -141,6 +141,9 @@ elements_sources:
   - appium_web:
       enabled: false
   - appium_screenshot:
+      enabled: false
+  # Widget keys, text, types, semantics labels and tooltips. The Appium session needs automationName: Flutter.
+  - appium_flutter:
       enabled: false
   # Selenium locators / page source / screenshots:
   - selenium_find_element:
