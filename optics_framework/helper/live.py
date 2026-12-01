@@ -1212,6 +1212,8 @@ class LiveController:
         concept. The picked device must match the session's configured platform — picking
         a cross-platform device surfaces a clear session-rebuild failure rather than a crash.
         """
+        if self.device is not None:
+            raise OpticsError(Code.E0501, message="config.yaml names the phone of each device; choose one of its devices with /device <identifier>.")
         if not self.supports_device_switching():
             raise OpticsError(
                 Code.E0501,
@@ -1339,7 +1341,7 @@ class LiveController:
         if not model:
             return None
         entry = next(
-            (details for item in self.config.llm_models for _name, details in item.items() if details.enabled),
+            (details for item in self.session.config.llm_models for _name, details in item.items() if details.enabled),
             None,
         )
         if entry is None:
