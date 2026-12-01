@@ -21,3 +21,39 @@ def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch
     session_id = manager.create_session(Config(execution_output_path=output), None, None, None, None)
     manager.terminate_session(session_id)
     assert sorted(path.name for path in (tmp_path / "output").glob("junit_output*.xml")) == ["junit_output.xml"]
+
+
+class _FakeTemplates:
+    def get_template_path(self, name: str):
+        return f"/project/{name}.png"
+
+
+class _FakeSession:
+    def __init__(self):
+        self.request_template_overrides = {}
+        self.inline_templates = {}
+        self.templates = _FakeTemplates()
+
+
+def test_session_template_resolver_precedence():
+    from optics_framework.common.session_manager import SessionTemplateResolver as ReexportedResolver
+    from optics_framework.common.session_template_resolver import SessionTemplateResolver
+
+    assert ReexportedResolver is SessionTemplateResolver
+    session = _FakeSession()
+    resolver = SessionTemplateResolver(session)
+
+    assert resolver.get_template_path("btn") == "/project/btn.png"
+
+    session.inline_templates["btn"] = "/inline/btn.png"
+    assert resolver.get_template_path("btn") == "/inline/btn.png"
+
+    session.request_template_overrides["btn"] = "/override/btn.png"
+    assert resolver.get_template_path("btn") == "/override/btn.png"
+
+    session.templates = None
+    del session.request_template_overrides["btn"]
+    assert resolver.get_template_path("btn") == "/inline/btn.png"
+
+    del session.inline_templates["btn"]
+    assert resolver.get_template_path("btn") is None

@@ -13,6 +13,9 @@ from optics_framework.common.models import TestCaseNode, ElementData, ApiData, M
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_template_resolver import SessionTemplateResolver
+
+__all__ = ["SessionHandler", "SessionTemplateResolver", "Session", "SessionManager"]
 
 
 def _to_dict_list(configs: list) -> list:
@@ -84,31 +87,6 @@ class SessionHandler(ABC):
         pass
 
 
-class SessionTemplateResolver:
-    """
-    Resolves template names to filesystem paths using request overrides,
-    session uploads, and project templates. Used by image detection so that
-    execute requests can supply template images inline or via upload.
-    """
-
-    def __init__(self, session: "Session"):
-        self._session = session
-
-    def get_template_path(self, name: str) -> Optional[str]:
-        """Return path for a template name; checks request overrides, then inline, then project."""
-        overrides = getattr(self._session, "request_template_overrides", None) or {}
-        path = overrides.get(name)
-        if path is not None:
-            return path
-        inline = getattr(self._session, "inline_templates", None) or {}
-        path = inline.get(name)
-        if path is not None:
-            return path
-        if self._session.templates is not None:
-            return self._session.templates.get_template_path(name)
-        return None
-
-
 class Session:
     """Represents a single execution session with config and optics."""
 
@@ -172,6 +150,20 @@ class Session:
         self.keyword_lock = asyncio.Lock()
 
 
+def _terminate_session_resources(session: "Session") -> None:
+    """Close active drivers, element sources, and inline templates owned by a session."""
+    for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+        try:
+            driver.terminate()
+        except Exception as e:
+            internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+    try:
+        session.optics.close_element_sources()
+    except Exception as e:
+        internal_logger.warning("Failed to close the element sources: %s", e)
+    session.inline_templates.clear()
+
+
 class SessionManager(SessionHandler):
     """Manages sessions in memory for both local and hosted execution."""
 
@@ -198,17 +190,7 @@ class SessionManager(SessionHandler):
         """Terminates a session and cleans up resources."""
         session: Session | None = self.sessions.pop(session_id, None)
         if session:
-            # Every fallback driver, not just the first that answers: a later one may have a browser open.
-            for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
-                try:
-                    driver.terminate()
-                except Exception as e:
-                    internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
-            try:
-                session.optics.close_element_sources()
-            except Exception as e:
-                internal_logger.warning("Failed to close the element sources: %s", e)
-            session.inline_templates.clear()
+            _terminate_session_resources(session)
         _release(session_id, getattr(session, "_session_dir", None))
 
     def terminate_all(self) -> None:
