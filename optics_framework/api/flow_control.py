@@ -15,6 +15,7 @@ from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
+from optics_framework.common.logging_config import internal_logger, execution_logger, mask_secrets, redact_secret_values, is_secret_name
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
@@ -1164,18 +1165,18 @@ class FlowControl:
             raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
-        """Append one JSON object per call, so no URL or response text can forge another record."""
+        """Append one JSON object per call, so no URL or response text can forge another record. Secrets are masked."""
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
             "url": url,
-            "headers": headers,
-            "body": body,
+            "headers": redact_secret_values(headers),
+            "body": redact_secret_values(body),
             "status_code": response.status_code,
-            "response_body": self._response_body(response),
+            "response_body": redact_secret_values(self._response_body(response)),
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, default=str) + "\n")
+            f.write(mask_secrets(json.dumps(record, default=str)) + "\n")
 
     def _write_api_har(
         self,
@@ -1190,12 +1191,12 @@ class FlowControl:
     ):
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
+        query_string = self._masked_name_value_pairs(parse_qsl(parsed_url.query))
 
         post_data = None
         request_body_size = 0
         if body:
-            request_body_text = json.dumps(body)
+            request_body_text = json.dumps(redact_secret_values(body))
             request_body_size = len(request_body_text.encode("utf-8"))
             post_data = {"mimeType": "application/json", "text": request_body_text}
 
@@ -1207,7 +1208,7 @@ class FlowControl:
                 "url": url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [{"name": k, "value": v} for k, v in headers.items()],
+                "headers": self._masked_name_value_pairs(headers.items()),
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
@@ -1218,13 +1219,11 @@ class FlowControl:
                 "statusText": response.reason,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [
-                    {"name": k, "value": v} for k, v in response.headers.items()
-                ],
+                "headers": self._masked_name_value_pairs(response.headers.items()),
                 "content": {
                     "size": len(response.content),
                     "mimeType": response.headers.get("Content-Type", ""),
-                    "text": response.text,
+                    "text": self._masked_response_text(response),
                 },
                 "redirectURL": response.headers.get("Location", ""),
                 "headersSize": -1,
@@ -1238,7 +1237,22 @@ class FlowControl:
             },
         }
 
-        _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
+        _append_har_entry(har_file_path, mask_secrets(json.dumps(har_entry)).encode("utf-8"))
+
+    @staticmethod
+    def _masked_name_value_pairs(pairs) -> list[dict[str, str]]:
+        """``(name, value)`` pairs as HAR header/queryString objects, secret-named names masked, e.g. Authorization, api_key."""
+        return [
+            {"name": name, "value": "****" if is_secret_name(str(name)) else value}
+            for name, value in pairs
+        ]
+
+    def _masked_response_text(self, response) -> str:
+        """Response text with secret-named JSON fields masked; non-JSON text passes through."""
+        try:
+            return json.dumps(redact_secret_values(response.json()))
+        except ValueError:
+            return response.text
 
     def _process_response(self, response: requests.Response, api_def) -> None:
         """Extracts data from the response and saves it to session elements."""

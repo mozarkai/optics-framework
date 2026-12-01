@@ -253,6 +253,7 @@ Run context → kernel → `utils` → project model → event contract → repo
 - `failed_steps_elements.json` — the screen elements each failed step left, in the MCP elements format (`TestRunner._save_failure_elements`, `test_runnner.py:672`), written once at the end of the run by `_write_failed_steps_elements` (`test_runnner.py:675`).
 - the end-of-run screenshot + page source (`_capture_end_of_run_artifacts`, `test_runnner.py:725`).
 - `<time>-failure_<test case>.jpg` + page source per failed test case (`TestRunner._capture_failure_artifacts`, `test_runnner.py:748`).
+- api_details.log + api_details.har — one JSON record / HAR entry per Invoke API call (FlowControl._execute_request, flow_control.py:1038); header, body and response secrets masked through mask_secret_values + mask_secrets (_write_api_log :1080, _write_api_har :1094).
 
 ## Working agreement
 
