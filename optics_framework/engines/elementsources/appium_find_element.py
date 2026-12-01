@@ -8,9 +8,12 @@ from selenium.common.exceptions import NoSuchElementException
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import utils
+from optics_framework.common import platform_locators, utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
+
+
+_warned: set[str] = set()
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -94,13 +97,35 @@ class AppiumFindElement(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
+        if element_type == platform_locators.NATIVE:
+            return self._native_query(element) is not None
         return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
 
     def _web_ui(self) -> bool:
         return bool(getattr(self.driver, "is_web_ui", lambda: False)())
 
+    def _native_query(self, element: str) -> Optional[tuple[str, str]]:
+        """The platform lookup ``element`` names, when the platform in front answers it."""
+        found = platform_locators.find(element)
+        if found is None or self.driver is None:
+            return None
+        locator, query = found
+        by = locator.by_on(getattr(self.driver, "native_ui_platform", lambda: None)())
+        if not (by and query):
+            return None
+        if locator.deprecation and locator.prefix not in _warned:
+            _warned.add(locator.prefix)
+            internal_logger.warning(locator.deprecation)
+        return by, query
+
     def _query(self, element: str, element_type: str) -> tuple[str, str]:
         """How the driver looks ``element`` up; on a TV the app's DOM holds the text."""
+        if element_type == platform_locators.NATIVE:
+            query = self._native_query(element)
+            if query is None:
+                # Another platform's locator: not found here, so the next value of the element is tried.
+                raise ElementNotFound(element)
+            return query
         if element_type == "CSS":
             return AppiumBy.CSS_SELECTOR, utils.without_prefix(element, "css=")
         if element_type == "Class":
@@ -127,7 +152,7 @@ class AppiumFindElement(ElementSourceInterface):
             return None
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
-        elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
+        elif element_type in ('Text', 'Class', platform_locators.NATIVE) or (element_type == 'CSS' and self._web_ui()):
             by, value = self._query(element, element_type)
             position = 0 if index is None else index
             try:

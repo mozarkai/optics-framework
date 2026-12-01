@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import utils
+from optics_framework.common import platform_locators, utils
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
@@ -238,6 +238,36 @@ class TextElementStrategy(LocatorStrategy):
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
         # Supports Text, CSS and Class types since element sources handle CSS and Class selectors too
         return element_type in ("Text", "CSS", "Class") and LocatorStrategy._is_method_implemented(element_source, "locate")
+
+
+class PlatformLocatorStrategy(LocatorStrategy):
+    """A lookup one platform registered (``platform_locators``), sent to the element sources that answer it."""
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+        self._element_source = element_source
+        self._strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
+        return self.element_source.locate(element, index)
+
+    def can_assert(self, element: str) -> bool:
+        # The interface's can_locate says yes to everything; a source answers a platform's
+        # lookup only when its own can_locate says it does.
+        own = type(self.element_source).can_locate is not ElementSourceInterface.can_locate
+        return own and self.element_source.can_locate(element)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        return self.element_source.check_elements(elements, visible), None
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type == platform_locators.NATIVE and LocatorStrategy._is_method_implemented(element_source, "locate")
 
 class TextDetectionStrategy(LocatorStrategy):
     """Strategy for locating text elements using text detection."""
@@ -746,6 +776,9 @@ class StrategyFactory:
         self.image_detection = image_detection
         self.strategy_manager = strategy_manager
         self._registry = [
+            # Only a "Native" element reaches it, and no other strategy takes one, so its place
+            # in the order changes nothing for the locators that came before it.
+            (PlatformLocatorStrategy, platform_locators.NATIVE, {"strategy_manager": self.strategy_manager}, 0),
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),

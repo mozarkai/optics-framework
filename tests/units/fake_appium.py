@@ -40,10 +40,12 @@ class Element:
 class AppiumServer:
     """Each command the client sends is logged, then answered from ``answers`` by its name, or by its script's name:
     an exception is raised, a callable is called with the command's arguments, anything else is returned. A script
-    that is not a ``mobile:`` command and has no answer of its own runs in the page, answered as ``"page script"``."""
+    that is not a ``mobile:`` command and has no answer of its own runs in the page, answered as ``"page script"``.
+    ``native`` maps a platform's own lookup, ``(by, query)``, to the XPath of the nodes the device answers it with."""
 
-    def __init__(self, answers=None, page="<hierarchy/>", device=None):
+    def __init__(self, answers=None, page="<hierarchy/>", device=None, native=None):
         self.answers, self.page, self.device = dict(answers or {}), page, dict(device or {})
+        self.native, self.finds = dict(native or {}), []
         self.log, self.sessions, self.front = [], 0, None
 
     def received(self, command, *args):
@@ -76,7 +78,12 @@ class AppiumServer:
         return [entry for entry in self.log if entry[0] in names]
 
     def nodes(self, by, value):
-        if by == AppiumBy.CLASS_NAME:
+        self.finds.append((by, value))
+        if by.startswith(("-android ", "-ios ")):
+            if (by, value) not in self.native:
+                raise NotImplementedError(f"the fake device has no answer for {by} {value!r}")
+            value = self.native[(by, value)]
+        elif by == AppiumBy.CLASS_NAME:
             value = f"//*[@class='{value}']"
         elif by == AppiumBy.ACCESSIBILITY_ID:
             value = f"//*[@name='{value}']"

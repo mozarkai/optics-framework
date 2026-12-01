@@ -24,6 +24,7 @@ from optics_framework.common.logging_config import (
 )
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common import test_context
+from optics_framework.common import platform_locators
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 TEXT_ONLY_PREFIX = "text_only:"
@@ -342,6 +343,8 @@ def determine_element_type(element):
 
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
+    if platform_locators.is_native(element):
+        return platform_locators.NATIVE
     if el.startswith(ID_PREFIX):
         return "XPath"
     if el.endswith((".jpg", ".jpeg", ".png", ".bmp")):
