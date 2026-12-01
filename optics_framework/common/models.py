@@ -4,7 +4,7 @@ from collections.abc import Iterator, MutableMapping
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from optics_framework.common.logging_config import internal_logger, register_marked_secret, secret_of
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
 
 # State Enum
@@ -245,8 +245,11 @@ class ElementData(BaseModel):
     def for_device(self, device: str, values: Dict[str, Dict[str, str]]) -> "ElementData":
         """This store as ``device`` reads it; ``values`` holds the values of each device of the run."""
         held = {name: holder for holder in [*values, device] for name in values[holder]}
-        for value in values[device].values():
+        for name, value in values[device].items():
             register_marked_secret(value)
+            if (secret := secret_of(name, value)) is not None:
+                # Serve, MCP and the SDK build Config from a dict, so no config-file walk registers these.
+                self.secrets.add(secret)
         return ElementData.model_construct(elements=DeviceValues(values[device], held, self.elements), secrets=self.secrets)
 
     def remove_element(self, name: str):
