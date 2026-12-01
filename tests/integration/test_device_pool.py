@@ -465,7 +465,8 @@ def test_devices_that_book_one_seat_at_the_same_moment_find_a_double_booking(tmp
     root = ET.parse(folder / "execution_output" / "junit_output.xml").getroot()  # nosec B314
     failures = sorted(failure.get("message") for failure in root.iter("failure"))
     double = "'Booked: exactly 1' does not hold: Booked on PH1, PH2."
-    assert (result.returncode, failures) == ((1, [double, double]) if server == "racy" else (0, []))
+    racy = server == "racy"
+    assert (result.returncode, failures) == (1 if racy else 0, [double, double] if racy else [])
 
 
 def test_a_run_of_one_device_goes_on_at_a_meeting_and_checks_its_own_value(tmp_path, cli, chrome, seats):
