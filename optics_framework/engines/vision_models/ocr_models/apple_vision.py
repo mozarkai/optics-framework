@@ -68,6 +68,32 @@ def _cover(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
     return width * height / smaller if smaller else 0.0
 
 
+def _covered_width(boxes: list) -> int:
+    """How much of the x axis the boxes cover together, gaps left out."""
+    covered, reach = 0, None
+    for left, _, right, _ in sorted(boxes):
+        start = left if reach is None else max(left, reach)
+        covered += max(0, right - start)
+        reach = right if reach is None else max(reach, right)
+    return covered
+
+
+def _with_whole_frame_line(kept: list, line: tuple) -> list:
+    """``kept`` tile lines with one whole-frame line merged in.
+
+    A line no tile line covers is added. One clearly wider than what the tile lines it covers span together
+    has found pieces of it (a cut word left a piece short of the tile edge), so it replaces them. Otherwise both read the same
+    line, and the whole-frame reading replaces the tile's only when Vision is more confident in it.
+    """
+    box, _, confidence = line
+    covered = [other for other in kept if _cover(box, other[0]) >= UNCOVERED_LINE_COVER]
+    if covered:
+        wider = box[2] - box[0] > _covered_width([other[0] for other in covered]) + 2 * (box[3] - box[1])
+        if not wider and confidence <= max(other[2] for other in covered):
+            return kept
+    return [other for other in kept if all(other is not piece for piece in covered)] + [line]
+
+
 class AppleVisionHelper(TextInterface):
     """OCR with the macOS Vision framework."""
 
@@ -125,8 +151,7 @@ class AppleVisionHelper(TextInterface):
         kept = self._read_tiles(input_data)
         for corners, text, confidence in self._read(input_data):
             box = (corners[0][0], corners[0][1], corners[2][0], corners[2][1])
-            if all(_cover(box, other[0]) < UNCOVERED_LINE_COVER for other in kept):
-                kept.append((box, text, confidence))
+            kept = _with_whole_frame_line(kept, (box, text, confidence))
         kept.sort(key=lambda found: (found[0][1], found[0][0]))
         results = [([(left, top), (right, top), (right, bottom), (left, bottom)], text, confidence)
                    for (left, top, right, bottom), text, confidence in kept]

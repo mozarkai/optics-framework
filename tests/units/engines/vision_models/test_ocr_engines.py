@@ -122,3 +122,61 @@ def test_apple_vision_reads_small_text_on_large_frames(size):
         x, y = found[1]
         assert left - 4 <= x <= right + 4, f"{text!r} tapped at x={x}, drawn at {boxes[text]}"
         assert top - 4 <= y <= bottom + 4, f"{text!r} tapped at y={y}, drawn at {boxes[text]}"
+
+
+FULL_LINE = "Your subscription renews automatically at the end of every billing period"
+
+
+def _position_frame() -> np.ndarray:
+    """A 2560x1440 frame whose pixels hold their own position, so a tile's first pixel names its origin."""
+    ys, xs = np.mgrid[0:1440, 0:2560]
+    return np.dstack([xs // 16, ys // 16, np.zeros_like(xs)]).astype(np.uint8)
+
+
+def _vision_reads(whole: list, by_tile_origin: dict):
+    """A stand-in for one Vision request: what it reads on the whole frame, and on the tile at each origin."""
+    def read(frame):
+        if frame.shape[:2] == (1440, 2560):
+            return whole
+        return by_tile_origin.get((int(frame[0, 0, 0]) * 16, int(frame[0, 0, 1]) * 16), [])
+    return read
+
+
+def _line(left, top, right, bottom, text, confidence=1.0):
+    return [(left, top), (right, top), (right, bottom), (left, bottom)], text, confidence
+
+
+@pytest.mark.skipif(not os.path.exists("/System/Library/Frameworks/Vision.framework"), reason="Apple Vision runs on macOS only")
+@pytest.mark.parametrize(
+    ("whole", "tiles", "lookup", "read"),
+    [
+        pytest.param(
+            [_line(500, 400, 1700, 417, FULL_LINE)],
+            {(0, 0): [_line(500, 400, 1180, 417, "Your subscription renews automatically")],
+             (960, 0): [_line(400, 400, 740, 417, "of every billing period")]},
+            FULL_LINE, [FULL_LINE], id="whole line replaces a piece a tile cut short of its edge",
+        ),
+        pytest.param(
+            [_line(200, 900, 330, 915, "Setings", 0.5)],
+            {(0, 640): [_line(200, 260, 330, 275, "Settings")]},
+            "Settings", ["Settings"], id="same line twice keeps the more confident reading",
+        ),
+        pytest.param(
+            [_line(200, 900, 330, 915, "Settings")],
+            {(0, 640): [_line(200, 260, 330, 275, "Setings", 0.5)]},
+            "Settings", ["Settings"], id="a more confident whole-frame reading wins",
+        ),
+    ],
+)
+def test_apple_vision_merges_tile_and_whole_frame_readings(monkeypatch, whole, tiles, lookup, read):
+    pytest.importorskip("Vision")
+    from optics_framework.engines.vision_models.ocr_models.apple_vision import AppleVisionHelper
+
+    ocr = AppleVisionHelper({})
+    monkeypatch.setattr(ocr, "_read", _vision_reads(whole, tiles))
+    frame = _position_frame()
+
+    _, results = ocr.detect_text(frame)
+
+    assert [text for _, text, _ in results] == read
+    assert ocr.find_element(frame, lookup, strict=True)
