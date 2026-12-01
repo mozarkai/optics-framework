@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.helper import abort, cli
+from optics_framework.helper import abort, cli, environment
 from optics_framework.helper.environment import EnvKind, Environment
 
 
@@ -49,7 +49,7 @@ def _env(kind, *, manager=None, has_pip=True):
 
 class TestReinstallGuidance:
     @pytest.mark.parametrize("env, expected", [
-        (_env(EnvKind.VENV), "pip install --force-reinstall"),
+        (_env(EnvKind.VENV), "/py -m pip install --force-reinstall"),
         (_env(EnvKind.VENV, has_pip=False), "uv pip install"),
         (_env(EnvKind.TOOL, manager="pipx", has_pip=False), "pipx reinstall"),
         (_env(EnvKind.TOOL, manager="uv", has_pip=False), "uv tool install --reinstall"),
@@ -58,6 +58,14 @@ class TestReinstallGuidance:
     def test_command_matches_the_environment(self, monkeypatch, env, expected):
         monkeypatch.setattr(abort, "detect", lambda: env)
         assert abort.reinstall_guidance()[-1].strip().startswith(expected)
+
+    def test_pip_hint_quotes_a_python_path_with_spaces(self, monkeypatch):
+        env = Environment(kind=EnvKind.VENV, python="/my env/bin/python",
+                          prefix="/my env", has_pip=True, writable=True)
+        monkeypatch.setattr(abort, "detect", lambda: env)
+        monkeypatch.setattr(environment.os, "name", "posix")
+        hint = abort.reinstall_guidance()[-1].strip()
+        assert hint.startswith("'/my env/bin/python' -m pip install")
 
 
 class TestStartupImportGuard:

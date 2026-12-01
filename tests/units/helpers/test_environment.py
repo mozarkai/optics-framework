@@ -98,3 +98,21 @@ class TestPlanInstall:
         plan = plan_install(_env(EnvKind.CONDA, manager="conda"), [SPEC])
         assert plan.command is None
         assert "numpy" in plan.note
+
+
+class TestPipCommand:
+    def test_posix_quotes_paths_with_spaces(self, monkeypatch):
+        monkeypatch.setattr(environment.os, "name", "posix")
+        assert environment.pip_command("/a b/bin/python", "uninstall", "x") == (
+            "'/a b/bin/python' -m pip uninstall x")
+
+    def test_posix_plain_path_is_unquoted(self, monkeypatch):
+        monkeypatch.setattr(environment.os, "name", "posix")
+        assert environment.pip_command("/p/bin/python", "install", "x") == (
+            "/p/bin/python -m pip install x")
+
+    def test_windows_uses_double_quotes(self, monkeypatch):
+        monkeypatch.setattr(environment.os, "name", "nt")
+        assert environment.pip_command(
+            "C:\\Program Files\\Py\\python.exe", "install", "x") == (
+            '"C:\\Program Files\\Py\\python.exe" -m pip install x')
