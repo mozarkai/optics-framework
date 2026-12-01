@@ -7,7 +7,27 @@
   <promo-card id="winter" title="Winter sale"></promo-card>
   <checkout-panel></checkout-panel>
   <p id="status">Not paid</p>
+  <name-field id="first" label="First name"></name-field>
+  <name-field id="last" label="Last name"></name-field>
+  <slotted-note>Summary</slotted-note>
+  <clip-box style="display: block; overflow: hidden; height: 30px"></clip-box>
   <script>
+    customElements.define("name-field", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML =
+          `<label for="field">${this.getAttribute("label")}</label> <input id="field">`;
+      }
+    });
+    customElements.define("slotted-note", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = "<slot></slot><h3>Details</h3>";
+      }
+    });
+    customElements.define("clip-box", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<div style="height: 60px"></div><button>Clipped</button>';
+      }
+    });
     customElements.define("promo-card", class extends HTMLElement {
       connectedCallback() {
         const root = this.attachShadow({ mode: "open" });

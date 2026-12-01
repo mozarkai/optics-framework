@@ -482,7 +482,8 @@ async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
         session_id = await _core_session(client, "shadow.html")
         try:
             resource = await client.read_resource(f"optics://session/{session_id}/elements")
-            rows = [(el["label"], el.get("loc")) for el in json.loads(resource[0].text)]
+            elements = json.loads(resource[0].text)
+            rows = [(el["label"], el.get("loc")) for el in elements]
 
             # Playwright's css reaches into open shadow roots and its xpath does not, so each row gets
             # a css locator that only its element matches across every root: two "Apply" buttons need their host.
@@ -491,6 +492,13 @@ async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
             assert ("Apply", "css=#winter button.apply") in rows
             assert ("Coupon code", 'css=input[placeholder="Coupon code"]') in rows
             assert ("Pay now", 'css=[data-testid="pay"]') in rows
+            # Each root is its own tree: a label names the field beside it, and the host's text
+            # does not swallow the root's own heading.
+            assert ("First name", "css=#first #field") in rows
+            assert ("Last name", "css=#last #field") in rows
+            assert "Details" in [label for label, _ in rows]
+            # A host that clips its root hides what lies outside it.
+            assert [el.get("offscreen") for el in elements if el["label"] == "Clipped"] == [True]
 
             async def run(tool, **params):
                 await client.call_tool(tool, {"session_id": session_id, **params})

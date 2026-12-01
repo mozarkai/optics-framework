@@ -67,8 +67,10 @@ PAGE_HTML_JS = r"""
 """
 
 # The element at a path of the parsed page. document.evaluate cannot enter a shadow root, so a path through
-# one is walked step by step, the root taking its <template> place as the first child of its host.
+# one is walked step by step, the root taking its <template> place as the first child of its host. up() is a
+# node's parent, or its host at the top of a shadow root.
 NODE_AT_JS = r"""
+    const up = (node) => node.parentElement || node.getRootNode().host || null;
     const nodeAt = (xp) => {
         if (!/\/template(\[\d+\])?\//.test(xp)) {
             return document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
@@ -95,7 +97,7 @@ BOUNDS_JS = r"""
     // [left, top, right, bottom] of the part inside every clipping ancestor and the viewport, or null.
     const shownPart = (el, rect) => {
         let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-        for (let node = el.parentElement; node; node = node.parentElement) {
+        for (let node = up(el); node; node = up(node)) {
             if (window.getComputedStyle(node).overflow === 'visible') continue;
             const clip = node.getBoundingClientRect();
             [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
@@ -291,7 +293,6 @@ SUGGEST_LOCATORS_JS = r"""
         }
         return scopes;
     };
-    const up = (node) => node.parentElement || node.getRootNode().host || null;
     const deepOnly = (sel, el, fits = () => true) => {
         const hits = allScopes().flatMap((scope) => Array.from(cssMatches(sel, scope))).filter(fits);
         return hits.length === 1 && hits[0] === el;
@@ -436,6 +437,23 @@ def _own_text(node: etree.Element) -> str:
     return (node.text or "") + "".join(child.tail or "" for child in node)
 
 
+def _is_shadow_root(node: etree.Element) -> bool:
+    return node.tag == "template" and node.get("shadowrootmode") is not None
+
+
+def _tree_of(node: etree.Element) -> Optional[etree.Element]:
+    """The <template> of the shadow root that holds ``node``, or None in the document."""
+    return next((parent for parent in node.iterancestors() if _is_shadow_root(parent)), None)
+
+
+def _in_tree(node: etree.Element):
+    """``node``'s ancestors in its own tree: the shadow root's <template> ends them."""
+    for parent in node.iterancestors():
+        if _is_shadow_root(parent):
+            return
+        yield parent
+
+
 class WebDomInspector:
     """lxml-side half of the web element sources; :meth:`_inspect_nodes` is the only browser round trip."""
 
@@ -540,7 +558,7 @@ class WebDomInspector:
         """XPath the browser measures bounds with: a unique id, data-testid or name, else the node's path."""
         if node is None or not hasattr(node, "tag"):
             return None
-        if any(parent.tag == "template" and parent.get("shadowrootmode") for parent in node.iterancestors()):
+        if _tree_of(node) is not None:
             return self._build_hierarchical_xpath(node)  # an attribute xpath cannot reach into a shadow root
         index = self._xpath_index(node)
         for attr in _SIMPLE_XPATH_ATTRIBUTES:
@@ -718,22 +736,23 @@ class WebDomInspector:
                 return val
         return self._label_for(node)
 
-    def _labels_by_target(self) -> dict[str, str]:
+    def _labels_by_target(self) -> dict[tuple[Any, str], str]:
+        """Label text by its tree and ``for`` id: an id names a field only in its own document or shadow root."""
         cache = getattr(self, "_label_cache", None)
         if cache is None or cache[0] is not self.tree:
-            labels: dict[str, str] = {}
+            labels: dict[tuple[Any, str], str] = {}
             for label in self.tree.iter("label") if self.tree is not None else ():
                 target = label.attrib.get("for")
-                if target and target not in labels:
-                    labels[target] = " ".join("".join(label.itertext()).split())
+                if target and (_tree_of(label), target) not in labels:
+                    labels[(_tree_of(label), target)] = " ".join("".join(label.itertext()).split())
             cache = self._label_cache = (self.tree, labels)
         return cache[1]
 
     def _label_for(self, node: etree.Element) -> str:
-        named = self._labels_by_target().get(node.attrib.get("id") or "", "")
+        named = self._labels_by_target().get((_tree_of(node), node.attrib.get("id") or ""), "")
         if named or (node.tag or "").lower() not in ("input", "select", "textarea"):
             return named
-        wrapper = next(node.iterancestors("label"), None)
+        wrapper = next((parent for parent in _in_tree(node) if parent.tag == "label"), None)
         if wrapper is not None:
             return " ".join("".join(wrapper.itertext()).split())
         # A bare checkbox or radio button is named by the text right after it.
@@ -771,7 +790,7 @@ class WebDomInspector:
         return bool(self._web_element_actions(node))
 
     def _has_web_folding_ancestor(self, node: etree.Element) -> bool:
-        return any(self._web_folds_text(parent) for parent in node.iterancestors())
+        return any(self._web_folds_text(parent) for parent in _in_tree(node))
 
     def _has_actionable_web_descendant(self, node: etree.Element) -> bool:
         return any(self._web_element_actions(child) for child in node.iterdescendants(etree.Element))
@@ -860,7 +879,7 @@ class WebDomInspector:
         return " ".join(parts)
 
     def _has_web_line_ancestor(self, node: etree.Element) -> bool:
-        return any(self._is_web_line(parent) for parent in node.iterancestors())
+        return any(self._is_web_line(parent) for parent in _in_tree(node))
 
     def _has_web_content_descendant(self, node: etree.Element) -> bool:
         for child in node.iterdescendants(etree.Element):
