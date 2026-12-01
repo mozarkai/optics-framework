@@ -8,9 +8,9 @@ from optics_framework.common.agent_core import Focus
 from optics_framework.common.error import Code
 from optics_framework.common.models import ElementData
 from optics_framework.helper import live_tui
-from optics_framework.helper.live import ActionStatus, LiveController
+from optics_framework.helper.live import ActionResult, ActionStatus, LiveController
 
-pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
+pytestmark = pytest.mark.white_box
 
 
 class _Recorder:
@@ -99,60 +99,56 @@ def test_unknown_keyword_suggests_closest_match():
     assert result.message.startswith("Unknown keyword: 'launche_app now'")
 
 
-class _FakeApp:
-    def __init__(self, rows=40, columns=100):
-        self.exited = False
-        self.output = SimpleNamespace(
-            get_size=lambda: SimpleNamespace(rows=rows, columns=columns)
-        )
-
-    def exit(self):
-        self.exited = True
-
-    def invalidate(self):
-        pass
-
-
-def _tui_with_stubbed_app(monkeypatch, rows=40, columns=100):
-    """A real LiveTUI over a bare controller; get_app/_info stubbed so no tty is needed."""
-    controller = SimpleNamespace(saved=True, recorded=[])
-    tui = live_tui.LiveTUI(controller)
-    app = _FakeApp(rows=rows, columns=columns)
-    messages: list[str] = []
-    monkeypatch.setattr(live_tui, "get_app", lambda: app)
-    monkeypatch.setattr(tui, "_info", lambda msg, raw="": messages.append(msg))
-    return tui, app, messages
+def _bare_tui_controller():
+    return SimpleNamespace(
+        saved=True,
+        recorded=[],
+        live_log_path=None,
+        active_target=lambda: "mock:target",
+        keyword_names=lambda: ["launch_app"],
+        keyword_signature=lambda kw: "launch_app" if kw == "launch_app" else None,
+        element_names=lambda: [],
+        element_first_locator=lambda _name: None,
+        run_keyword=lambda raw: ActionResult(raw=raw, status=ActionStatus.PASS),
+        supports_adb_hotplug=lambda: False,
+    )
 
 
 @pytest.mark.parametrize("word", ["quit", "exit", "Quit"])
-def test_bare_quit_and_exit_behave_like_slash_quit(monkeypatch, word):
-    tui, app, messages = _tui_with_stubbed_app(monkeypatch)
+async def test_bare_quit_and_exit_behave_like_slash_quit(word):
+    tui = live_tui.LiveTUI(_bare_tui_controller())
+    async with tui.run_test() as pilot:
+        await tui.workers.wait_for_complete()
+        await pilot.press(*word, "enter")
+        await pilot.pause()
 
-    tui._submit(word)
-
-    assert app.exited is True
-    assert messages == []
-
-
-def _popup_text(tui) -> str:
-    return "".join(text for _style, text in tui._render_popup())
-
-
-def test_help_popup_fits_a_short_terminal_by_scrolling(monkeypatch):
-    tui, _app, _messages = _tui_with_stubbed_app(monkeypatch, rows=12)
-
-    tui._submit("/help")
-    layout = tui._popup_layout()
-    assert layout.visible == tui._popup_viewport()[0] - 1  # one row for the indicator
-    for _ in range(layout.max_scroll):
-        tui._scroll_popup(1)
-
-    assert "Press Esc to close this help." in _popup_text(tui)
+    assert tui.is_running is False
+    assert tui.return_code == 0
+    assert not any("unsaved" in (e.message or "") for e in tui.entries)
 
 
-def test_short_popup_renders_without_a_scroll_indicator(monkeypatch):
-    tui, _app, _messages = _tui_with_stubbed_app(monkeypatch)
+async def test_help_popup_fits_a_short_terminal_by_scrolling():
+    tui = live_tui.LiveTUI(_bare_tui_controller())
+    async with tui.run_test(size=(80, 12)) as pilot:
+        await tui.workers.wait_for_complete()
+        await pilot.press(*"/help", "enter")
+        await pilot.pause()
+        footer = tui.screen.query_one("#popup-footer")
+        assert footer.display is True
+        await pilot.press("pagedown", "pagedown", "pagedown")
+        await pilot.pause()
+        scroll = tui.screen.query_one("#popup-scroll")
+        assert scroll.scroll_y > 0
+        assert "Press Esc to close this help." in str(tui.screen.query_one("#popup-body").render())
 
-    tui.open_popup("Elements", " No named elements found in this project. ")
 
-    assert _popup_text(tui) == " No named elements found in this project. "
+async def test_short_popup_renders_without_a_scroll_indicator():
+    tui = live_tui.LiveTUI(_bare_tui_controller())
+    async with tui.run_test(size=(80, 24)) as pilot:
+        await tui.workers.wait_for_complete()
+        await pilot.press(*"/elements", "enter")
+        await pilot.pause()
+        assert "No named elements found in this project." in str(
+            tui.screen.query_one("#popup-body").render()
+        )
+        assert tui.screen.query_one("#popup-footer").display is False

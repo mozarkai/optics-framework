@@ -5,9 +5,6 @@ import subprocess  # nosec B404
 import sys
 
 import pytest
-from prompt_toolkit.application import create_app_session
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.output import DummyOutput
 
 from optics_framework.common import logging_config
 from optics_framework.helper.cli import main
@@ -67,13 +64,6 @@ def set_home(monkeypatch, path) -> None:
     play and tests silently assert against it."""
     monkeypatch.setenv("HOME", str(path))
     monkeypatch.setenv("USERPROFILE", str(path))
-
-
-@pytest.fixture
-def pt_app_session():
-    with create_pipe_input() as pipe_input:
-        with create_app_session(input=pipe_input, output=DummyOutput()):
-            yield
 
 
 @pytest.fixture(scope="session")
