@@ -87,31 +87,30 @@ class RemoteOCR(TextInterface):
         else:
             raise TypeError("Unsupported input_data type for detect_text")
 
-    def _parse_ocr_results(self, result: Dict[str, Any]) -> Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]:
+    @staticmethod
+    def _clean_bbox(bbox: Any) -> List[Tuple[int, int]]:
+        if not isinstance(bbox, list) or len(bbox) < 4:
+            return []
+        clean_bbox: List[Tuple[int, int]] = []
+        for pt in bbox:
+            try:
+                clean_bbox.append((int(float(pt[0])), int(float(pt[1]))))
+            except (TypeError, ValueError, IndexError) as ex:
+                internal_logger.debug("Skipping malformed bbox point %r: %s", pt, ex)
+        return clean_bbox if len(clean_bbox) >= 4 else []
+
+    def _parse_ocr_results(self, result: Dict[str, Any]) -> Tuple[str, List[Tuple[List[Tuple[int, int]], str, Optional[float]]]]:
         """Helper to parse OCR API results into expected format."""
-        formatted_results: List[Tuple[List[Tuple[int, int]], str, float]] = []
+        formatted_results: List[Tuple[List[Tuple[int, int]], str, Optional[float]]] = []
         texts: List[str] = []
         for item in result.get("results", []):
             text = item.get("text", "")
-            bbox = item.get("bbox", [])
-            confidence = float(item.get("confidence", 0.0))
-
-            # Normalize bbox coords to a list of (int, int) tuples
-            if isinstance(bbox, list) and len(bbox) >= 4:
-                clean_bbox: List[Tuple[int, int]] = []
-                for pt in bbox:
-                    try:
-                        x = int(float(pt[0]))
-                        y = int(float(pt[1]))
-                        clean_bbox.append((x, y))
-                    except (TypeError, ValueError, IndexError) as ex:
-                        internal_logger.debug("Skipping malformed bbox point %r: %s", pt, ex)
-                        # skip this point and continue parsing remaining points
-                        continue
-
-                if len(clean_bbox) >= 4:
-                    formatted_results.append((clean_bbox, text, confidence))
-                    texts.append(text)
+            raw_conf = item.get("confidence")
+            confidence = float(raw_conf) if raw_conf is not None else None
+            clean_bbox = self._clean_bbox(item.get("bbox", []))
+            if clean_bbox:
+                formatted_results.append((clean_bbox, text, confidence))
+                texts.append(text)
 
         detected_text = " ".join(t for t in texts if t)
         return detected_text, formatted_results

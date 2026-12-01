@@ -36,7 +36,7 @@ class PytesseractHelper(TextInterface):
                 y = data["top"][i]
                 w = data["width"][i]
                 h = data["height"][i]
-                conf = float(data["conf"][i]) if data["conf"][i] != '-1' else 0.0
+                conf = float(data["conf"][i]) / 100.0 if data["conf"][i] != '-1' else 0.0
 
                 # Build 4-point bounding box
                 top_left = (x, y)

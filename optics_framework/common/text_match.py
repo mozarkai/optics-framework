@@ -34,16 +34,14 @@ class _Token(NamedTuple):
 
 
 def _normalized_confidence(raw: Any) -> float | None:
-    """Normalize OCR confidence to ``[0.0, 1.0]`` (scaling 0-100 engines like Tesseract), else ``None``."""
+    """Return OCR confidence as a non-negative float, or ``None`` when absent."""
     if raw is None or isinstance(raw, bool):
         return None
     try:
         score = float(raw)
     except (TypeError, ValueError):
         return None
-    if score < 0:
-        return 0.0
-    return score / 100.0 if score > 1.0 else score
+    return max(score, 0.0)
 
 
 def _normalized(text: str) -> str:
