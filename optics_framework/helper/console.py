@@ -1,3 +1,4 @@
+import io
 import sys
 from rich.console import Console
 class _StdoutReplacingUnencodable:
@@ -25,3 +26,8 @@ def can_encode(console: Console, text: str) -> bool:
     except (UnicodeEncodeError, LookupError):
         return False
     return True
+def replace_unencodable_output() -> None:
+    """Make stdout and stderr write "?" for a character their encoding lacks, instead of raising."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")

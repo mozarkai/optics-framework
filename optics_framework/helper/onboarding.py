@@ -16,6 +16,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from optics_framework.common.optics_home import optics_home
+from optics_framework.helper.console import can_encode
 from optics_framework.helper.version import VERSION
 
 _console = Console()
@@ -76,7 +77,8 @@ def welcome(first_run: bool = False) -> None:
     ``first_run`` is True a friendly greeting is prepended."""
     body = Text()
     if first_run:
-        body.append("👋 First time here? We'll walk you through it.\n\n")
+        wave = "👋 " if can_encode(_console, "👋") else ""
+        body.append(f"{wave}First time here? We'll walk you through it.\n\n")
     body.append("Optics drives real phones and browsers with plain-English "
                 "test steps — no code required.\n\n")
     body.append("Golden path:\n", style="bold")
