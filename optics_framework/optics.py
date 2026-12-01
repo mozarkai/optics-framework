@@ -25,6 +25,7 @@ from optics_framework.common.config_handler import (
     config_from,
     load_project_yaml,
     parse_yaml,
+    resolve_config_file,
 )
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import SessionManager
@@ -353,7 +354,8 @@ class Optics:
             with open(config_file_path, "r", encoding="utf-8") as file:
                 config_content = file.read()
 
-            self.setup(config=self._parse_config_string(config_content))
+            config = self._parse_config_string(config_content)
+            self.setup(config=resolve_config_file(config, str(Path(config_file_path).absolute().parent)))
 
         except FileNotFoundError as exc:
             raise FileNotFoundError(
