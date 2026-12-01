@@ -20,6 +20,7 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
+    read_api_files,
     read_popup_rules,
 )
 from optics_framework.common.session_manager import SessionManager
@@ -822,10 +823,7 @@ class BaseRunner:
             self.elements_data.elements[name] = list(values)
 
     def _load_api_data(self, api_files):
-        self.api_data: ApiData = ApiData()
-        for file_path in api_files:
-            reader = self.yaml_reader  # API files are expected to be YAML
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+        self.api_data: ApiData = read_api_files(api_files)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
