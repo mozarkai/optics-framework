@@ -89,6 +89,19 @@ def load_modules(module_files: List[str]) -> ModuleData:
     return modules_data
 
 
+def read_test_cases(test_case_files: List[str]) -> Dict[str, Any]:
+    """Every test case the files define, with its steps; a file that cannot be read stops the command."""
+    readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
+    test_cases_data: Dict[str, Any] = {}
+    for file_path in test_case_files:
+        try:
+            test_cases = readers[file_path.endswith(".csv")].read_test_cases(file_path)
+        except OpticsError as e:
+            abort_with_panel([e.message], e.code.value)
+        test_cases_data = merge_dicts(test_cases_data, test_cases, "test_cases")
+    return test_cases_data
+
+
 def discover_templates(project_path: str) -> TemplateData:
     """
     Discover all image templates in the project directory.
@@ -475,9 +488,31 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
             if device not in devices:
                 names = f"names device {device}" if device else "names no device"
                 problems.append(f"{case}: step '{step}' {names}, and config.yaml has {', '.join(devices)}.")
+    return _shortened(problems)
+
+
+def one_device_problems(test_cases: Dict[str, List[str]], devices: Collection[str], device: str) -> List[str]:
+    """Why the suite cannot run whole on ``device`` of the ``devices`` block; empty when it can."""
+    if not devices:
+        return [f"--device {device} picks a device of the devices block, and config.yaml has no devices block."]
+    if device not in devices:
+        return [f"--device {device}: config.yaml has no device {device}; it has {', '.join(devices)}."]
+    # A step that names a device belongs to a test case that needs several devices together.
+    return _shortened([
+        f"{case}: step '{step}' names device {step.device}; a run on one device takes steps that name none."
+        for case, steps in test_cases.items() for step in steps if isinstance(step, DeviceStep)
+    ])
+
+
+def _shortened(problems: List[str]) -> List[str]:
     if len(problems) > _SHOWN_PROBLEMS:
         problems[_SHOWN_PROBLEMS:] = [f"and {len(problems) - _SHOWN_PROBLEMS} more steps."]
     return problems
+
+
+def output_root(config: Config, folder_path: str) -> str:
+    """The folder a run of the project writes its report and captures to."""
+    return config.execution_output_path or os.path.join(folder_path, "execution_output")
 
 
 def populate_module_nodes(
@@ -777,6 +812,7 @@ class RunnerArgs(BaseModel):
     output: OutputMode | None = None
     include: list[str] | None = None
     exclude: list[str] | None = None
+    device: str | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -835,6 +871,8 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
+        if args.device is not None:
+            self._run_on_one_device(args.device)
         self._load_popup_rules()
 
         # Load templates after config is set
@@ -853,16 +891,18 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
-        self.test_cases_data: Dict[str, Any] = {}
-        for file_path in test_case_files:
-            reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
-            try:
-                test_cases = reader.read_test_cases(file_path)
-            except OpticsError as e:
-                abort_with_panel([e.message], e.code.value)
-            self.test_cases_data = merge_dicts(
-                self.test_cases_data, test_cases, "test_cases"
-            )
+        self.test_cases_data: Dict[str, Any] = read_test_cases(test_case_files)
+
+    def _run_on_one_device(self, device: str) -> None:
+        """Every step runs on ``device`` of the devices block, and the run writes to that device's own output folder."""
+        problems = one_device_problems(self.test_cases_data, self.config.devices, device)
+        if problems:
+            abort_with_panel(problems, Code.E0503.value)
+        self.test_cases_data = {
+            case: [DeviceStep(step, device) for step in steps] for case, steps in self.test_cases_data.items()
+        }
+        self.config.execution_output_path = os.path.join(output_root(self.config, self.folder_path), device)
+        os.makedirs(self.config.execution_output_path, exist_ok=True)
 
     def _load_modules(self, module_files):
         self.modules_data: ModuleData = load_modules(module_files)
@@ -1118,10 +1158,11 @@ def execute_main(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    device: str | None = None,
 ):
     """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
-    if not run_project(folder_path, runner, use_printer, include, exclude, output):
+    if not run_project(folder_path, runner, use_printer, include, exclude, output, device):
         sys.exit(1)
 
 
@@ -1132,18 +1173,20 @@ def run_project(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    device: str | None = None,
 ) -> bool:
     """Execute a project; True when nothing failed.
 
     ``include``/``exclude`` replace the selection in config.yaml when either
     is given. ``output`` picks how progress is shown; without it ``use_printer``
-    picks ``auto`` or ``none``. A run that cannot start shows why, writes its
+    picks ``auto`` or ``none``. ``device`` runs the whole suite on that device
+    of the devices block, into its own folder of the output. A run that cannot start shows why, writes its
     report and returns False. Split out of ``execute_main`` so an in-process
     caller can read the outcome instead of catching the ``SystemExit`` the CLI
     reports failure with."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
+        output=output, include=include, exclude=exclude, device=device,
     )
     runner_instance = ExecuteRunner(args)
     problem = _first_start_problem(runner_instance, folder_path) or _connect_problem(runner_instance)

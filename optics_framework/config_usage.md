@@ -309,6 +309,18 @@ While one device runs its steps, the other devices wait. A device server can end
 - OPTICS_DEVICE_IDLE_S: Environment variable. Time in seconds without a command before Optics sends one to a device that waits (default 240, `0` to send none).
 - OPTICS_SERVE_CLIENT_IDLE_S: Environment variable, for `optics serve` only. When the client of a start call with a `devices` block sends no request for this time in seconds (default 900, `0` for no limit), Optics stops these commands, so the device server can take the devices back. The next request of the client starts them again.
 
+### The same suite on each device
+A suite whose steps name no device can run whole on one device of the block, or on several devices at the same time. Each device reads its own `values`.
+```bash
+optics execute <folder> --device first                   # the suite on one device
+optics execute <folder> --each-device                    # the suite on every device, at the same time
+optics execute <folder> --each-device first second --jobs 1   # these devices, one at a time
+```
+- Output: each device writes to `execution_output/<device>/`. With `--each-device`, `execution_output/junit_output.xml` holds one test suite per device, named `<suite> [<device>]`, and the run ends with one line per device.
+- Progress: each line starts with its device (`[first]`). With `--output jsonl`, each event has a `device` key. A terminal gets plain lines, because several devices cannot share the live tree.
+- Exit code: `0` when the suite passed on every device, `1` when it failed on one.
+- A step that names a device belongs to a test case that needs several devices together, so these runs refuse it.
+
 ## Best Practices ✅
 - Enable only what you need: Disabled sources reduce overhead
 - Use appropriate OCR: EasyOCR for accuracy, Pytesseract for speed

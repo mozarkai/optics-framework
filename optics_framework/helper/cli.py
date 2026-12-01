@@ -495,6 +495,9 @@ class ExecuteArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    device: str | None = None
+    each_device: list[str] | None = None
+    jobs: int | None = None
 
 
 class ExecuteCommand(Command):
@@ -513,6 +516,27 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        devices = parser.add_mutually_exclusive_group()
+        devices.add_argument(
+            "--device",
+            metavar="DEVICE",
+            help="Run the whole suite on this device of the devices block in config.yaml. "
+                 "Its output goes to execution_output/<DEVICE>/.",
+        )
+        devices.add_argument(
+            "--each-device",
+            nargs="*",
+            metavar="DEVICE",
+            help="Run the whole suite on each of these devices of the devices block at the same time "
+                 "(every device when none is named). Each device's output goes to execution_output/<DEVICE>/, "
+                 "and execution_output/junit_output.xml holds one test suite per device.",
+        )
+        parser.add_argument(
+            "--jobs",
+            type=int,
+            metavar="N",
+            help="With --each-device: how many devices run at the same time (default: all of them).",
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -522,13 +546,32 @@ class ExecuteCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            device=args.device,
+            each_device=args.each_device,
+            jobs=args.jobs,
         )
+        if execute_args.jobs is not None and execute_args.each_device is None:
+            sys.exit("--jobs sets how many devices of --each-device run at the same time; add --each-device.")
+        if execute_args.each_device is not None:
+            from optics_framework.helper.each_device import run_each_device
+            if not run_each_device(
+                execute_args.folder_path,
+                execute_args.each_device,
+                jobs=execute_args.jobs,
+                runner=execute_args.runner,
+                include=execute_args.include,
+                exclude=execute_args.exclude,
+                output=execute_args.output,
+            ):
+                sys.exit(1)
+            return
         execute_main(
             execute_args.folder_path,
             execute_args.runner,
             output=execute_args.output,
             include=execute_args.include,
             exclude=execute_args.exclude,
+            device=execute_args.device,
         )
 
 
