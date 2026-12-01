@@ -137,9 +137,13 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
     project = _project(tmp_path, server_url, ["Press Element,#not-on-the-page"])
 
     assert run_project(project, use_printer=False) is False
-    failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
+    output = tmp_path / "execution_output"
+    failures = json.loads((output / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+    [page] = output.glob("*-failure_Shop.html")
+    assert "Password for all users" in page.read_text(encoding="utf-8")
+    assert [len(list(output.glob(f"*-{name}.jpg"))) for name in ("failure_Shop", "end_of_run")] == [1, 1]
 
 
 CORNERS_URL = (FIXTURE / "corners.html").as_uri()
@@ -151,6 +155,20 @@ def _icon_project(tmp_path, server_url, steps):
     for icon in ("cart_icon.png", "gift_icon.png"):
         shutil.copyfile(FIXTURE / icon, tmp_path / icon)
     return _project(tmp_path, server_url, [f"Launch Other App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
+
+
+def test_a_journey_presses_an_icon_by_its_image_and_inside_an_area(tmp_path, server_url):
+    project = _icon_project(tmp_path, server_url, [
+        "Press Element,cart_icon.png",
+        "Assert Presence,1 top icon",
+        "Press Element,cart_icon.png,index=1",
+        "Assert Presence,2 bottom icon",
+        f"Press Element,cart_icon.png,{BOTTOM_RIGHT}",
+        "Assert Presence,3 bottom icon",
+        f"Press Element,Add to cart,index=1,{BOTTOM_RIGHT}",
+        "Assert Presence,4 bottom button",
+    ])
+    assert run_project(project, use_printer=False) is True
 
 
 @pytest.mark.parametrize("step", [

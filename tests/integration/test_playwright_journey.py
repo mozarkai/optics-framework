@@ -60,17 +60,18 @@ def _require_chromium():
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
-def _project(tmp_path, steps, config=CONFIG):
-    modules = [
+def _project(tmp_path, steps, config=CONFIG, modules=()):
+    rows = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
         *(f"Journey,{step}" for step in steps),
+        *modules,
         "Close Store,Close And Terminate App",
     ]
     files = {
         "config.yaml": config,
         "test_cases/test_cases.csv": TEST_CASES,
-        "modules/modules.csv": "\n".join(modules) + "\n",
+        "modules/modules.csv": "\n".join(rows) + "\n",
         "test_data/elements.csv": ELEMENTS,
     }
     for name, content in files.items():
@@ -122,9 +123,35 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 
     assert run_project(project, use_printer=False) is False
-    failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
+    output = tmp_path / "execution_output"
+    failures = json.loads((output / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+    [page] = output.glob("*-failure_Shop.html")
+    assert "Password for all users" in page.read_text(encoding="utf-8")
+    assert [len(list(output.glob(f"*-{name}.jpg"))) for name in ("failure_Shop", "end_of_run")] == [1, 1]
+
+
+def test_a_suite_signs_in_as_each_user_from_its_data(tmp_path):
+    (tmp_path / "test_data").mkdir()
+    (tmp_path / "test_data" / "users.csv").write_text(
+        "email,password,tier\nana@example.com,secret,gold\nben@example.com,secret,basic\n", encoding="utf-8")
+    project = _project(tmp_path, [
+        "Evaluate,0,store_as=gold_users",
+        "Run Loop,Sign In As,${email},ana@example.com|ben@example.com,${password},secret|secret",
+        "Assert Equality,${gold_users},1",
+        "Assert Equality,${email},ben@example.com",
+    ], modules=[
+        "Sign In As,Execute Module,Open Store",
+        "Sign In As,Enter Text,${email_field},${email}",
+        "Sign In As,Enter Text,${password_field},${password}",
+        "Sign In As,Press Element,${sign_in}",
+        'Sign In As,Assert Presence,"Welcome, ${email}"',
+        "Sign In As,Read Data,test_data/users.csv,email == ${email};select=tier,store_as=tier",
+        "Sign In As,Condition,${tier} == 'gold',Count Gold User",
+        "Count Gold User,Evaluate,${gold_users} + 1,store_as=gold_users",
+    ])
+    assert run_project(project, use_printer=False) is True
 
 
 CORNERS_URL = (FIXTURE / "corners.html").as_uri()
@@ -136,6 +163,20 @@ def _icon_project(tmp_path, steps):
     for icon in ("cart_icon.png", "gift_icon.png"):
         shutil.copyfile(FIXTURE / icon, tmp_path / icon)
     return _project(tmp_path, [f"Launch App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
+
+
+def test_a_journey_presses_an_icon_by_its_image_and_inside_an_area(tmp_path):
+    project = _icon_project(tmp_path, [
+        "Press Element,cart_icon.png",
+        "Assert Presence,1 top icon",
+        "Press Element,cart_icon.png,index=1",
+        "Assert Presence,2 bottom icon",
+        f"Press Element,cart_icon.png,{BOTTOM_RIGHT}",
+        "Assert Presence,3 bottom icon",
+        f"Press Element,Add to cart,index=1,{BOTTOM_RIGHT}",
+        "Assert Presence,4 bottom button",
+    ])
+    assert run_project(project, use_printer=False) is True
 
 
 @pytest.mark.parametrize("step", [
