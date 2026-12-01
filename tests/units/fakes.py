@@ -110,6 +110,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.drags, self.long_presses, self.pinches = [], [], []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -195,6 +196,34 @@ class PhoneDriver(DriverInterface):
 
     def swipe_percentage(self, x_percentage, y_percentage, direction, swipe_percentage, event_name=None):
         self.phone.swipes.append((x_percentage, y_percentage, direction, swipe_percentage))
+
+    def _at(self, element):
+        """A node's point, or the point itself when the source returned one."""
+        return element.at if hasattr(element, "at") else (element[0], element[1])
+
+    def drag_element(self, element, target_element, duration_ms=500, event_name=None):
+        self._name(event_name)
+        self.phone.drags.append((self._at(element), self._at(target_element), duration_ms))
+
+    def long_press_element(self, element, duration_ms=1000, event_name=None):
+        self._name(event_name)
+        self.phone.long_presses.append((self._at(element), duration_ms))
+
+    def pinch_element(self, element, direction="in", distance=100, duration_ms=500, event_name=None):
+        self._name(event_name)
+        self.phone.pinches.append((self._at(element), direction, distance, duration_ms))
+
+    def drag_coordinates(self, start_x, start_y, end_x, end_y, duration_ms=500, event_name=None):
+        self._name(event_name)
+        self.phone.drags.append(((start_x, start_y), (end_x, end_y), duration_ms))
+
+    def long_press_coordinates(self, x, y, duration_ms=1000, event_name=None):
+        self._name(event_name)
+        self.phone.long_presses.append(((x, y), duration_ms))
+
+    def pinch_coordinates(self, x, y, direction="in", distance=100, duration_ms=500, event_name=None):
+        self._name(event_name)
+        self.phone.pinches.append(((x, y), direction, distance, duration_ms))
 
     def get_text_element(self, element):
         if not element.readable:

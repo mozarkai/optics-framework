@@ -242,6 +242,34 @@ class DriverInterface(ABC):
         """
         pass
 
+    # Optional gesture capabilities: a driver implements only the gestures its
+    # platform can send, and the rest refuse with E0105 (see go_back above),
+    # so DriverInterface.supports() hides the keyword where it cannot run.
+
+    def drag_element(self, element: Any, target_element: Any, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        """Drag ``element`` onto ``target_element`` (reorder a list, move a card)."""
+        self._unsupported("drag_element")
+
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        """Drag from one screen point to another; the coordinate form of :meth:`drag_element`."""
+        self._unsupported("drag_coordinates")
+
+    def long_press_element(self, element: Any, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        """Hold a finger on ``element`` for ``duration_ms`` (open a context menu, enter edit mode)."""
+        self._unsupported("long_press_element")
+
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        """Hold a finger on a screen point for ``duration_ms``; the coordinate form of :meth:`long_press_element`."""
+        self._unsupported("long_press_coordinates")
+
+    def pinch_element(self, element: Any, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        """Pinch ``direction`` ("in" to zoom out, "out" to zoom in) on ``element``, fingers travelling ``distance`` px."""
+        self._unsupported("pinch_element")
+
+    def pinch_coordinates(self, x: int, y: int, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        """Pinch at a screen point; the coordinate form of :meth:`pinch_element`."""
+        self._unsupported("pinch_coordinates")
+
     @abstractmethod
     def get_text_element(self, element: str) -> str:
         """

@@ -47,6 +47,7 @@ NON_VERIFYING_KEYWORDS = (
     "scroll", "scroll_from_element", "press_keycode", "sleep", "detect_and_press",
     "scroll_until_element_appears", "swipe_until_element_appears",
     "enter_text_direct", "enter_text_using_keyboard",
+    "drag_element", "long_press_element", "pinch_element",
 )
 # FlowControl is left out: its keywords need the runner's module and data context.
 KEYWORD_CLASSES = ("ActionKeyword", "AppManagement", "Verifier")
@@ -89,7 +90,7 @@ _FATAL_KINDS = frozenset({"session_lost", "unknown_session"})
 _READ_ONLY_PREFIXES = ("get_", "assert_", "validate_")
 _UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep"})
 _TAPPABLE = frozenset({"tap", "long", "toggle", "input"})
-ELEMENT_SLOTS = ("element", "elements")
+ELEMENT_SLOTS = ("element", "elements", "target_element")
 _TARGETED = frozenset({"tap", "type", "select"})
 _POSITION_RE = re.compile(r"@\s*\d+\s*,\s*\d+(?:\s*,\s*\d+\s*,\s*\d+)?")
 _TIMEOUT_PARAMS = ("timeout", "timeout_str")

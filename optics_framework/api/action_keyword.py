@@ -225,6 +225,18 @@ def _percent(value: Any, name: str, parse: Callable[[Any], Any] = float) -> Any:
     return _bounded(value, name, 0, 100, parse)
 
 
+def _duration(value: Any, name: str) -> int:
+    """``value`` in milliseconds; a gesture hold or move of 100ms to 10s."""
+    return _bounded(value, name, 100, 10000)
+
+
+def _pinch_direction(value: Any) -> str:
+    direction = str(value).strip().lower()
+    if direction not in ("in", "out"):
+        raise OpticsError(Code.E0403, message=f"'direction' must be 'in' or 'out', got '{str(value)[:20]}'")
+    return direction
+
+
 HEAL_GUIDE = HealGuide(
     target="""\
 `press_element` is the main tool: give it the target's visible text and the framework locates it \
@@ -1285,6 +1297,119 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "scroll_from_element", act, (direction, scroll_length),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    # Drag, long press and pinch gestures (roadmap: "Drag, long press and pinch").
+    # Each gesture starts and ends on elements, so it still works when the layout
+    # changes; a driver that cannot send a gesture refuses with E0105 and the
+    # keyword is hidden for that driver via DriverInterface.supports().
+    def drag_element(self, element: str, target_element: str, duration: str = "500",
+                     aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+                     event_name: Optional[str] = None, index: str = "0", target_index: str = "0") -> None:
+        """
+        Drag an element onto another element, for example reorder a list row or
+        move a card to another column. Both ends are located through the normal
+        ladder, so the drag follows the layout instead of fixed coordinates.
+
+        :param element: The element to drag (Image template, OCR template, or XPath).
+        :param target_element: The element to drop onto (Image template, OCR template, or XPath).
+        :param duration: Milliseconds the finger takes to move between the two elements.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the drag.
+        :param index: Index of the element if multiple matches are found.
+        :param target_index: Index of the target element if multiple matches are found.
+        """
+        duration_ms = _duration(duration, "duration")
+
+        def act(located: Any) -> None:
+            target = self._locate_gesture_target(target_element, target_index)
+            internal_logger.debug(f"Dragging element '{element}' onto '{target_element}'")
+            self.driver.drag_element(located, target, duration_ms, event_name=event_name)
+
+        self._locate_and_act(
+            element, "drag_element", act, (target_element, duration),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def _locate_gesture_target(self, target_element: str, target_index: str) -> Any:
+        """The first locate result for a gesture's second element, or E0201 when it is not on screen."""
+        results = self.strategy_manager.locate(target_element, index=int(target_index))
+        target = next(iter(results), None)
+        if target is None:
+            raise OpticsError(Code.E0201, message=f"Target element '{target_element}' was not found.")
+        return target.value
+
+    def long_press_element(self, element: str, duration: str = "1000",
+                           aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+                           event_name: Optional[str] = None, index: str = "0") -> None:
+        """
+        Hold a finger on an element, for example to open a context menu, select
+        text, or enter a list's edit mode.
+
+        :param element: The element to long-press (Image template, OCR template, or XPath).
+        :param duration: Milliseconds to hold the press.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the long press.
+        :param index: Index of the element if multiple matches are found.
+        """
+        duration_ms = _duration(duration, "duration")
+
+        def act(located: Any) -> None:
+            if isinstance(located, tuple):
+                x, y = located
+                internal_logger.debug(f"Long-pressing at coordinates ({x}, {y}) for {duration_ms}ms")
+                self.driver.long_press_coordinates(x, y, duration_ms, event_name=event_name)
+            else:
+                internal_logger.debug(f"Long-pressing element '{element}' for {duration_ms}ms")
+                self.driver.long_press_element(located, duration_ms, event_name=event_name)
+
+        self._locate_and_act(
+            element, "long_press_element", act, (duration,),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def pinch_element(self, element: str, direction: str = "in", distance: str = "100", duration: str = "500",
+                      aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+                      event_name: Optional[str] = None, index: str = "0") -> None:
+        """
+        Pinch on an element with two fingers, for example to zoom a map, a photo,
+        or a document. ``direction`` "in" brings the fingers together (zoom out);
+        "out" moves them apart (zoom in). ``distance`` is how far, in pixels, each
+        finger travels from the element's centre.
+
+        :param element: The element to pinch on (Image template, OCR template, or XPath).
+        :param direction: "in" or "out".
+        :param distance: Pixels each finger travels from the element's centre.
+        :param duration: Milliseconds the pinch takes.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        :param index: Index of the element if multiple matches are found.
+        """
+        direction = _pinch_direction(direction)
+        distance_px = _pixel(distance, "distance")
+        duration_ms = _duration(duration, "duration")
+
+        def act(located: Any) -> None:
+            if isinstance(located, tuple):
+                x, y = located
+                internal_logger.debug(f"Pinching {direction} at coordinates ({x}, {y})")
+                self.driver.pinch_coordinates(x, y, direction, distance_px, duration_ms, event_name=event_name)
+            else:
+                internal_logger.debug(f"Pinching {direction} on element '{element}'")
+                self.driver.pinch_element(located, direction, distance_px, duration_ms, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (direction, distance, duration),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 

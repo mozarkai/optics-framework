@@ -918,6 +918,148 @@ class Playwright(DriverInterface):
             delta
         )
 
+    # =====================================================
+    # DRAG / LONG PRESS / PINCH
+    # =====================================================
+    # A drag and a long press are mouse gestures on a desktop browser and
+    # touch gestures on a touch profile (CDP Input.dispatchTouchEvent, which
+    # is Chromium-only). A pinch needs two fingers at once, so it is CDP-only
+    # and refuses with E0105 anywhere CDP is not available.
+
+    async def _element_centre_async(self, element) -> tuple[float, float]:
+        locator = self._as_locator(element)
+        box = await locator.bounding_box(timeout=self.element_timeout_s() * 1000)
+        if box is None:
+            raise OpticsError(Code.E0201, message="Element has no visible box to drag from.")
+        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+    async def _cdp_session_async(self):
+        try:
+            return await self.page.context.new_cdp_session(self.page)
+        except Exception as e:
+            raise OpticsError(
+                Code.E0105, message="This browser does not offer CDP touch input.", cause=e
+            ) from e
+
+    async def _touch_points_async(self, session, kind: str, points: list[tuple[float, float]]) -> None:
+        await session.send("Input.dispatchTouchEvent", {
+            "type": kind,
+            "touchPoints": [{"x": x, "y": y, "id": i} for i, (x, y) in enumerate(points)],
+        })
+
+    async def _drag_async(self, start: tuple[float, float], end: tuple[float, float], duration_ms: int) -> None:
+        if self._touch:
+            session = await self._cdp_session_async()
+            await self._touch_points_async(session, "touchStart", [start])
+            steps = 10
+            for step in range(1, steps + 1):
+                point = (start[0] + (end[0] - start[0]) * step / steps, start[1] + (end[1] - start[1]) * step / steps)
+                await self._touch_points_async(session, "touchMove", [point])
+                await self.page.wait_for_timeout(duration_ms // steps)
+            await self._touch_points_async(session, "touchEnd", [])
+            return
+        await self.page.mouse.move(*start)
+        await self.page.mouse.down()
+        await self.page.wait_for_timeout(200)
+        await self.page.mouse.move(*end, steps=10)
+        await self.page.wait_for_timeout(duration_ms)
+        await self.page.mouse.up()
+
+    def drag_element(self, element, target_element, duration_ms: int = 500, event_name=None):
+        self.run(
+            self._drag_element_async(element, target_element, duration_ms, event_name),
+            timeout_s=self._call_budget_s(self.element_timeout_s() + duration_ms / 1000 + 2),
+        )
+
+    async def _drag_element_async(self, element, target_element, duration_ms: int, event_name) -> None:
+        start = await self._element_centre_async(element)
+        end = await self._element_centre_async(target_element)
+        await self._drag_async(start, end, duration_ms)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 500, event_name=None):
+        self.run(
+            self._drag_coordinates_async(start_x, start_y, end_x, end_y, duration_ms, event_name),
+            timeout_s=self._call_budget_s(duration_ms / 1000 + 2),
+        )
+
+    async def _drag_coordinates_async(self, start_x, start_y, end_x, end_y, duration_ms, event_name) -> None:
+        await self._drag_async((start_x, start_y), (end_x, end_y), duration_ms)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _long_press_async(self, point: tuple[float, float], duration_ms: int) -> None:
+        if self._touch:
+            session = await self._cdp_session_async()
+            await self._touch_points_async(session, "touchStart", [point])
+            await self.page.wait_for_timeout(duration_ms)
+            await self._touch_points_async(session, "touchEnd", [])
+            return
+        await self.page.mouse.move(*point)
+        await self.page.mouse.down()
+        await self.page.wait_for_timeout(duration_ms)
+        await self.page.mouse.up()
+
+    def long_press_element(self, element, duration_ms: int = 1000, event_name=None):
+        self.run(
+            self._long_press_element_async(element, duration_ms, event_name),
+            timeout_s=self._call_budget_s(self.element_timeout_s() + duration_ms / 1000 + 2),
+        )
+
+    async def _long_press_element_async(self, element, duration_ms, event_name) -> None:
+        await self._long_press_async(await self._element_centre_async(element), duration_ms)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name=None):
+        self.run(
+            self._long_press_coordinates_async(x, y, duration_ms, event_name),
+            timeout_s=self._call_budget_s(duration_ms / 1000 + 2),
+        )
+
+    async def _long_press_coordinates_async(self, x, y, duration_ms, event_name) -> None:
+        await self._long_press_async((x, y), duration_ms)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    def pinch_element(self, element, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name=None):
+        self.run(
+            self._pinch_element_async(element, direction, distance, duration_ms, event_name),
+            timeout_s=self._call_budget_s(self.element_timeout_s() + duration_ms / 1000 + 2),
+        )
+
+    async def _pinch_element_async(self, element, direction, distance, duration_ms, event_name) -> None:
+        await self._pinch_async(await self._element_centre_async(element), direction, distance, duration_ms)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    def pinch_coordinates(self, x: int, y: int, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name=None):
+        self.run(
+            self._pinch_coordinates_async(x, y, direction, distance, duration_ms, event_name),
+            timeout_s=self._call_budget_s(duration_ms / 1000 + 2),
+        )
+
+    async def _pinch_coordinates_async(self, x, y, direction, distance, duration_ms, event_name) -> None:
+        await self._pinch_async((x, y), direction, distance, duration_ms)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _pinch_async(self, centre: tuple[float, float], direction: str, distance: int, duration_ms: int) -> None:
+        if str(direction).lower() not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"'direction' must be 'in' or 'out', got '{direction}'")
+        # Two fingers, one CDP touch event each step, so they move together.
+        start_gap, end_gap = (distance, 0) if direction == "in" else (0, distance)
+        session = await self._cdp_session_async()
+        x, y = centre
+        start = [(x - start_gap, y), (x + start_gap, y)]
+        await self._touch_points_async(session, "touchStart", start)
+        steps = 10
+        for step in range(1, steps + 1):
+            gap = start_gap + (end_gap - start_gap) * step / steps
+            await self._touch_points_async(session, "touchMove", [(x - gap, y), (x + gap, y)])
+            await self.page.wait_for_timeout(duration_ms // steps)
+        await self._touch_points_async(session, "touchEnd", [])
 
     def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
         delta_x, delta_y = {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(

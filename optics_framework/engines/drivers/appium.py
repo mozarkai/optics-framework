@@ -29,6 +29,7 @@ from appium.options.android.uiautomator2.base import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
 from selenium.webdriver.common.actions.action_builder import ActionBuilder  # type: ignore
+from selenium.webdriver.common.actions.pointer_actions import PointerActions  # type: ignore
 from selenium.webdriver.common.actions.pointer_input import PointerInput  # type: ignore
 from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
@@ -1400,6 +1401,126 @@ class Appium(DriverInterface):
             internal_logger.debug(
                 f"Failed to perform TouchAction swipe from ({start_x}, {start_y}) to ({end_x}, {end_y}): {e}"
             )
+
+    # --- Drag, long press and pinch (roadmap gestures) -------------------
+    # One W3C pointer sequence per gesture, the same mechanism
+    # _swipe_element_by_touch uses: a touch pointer on mobile, a mouse pointer
+    # on desktop. A drag holds the pointer down before moving, so a list picks
+    # the row up instead of scrolling past it.
+
+    @staticmethod
+    def _element_centre(element: Any) -> tuple[int, int]:
+        """The centre of an element handle, or the point itself when given one."""
+        if isinstance(element, tuple):
+            return int(element[0]), int(element[1])
+        location, size = element.location, element.size
+        return int(location["x"] + size["width"] // 2), int(location["y"] + size["height"] // 2)
+
+    def _pointer_kind(self) -> str:
+        return interaction.POINTER_MOUSE if self._is_desktop() else interaction.POINTER_TOUCH
+
+    def _touch_actions(self, driver: Any, duration_ms: int) -> Any:
+        """An ActionBuilder with one pointer of the session's kind, moving over ``duration_ms``."""
+        actions = ActionChains(driver)
+        actions.w3c_actions = ActionBuilder(
+            driver, mouse=PointerInput(self._pointer_kind(), "pointer"), duration=int(duration_ms)
+        )
+        return actions
+
+    @supported_on(*POINTER)
+    def drag_element(self, element: Any, target_element: Any, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        start_x, start_y = self._element_centre(element)
+        end_x, end_y = self._element_centre(target_element)
+        self.drag_coordinates(start_x, start_y, end_x, end_y, duration_ms, event_name=event_name)
+
+    @supported_on(*POINTER)
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        hold_s = 0.8 if not self._is_desktop() else 0.2
+        try:
+            actions = self._touch_actions(driver, duration_ms)
+            pointer = actions.w3c_actions.pointer_action
+            pointer.move_to_location(int(start_x), int(start_y))
+            pointer.pointer_down()
+            pointer.pause(hold_s)
+            pointer.move_to_location(int(end_x), int(end_y))
+            pointer.pointer_up()
+            actions.perform()
+            if event_name:
+                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        except Exception as e:
+            raise OpticsError(
+                Code.E0401, message=f"Failed to drag from ({start_x}, {start_y}) to ({end_x}, {end_y})", cause=e
+            ) from e
+
+    @supported_on(*POINTER)
+    def long_press_element(self, element: Any, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        x, y = self._element_centre(element)
+        self.long_press_coordinates(x, y, duration_ms, event_name=event_name)
+
+    @supported_on(*POINTER)
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions = self._touch_actions(driver, duration_ms)
+            pointer = actions.w3c_actions.pointer_action
+            pointer.move_to_location(int(x), int(y))
+            pointer.pointer_down()
+            pointer.pause(int(duration_ms) / 1000)
+            pointer.pointer_up()
+            actions.perform()
+            if event_name:
+                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        except Exception as e:
+            raise OpticsError(
+                Code.E0401, message=f"Failed to long-press at ({x}, {y})", cause=e
+            ) from e
+
+    @supported_on(*POINTER)
+    def pinch_element(self, element: Any, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        x, y = self._element_centre(element)
+        self.pinch_coordinates(x, y, direction, distance, duration_ms, event_name=event_name)
+
+    @supported_on(*POINTER)
+    def pinch_coordinates(self, x: int, y: int, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name: Optional[str] = None) -> None:
+        if self._is_desktop():
+            # A mouse has no second finger; a desktop pinch is not a gesture.
+            self._unsupported("pinch_coordinates")
+        driver = self._require_driver()
+        direction = str(direction).lower()
+        if direction not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"'direction' must be 'in' or 'out', got '{direction}'")
+        # "in" starts wide and closes onto the centre (zoom out); "out" starts
+        # close and opens up (zoom in). Each finger travels ``distance`` px.
+        start_gap, end_gap = (int(distance), 0) if direction == "in" else (0, int(distance))
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            # Two touch pointers in one W3C action set, so both fingers move
+            # at the same time. ActionBuilder only drives its first pointer,
+            # so the second finger gets its own PointerActions on the pointer
+            # add_pointer_input returns.
+            builder = ActionBuilder(
+                driver, mouse=PointerInput(interaction.POINTER_TOUCH, "finger1"), duration=int(duration_ms)
+            )
+            finger2 = builder.add_pointer_input(interaction.POINTER_TOUCH, "finger2")
+            first, second = builder.pointer_action, PointerActions(finger2, duration=int(duration_ms))
+            for pointer, sign in ((first, -1), (second, 1)):
+                pointer.move_to_location(int(x) + sign * start_gap, int(y))
+                pointer.pointer_down()
+                pointer.pause(0.1)
+                pointer.move_to_location(int(x) + sign * end_gap, int(y))
+                pointer.pointer_up()
+            builder.perform()
+            if event_name:
+                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        except OpticsError:
+            raise
+        except Exception as e:
+            raise OpticsError(
+                Code.E0401, message=f"Failed to pinch {direction} at ({x}, {y})", cause=e
+            ) from e
 
     @supported_on(*POINTER)
     def scroll(

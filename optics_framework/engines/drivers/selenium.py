@@ -3,6 +3,7 @@ from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowEx
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
@@ -414,6 +415,39 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to clear element: {e}")
             raise
 
+
+    def drag_element(self, element, target_element, duration_ms: int = 500, event_name: str | None = None) -> None:
+        try:
+            if event_name:
+                self.event_sdk.capture_event(event_name)
+            ActionChains(self.driver).drag_and_drop(element, target_element).perform()
+            internal_logger.debug(f"Dragged element onto target with event: {event_name}")
+        except Exception as e:
+            internal_logger.error(f"Failed to drag element: {e}")
+            raise OpticsError(Code.E0401, message="Failed to drag element onto target element", cause=e) from e
+
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 500, event_name: str | None = None) -> None:
+        self._unsupported("drag_coordinates")
+
+    def long_press_element(self, element, duration_ms: int = 1000, event_name: str | None = None) -> None:
+        try:
+            if event_name:
+                self.event_sdk.capture_event(event_name)
+            # A click-and-hold is a long press; the pause keeps it held.
+            ActionChains(self.driver).click_and_hold(element).pause(int(duration_ms) / 1000).release().perform()
+            internal_logger.debug(f"Long-pressed element with event: {event_name}")
+        except Exception as e:
+            internal_logger.error(f"Failed to long-press element: {e}")
+            raise OpticsError(Code.E0401, message="Failed to long-press element", cause=e) from e
+
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: str | None = None) -> None:
+        self._unsupported("long_press_coordinates")
+
+    def pinch_element(self, element, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name: str | None = None) -> None:
+        self._unsupported("pinch_element")
+
+    def pinch_coordinates(self, x: int, y: int, direction: str = "in", distance: int = 100, duration_ms: int = 500, event_name: str | None = None) -> None:
+        self._unsupported("pinch_coordinates")
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
         self._raise_action_not_supported()

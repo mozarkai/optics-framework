@@ -83,6 +83,67 @@ class TestSelectDropdownOption:
         assert phone.swipes == [(50, 60, "up", 5)]
 
 
+class TestDragLongPressPinch:
+    MILK = Node("Milk", (10, 20))
+    BREAD = Node("Bread", (80, 90))
+
+    def test_a_row_dragged_onto_another_row(self, keywords):
+        phone, action = keywords(self.MILK, self.BREAD)
+        action.drag_element("Milk", "Bread")
+        assert phone.drags == [((10, 20), (80, 90), 500)]
+
+    def test_a_slow_drag_and_the_event_name_reach_the_driver(self, keywords):
+        phone, action = keywords(self.MILK, self.BREAD)
+        action.drag_element("Milk", "Bread", duration="2000", event_name="reordered")
+        assert (phone.drags, phone.named) == ([((10, 20), (80, 90), 2000)], ["reordered"])
+
+    def test_a_drag_with_no_drop_target(self, keywords):
+        phone, action = keywords(self.MILK)
+        with pytest.raises(OpticsError) as failure:
+            action.drag_element("Milk", "Bread")
+        # X0201, not E0201: the source was found, but the act itself failed
+        # on every located result because the drop target is not on screen.
+        assert failure.value.code == Code.X0201
+        assert phone.drags == []
+
+    def test_a_drag_on_a_web_page_uses_points(self, keywords):
+        phone, action = keywords(Node("Milk", (10, 20), web=True), Node("Bread", (80, 90), web=True))
+        action.drag_element("Milk", "Bread")
+        assert phone.drags == [((10, 20), (80, 90), 500)]
+
+    def test_a_long_press_held_for_a_second_by_default(self, keywords):
+        phone, action = keywords(Node("Menu", (30, 40)))
+        action.long_press_element("Menu")
+        assert phone.long_presses == [((30, 40), 1000)]
+
+    def test_a_long_press_with_a_duration_and_an_event_name(self, keywords):
+        phone, action = keywords(Node("Menu", (30, 40)))
+        action.long_press_element("Menu", duration="2500", event_name="menu opened")
+        assert (phone.long_presses, phone.named) == ([((30, 40), 2500)], ["menu opened"])
+
+    @pytest.mark.parametrize("keyword, args", [
+        pytest.param("long_press_element", {"duration": "abc"}, id="a long press with a non-number duration"),
+        pytest.param("long_press_element", {"duration": "50"}, id="a long press shorter than the hold a finger needs"),
+        pytest.param("pinch_element", {"direction": "sideways"}, id="a pinch in a direction that is not in or out"),
+    ])
+    def test_a_gesture_with_a_bad_value_is_refused_before_it_touches_the_screen(self, keywords, keyword, args):
+        phone, action = keywords(Node("Map", (50, 50)))
+        with pytest.raises(OpticsError) as failure:
+            getattr(action, keyword)("Map", **args)
+        assert failure.value.code == Code.E0403
+        assert (phone.long_presses, phone.pinches) == ([], [])
+
+    def test_a_pinch_in_closes_onto_the_map(self, keywords):
+        phone, action = keywords(Node("Map", (50, 50)))
+        action.pinch_element("Map")
+        assert phone.pinches == [((50, 50), "in", 100, 500)]
+
+    def test_a_pinch_out_opens_the_map_up(self, keywords):
+        phone, action = keywords(Node("Map", (50, 50)))
+        action.pinch_element("Map", direction="out", distance="200", duration="800", event_name="zoomed in")
+        assert (phone.pinches, phone.named) == ([((50, 50), "out", 200, 800)], ["zoomed in"])
+
+
 class TestSwipeUntilElementAppears:
     def test_an_element_already_shown(self, keywords):
         phone, action = keywords(Node("Terms", (50, 50)))
