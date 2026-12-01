@@ -1345,6 +1345,20 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.flow_control.condition(*args, store_as=store_as)
 
+    @keyword("Wait For Devices")
+    def wait_for_devices(self, point: str, timeout: str = "60") -> None:
+        """Wait until every device of a pool run reaches this point."""
+        if not self.flow_control:
+            raise ValueError(INVALID_SETUP)
+        self.flow_control.wait_for_devices(point, timeout)
+
+    @keyword("Check Across Devices")
+    def check_across_devices(self, value: str, rule: str, timeout: str = "60", store_as: Optional[str] = None) -> str:
+        """Check a value from every device of a pool run against one rule."""
+        if not self.flow_control:
+            raise ValueError(INVALID_SETUP)
+        return self.flow_control.check_across_devices(value, rule, timeout, store_as=store_as)
+
     @keyword("Evaluate")
     def evaluate(self, expression: str, store_as: Optional[str] = None) -> Any:
         """Evaluate an expression."""

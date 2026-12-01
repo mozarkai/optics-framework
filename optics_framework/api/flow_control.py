@@ -19,6 +19,8 @@ from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common import test_context
+from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import bind_params, resolve_scalar_param, step_arguments, step_candidates
 
@@ -841,6 +843,38 @@ class FlowControl:
         except ValueError:
             pass
         raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
+
+    def wait_for_devices(self, point: str, timeout: str = "60") -> None:
+        """Waits until every device of a pool run reaches ``point``, then all of them go on at the same moment.
+
+        Outside a pool run there is one device, and it goes on at once.
+
+        :param point: The name of the meeting point. Every device waits at the same name.
+        :param timeout: Seconds to wait for the other devices.
+        """
+        meet = test_context.devices_meeting.get()
+        if meet is not None:
+            meet(point, None, float(timeout))
+
+    @utils.stores_result
+    def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
+        """Checks ``value`` from every device of a pool run against one rule, once every device has given it.
+
+        ``rule`` counts the devices whose value is a text, ``Booked: exactly 1`` for a seat that only one device
+        may get, with ``at most`` and ``at least`` too; ``same`` wants every device's value to be the same. Outside
+        a pool run the one device's value is checked.
+
+        :param value: This device's value, such as what the screen said after a step.
+        :param rule: ``<value>: exactly <n>``, ``<value>: at most <n>``, ``<value>: at least <n>`` or ``same``.
+        :param timeout: Seconds to wait for the other devices.
+        :return: Each value with the devices that had it.
+        """
+        meet = test_context.devices_meeting.get()
+        values = meet(f"check: {rule}", value, float(timeout)) if meet is not None else {"this device": value}
+        kept, said = judge(rule, values)
+        if not kept:
+            raise OpticsError(Code.E0401, message=f"'{rule}' does not hold: {said}.")
+        return said
 
     @utils.stores_result
     @substitutes_own_vars

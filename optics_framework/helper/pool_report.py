@@ -1,0 +1,225 @@
+"""``report.html`` of a pool run: each test case by device, what differs between devices, and each device's timeline.
+
+One file with nothing to fetch, so it opens from a CI artifact as it does on the machine that ran. Every text comes
+from the run's ``junit_output.xml``, whose messages are already masked, and is escaped here.
+"""
+import glob
+from dataclasses import dataclass, field
+from datetime import datetime
+from html import escape
+from pathlib import Path
+from typing import Optional
+from urllib.parse import quote
+from xml.etree.ElementTree import Element  # nosec B405 - builds nothing from outside data
+
+_PROBLEMS = ("FAIL", "ERROR")
+
+
+@dataclass
+class Outcome:
+    name: str
+    status: str
+    time: float
+    start: Optional[float]
+    message: str = ""
+    code: str = ""
+    moved_from: str = ""
+    captures: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PoolRun:
+    """What a pool run did, for its report."""
+    project: str
+    devices: list[str]
+    split: bool
+    elapsed: float
+    suites: Element
+    notes: dict[str, list[str]]
+    output_dir: Path
+
+
+def write_report(run: PoolRun) -> Path:
+    outcomes = {device: _outcomes(run, device) for device in [*run.devices, ""]}
+    cases = list(dict.fromkeys(outcome.name for by_device in outcomes.values() for outcome in by_device.values()))
+    path = run.output_dir / "report.html"
+    path.write_text(_page(run, cases, outcomes), encoding="utf-8")
+    return path
+
+
+def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
+    suite = next((suite for suite in run.suites.iter("testsuite") if suite.get("id") == device), None)
+    if suite is None:
+        return {}
+    found = {}
+    for case in suite.iter("testcase"):
+        problem = case.find("failure") if case.find("failure") is not None else case.find("error")
+        if problem is None:
+            problem = case.find("skipped")
+        name = case.get("name", "")
+        found[name] = Outcome(
+            name=name, status=case.get("status", "NOT_RUN"), time=float(case.get("time", "0")),
+            start=datetime.fromisoformat(case.get("timestamp")).timestamp() if case.get("timestamp") else None,
+            message=problem.get("message", "") if problem is not None else "",
+            code=problem.get("code", "") if problem is not None else "",
+            moved_from=case.get("moved_from", ""),
+            captures=_captures(run.output_dir, device, name) if case.get("status") in _PROBLEMS else [],
+        )
+    return found
+
+
+def _captures(output_dir: Path, device: str, case: str) -> list[str]:
+    """The screenshot and page source a device saved when ``case`` failed there, as links from the report."""
+    if not device:
+        return []
+    pattern = f"*-failure_{glob.escape(case)}_{glob.escape(device)}.*"
+    return sorted(f"{quote(device)}/{quote(path.name)}" for path in (output_dir / device).glob(pattern))
+
+
+def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]]) -> str:
+    every = [outcome for by_device in outcomes.values() for outcome in by_device.values()]
+    counts = {status: sum(1 for outcome in every if outcome.status == status) for status in ("PASS", "FAIL", "ERROR")}
+    others = len(every) - sum(counts.values())
+    mode = "shared out (--split)" if run.split else "on every device"
+    stats = "".join(f'<li class="stat {status.lower()}"><b>{count}</b> {label}</li>' for status, label, count in (
+        ("PASS", "passed", counts["PASS"]), ("FAIL", "failed", counts["FAIL"]), ("ERROR", "errors", counts["ERROR"]),
+        ("NOT_RUN", "not run", others)))
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(run.project)} on {len(run.devices)} devices</title><style>{_STYLE}</style></head>
+<body><main>
+<header><p class="eyebrow">Optics pool run</p><h1>{escape(run.project)}</h1>
+<p class="meta">{len(run.devices)} devices: {escape(", ".join(run.devices))} · test cases {mode} · {run.elapsed:.1f}s</p>
+<ul class="stats">{stats}</ul></header>
+{_differs(cases, outcomes, run.devices)}{_notes(run.notes)}
+<section><h2>Test cases by device</h2><div class="scroll">{_matrix(cases, outcomes, run.devices)}</div></section>
+<section><h2>Timeline</h2>{_timeline(outcomes, run.devices)}</section>
+</main><script>{_SCRIPT}</script></body></html>
+"""
+
+
+def _differs(cases: list[str], outcomes: dict[str, dict[str, Outcome]], devices: list[str]) -> str:
+    rows = []
+    for case in cases:
+        ran = {device: outcomes[device][case] for device in devices if case in outcomes[device]}
+        passed = [device for device, outcome in ran.items() if outcome.status == "PASS"]
+        failed = [(device, outcome) for device, outcome in ran.items() if outcome.status in _PROBLEMS]
+        if passed and failed:
+            why = "".join(f"<li><b>{escape(device)}</b> {_pill(outcome.status)} {escape(outcome.message)}{_code(outcome)}</li>"
+                          for device, outcome in failed)
+            rows.append(f"<li><h3>{escape(case)}</h3><p>Passed on {escape(', '.join(passed))}</p><ul>{why}</ul></li>")
+    if not rows:
+        return ""
+    return f'<section class="callout"><h2>Differs by device</h2><p>These passed on some devices and failed on others: ' \
+           f'a bug that only some devices have.</p><ul class="differs">{"".join(rows)}</ul></section>'
+
+
+def _notes(notes: dict[str, list[str]]) -> str:
+    items = "".join(f"<li><b>{escape(device)}</b> {escape(note)}</li>" for device, said in notes.items() for note in said)
+    return f'<section class="notes"><h2>Devices</h2><ul>{items}</ul></section>' if items else ""
+
+
+def _matrix(cases: list[str], outcomes: dict[str, dict[str, Outcome]], devices: list[str]) -> str:
+    columns = [*devices, *([""] if outcomes[""] else [])]
+    head = "".join(f'<th scope="col">{escape(device) or "No device"}</th>' for device in columns)
+    rows = []
+    for number, case in enumerate(cases):
+        cells, details = [], []
+        for device in columns:
+            cell, detail = _cell(outcomes[device].get(case), device, f"d{number}-{len(details)}", len(columns) + 1)
+            cells.append(cell)
+            details.extend([detail] if detail else [])
+        rows.append(f'<tr><th scope="row">{escape(case)}</th>{"".join(cells)}</tr>{"".join(details)}')
+    return f'<table class="matrix"><thead><tr><th scope="col">Test case</th>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table>'
+
+
+def _cell(outcome: Optional[Outcome], device: str, target: str, span: int) -> tuple[str, str]:
+    """A device's cell for one test case, and the detail row that a cell with a failure or a message opens."""
+    if outcome is None:
+        return '<td class="none">·</td>', ""
+    moved = f'<small>moved from {escape(outcome.moved_from)}</small>' if outcome.moved_from else ""
+    if outcome.status not in _PROBLEMS and not outcome.message:
+        return f"<td>{_pill(outcome.status)} {outcome.time:.1f}s{moved}</td>", ""
+    button = f'<button aria-expanded="false" aria-controls="{target}">{_pill(outcome.status)} {outcome.time:.1f}s</button>'
+    return f"<td>{button}{moved}</td>", _detail(target, device, outcome, span)
+
+
+def _detail(target: str, device: str, outcome: Outcome, span: int) -> str:
+    shots = "".join(f'<a href="{src}"><img src="{src}" alt="{escape(device)} when {escape(outcome.name)} failed" loading="lazy"></a>'
+                    for src in outcome.captures if src.endswith(".jpg"))
+    sources = "".join(f'<a href="{src}">Page source</a>' for src in outcome.captures if not src.endswith(".jpg"))
+    where = escape(device) or "No device"
+    return (f'<tr class="detail" id="{target}" hidden><td colspan="{span}"><p><b>{where}</b> {_pill(outcome.status)} '
+            f'{escape(outcome.message)}{_code(outcome)}</p>{shots}{sources}</td></tr>')
+
+
+def _timeline(outcomes: dict[str, dict[str, Outcome]], devices: list[str]) -> str:
+    timed = [outcome for device in devices for outcome in outcomes[device].values() if outcome.start is not None]
+    if not timed:
+        return "<p>No test case ran.</p>"
+    start = min(outcome.start for outcome in timed)
+    span = max(outcome.start + outcome.time for outcome in timed) - start or 1.0
+    lanes = []
+    for device in devices:
+        bars = "".join(
+            f'<span class="bar {outcome.status.lower()}" style="left:{(outcome.start - start) / span * 100:.2f}%;'
+            f'width:{max(outcome.time / span * 100, 0.4):.2f}%" title="{escape(outcome.name)}: {outcome.status} '
+            f'{outcome.time:.1f}s"></span>'
+            for outcome in outcomes[device].values() if outcome.start is not None)
+        lanes.append(f'<div class="lane"><span class="device">{escape(device)}</span><div class="track">{bars}</div></div>')
+    return f'<div class="timeline">{"".join(lanes)}<p class="axis"><span>0s</span><span>{span:.1f}s</span></p></div>'
+
+
+def _pill(status: str) -> str:
+    label = "NOT RUN" if status == "NOT_RUN" else status
+    return f'<span class="pill {status.lower()}">{label}</span>'
+
+
+def _code(outcome: Outcome) -> str:
+    return f" <code>{escape(outcome.code)}</code>" if outcome.code else ""
+
+
+_STYLE = """
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b1f24;--muted:#5b6470;--line:#e3e6ea;--pass:#1a7f37;--fail:#cf222e;
+--error:#bc4c00;--skip:#6e7781;--accent:#0969da;--pass-bg:#dafbe1;--fail-bg:#ffebe9;--error-bg:#fff1e5;--skip-bg:#eaeef2}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--ink:#e6edf3;--muted:#8d96a0;--line:#30363d;
+--pass:#3fb950;--fail:#f85149;--error:#db6d28;--skip:#8d96a0;--accent:#4493f8;--pass-bg:#12261e;--fail-bg:#2d1214;
+--error-bg:#2b1a0e;--skip-bg:#21262d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 16px 64px}h1{margin:0 0 4px;font-size:28px}
+h2{font-size:17px;margin:0 0 12px}h3{font-size:15px;margin:0}.eyebrow{margin:0;color:var(--muted);font-size:13px;
+text-transform:uppercase;letter-spacing:.06em}.meta{color:var(--muted);margin:0 0 16px}
+section,header{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
+.stats{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0}.stat{padding:6px 12px;border-radius:8px;
+background:var(--skip-bg)}.stat b{font-size:18px}.stat.pass{background:var(--pass-bg)}.stat.fail{background:var(--fail-bg)}
+.stat.error{background:var(--error-bg)}.callout{border-color:var(--fail)}.differs{list-style:none;padding:0;margin:0;
+display:grid;gap:12px}.differs>li{border-top:1px solid var(--line);padding-top:12px}.differs p{margin:2px 0;color:var(--muted)}
+.differs ul,.notes ul{margin:6px 0 0;padding-left:18px}.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);
+vertical-align:top;white-space:nowrap}thead th{font-size:13px;color:var(--muted);position:sticky;top:0;background:var(--card)}
+tbody th{font-weight:500;white-space:normal;min-width:180px}td small{display:block;color:var(--accent)}td.none{color:var(--muted)}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:8px;padding:2px 8px;cursor:pointer}
+button:hover,button[aria-expanded=true]{border-color:var(--accent)}tr.detail td{white-space:normal;background:var(--bg)}
+tr.detail img{display:block;max-width:min(100%,480px);max-height:520px;width:auto;margin:8px 0;
+border:1px solid var(--line);border-radius:8px}
+tr.detail a{color:var(--accent);margin-right:12px}.pill{display:inline-block;font-size:12px;font-weight:600;
+padding:1px 8px;border-radius:999px;background:var(--skip-bg);color:var(--skip)}.pill.pass{background:var(--pass-bg);
+color:var(--pass)}.pill.fail{background:var(--fail-bg);color:var(--fail)}.pill.error{background:var(--error-bg);
+color:var(--error)}code{font-size:13px;color:var(--muted)}
+.timeline{display:grid;gap:8px}.lane{display:grid;grid-template-columns:72px 1fr;align-items:center;gap:8px}
+.device{font-weight:600;font-size:13px}.track{position:relative;height:26px;background:var(--bg);border-radius:6px}
+.bar{position:absolute;top:4px;bottom:4px;border-radius:4px;background:var(--skip)}.bar.pass{background:var(--pass)}
+.bar.fail{background:var(--fail)}.bar.error{background:var(--error)}
+.axis{display:flex;justify-content:space-between;margin:0 0 0 80px;color:var(--muted);font-size:12px}
+@media (max-width:640px){main{padding:16px}section,header{padding:14px}}
+"""
+
+_SCRIPT = """
+document.querySelectorAll("button[aria-controls]").forEach(button => button.addEventListener("click", () => {
+  const detail = document.getElementById(button.getAttribute("aria-controls"));
+  const open = button.getAttribute("aria-expanded") !== "true";
+  button.setAttribute("aria-expanded", String(open));
+  detail.hidden = !open;
+}));
+"""

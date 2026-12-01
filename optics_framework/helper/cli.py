@@ -23,6 +23,7 @@ try:
     from optics_framework.helper.initialize import create_project, available_templates
     from optics_framework.helper.version import VERSION
     from optics_framework.helper.execute import execute_main, dryrun_main
+    from optics_framework.helper.device_pool import pool_main
     from optics_framework.common.runner.event_stream import OutputMode
     from optics_framework.helper.live import live_main
     from optics_framework.helper.generate import generate_test_file as generate_framework_code
@@ -495,6 +496,8 @@ class ExecuteArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
+    split: bool = False
 
 
 class ExecuteCommand(Command):
@@ -513,7 +516,23 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        parser.add_argument(
+            "--on",
+            nargs="+",
+            action="extend",
+            metavar="DEVICE",
+            help=(
+                "Run the suite on these devices of the devices block in config.yaml, at once. Matching ignores case "
+                "and accepts * and ? wildcards. Each device's own run goes to execution_output/<device>/."
+            ),
+        )
+        parser.add_argument(
+            "--split",
+            action="store_true",
+            help="With --on, share the test cases out across the devices instead of running each on every device.",
+        )
         parser.set_defaults(func=self.execute)
+        self.parser = parser
 
     def execute(self, args):
         execute_args = ExecuteArgs(
@@ -522,7 +541,22 @@ class ExecuteCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
+            split=args.split,
         )
+        if execute_args.split and not execute_args.on:
+            self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
+        if execute_args.on:
+            pool_main(
+                execute_args.folder_path,
+                execute_args.on,
+                execute_args.split,
+                include=execute_args.include,
+                exclude=execute_args.exclude,
+                output=execute_args.output,
+                runner=execute_args.runner,
+            )
+            return
         execute_main(
             execute_args.folder_path,
             execute_args.runner,

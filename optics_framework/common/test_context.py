@@ -11,6 +11,8 @@ popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
 stored: ContextVar[dict[str, str] | None] = ContextVar("stored", default=None)
 # Every name that the step in progress stores into, the keywords it runs inside it too; a live session puts them back when it drops the step.
 step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
+# A device of a pool run meets the others through this: (point, value, timeout_s) -> every device's value by its name.
+devices_meeting: ContextVar[Any] = ContextVar("devices_meeting", default=None)
 
 
 @contextmanager
