@@ -111,23 +111,30 @@ class Verifier:
         """Whether ``element`` is shown: in the page and rendered, so a web element under ``display: none`` is not.
         Each locator is checked for visibility where a configured source can tell shown from present, and for
         presence where none can (a page-source-only setup), so one locator's sources never decide another's check."""
-        # The two checks share one deadline and run in turn, so a value mixing both kinds can spend it on the first.
-        deadline, misses = time.monotonic() + seconds, []
-        for method, groups in self._checks_by_locator(element).items():
-            if not groups:
-                continue
+        checks = {method: groups for method, groups in self._checks_by_locator(element).items() if groups}
+        if len(checks) < 2:
+            return any(any(self._process_element_groups(groups, seconds, "any", method)[0])
+                       for method, groups in checks.items())
+        # Both checks look once a round under one deadline, so a locator waited on cannot use up another's time.
+        deadline = time.monotonic() + seconds
+        while not (found := self._look_once(checks))[0] and time.monotonic() < deadline:
+            time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
+        if not found[0] and found[1]:
+            raise found[1]
+        return found[0]
+
+    def _look_once(self, checks: dict[str, dict[str, list[str]]]) -> tuple[bool, OpticsError | None]:
+        """One look of each check: whether any locator is shown, and the first miss when none is."""
+        miss = None
+        for method, groups in checks.items():
             try:
-                parts, _ = self._process_element_groups(groups, max(0.0, deadline - time.monotonic()), "any", method)
+                if any(self._process_element_groups(groups, 0, "any", method)[0]):
+                    return True, None
             except OpticsError as e:
                 if not _is_miss(e):
                     raise
-                misses.append(e)
-                continue
-            if any(parts):
-                return True
-        if misses:
-            raise misses[0]
-        return False
+                miss = miss or e
+        return False, miss
 
     def _checks_by_locator(self, element: str) -> dict[str, dict[str, list[str]]]:
         """``element``'s locators by type under the check each gets: visibility where a source can tell, else presence."""

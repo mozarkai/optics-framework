@@ -113,6 +113,13 @@ class TestIsElement:
         expect_failure(lambda: check.is_element("Spinner|Loading", "invisible", 0), Code.E0401,
                        "Element 'Spinner|Loading' is visible but expected invisible.")
 
+    def test_a_value_of_both_kinds_finds_its_presence_locator_without_waiting_out_the_other(
+            self, verifier, monkeypatch, fake_time):
+        check = verifier(Node("Loading", SUBMIT))
+        monkeypatch.setattr(check.strategy_manager, "can_tell_visible", lambda locators, kind: locators != ["Loading"])
+        check.is_element("Missing|Loading", "visible", 5)
+        assert fake_time.now < 1
+
     def test_a_source_that_cannot_tell_shown_from_present_reads_presence(self, verifier, monkeypatch):
         monkeypatch.delattr(PhoneSource, "assert_elements_visible")
         check = verifier(Node("Loading", SUBMIT, hidden=True))
