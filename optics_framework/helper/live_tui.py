@@ -46,6 +46,7 @@ from optics_framework.helper.live import (
 
 
 _STATUS_HINT = "/help · /quit · Tab complete · Ctrl-K keywords · Ctrl-N AI mode"
+_STATUS = "class:status"
 MAX_QUEUED_COMMANDS = 20
 
 # Style class for secondary / muted text, reused across history and overlays.
@@ -367,10 +368,10 @@ class LiveTUI:
             ("class:status.device", device),
             ("class:status.sep", "  ·  "),
             mode,
-            ("class:status", f"  ·  {len(self._commands)} queued"),
-            ("class:status", f"  ·  paused: {self._queue_pause}" if self._queue_pause else ""),
+            (_STATUS, f"  ·  {len(self._commands)} queued"),
+            (_STATUS, f"  ·  paused: {self._queue_pause}" if self._queue_pause else ""),
             ("class:status.sep", "  ·  "),
-            ("class:status", _STATUS_HINT),
+            (_STATUS, _STATUS_HINT),
         ]
 
     # -- Overlay (selection list) -------------------------------------------------
@@ -1056,7 +1057,7 @@ class LiveTUI:
 
     # -- Run ----------------------------------------------------------------------
 
-    async def _auto_init_device(self, serial: str, loop, app) -> None:
+    def _auto_init_device(self, serial: str, app) -> None:
         """Switch to a freshly connected device and launch the app (best effort)."""
         if self._busy or self._exit_when_idle or self._stopping or self._queue_pause:
             self._info(
@@ -1090,7 +1091,7 @@ class LiveTUI:
                 new_serials = [d for d in devices if d not in self._known_devices]
                 self._known_devices = list(devices)
                 for serial in new_serials:
-                    await self._auto_init_device(serial, loop, app)
+                    self._auto_init_device(serial, app)
 
         app.create_background_task(_monitor())
 

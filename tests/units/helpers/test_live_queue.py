@@ -234,7 +234,7 @@ def test_quitting_waits_for_active_work_and_drops_the_queue(monkeypatch, quit_co
 def test_hotplug_switch_reserves_the_device_until_it_finishes(monkeypatch, cancel):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
-        await tui._auto_init_device("second", asyncio.get_running_loop(), app)
+        tui._auto_init_device("second", app)
         await asyncio.wait_for(ctrl.started.wait(), 5)
         try:
             submit(tui, "press_element Login")
