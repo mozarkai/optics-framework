@@ -154,11 +154,15 @@ def _start_server():
 
 @pytest.mark.parametrize(("value", "problem"), [
     ("{anthropic: [", "could not be read as JSON or YAML"),
+    ('{"openai": {"capabilities": {"api_key": !sk-secret ""}}}', "could not be read as JSON or YAML"),
+    ('{"openai": {"capabilities": {"max_tokens": !!int sk-secret}}}', "could not be read as JSON or YAML"),
+    ('{"openai": {"capabilities": {"model": !!timestamp sk-secret}}}', "could not be read as JSON or YAML"),
     ('["anthropic"]', "holds one llm_models entry"),
     ('{"claude": {"url": "https://sk-secret.example"}}', "not one of anthropic, gemini, openai"),
     ('{"openai": {"api_key": "sk-secret"}}', "takes only capabilities, enabled, url"),
     ('{"openai": {"url": ["sk-secret"]}}', "has a wrong url"),
-], ids=["not yaml", "not one entry", "unknown engine", "unknown field", "wrong type"])
+], ids=["not yaml", "unknown tag", "bad int tag", "bad timestamp tag", "not one entry", "unknown engine",
+        "unknown field", "wrong type"])
 def test_a_bad_llm_config_stops_optics_serve_from_starting(monkeypatch, value, problem):
     monkeypatch.setenv(expose_api.ENV_LLM_CONFIG, value)
     with pytest.raises(OpticsError) as err:

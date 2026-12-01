@@ -531,8 +531,10 @@ def llm_config_from_env() -> Optional[Tuple[str, DependencyConfig]]:
         return None
     try:
         parsed = parse_yaml(text, ENV_LLM_CONFIG)
-    except yaml.YAMLError as e:
-        raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG} could not be read as JSON or YAML", cause=e) from e
+    except (yaml.YAMLError, ValueError, TypeError, AttributeError):
+        # PyYAML's own text quotes the value it stopped at (a tag, a scalar), which can hold a key, and a
+        # malformed explicit tag (!!int abc, !!timestamp x) fails with a plain ValueError or AttributeError.
+        raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG} could not be read as JSON or YAML") from None
     if not isinstance(parsed, dict) or len(parsed) != 1:
         raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG} holds one llm_models entry, such as "
                           '{"anthropic": {"capabilities": {"model": "claude-sonnet-5-5", "platform": "bedrock"}}}')
