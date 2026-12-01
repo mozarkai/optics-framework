@@ -250,6 +250,18 @@ SUGGEST_LOCATORS_JS = r"""
 }
 """
 
+# The locator of the iframe element it is run on, worked out in that same call so it can only name that iframe.
+_IFRAME_LOCATOR_JS = """el => {
+    const steps = [];
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+        let i = 1;
+        for (let p = n.previousElementSibling; p; p = p.previousElementSibling) i += p.tagName === n.tagName;
+        steps.unshift(`${n.tagName.toLowerCase()}[${i}]`);
+    }
+    const path = '/' + steps.join('/');
+    return (""" + SUGGEST_LOCATORS_JS + """)([path])[0] || 'xpath=' + path;
+}"""
+
 
 _FRAME_NODES = "//iframe | //frame"
 
@@ -277,8 +289,9 @@ def html_with_frames(page: Any, tree: Any, frames: List[Tuple[Any, Any]]) -> str
     slots = {frame: doc.xpath(_FRAME_NODES) for frame, doc in documents.items()}
     for shown, _ in frames:
         nodes = slots.get(shown.parent, [])
-        node = nodes[shown.index] if 0 <= shown.index < len(nodes) else None
         # The page can change between the parse and the frame read; nest a document only in the iframe it came from.
+        # An iframe added or removed changes the count, which identical attributes alone would not show.
+        node = nodes[shown.index] if len(nodes) == shown.count and 0 <= shown.index < len(nodes) else None
         if node is not None and all((node.get(key) or "") == value for key, value in shown.attrs.items()):
             node.append(documents[shown.frame])
     return etree.tostring(documents[page.main_frame], method="html", encoding="unicode")
@@ -1143,7 +1156,10 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         prefixes = {page.main_frame: ""}
         try:
             for shown, tree in self._frames:
-                prefixes[shown.frame] = self._frame_prefix(shown, prefixes)
+                prefix = self._frame_prefix(shown, prefixes)
+                if prefix is None:
+                    continue  # its rows would pass for top-document rows
+                prefixes[shown.frame] = prefix
                 self.tree, self._scope = tree, shown.frame
                 entries += self._frame_elements(shown, prefixes[shown.frame], filter_config, compact)
         finally:
@@ -1170,16 +1186,19 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
                 entry["xpath"] = f"{prefix}xpath={entry['xpath']}"
         return entries
 
-    def _frame_prefix(self, shown: Any, prefixes: Dict[Any, str]) -> str:
-        """``frame=<iframe locator> >> `` steps from the top document to ``shown``, so a loc names that frame only.
+    def _frame_prefix(self, shown: Any, prefixes: Dict[Any, str]) -> Optional[str]:
+        """``frame=<iframe locator> >> `` steps from the top document to ``shown``, or ``None`` when they cannot be built.
 
-        The iframe's locator comes from its live path, not the parsed tree: an iframe added since the parse
-        would shift a parsed index onto another frame.
+        The locator is worked out on the iframe element that holds the frame, not from the parsed tree or an earlier
+        read, so an iframe added since cannot shift it onto another frame. A frame whose ancestor or iframe has gone
+        gets none.
         """
         from optics_framework.engines.drivers import playwright_locator
         if shown.parent not in prefixes:
-            return ""
-        locator = self._suggest_locators(shown.parent, [shown.path])[0] or f"xpath={shown.path}"
+            return None
+        locator = self.driver.run(playwright_locator.on_iframe(shown.frame, _IFRAME_LOCATOR_JS))
+        if locator is None:
+            return None
         return f"{prefixes[shown.parent]}{playwright_locator.FRAME_PREFIX}{locator}{playwright_locator.FRAME_SEPARATOR}"
 
     # ---------------------------------------------------------
