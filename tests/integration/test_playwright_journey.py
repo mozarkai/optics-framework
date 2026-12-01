@@ -75,7 +75,7 @@ def _require_chromium():
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
-def _project(tmp_path, steps, config=CONFIG):
+def _project(tmp_path, steps, config=CONFIG, test_cases=None):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
@@ -84,7 +84,7 @@ def _project(tmp_path, steps, config=CONFIG):
     ]
     files = {
         "config.yaml": config,
-        "test_cases/test_cases.csv": TEST_CASES,
+        "test_cases/test_cases.csv": test_cases or TEST_CASES,
         "modules/modules.csv": "\n".join(modules) + "\n",
         "test_data/elements.csv": ELEMENTS,
     }
@@ -143,6 +143,59 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+
+
+def _cases(*rows):
+    return "test_case,test_step\n" + "".join(f"{row}\n" for row in rows)
+
+
+@pytest.mark.parametrize(("test_cases", "steps", "statuses"), [
+    pytest.param(None, [
+        "Enter Text,${email_field},ava@example.com",
+        "Enter Text,${password_field},@:secret",
+        "Press Element,${sign_in}",
+        "Assert Presence,${welcome}",
+    ], {"Shop": "PASS"}, id="a test uses the session the suite setup opened"),
+    pytest.param(None, ["Press Element,#not-on-the-page"], {"Shop": "FAIL"}, id="a miss fails its test"),
+    pytest.param(
+        _cases("Setup,Open Store", "Setup,Journey", "First,Journey", "Second,Journey", "Teardown,Close Store"),
+        ["Assert Presence,Sign in,3"], {"First": "PASS", "Second": "PASS"},
+        id="a setup of two modules and a teardown wrap each test",
+    ),
+    pytest.param(
+        _cases("First,Open Store", "First,Journey", "Second,Journey"),
+        ["Assert Presence,Sign in,3"], {"First": "PASS", "Second": "PASS"},
+        id="a test goes on in the session of the test before it",
+    ),
+    pytest.param(
+        _cases("Suite Setup,Open Store", "Suite Setup,Journey", "Suite Teardown,Close Store"),
+        ["Assert Presence,Sign in,3"], {"Suite Lifecycle": "PASS"},
+        id="suite wrappers run without a test",
+    ),
+])
+def test_a_generated_robot_suite_runs_the_setup_and_teardown_cases_around_its_tests(tmp_path, test_cases, steps, statuses):
+    robot_api = pytest.importorskip("robot.api")
+    project = _project(tmp_path, steps, test_cases=test_cases)
+    generated = subprocess.run(
+        [sys.executable, "-m", "optics_framework.helper.cli", "generate", project, "--framework", "robot",
+         "--output", "store.robot"],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert generated.returncode == 0, generated.stdout + generated.stderr
+
+    ran = subprocess.run(
+        [sys.executable, "-m", "robot", "--outputdir", "robot_output", "--report", "NONE", "--log", "NONE",
+         str(tmp_path / "generated" / "Tests" / "store.robot")],
+        cwd=project, capture_output=True, text=True, timeout=300, check=False,
+    )
+
+    failed = {name for name, status in statuses.items() if status == "FAIL"}
+    assert ran.returncode == len(failed), ran.stdout[-3000:]
+    result = robot_api.ExecutionResult(str(tmp_path / "robot_output" / "output.xml"))
+    tests = {test.name: test for test in result.suite.all_tests}
+    assert {name: test.status for name, test in tests.items()} == statuses
+    assert {name for name, test in tests.items() if "E0201" in test.message} == failed
+    assert (result.suite.setup.status, result.suite.teardown.status) == ("PASS", "PASS")
 
 
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
