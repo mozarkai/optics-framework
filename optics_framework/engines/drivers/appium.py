@@ -602,7 +602,8 @@ class Appium(DriverInterface):
         if activity:
             # In front before launch_app checks it, so the check never reopens the package's default activity.
             # The device's shell reads the intent, and would take "$Inner" in a class name for a variable.
-            intent = f"{package}/{activity}".replace("$", "\\$")
+            # A device server can report appActivity as the whole component, package included.
+            intent = (activity if "/" in activity else f"{package}/{activity}").replace("$", "\\$")
             driver.execute_script("mobile: startActivity", {"intent": intent, "wait": wait})
             if not wait:
                 self._settled_front(driver, package)
