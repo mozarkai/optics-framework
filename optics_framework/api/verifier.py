@@ -1,6 +1,7 @@
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
+from optics_framework.common.driver_interface import NetworkResponse
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
 from optics_framework.common import fallback, utils
@@ -20,6 +21,14 @@ _GONE_POLL_S = 0.5
 def _one_line_ending(text: str) -> str:
     """A Windows field reports CRLF where a suite writes \\n."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _network_problem(response: NetworkResponse, expected_status: int, text: Optional[str]) -> Optional[str]:
+    if response.status != expected_status:
+        return f"The response from '{response.url}' has status {response.status}, expected {expected_status}."
+    if text is not None and text not in (response.body or ""):
+        return f"The response from '{response.url}' does not contain '{text}'."
+    return None
 
 
 def _is_miss(error: OpticsError) -> bool:
@@ -204,7 +213,7 @@ class Verifier:
         event_name: Optional[str] = None,
     ) -> None:
         """
-        Fails unless the latest captured response whose URL contains ``url_pattern`` has ``status`` and, when given, a body that contains ``text``.
+        Waits until the latest captured response whose URL contains ``url_pattern`` has ``status`` and, when given, a body that contains ``text``; fails at the timeout.
 
         :param url_pattern: Text the response URL must contain. Responses are captured by Capture Network Responses.
         :param status: The HTTP status the response must have.
@@ -212,12 +221,18 @@ class Verifier:
         :param timeout: The time to wait for a matching response, in seconds.
         :param event_name: The name of the event associated with the check, if any.
         """
-        expected_status = int(status)
-        response = self.driver.wait_for_network_response(url_pattern, float(timeout), with_body=text is not None)
-        if response.status != expected_status:
-            raise OpticsError(Code.E0401, message=f"The response from '{response.url}' has status {response.status}, expected {expected_status}.")
-        if text is not None and text not in (response.body or ""):
-            raise OpticsError(Code.E0401, message=mask_secrets(f"The response from '{response.url}' does not contain '{text}'."))
+        expected_status, seconds = int(status), float(timeout)
+        deadline = time.monotonic() + seconds
+        while True:
+            response = self.driver.wait_for_network_response(
+                url_pattern, max(deadline - time.monotonic(), self._TEXT_MIN_LOOKUP_S), with_body=text is not None,
+            )
+            problem = _network_problem(response, expected_status, text)
+            if problem is None:
+                break
+            if time.monotonic() >= deadline:
+                raise OpticsError(Code.E0401, message=mask_secrets(problem))
+            time.sleep(self._TEXT_POLL_INTERVAL_S)
         if event_name:
             self.event_sdk.capture_event(event_name)
 

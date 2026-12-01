@@ -167,7 +167,7 @@ class Playwright(DriverInterface):
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
         self._captures: dict[str, list[Response]] = {}
-        self._capture_listening = False
+        self._listened_context = None
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -638,9 +638,10 @@ class Playwright(DriverInterface):
     async def _start_network_capture_async(self, url_pattern: str) -> None:
         if self._context is None:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        if not self._capture_listening:
+        # A launch replaces the context, so the listener follows the context in use rather than being attached once.
+        if self._listened_context is not self._context:
             self._context.on("response", self._on_response)
-            self._capture_listening = True
+            self._listened_context = self._context
         self._captures[url_pattern] = []
 
     def _on_response(self, response: Response) -> None:

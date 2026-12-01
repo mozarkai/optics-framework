@@ -16,10 +16,17 @@ PAGE = """<!doctype html>
 <html><body>
 <button id="load-orders" onclick="load('/api/orders')">Load orders</button>
 <button id="load-broken" onclick="load('/api/broken')">Load broken</button>
+<button id="load-flaky" onclick="loadFlaky()">Load flaky</button>
+<button id="open-stream" onclick="fetch('/api/stream')">Open stream</button>
 <pre id="result"></pre>
 <script>
   async function load(url) {
     const response = await fetch(url);
+    document.getElementById('result').textContent = await response.text();
+  }
+  async function loadFlaky() {
+    let response = await fetch('/api/flaky');
+    if (!response.ok) response = await fetch('/api/flaky');
     document.getElementById('result').textContent = await response.text();
   }
 </script>
@@ -29,7 +36,13 @@ PAGE = """<!doctype html>
 ORDERS = '{"orders": [{"id": "Order #1042"}]}'
 
 
+STREAMS_OPEN = threading.Event()
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
+    flaky_calls = 0
+    flaky_lock = threading.Lock()
+
     def do_GET(self):
         if self.path == "/":
             self._send(200, "text/html", PAGE)
@@ -37,8 +50,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, "application/json", ORDERS)
         elif self.path == "/api/broken":
             self._send(500, "text/plain", "database offline")
+        elif self.path == "/api/flaky":
+            self._flaky()
+        elif self.path == "/api/stream":
+            self._stream()
         else:
             self._send(404, "text/plain", "not found")
+
+    def _flaky(self):
+        # The first call fails at once; the retry answers only after a delay, so a check that reads the
+        # response too early sees the failure.
+        with _Handler.flaky_lock:
+            _Handler.flaky_calls += 1
+            first = _Handler.flaky_calls == 1
+        if first:
+            self._send(503, "text/plain", "busy")
+        else:
+            threading.Event().wait(1.0)
+            self._send(200, "application/json", ORDERS)
+
+    def _stream(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b"data: tick\n\n")
+        self.wfile.flush()
+        STREAMS_OPEN.wait(30)
 
     def _send(self, status, content_type, body):
         data = body.encode("utf-8")
@@ -58,6 +95,7 @@ def site_url():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}/"
+    STREAMS_OPEN.set()
     server.shutdown()
     server.server_close()
 
@@ -104,6 +142,8 @@ ELEMENTS = """\
 Element_Name,Element_ID
 load_orders,#load-orders
 load_broken,#load-broken
+load_flaky,#load-flaky
+open_stream,#open-stream
 """
 
 
@@ -132,9 +172,9 @@ def _project(tmp_path, site_url, steps):
     [
         ("Assert Network Response,/api/orders,200,Order #1042", True),
         ("Assert Network Response,/api/orders,200", True),
-        ("Assert Network Response,/api/orders,200,Order #9999", False),
-        ("Assert Network Response,/api/broken,200", False),
-        ("Assert Network Response,/api/orders,500", False),
+        ("Assert Network Response,/api/orders,200,Order #9999,2", False),
+        ("Assert Network Response,/api/broken,200,database offline,2", False),
+        ("Assert Network Response,/api/orders,500,Order #1042,2", False),
     ],
     ids=["status_and_body", "status_only", "body_missing", "wrong_status", "status_mismatch_on_success"],
 )
@@ -147,6 +187,26 @@ def test_a_suite_asserts_the_response_a_page_loaded(tmp_path, site_url, assertio
         assertion,
     ]
     assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is passes
+
+
+def test_an_assertion_waits_for_the_retry_that_succeeds(tmp_path, site_url):
+    _Handler.flaky_calls = 0
+    steps = [
+        "Capture Network Responses,/api/flaky",
+        "Press Element,${load_flaky}",
+        "Assert Network Response,/api/flaky,200,Order #1042,10",
+    ]
+    assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is True
+
+
+def test_a_stream_passes_on_its_status_and_fails_a_body_check_at_the_timeout(tmp_path, site_url):
+    steps = [
+        "Capture Network Responses,/api/stream",
+        "Press Element,${open_stream}",
+        "Assert Network Response,/api/stream,200",
+        "Assert Network Response,/api/stream,200,data: tick,2",
+    ]
+    assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is False
 
 
 def test_a_response_captured_before_its_request_is_not_asserted_after_the_capture_restarts(tmp_path, site_url):
