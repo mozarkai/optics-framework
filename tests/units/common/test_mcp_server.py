@@ -63,10 +63,21 @@ def test_http_error_translates_to_tool_error(owned):
         _run(call)
 
 
-def test_decode_screenshot_handles_data_url():
-    raw = b"abc"
-    data_url = "data:image/png;base64," + base64.b64encode(raw).decode()
-    assert mcp_server._decode_screenshot(data_url) == raw
+def test_the_screenshot_resource_is_the_captured_png(owned, monkeypatch):
+    owned("s1")
+    png = b"\x89PNG\r\n\x1a\nscreen"
+
+    async def capture(session_id, request):
+        return SimpleNamespace(data={"result": "data:image/png;base64," + base64.b64encode(png).decode()})
+    monkeypatch.setattr(expose_api, "execute_keyword", capture)
+
+    async def read():
+        async with Client(mcp_server.build_server()) as client:
+            return await client.read_resource("optics://session/s1/screenshot")
+    shot, = _run(read())
+
+    assert shot.mime_type == "image/png"
+    assert base64.b64decode(shot.blob) == png
 
 
 def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
