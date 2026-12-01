@@ -2,10 +2,15 @@
 
 import shlex
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from typing import NoReturn
 
 from optics_framework.helper.environment import (EnvKind, Environment, detect,
                                                  project_add_command)
+
+HEADLESS_CV2 = "opencv-python-headless"
+# Every OpenCV build on PyPI ships the same cv2 package.
+CV2_DISTRIBUTIONS = (HEADLESS_CV2, "opencv-python", "opencv-contrib-python", "opencv-contrib-python-headless")
 
 
 class MissingExtraError(RuntimeError):
@@ -32,12 +37,53 @@ def reinstall_command(env: Environment) -> str:
     return f"pip install --force-reinstall {package}"
 
 
+def cv2_builds() -> dict[str, str]:
+    """The installed OpenCV builds and their versions, read from package metadata without importing ``cv2``.
+
+    pip does not remove ``opencv-python`` when an upgrade asks for
+    ``opencv-python-headless`` instead, and the build that wrote ``cv2`` last
+    wins, so a GUI build left behind fails to load on a machine without libxcb."""
+    return {name: found for name in CV2_DISTRIBUTIONS if (found := _installed_version(name))}
+
+
+def _installed_version(distribution: str) -> str | None:
+    try:
+        return version(distribution)
+    except PackageNotFoundError:
+        return None
+
+
+def opencv_fix(env: Environment, builds: dict[str, str]) -> str:
+    """Remove every build but the headless one, then reinstall it, whose ``cv2`` files the removal deleted."""
+    if env.kind is EnvKind.TOOL:
+        # pipx and uv rebuild a tool's environment, which keeps only the headless build optics asks for.
+        return reinstall_command(env)
+    others = " ".join(name for name in builds if name != HEADLESS_CV2)
+    headless = f"{HEADLESS_CV2}=={builds[HEADLESS_CV2]}" if HEADLESS_CV2 in builds else HEADLESS_CV2
+    if not env.has_pip and env.uv:
+        python = shlex.quote(env.python)
+        return (f"uv pip uninstall --python {python} {others}, "
+                f"then uv pip install --python {python} --reinstall --no-deps {headless}")
+    return f"pip uninstall -y {others}, then pip install --force-reinstall --no-deps {headless}"
+
+
 def reinstall_guidance() -> tuple[str, ...]:
-    """Reinstall advice for the environment actually in use."""
+    """Advice for a failed startup, for the environment actually in use.
+
+    With two OpenCV builds installed, reinstalling optics-framework would leave
+    the GUI build in place, so the advice removes it instead."""
+    env = detect()
+    builds = cv2_builds()
+    if len(builds) > 1:
+        return (
+            f"These OpenCV builds all write the cv2 module: {', '.join(builds)}. Keep only {HEADLESS_CV2}, then re-run:",
+            "",
+            f"  {opencv_fix(env, builds)}",
+        )
     return (
         "Reinstall the package and its dependencies, then re-run:",
         "",
-        f"  {reinstall_command(detect())}",
+        f"  {reinstall_command(env)}",
     )
 
 

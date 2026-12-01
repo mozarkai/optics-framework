@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
 from unittest.mock import patch
 
 import pytest
@@ -47,16 +48,33 @@ def _env(kind, *, manager=None, has_pip=True):
                        uv="/usr/bin/uv")
 
 
+HEADLESS_CV2 = {"opencv-python-headless": "5.0.0.93"}
+GUI_CV2_LEFT_BEHIND = HEADLESS_CV2 | {"opencv-python": "4.11.0.86"}
+REINSTALL_HEADLESS = "--no-deps opencv-python-headless==5.0.0.93"
+
+
 class TestReinstallGuidance:
-    @pytest.mark.parametrize("env, expected", [
-        (_env(EnvKind.VENV), "pip install --force-reinstall"),
-        (_env(EnvKind.VENV, has_pip=False), "uv pip install"),
-        (_env(EnvKind.TOOL, manager="pipx", has_pip=False), "pipx reinstall"),
-        (_env(EnvKind.TOOL, manager="uv", has_pip=False), "uv tool install --reinstall"),
-        (_env(EnvKind.PROJECT, manager="poetry"), "poetry add"),
+    @pytest.mark.parametrize("env, builds, expected", [
+        (_env(EnvKind.VENV), HEADLESS_CV2, "pip install --force-reinstall"),
+        (_env(EnvKind.VENV, has_pip=False), HEADLESS_CV2, "uv pip install"),
+        (_env(EnvKind.TOOL, manager="pipx", has_pip=False), HEADLESS_CV2, "pipx reinstall"),
+        (_env(EnvKind.TOOL, manager="uv", has_pip=False), HEADLESS_CV2, "uv tool install --reinstall"),
+        (_env(EnvKind.PROJECT, manager="poetry"), HEADLESS_CV2, "poetry add"),
+        (_env(EnvKind.VENV), GUI_CV2_LEFT_BEHIND,
+         f"pip uninstall -y opencv-python, then pip install --force-reinstall {REINSTALL_HEADLESS}"),
+        (_env(EnvKind.VENV), GUI_CV2_LEFT_BEHIND | {"opencv-contrib-python": "4.11.0.86"},
+         f"pip uninstall -y opencv-python opencv-contrib-python, then pip install --force-reinstall {REINSTALL_HEADLESS}"),
+        (_env(EnvKind.VENV, has_pip=False), GUI_CV2_LEFT_BEHIND,
+         f"uv pip uninstall --python /py opencv-python, then uv pip install --python /py --reinstall {REINSTALL_HEADLESS}"),
+        (_env(EnvKind.TOOL, manager="uv", has_pip=False), GUI_CV2_LEFT_BEHIND, "uv tool install --reinstall optics-framework"),
     ])
-    def test_command_matches_the_environment(self, monkeypatch, env, expected):
+    def test_command_matches_the_environment(self, monkeypatch, env, builds, expected):
+        def installed(package):
+            if package not in builds:
+                raise PackageNotFoundError(package)
+            return builds[package]
         monkeypatch.setattr(abort, "detect", lambda: env)
+        monkeypatch.setattr(abort, "version", installed)
         assert abort.reinstall_guidance()[-1].strip().startswith(expected)
 
 
