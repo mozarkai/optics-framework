@@ -679,3 +679,26 @@ async def test_mcp_drags_one_ref_onto_another():
             await client.call_tool("terminate_session", {"session_id": session_id})
 
     assert "Order: Eggs, Bread, Milk" in order.content[0].text
+
+
+def test_a_drag_from_a_screen_point_keeps_the_page_where_the_point_was_read():
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    try:
+        driver.launch_app(GESTURES_URL)
+        milk = tuple(driver.execute_script(
+            "() => { const r = document.querySelector('li').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }"
+        ))
+        with pytest.raises(OpticsError) as refused:
+            driver.drag(milk, "#far", 200)
+        unmoved = driver.execute_script("() => [window.scrollY, document.getElementById('order').textContent]")
+        driver.drag(milk, "li:nth-child(3)", 200)
+        moved = driver.execute_script("() => document.getElementById('order').textContent")
+    finally:
+        driver.terminate()
+
+    assert refused.value.code == Code.E0401
+    assert unmoved == [0, "Order: Milk, Eggs, Bread"]
+    assert moved == "Order: Eggs, Bread, Milk"

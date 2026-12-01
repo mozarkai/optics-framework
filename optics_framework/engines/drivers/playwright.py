@@ -1017,12 +1017,14 @@ class Playwright(DriverInterface):
 
     async def _long_press_async(self, target: Any, duration_ms: int) -> None:
         (x, y), = await self._centres(target)
-        await self.page.mouse.move(x, y)
-        await self.page.mouse.down()
+        # The page that took the press: one that opens meanwhile becomes self.page and has its own mouse.
+        page = self.page
+        await page.mouse.move(x, y)
+        await page.mouse.down()
         try:
-            await self.page.wait_for_timeout(duration_ms)
+            await page.wait_for_timeout(duration_ms)
         finally:
-            await self.page.mouse.up()
+            await page.mouse.up()
 
     def drag(self, source: Any, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
         self._refuse_touch_gesture("drag")
@@ -1032,25 +1034,28 @@ class Playwright(DriverInterface):
 
     async def _drag_async(self, source: Any, target: Any, duration_ms: int) -> None:
         (x0, y0), (x1, y1) = await self._centres(source, target)
-        mouse = self.page.mouse
-        await mouse.move(x0, y0)
-        await mouse.down()
+        page = self.page
+        await page.mouse.move(x0, y0)
+        await page.mouse.down()
         # Moved in steps over the duration: a page that reorders on pointer moves sees the path, not one jump.
         steps = max(1, duration_ms // self._DRAG_STEP_MS)
         try:
             for step in range(1, steps + 1):
-                await mouse.move(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps)
-                await self.page.wait_for_timeout(duration_ms / steps)
+                await page.mouse.move(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps)
+                await page.wait_for_timeout(duration_ms / steps)
         finally:
-            await mouse.up()
+            await page.mouse.up()
 
     async def _centres(self, *targets: Any) -> list[tuple[float, float]]:
-        """The centre of each target in viewport pixels; elements are scrolled into view, the last first, before any is measured."""
+        """The centre of each target in viewport pixels. Elements are scrolled into view, the last first, before any
+        is measured; with a point among the targets nothing scrolls, since the point is where the screen showed it."""
         timeout_ms = self.element_timeout_s() * 1000
         locators = [None if isinstance(t, tuple) else self._as_locator(t) for t in targets]
+        has_point = None in locators
         for locator in reversed(locators):
-            if locator is not None:
+            if locator is not None and not has_point:
                 await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+        viewport = await self._viewport()
         centres = []
         for target, locator in zip(targets, locators):
             if locator is None:
@@ -1059,7 +1064,10 @@ class Playwright(DriverInterface):
             box = await locator.bounding_box(timeout=timeout_ms)
             if box is None:
                 raise OpticsError(Code.E0401, message="The element has no box on the page to press.")
-            centres.append((box["x"] + box["width"] / 2, box["y"] + box["height"] / 2))
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            if not (0 <= x < viewport["width"] and 0 <= y < viewport["height"]):
+                raise OpticsError(Code.E0401, message="The element is outside the window, so the gesture cannot reach it.")
+            centres.append((x, y))
         return centres
 
     def _refuse_touch_gesture(self, capability: str) -> None:
