@@ -40,7 +40,7 @@ def _by_use_device(optics, device):
 
 
 @pytest.fixture
-def riders():
+def riders(chromium):
     optics = Optics(RIDERS)
     yield optics
     optics.quit()
