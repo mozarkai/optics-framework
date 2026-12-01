@@ -252,6 +252,7 @@ class NaturalLanguageAgent:
     pagesource_provider: Callable[[], str | None] | None = None
     max_steps: int = 15
     curate_on_done: bool = False
+    assert_on_done: bool = False
     vision: Vision = "auto"
     escalation_llm: LLMInterface | None = None
 
@@ -434,10 +435,12 @@ class NaturalLanguageAgent:
         a = d.action
         state.turns.append(step)
         unverified = snap is None or not (a.present or a.absent)
-        missing = "" if unverified else self._look(state, a, record=False)[1]
+        check_step, missing = (None, "") if unverified else self._look(state, a, record=False)
         if not missing:
-            message = (d.thought or "Goal reached.") + (self._curate(instruction, state) if self.curate_on_done else "")
-            return self._result("done_unverified" if unverified else "done", state, message)
+            curation = self._curate(instruction, state) if self.curate_on_done else ""
+            self._append_done_assertion(state, a, check_step, snap)
+            status = "done_unverified" if unverified else "done"
+            return self._result(status, state, (d.thought or "Goal reached.") + curation)
         step.observation, step.outcome, step.verdict = f"DONE rejected: {missing}", "done rejected", "fail"
         state.on_step(step)
         if state.done_rejected:
@@ -445,6 +448,16 @@ class NaturalLanguageAgent:
         state.done_rejected = True
         state.notes.append(f"DONE rejected: {missing}; keep working or reply fail")
         return None
+
+    def _append_done_assertion(
+        self, state: _RunState, a: Action, check_step: Step | None, snap: Snapshot | None,
+    ) -> None:
+        if not (self.assert_on_done and snap is not None and a.present):
+            return
+        after = check_step.after if check_step is not None else None
+        state.session.recorder.add_check(
+            len(state.session.steps) + 1, a.present, a.absent, after if after is not None else snap
+        )
 
     @staticmethod
     def _look(state: _RunState, a: Action, record: bool = True) -> tuple[Step | None, str]:

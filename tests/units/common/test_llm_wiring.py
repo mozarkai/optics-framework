@@ -2,6 +2,8 @@ import types
 from unittest.mock import MagicMock
 
 
+from optics_framework.common.config_handler import Config, NLAgentConfig
+from optics_framework.common.models import ElementData
 from optics_framework.common.nl_agent import AgentStep, AgentResult, ExecResult
 from optics_framework.helper.live import LiveController
 from optics_framework.common.error import OpticsError, Code
@@ -111,3 +113,24 @@ class TestRunNaturalLanguage:
         summary = ctrl.run_natural_language("do it", on_step=lambda s: None)
         assert summary.status == "FAIL"
         assert "llm_models" in (summary.message or "")
+
+
+def _agent_shell(config=None):
+    ctrl = LiveController.__new__(LiveController)
+    ctrl._nl_agent = None
+    ctrl.keyword_map = {}
+    ctrl._action_keyword = None
+    ctrl._elements_loaded = True
+    ctrl.session = types.SimpleNamespace(
+        optics=types.SimpleNamespace(get_llm=lambda: types.SimpleNamespace(instances=[object()])),
+        elements=ElementData(),
+    )
+    if config is not None:
+        ctrl.config = config
+    return ctrl
+
+
+def test_get_nl_agent_wires_assert_on_done_from_config_and_guards_missing_config():
+    assert _agent_shell()._get_nl_agent().assert_on_done is False
+    assert _agent_shell(Config())._get_nl_agent().assert_on_done is True
+    assert _agent_shell(Config(nl_agent=NLAgentConfig(assert_on_done=False)))._get_nl_agent().assert_on_done is False

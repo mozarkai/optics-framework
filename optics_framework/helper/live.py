@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 import yaml
 
 from optics_framework.common import fallback, keyword_outcome, utils
-from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, resolve_config_file
+from optics_framework.common.config_handler import Config, DependencyConfig, NLAgentConfig, config_from, load_project_yaml, resolve_config_file
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.agent_core import (
     TYPED_VALUE_PARAMS,
@@ -1210,7 +1210,8 @@ class LiveController:
                 message="No LLM engine enabled. Enable a gemini, openai or anthropic entry "
                 "under llm_models in config.yaml.",
             )
-        settings = self.config.nl_agent
+        nl_cfg = getattr(getattr(self, "config", None), "nl_agent", None)
+        settings = nl_cfg or NLAgentConfig()
         self._nl_agent = NaturalLanguageAgent(
             llm,
             self.screenshot_png_bytes,
@@ -1221,6 +1222,7 @@ class LiveController:
             pagesource_provider=self.page_source,
             max_steps=settings.max_steps,
             curate_on_done=True,
+            assert_on_done=bool(nl_cfg and nl_cfg.assert_on_done),
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
         )

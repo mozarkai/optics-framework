@@ -258,6 +258,21 @@ halt_duration: 0.1  # 100ms pause between actions
 project_path: "./tests"
 ```
 
+## Natural Language Agent (`optics live`)
+### nl_agent
+- What it does: Configures natural-language mode (`Ctrl-N`) in `optics live`.
+  - `vision`: `"auto"` (default), `"always"`, or `"never"`.
+  - `max_steps`: Maximum turns per instruction (default `15`).
+  - `escalation_model`: Optional model name used when a turn needs escalation.
+  - `assert_on_done`: Auto-append an `Assert Presence` step from the `done` turn's `expect_present` when saving NL runs (default `true`; set `false` to disable).
+```yaml
+nl_agent:
+  vision: auto
+  max_steps: 15
+  escalation_model: ""
+  assert_on_done: true
+```
+
 ## Best Practices ✅
 - Enable only what you need: Disabled sources reduce overhead
 - Use appropriate OCR: EasyOCR for accuracy, Pytesseract for speed
