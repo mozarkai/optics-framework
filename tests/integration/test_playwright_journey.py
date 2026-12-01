@@ -8,7 +8,10 @@ import signal
 import socket
 import subprocess
 import sys
+from functools import partial
 from html import escape
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from xml.etree import ElementTree
 
 import pytest
@@ -75,10 +78,10 @@ def _require_chromium():
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
-def _project(tmp_path, steps, config=CONFIG):
+def _project(tmp_path, steps, config=CONFIG, *, start_url=STORE_URL):
     modules = [
-        "module_name,module_step,param_1,param_2",
-        f"Open Store,Launch App,{STORE_URL}",
+        "module_name,module_step,param_1,param_2,param_3",
+        f"Open Store,Launch App,{start_url}",
         *(f"Journey,{step}" for step in steps),
         "Close Store,Close And Terminate App",
     ]
@@ -195,6 +198,37 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     clipped = _project(tmp_path / "clipped", [f"Launch App,{orders}", "Assert Visibility,Gift wrap,2"])
     assert run_project(visible, use_printer=False) is True
     assert run_project(clipped, use_printer=False) is False
+
+
+@pytest.fixture(scope="module")
+def visibility_transition_url():
+    handler = partial(SimpleHTTPRequestHandler, directory=FIXTURE)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/visibility_transition.html"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("profile", ["css=#profile", "//*[@id='profile']"], ids=["css", "xpath"])
+@pytest.mark.parametrize("coexist", [False, True], ids=["alternate", "appear_together"])
+def test_visibility_all_requires_markers_on_the_same_screen(tmp_path, visibility_transition_url, profile, coexist):
+    url = f"{visibility_transition_url}?coexist" if coexist else visibility_transition_url
+    project = _project(tmp_path, [
+        f"Assert Visibility,css=#signup|{profile},3,all",
+        "Press Element,css=#confirm",
+    ], start_url=url)
+
+    assert run_project(project, use_printer=False) is coexist
+
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    visibility = report.find(".//kw[@name='Assert Visibility']")
+    confirm = report.find(".//kw[@name='Press Element']")
+    assert visibility.get("status") == ("PASS" if coexist else "FAIL")
+    assert confirm.get("status") == ("PASS" if coexist else "NOT_RUN")
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():

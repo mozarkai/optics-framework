@@ -310,6 +310,10 @@ class Verifier:
         elements_list = utils.split_locators(elements)
 
         grouped_elements = self._group_elements_by_type(elements_list)
+        if method_name == "assert_visibility" and rule == "all":
+            markers = [element for group in grouped_elements.values() for element in group]
+            if markers:
+                grouped_elements = {None: markers}
         result_parts, timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
 
         if not result_parts:
@@ -352,7 +356,7 @@ class Verifier:
             raise misses[0]
         return result_parts, timestamps
 
-    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
+    def _look_for_group(self, elements: list, element_type: str | None, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
         status, timestamp, annotated_frame = getattr(self.strategy_manager, method_name)(
             elements, element_type, max(0.0, deadline - time.monotonic()), rule)
         if timestamp:

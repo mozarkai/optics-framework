@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Screen transition</title></head>
+<body>
+  <h1 id="signup">Sign up</h1>
+  <h1 id="profile" hidden>Profile</h1>
+  <button id="confirm">Confirm</button>
+  <script>
+    const signup = document.getElementById("signup");
+    const profile = document.getElementById("profile");
+    let phase = 0;
+    const transition = setInterval(() => {
+      phase = (phase + 1) % 4;
+      signup.hidden = phase !== 0;
+      profile.hidden = phase !== 2;
+    }, 300);
+    if (new URLSearchParams(location.search).has("coexist")) {
+      setTimeout(() => {
+        clearInterval(transition);
+        signup.hidden = profile.hidden = false;
+      }, 1200);
+    }
+  </script>
+</body>
+</html>
