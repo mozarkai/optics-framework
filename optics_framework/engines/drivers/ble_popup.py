@@ -109,13 +109,27 @@ def _control_runs(line: Sequence[_Row]) -> list[list[_Row]]:
     return runs
 
 
+def _normalize_label(text: str) -> str:
+    return " ".join(text.split()).casefold().replace("\u2019", "'")
+
+
+def _is_dismiss_run(run: Sequence[_Row]) -> bool:
+    """True when the run is one dismiss label or adjacent dismiss labels with no surrounding prose."""
+    texts = [_normalize_label(r.text) for r in run]
+    n = len(texts)
+    reachable = [False] * (n + 1)
+    reachable[0] = True
+    for i in range(n):
+        if not reachable[i]:
+            continue
+        for j in range(i + 1, n + 1):
+            if " ".join(texts[i:j]) in _DISMISS_LABELS:
+                reachable[j] = True
+    return reachable[n]
+
+
 def _has_dismiss_label(lines: Sequence[Sequence[_Row]]) -> bool:
-    for line in lines:
-        for run in _control_runs(line):
-            normalized = " ".join(r.text for r in run).casefold().replace("\u2019", "'")
-            if normalized in _DISMISS_LABELS:
-                return True
-    return False
+    return any(_is_dismiss_run(run) for line in lines for run in _control_runs(line))
 
 
 def _top_component(lines: Sequence[list[_Row]]) -> tuple[list[list[_Row]], list[list[_Row]]]:

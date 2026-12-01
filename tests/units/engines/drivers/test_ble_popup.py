@@ -167,6 +167,19 @@ class TestBLEScreenDialogDetection:
             pytest.param(
                 [
                     ocr_row("9:41", 40, 20, 140, 60),
+                    ocr_row("Messages", 80, 150, 320, 200),
+                    ocr_row("Alex: Are you coming?", 80, 220, 680, 270),
+                    ocr_row("Reply", 120, 300, 280, 350),
+                    ocr_row("Dismiss", 300, 300, 480, 350),
+                    ocr_row("Balance", 80, 800, 320, 860),
+                ],
+                FRAME,
+                (True, "system_alert", "Messages Alex: Are you coming? Reply Dismiss", "Messages"),
+                id="adjacent Reply and Dismiss boxes merged into one run are detected as banner",
+            ),
+            pytest.param(
+                [
+                    ocr_row("9:41", 40, 20, 140, 60),
                     ocr_row("Update available", 80, 150, 460, 200),
                     ocr_row("Version 2.1 is ready", 80, 220, 560, 270),
                     ocr_row("Not", 420, 300, 500, 350),
