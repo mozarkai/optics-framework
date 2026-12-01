@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 
@@ -28,6 +29,20 @@ driver_sources:
 elements_sources:
   - playwright_find_element: {enabled: true}
 """
+
+
+def test_live_imports_without_the_appium_extra():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.modules['appium'] = None; "
+            "from optics_framework.helper.live import LiveController",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 class TestComposeConfig:
@@ -177,6 +192,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
                   udid: emulator-5554
                   appPackage: example.android
                   appActivity: .Main
+                  systemPort: 8200
         elements_sources:
           - appium_find_element: {enabled: true}
         live_device_profiles:
@@ -226,6 +242,25 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
         assert "appium:bundleId" not in returned
         assert ctrl.supports_adb_hotplug()
         assert list(ctrl.manager.sessions) == [ctrl.session_id]
+
+        ctrl.switch_device("emulator-5554", "android")
+        released, replacement = server.commands("new_session", "quit")[-2:]
+        assert released == ("quit",)
+        assert replacement[1]["appium:systemPort"] == 8200
+        assert replacement[1]["appium:udid"] == "emulator-5554"
+
+        def reject_once(_caps):
+            del server.answers["new_session"]
+            raise WebDriverException("device disconnected")
+
+        server.answers["new_session"] = reject_once
+        previous = ctrl.session_id
+        with pytest.raises(OpticsError, match="device disconnected"):
+            ctrl.switch_device("ABCD1234", "android")
+        assert list(ctrl.manager.sessions) == [previous]
+        assert ctrl.active_target_label == "emulator-5554"
+        assert server.commands("new_session")[-1][1]["appium:udid"] == "emulator-5554"
+        assert ctrl.keyword_map["get_driver_session_id"]()
     finally:
         ctrl.teardown()
 

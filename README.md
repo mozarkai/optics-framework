@@ -116,7 +116,7 @@ live_device_profiles:
       bundleId: com.example.ios
 ```
 
-The profile supplies the target’s app and capabilities. Optics sets the platform and selected device ID, and defaults to XCUITest for iOS or UiAutomator2 for Android. The original Appium settings are available when switching back. Use `/device ios:<udid>` or `/device android:<udid>` to select a device that the local picker cannot discover, such as a remote device. The current session stays active if the replacement fails to start.
+The profile supplies the target’s app and capabilities. Optics sets the platform and selected device ID, and defaults to XCUITest for iOS or UiAutomator2 for Android. The original Appium settings are available when switching back. Use `/device ios:<udid>` or `/device android:<udid>` to select a device that the local picker cannot discover, such as a remote device. During a cross-platform switch, the current session stays active if the replacement fails to start. On the same platform, Optics releases the old driver first to free shared Appium resources and attempts to restart it if the switch fails.
 
 ## A test is data
 

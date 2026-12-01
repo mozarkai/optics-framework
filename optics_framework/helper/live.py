@@ -52,6 +52,7 @@ from optics_framework.common.logging_config import (
     initialize_handlers,
 )
 from optics_framework.common.models import ElementData, ApiData, TemplateData
+from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
@@ -68,8 +69,7 @@ from optics_framework.common.nl_agent import (
     AgentResult,
 )
 from optics_framework.api import ActionKeyword
-from optics_framework.engines.drivers.appium_platforms import SESSION_ID_CAPS, normalize_platform, promote_appium_options
-from optics_framework.api.keywords import build_keywords
+from optics_framework.api.keywords import Keywords, build_keywords
 from optics_framework.helper.execute import (
     discover_templates,
     find_files,
@@ -994,6 +994,8 @@ class LiveController:
         """
         caps = self._enabled_driver_caps() or {}
         if self.driver_type == "appium":
+            from optics_framework.engines.drivers.appium_platforms import promote_appium_options
+
             caps = promote_appium_options(caps)
             for key in ("appium:udid", "udid", "appium:deviceName", "deviceName", "deviceUDID"):
                 if caps.get(key):
@@ -1049,6 +1051,8 @@ class LiveController:
 
     @staticmethod
     def _appium_platform(config: Config) -> str:
+        from optics_framework.engines.drivers.appium_platforms import normalize_platform, promote_appium_options
+
         caps = promote_appium_options(LiveController._appium_settings(config).capabilities)
         return normalize_platform(caps.get("platformName") or caps.get("appium:platformName"))
 
@@ -1064,6 +1068,8 @@ class LiveController:
         return next(iter(matches)) if matches else self._appium_platform(self.config)
 
     def _platform_settings(self, platform: str) -> DependencyConfig:
+        from optics_framework.engines.drivers.appium_platforms import promote_appium_options
+
         original = self._appium_settings(self._initial_config)
         profile = self.config.live_device_profiles.get(platform)
         if profile is not None:
@@ -1076,6 +1082,8 @@ class LiveController:
         raise OpticsError(Code.E0501, message=f"Configure live_device_profiles.{platform} in config.yaml before switching.")
 
     def _switch_config(self, udid: str, platform: str) -> Config:
+        from optics_framework.engines.drivers.appium_platforms import SESSION_ID_CAPS, promote_appium_options
+
         config = self.config.model_copy(deep=True)
         appium = self._appium_settings(config)
         if platform != self._appium_platform(self.config):
@@ -1093,7 +1101,7 @@ class LiveController:
         return config
 
     def switch_device(self, udid: str, platform: str | None = None) -> None:
-        """Start a replacement Appium session before releasing the active device."""
+        """Replace the active Appium session when the selected device starts."""
         if not self.supports_device_switching():
             raise OpticsError(
                 Code.E0501,
@@ -1104,11 +1112,13 @@ class LiveController:
             )
         if not udid or (platform is not None and platform not in ("android", "ios")):
             raise OpticsError(Code.E0501, message="Specify an Android or iOS device ID.")
-        config = self._switch_config(udid, platform or self._device_platform(udid))
+        platform = platform or self._device_platform(udid)
+        config = self._switch_config(udid, platform)
         old = self.session
         driver = old.driver.active_instance if old.driver is not None else None
-        if (driver is not None and driver.get_driver_session_id() and udid == self.active_target_label
-                and self._appium_platform(config) == self._appium_platform(self.config)):
+        same_platform = platform == self._appium_platform(self.config)
+        if driver is not None and driver.get_driver_session_id() and same_platform and udid == self.active_target_label:
+            self.keyword_map["launch_app"]()
             return
 
         session_id = self.manager.create_session(
@@ -1116,21 +1126,37 @@ class LiveController:
             old.templates, old.error_definitions,
         )
         session = self.manager.get_session(session_id)
-        try:
-            if session is None:  # pragma: no cover - defensive
-                raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
-            keywords = build_keywords(session)
-            if not keywords.keyword_map["launch_app"]():
-                raise OpticsError(Code.E0702, message="Appium did not return a session ID for the selected device.")
-        except Exception:
-            self.manager.terminate_session(session_id)
-            raise
+        keywords = self._start_replacement(session_id, session, driver if same_platform else None)
 
         self.session, self.session_id, self.config = session, session_id, config
         self.keyword_map, self._action_keyword = keywords.keyword_map, keywords.action_keyword
         self.active_target_label = udid
         self._nl_agent = None
         self.manager.terminate_session(old.session_id)
+
+    def _start_replacement(
+        self, session_id: str, session: Session | None, driver_to_release: DriverInterface | None,
+    ) -> Keywords:
+        restart_old = False
+        try:
+            if session is None:  # pragma: no cover - defensive
+                raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
+            keywords = build_keywords(session)
+            if driver_to_release is not None:
+                # Same-platform sessions can share Appium ports and driver resources.
+                restart_old = bool(driver_to_release.get_driver_session_id())
+                driver_to_release.terminate()
+            if not keywords.keyword_map["launch_app"]():
+                raise OpticsError(Code.E0702, message="Appium did not return a session ID for the selected device.")
+        except Exception:
+            self.manager.terminate_session(session_id)
+            if restart_old:
+                try:
+                    self.keyword_map["launch_app"]()
+                except Exception as exc:
+                    internal_logger.warning("Failed to restart the previous Appium device: %s", exc)
+            raise
+        return keywords
 
     # -- Screenshot ---------------------------------------------------------------
 
