@@ -20,11 +20,37 @@ def describe(info: KeywordInfo) -> str:
     return "\n".join([info.keyword, *columns, "", info.description])
 
 
+def _format_keyword_sig(info: KeywordInfo) -> str:
+    """Return a compact one-liner: keyword_name(param1, param2=default)."""
+    parts = []
+    for p in info.parameters:
+        if p.variadic:
+            parts.append(f"{p.name}...")
+        elif p.required:
+            parts.append(p.name)
+        else:
+            default = p.default if p.default is not None else ""
+            # Only append =default when there's a non-empty default
+            if default != "":
+                parts.append(f"{p.name}={default}")
+            else:
+                parts.append(p.name)
+    # Use the human-readable keyword name (already capitalized)
+    keyword_name = info.keyword
+    if parts:
+        return f"{keyword_name}({', '.join(parts)})"
+    return keyword_name
+
+
 def main(name: Optional[str] = None) -> None:
     """Print every keyword a suite can call, or the parameters of the one named."""
     keywords = {k.keyword_slug: k for k in discover_keywords()}
     if name is None:
-        print("\n".join(sorted(k.keyword for k in keywords.values() if not k.deprecated)))
+        # Print compact one-liner per keyword: name(param1, param2=default)
+        # Filter out deprecated keywords, sort by keyword name
+        kw_infos = [info for info in keywords.values() if not info.deprecated]
+        kw_infos.sort(key=lambda k: k.keyword)
+        print("\n".join(_format_keyword_sig(info) for info in kw_infos))
         return
     info = keywords.get("_".join(name.split()).lower())
     if info is None:
