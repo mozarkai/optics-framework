@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -424,6 +425,25 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
                 assert archive.testzip() is None
     finally:
         driver.terminate()
+
+
+CORNERS_URL = (FIXTURE / "corners.html").as_uri()
+IMAGE_CONFIG = CONFIG + "image_detection:\n  - templatematch:\n      enabled: true\n"
+BOTTOM_RIGHT = "aoi_x=50,aoi_y=50,aoi_width=50,aoi_height=50"
+
+
+def _icon_project(tmp_path, steps):
+    for icon in ("cart_icon.png", "gift_icon.png"):
+        shutil.copyfile(FIXTURE / icon, tmp_path / icon)
+    return _project(tmp_path, [f"Launch App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
+
+
+@pytest.mark.parametrize("step", [
+    pytest.param(f"Press Element,Add to cart,{BOTTOM_RIGHT}", id="a match outside the area"),
+    pytest.param("Assert Presence,gift_icon.png,2", id="an image the page does not show"),
+])
+def test_a_step_fails_on_what_its_area_or_the_page_does_not_hold(tmp_path, step):
+    assert run_project(_icon_project(tmp_path, [step]), use_printer=False) is False
 
 
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
