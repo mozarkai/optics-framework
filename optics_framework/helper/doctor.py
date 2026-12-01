@@ -133,17 +133,39 @@ def check_release() -> list[Check]:
     return [Check("release", "warn", f"Optics {newer[0]} is out", "optics upgrade")]
 
 
+# Packages that load a system library pip does not install, with how to install that library.
+_NATIVE_LIBRARIES = {"sounddevice": "Install PortAudio, e.g. sudo apt install libportaudio2 on Debian or Ubuntu."}
+
+
 def check_engines() -> list[Check]:
     """One row per known engine backend, keyed on its primary pip package."""
     rows: list[Check] = []
     for backend in filter(EngineBackend.runs_here, ALL_ENGINES.values()):
         package = backend.packages[0]
         try:
-            rows.append(Check(backend.name, "ok", f"{package} {version(package)}"))
+            installed = version(package)
         except PackageNotFoundError:
             rows.append(Check(backend.name, "warn", f"{package} not installed",
                               f"optics setup --install {backend.extra}"))
+            continue
+        problem = _native_problem(package)
+        if problem:
+            rows.append(Check(backend.name, "warn", f"{package} {installed} cannot load: {problem}",
+                              _NATIVE_LIBRARIES[package]))
+        else:
+            rows.append(Check(backend.name, "ok", f"{package} {installed}"))
     return rows
+
+
+def _native_problem(package: str) -> str:
+    """Why ``package`` cannot load the system library it needs, or "" when it loads or needs none."""
+    if package not in _NATIVE_LIBRARIES:
+        return ""
+    try:
+        importlib.import_module(package)
+    except OSError as e:
+        return str(e).splitlines()[0]
+    return ""
 
 
 def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:

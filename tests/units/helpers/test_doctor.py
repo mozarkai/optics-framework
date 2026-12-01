@@ -124,6 +124,25 @@ class TestCheckWeb:
         assert "playwright install chromium" in pw.hint
 
 
+@pytest.mark.parametrize(("loads", "status", "hint"), [
+    pytest.param(True, "ok", "", id="PortAudio present"),
+    pytest.param(False, "warn", "sudo apt install libportaudio2", id="PortAudio missing"),
+])
+def test_the_audio_input_row_needs_portaudio_as_well_as_sounddevice(monkeypatch, loads, status, hint):
+    def load(module):
+        if module == "sounddevice" and not loads:
+            raise OSError("PortAudio library not found")
+        return None
+
+    monkeypatch.setattr(doctor, "version", lambda _package: "0.5.6")
+    monkeypatch.setattr(doctor.importlib, "import_module", load)
+    row = next(r for r in doctor.check_engines() if r.name == "Audio input")
+
+    assert row.status == status
+    assert hint in row.hint
+    assert ("PortAudio library not found" in row.detail) == (not loads)
+
+
 XA11Y_INSTALL = "appium driver install --source=npm appium-xa11y-driver"
 
 
