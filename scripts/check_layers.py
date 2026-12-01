@@ -17,7 +17,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
         "common.xpath_index", "helper.version", "helper.abort", "helper.environment",
     )),
-    ("utils", ("common.utils",)),
+    ("utils", ("common.utils", "common.text_match")),
     ("project model", (
         "common.config_handler", "common.models", "common.expression", "common.permissions",
         "common.runner.step_params", "helper.case_selection",
@@ -27,9 +27,12 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
         "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream",
     )),
-    ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen")),
+    ("drivers", (
+        "engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen",
+        "common.ocr_popup_screen",
+    )),
     ("locator pipeline", (
-        "common.strategies", "common.text_match", "common.elementsource_interface", "common.image_interface",
+        "common.strategies", "common.elementsource_interface", "common.image_interface",
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",
     )),
     ("agent kernel", (

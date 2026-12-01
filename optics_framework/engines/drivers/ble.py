@@ -14,6 +14,8 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import invalid_fields
+from optics_framework.common.ocr_popup_screen import OCRPopupScreen
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 
 try:
     import airhand
@@ -508,6 +510,12 @@ class BLEDriver(DriverInterface):
 
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         self._read_screen = read
+
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        if self._read_screen is None:
+            return BlankScreen()
+        frame = self.capabilities.frame
+        return OCRPopupScreen(self._read(), self.capabilities.platform, frame.height)
 
     def _open_app(self, app_name: str | None, event_name: str | None) -> None:
         name = (app_name or "").strip()
