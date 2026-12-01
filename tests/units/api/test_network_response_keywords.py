@@ -840,3 +840,34 @@ def test_stored_response_truncated_and_unavailable_body_assertions(monkeypatch):
         assert ok_res["body"]["foo"] == "bar"
     finally:
         cleanup()
+
+
+def test_truncated_body_does_not_shadow_envelope_metadata_jsonpath(monkeypatch):
+    _session, _page, _driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        shadowed_payload = json.dumps(
+            {
+                "url": "https://shop.test/api/shadow",
+                "method": "GET",
+                "status": 200,
+                "headers": {"content-type": "application/json"},
+                "content_type": "application/json",
+                "body": {"status": 201},
+                "body_ok": True,
+                "body_error": None,
+                "body_truncated": True,
+                "timestamp": 103.0,
+            }
+        )
+        with pytest.raises(OpticsError) as caught:
+            keywords.verifier.assert_network_response(
+                response=shadowed_payload, jsonpath="$.status", expected_value="201"
+            )
+        assert caught.value.code == Code.E0401
+
+        actual = keywords.verifier.assert_network_response(
+            response=shadowed_payload, jsonpath="$.status", expected_value="200"
+        )
+        assert actual["status"] == 200
+    finally:
+        cleanup()

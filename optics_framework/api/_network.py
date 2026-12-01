@@ -283,8 +283,11 @@ def _assert_jsonpath(
     allow_envelope_query: bool,
 ) -> None:
     body_obj = payload.get("body")
+    body_usable = payload.get("body_ok") is not False and not payload.get("body_truncated")
     matches: list[Any] = []
-    if isinstance(body_obj, (dict, list)):
+    if allow_envelope_query and _targets_envelope(expr, payload) and not body_usable:
+        matches = compiled.find(payload)
+    elif isinstance(body_obj, (dict, list)):
         matches = compiled.find(body_obj)
     elif not (allow_envelope_query and _targets_envelope(expr, payload)):
         try:
