@@ -1,5 +1,7 @@
-import math
+from collections import OrderedDict
 from dataclasses import dataclass
+import math
+import os
 from typing import Literal
 import cv2
 import numpy as np
@@ -31,6 +33,47 @@ _COARSE_FIDELITY = 0.8
 _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
+_DEFAULT_TEMPLATE_CACHE_SIZE = 64
+
+
+@dataclass
+class _PreparedTemplate:
+    """Decoded template image and lazily cached derived artifacts for matching."""
+
+    bgr: np.ndarray
+    gray: np.ndarray | None = None
+    coarse_factor: float | None = None
+    equalized: np.ndarray | None = None
+    eq_coarse_factor: float | None = None
+    sift_features: tuple[tuple[cv2.KeyPoint, ...], np.ndarray | None] | None = None
+
+    def get_gray(self) -> np.ndarray:
+        if self.gray is None:
+            self.gray = _gray(self.bgr)
+        return self.gray
+
+    def get_coarse_factor(self) -> float:
+        if self.coarse_factor is None:
+            self.coarse_factor = _coarse_factor(self.get_gray())
+        return self.coarse_factor
+
+    def get_equalized(self) -> np.ndarray:
+        if self.equalized is None:
+            self.equalized = _equalize(self.get_gray())
+        return self.equalized
+
+    def get_eq_coarse_factor(self) -> float:
+        if self.eq_coarse_factor is None:
+            self.eq_coarse_factor = _coarse_factor(self.get_equalized())
+        return self.eq_coarse_factor
+
+    def get_sift(
+        self, sift: cv2.SIFT
+    ) -> tuple[tuple[cv2.KeyPoint, ...], np.ndarray | None]:
+        if self.sift_features is None:
+            kp, des = sift.detectAndCompute(self.get_gray(), None)
+            self.sift_features = (tuple(kp), des)
+        return self.sift_features
 
 
 @dataclass(frozen=True)
@@ -175,6 +218,12 @@ class TemplateMatchingHelper(ImageInterface):
             capabilities.get("sift_nfeatures", self._DEFAULT_SIFT_NFEATURES)
         )
         self._scales = _parse_scale_range(capabilities.get("scale_range"))
+        self._template_cache_max = max(
+            0, int(capabilities.get("template_cache_size", _DEFAULT_TEMPLATE_CACHE_SIZE))
+        )
+        self._template_cache: OrderedDict[tuple[str, int, int], _PreparedTemplate] = (
+            OrderedDict()
+        )
 
         # Safe as singletons: the batch runner is sequential within a session,
         # and the concurrent serve/MCP path holds Session.keyword_lock.
@@ -194,9 +243,35 @@ class TemplateMatchingHelper(ImageInterface):
             self._flann = cv2.FlannBasedMatcher(index_params, search_params)
         return self._flann
 
+    def _get_prepared_template(self, image: str) -> _PreparedTemplate:
+        """Load ``image`` once per (path, mtime_ns, size) and cache its derived artifacts."""
+        if self._template_cache_max == 0 or self.templates is None:
+            return _PreparedTemplate(bgr=load_template(image, self.templates))
+
+        template_path = self.templates.get_template_path(image)
+        if not template_path:
+            return _PreparedTemplate(bgr=load_template(image, self.templates))
+
+        try:
+            st = os.stat(template_path)
+        except OSError:
+            return _PreparedTemplate(bgr=load_template(image, self.templates))
+
+        key = (template_path, st.st_mtime_ns, st.st_size)
+        cached = self._template_cache.get(key)
+        if cached is not None:
+            self._template_cache.move_to_end(key)
+            return cached
+
+        prepared = _PreparedTemplate(bgr=load_template(image, self.templates))
+        self._template_cache[key] = prepared
+        while len(self._template_cache) > self._template_cache_max:
+            self._template_cache.popitem(last=False)
+        return prepared
+
     def _match_template_fast(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
-        index: int | None
+        index: int | None, prepared: _PreparedTemplate | None = None,
     ) -> _MatchResult | _IndexMiss | None:
         """Locate ``template`` in ``frame`` via normalised cross-correlation.
 
@@ -213,20 +288,30 @@ class TemplateMatchingHelper(ImageInterface):
         if th == 0 or tw == 0:
             return None
         frame_gray = _gray(frame)
-        template_gray = _gray(template)
-        found = self._search(frame_gray, template_gray, confidence_level, index, (1.0,))
+        template_gray = prepared.get_gray() if prepared is not None else _gray(template)
+        coarse_factor = prepared.get_coarse_factor() if prepared is not None else None
+        found = self._search(
+            frame_gray, template_gray, confidence_level, index, (1.0,), coarse_factor
+        )
         if found is None:
+            eq_template = (
+                prepared.get_equalized() if prepared is not None else _equalize(template_gray)
+            )
+            eq_factor = (
+                prepared.get_eq_coarse_factor() if prepared is not None else None
+            )
             found = self._search(
-                _equalize(frame_gray), _equalize(template_gray), confidence_level, index, self._scales
+                _equalize(frame_gray), eq_template, confidence_level, index, self._scales, eq_factor
             )
         return found
 
     def _search(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
-        index: int | None, scales: tuple[float, ...]
+        index: int | None, scales: tuple[float, ...], factor: float | None = None,
     ) -> _MatchResult | _IndexMiss | None:
         """Pick the best scale on a coarse copy, then score each instance at full resolution."""
-        factor = _coarse_factor(template)
+        if factor is None:
+            factor = _coarse_factor(template)
         coarse = _coarse_scan(_resize(frame, factor), template, factor, scales)
         floor = confidence_level - _COARSE_SLACK
         if coarse is None or coarse.score < floor:
@@ -289,7 +374,8 @@ class TemplateMatchingHelper(ImageInterface):
 
     def _sift_match(
         self, frame: np.ndarray, template: np.ndarray,
-        confidence_level: float, min_inliers: int
+        confidence_level: float, min_inliers: int,
+        prepared: _PreparedTemplate | None = None,
     ) -> tuple[int, int, tuple[int, int], tuple[int, int]]:
         """SIFT + FLANN + RANSAC homography.
 
@@ -300,11 +386,14 @@ class TemplateMatchingHelper(ImageInterface):
         flann = self._get_flann()
 
         frame_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
-
         kp_frame, des_frame = sift.detectAndCompute(frame_gray, None)
-        kp_template, des_template = sift.detectAndCompute(template_gray, None)
-        del frame_gray, template_gray
+        if prepared is not None:
+            kp_template, des_template = prepared.get_sift(sift)
+        else:
+            template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+            kp_template, des_template = sift.detectAndCompute(template_gray, None)
+            del template_gray
+        del frame_gray
 
         if des_template is None or des_frame is None:
             raise RuntimeError("SIFT feature detection failed.")
@@ -320,8 +409,8 @@ class TemplateMatchingHelper(ImageInterface):
         ]
 
         # Descriptor matrices are the large allocations (tens of MB at 1080p);
-        # drop them before the homography work to bound peak memory.
-        del des_frame, des_template, matches
+        # drop the frame descriptors before the homography work to bound peak memory.
+        del des_frame, matches
 
         if len(good_matches) < min_inliers:
             raise RuntimeError("Not enough good matches found.")
@@ -384,9 +473,12 @@ class TemplateMatchingHelper(ImageInterface):
         """
         if input_data is None:
             raise ValueError("Input data is None.")
-        template = load_template(image, self.templates)
+        prepared = self._get_prepared_template(image)
+        template = prepared.bgr
 
-        fast = self._match_template_fast(input_data, template, confidence_level, index)
+        fast = self._match_template_fast(
+            input_data, template, confidence_level, index, prepared=prepared
+        )
         if fast is _INDEX_MISS:
             # SIFT has no ``index`` notion; consulting it would return its
             # single best match -- a false positive at the wrong location.
@@ -399,7 +491,7 @@ class TemplateMatchingHelper(ImageInterface):
             return fast
 
         center_x, center_y, top_left, bottom_right = self._sift_match(
-            input_data, template, confidence_level, min_inliers
+            input_data, template, confidence_level, min_inliers, prepared=prepared
         )
         return True, (center_x, center_y), (top_left, bottom_right)
 

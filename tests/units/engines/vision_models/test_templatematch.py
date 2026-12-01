@@ -1,7 +1,10 @@
+import os
+
 import cv2
 import numpy as np
 import pytest
 
+import optics_framework.engines.vision_models.image_models.templatematch as tm_mod
 from optics_framework.common.models import TemplateData
 from optics_framework.engines.vision_models.image_models.templatematch import (
     TemplateMatchingHelper,
@@ -115,3 +118,100 @@ class TestFindElement:
         assert found is True
         assert abs(center[0] - (x + 60)) <= 6
         assert abs(center[1] - (y + 42)) <= 6
+
+
+class TestTemplateCache:
+    def test_repeated_find_element_reuses_cached_template(self, rng, tmp_path, monkeypatch):
+        template = noise(rng, 20, 28, 3)
+        path = tmp_path / "btn.png"
+        cv2.imwrite(str(path), template)
+        helper = make_helper()
+        helper.templates.add_template("btn.png", str(path))
+
+        frame = frame_with(noise(rng, 140, 180, 3), template, [(30, 50)])
+        load_calls = 0
+        orig_load = tm_mod.load_template
+
+        def counted_load(element, template_data=None):
+            nonlocal load_calls
+            load_calls += 1
+            return orig_load(element, template_data)
+
+        monkeypatch.setattr(tm_mod, "load_template", counted_load)
+
+        first = helper.find_element(frame, "btn.png")
+        second = helper.find_element(frame, "btn.png")
+
+        assert first == second
+        assert load_calls == 1
+
+    def test_repeated_sift_fallback_reuses_template_features(self, rng, tmp_path):
+        small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
+        template = cv2.cvtColor(
+            cv2.resize(small, (60, 42), interpolation=cv2.INTER_NEAREST),
+            cv2.COLOR_GRAY2BGR,
+        )
+        path = tmp_path / "btn.png"
+        cv2.imwrite(str(path), template)
+        helper = make_helper()
+        helper.templates.add_template("btn.png", str(path))
+
+        frame = noise(rng, 220, 280, 3)
+        scaled = cv2.resize(template, (120, 84), interpolation=cv2.INTER_LINEAR)
+        frame_with(frame, scaled, [(60, 80)])
+
+        sift = helper._get_sift()
+        orig_detect = sift.detectAndCompute
+        detect_calls = 0
+
+        class CountingSift:
+            def detectAndCompute(self, img, mask):
+                nonlocal detect_calls
+                detect_calls += 1
+                return orig_detect(img, mask)
+
+        helper._sift = CountingSift()
+
+        helper.find_element(frame, "btn.png")
+        helper.find_element(frame, "btn.png")
+
+        # Call 1 runs SIFT on frame + template (2); call 2 runs SIFT on frame only (1).
+        assert detect_calls == 3
+
+    def test_modified_template_file_invalidates_cache(self, rng, tmp_path):
+        tpl_a = noise(rng, 20, 28, 3)
+        tpl_b = noise(rng, 24, 32, 3)
+        path = tmp_path / "btn.png"
+        cv2.imwrite(str(path), tpl_a)
+
+        helper = make_helper()
+        helper.templates.add_template("btn.png", str(path))
+
+        frame_a = frame_with(noise(rng, 140, 180, 3), tpl_a, [(20, 30)])
+        assert helper.find_element(frame_a, "btn.png")[1] == (30 + 14, 20 + 10)
+
+        cv2.imwrite(str(path), tpl_b)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
+        assert helper.find_element(frame_b, "btn.png")[1] == (90 + 16, 70 + 12)
+
+    def test_template_cache_evicts_least_recently_used(self, rng, tmp_path):
+        helper = make_helper(template_cache_size=2)
+        frame = noise(rng, 120, 140, 3)
+
+        for name, pos in [("a.png", (10, 10)), ("b.png", (10, 50)), ("c.png", (60, 10))]:
+            tpl = noise(rng, 16, 20, 3)
+            path = tmp_path / name
+            cv2.imwrite(str(path), tpl)
+            helper.templates.add_template(name, str(path))
+            frame_with(frame, tpl, [pos])
+
+        helper.find_element(frame, "a.png")
+        helper.find_element(frame, "b.png")
+        helper.find_element(frame, "a.png")  # Refresh a.png so b.png is now LRU.
+        helper.find_element(frame, "c.png")
+
+        cached_paths = [os.path.basename(k[0]) for k in helper._template_cache]
+        assert cached_paths == ["a.png", "c.png"]
