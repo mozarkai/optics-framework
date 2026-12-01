@@ -1177,11 +1177,11 @@ class PytestRunner(Runner):
         session: Session,
         keyword_map: Dict,
         event_manager,
-        devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]],
+        devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]] | None = None,
     ):
         self.session = session
         self.screen = session
-        self._devices = devices
+        self._devices = devices or {}
         self.test_cases = self.session.test_cases if self.session and hasattr(self.session, "test_cases") else None
         self.modules = self.session.modules if self.session and hasattr(self.session, "modules") else {}
         self.elements = (
