@@ -154,12 +154,73 @@ def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=Non
 
 
 class TestInvokeApi:
-    def test_jsonpath_assertion_fails(self, flow_control, monkeypatch, fake_response):
+    @pytest.mark.parametrize(
+        ("expected_status", "jsonpath", "reason"),
+        [
+            (201, None, "returned status 200, expected 201"),
+            (None, "$.data.value", "JSONPath assertion failed"),
+            (None, "$.missing", "found no match"),
+            (None, "$.[", "Error evaluating JSONPath assertion"),
+        ],
+    )
+    def test_response_assertion_failures_use_optics_error(
+        self, flow_control, monkeypatch, fake_response, expected_status, jsonpath, reason,
+    ):
+        assertions = [{"path": jsonpath, "condition": '$ == "99"'}] if jsonpath else None
         _api(flow_control, monkeypatch, fake_response,
-             jsonpath=[{"path": "$.data.value", "condition": '$ == "99"'}],
-             resp=fake_response(json_data={"data": {"value": "42"}}))
-        with pytest.raises(AssertionError):
+             jsonpath=assertions, resp=fake_response(json_data={"data": {"value": "42"}}))
+        api = flow_control.session.apis.collections["testcol"].apis["bar"]
+        api.expected_result.expected_status = expected_status
+
+        with pytest.raises(OpticsError, match=reason) as error:
             flow_control.invoke_api("testcol.bar")
+
+        assert error.value.code == Code.E0403
+
+    @pytest.mark.parametrize(
+        ("base", "endpoint", "timeout", "expected_url", "expected_timeout"),
+        [
+            ("http://dummy/v1/", "/${resource}?limit=2", 7, "http://dummy/v1/orders?limit=2", 7),
+            ("http://dummy/v1", "orders", None, "http://dummy/v1/orders", 30),
+            ("http://dummy/v1", "https://other.test/orders", None, "https://other.test/orders", 30),
+            ("http://dummy/v1", "//other.test/orders", None, "http://dummy/v1/other.test/orders", 30),
+            ("http://dummy/v1", "?limit=2", None, "http://dummy/v1?limit=2", 30),
+            ("http://dummy/v1", "#details", None, "http://dummy/v1#details", 30),
+            ("http://dummy/v1", "", None, "http://dummy/v1", 30),
+        ],
+    )
+    def test_request_preserves_base_path_and_uses_configured_timeout(
+        self, flow_control, monkeypatch, fake_response, base, endpoint, timeout, expected_url, expected_timeout,
+    ):
+        response = fake_response(json_data={"ok": True})
+        _api(flow_control, monkeypatch, fake_response, resp=response)
+        collection = flow_control.session.apis.collections["testcol"]
+        collection.base_url = base
+        api = collection.apis["bar"]
+        api.endpoint = endpoint
+        api.request.timeout = timeout
+        flow_control.session.elements.add_element("resource", "orders")
+        calls = []
+
+        def request(_method, url, *, headers, json, timeout):
+            calls.append((url, timeout))
+            return response
+
+        monkeypatch.setattr("requests.request", request)
+
+        assert flow_control.invoke_api("testcol.bar")["body"] == {"ok": True}
+        assert calls == [(expected_url, expected_timeout)]
+
+    def test_nonpositive_timeout_is_rejected_before_sending_request(self, flow_control, monkeypatch, fake_response):
+        _api(flow_control, monkeypatch, fake_response, resp=fake_response(json_data={"ok": True}))
+        api = flow_control.session.apis.collections["testcol"].apis["bar"]
+        api.request.timeout = 0
+        monkeypatch.setattr("requests.request", lambda *a, **kw: pytest.fail("An invalid request was sent"))
+
+        with pytest.raises(OpticsError, match="timeout must be greater than zero") as error:
+            flow_control.invoke_api("testcol.bar")
+
+        assert error.value.code == Code.E0403
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
         _api(flow_control, monkeypatch, fake_response,
