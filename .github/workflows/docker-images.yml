@@ -106,20 +106,16 @@ jobs:
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$WHEEL_VERSION" .
-      - name: Install the MCP client
-        if: matrix.service == 'mcp'
-        run: |
-          python -m pip install --no-cache-dir --only-binary=:all: "dist/${WHEEL_FILE}[mcp]"
       - name: Check the installed wheel, Tesseract, and server startup
         run: |
-          python scripts/smoke_docker.py "$SERVICE" "$IMAGE" "$WHEEL_VERSION" "$WHEEL_SHA256"
+          python scripts/smoke_docker.py "$SERVICE" "$WHEEL_VERSION" "$WHEEL_SHA256"
           image_id="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
           printf '%s smoke check passed for `%s`.\n' "$SERVICE" "$image_id" >> "$GITHUB_STEP_SUMMARY"
       - name: Prove that the wrong wheel hash fails
         if: github.event_name == 'pull_request' && matrix.service == 'api'
         run: |
           wrong_hash="$(printf '%064d' 0)"
-          if python scripts/smoke_docker.py "$SERVICE" "$IMAGE" "$WHEEL_VERSION" "$wrong_hash" > bad-hash.log 2>&1; then
+          if python scripts/smoke_docker.py "$SERVICE" "$WHEEL_VERSION" "$wrong_hash" > bad-hash.log 2>&1; then
             echo 'The smoke check accepted an incorrect wheel hash' >&2
             exit 1
           fi

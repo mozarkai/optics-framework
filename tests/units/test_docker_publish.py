@@ -3,7 +3,7 @@
 import os
 import unittest
 from hashlib import sha256
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import publish_docker as publish
 
@@ -11,6 +11,11 @@ from scripts import publish_docker as publish
 IMAGE_ID = f"sha256:{'a' * 64}"
 OTHER_IMAGE_ID = f"sha256:{'b' * 64}"
 RELEASE = "1.11.6-pytesseract"
+MAIN_PUSH = {
+    "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "mozarkai/optics-framework",
+    "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "current", "OPTICS_PUBLISH_IMAGES": "true",
+    "GITHUB_ACTOR": "actor", "GITHUB_TOKEN": "credential",
+}
 
 
 class TestDockerPublish(unittest.TestCase):
@@ -25,29 +30,27 @@ class TestDockerPublish(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be used in a Docker tag"):
             publish.release_tag("1.11.6+local", "v1.11.6+local")
 
-    def test_stale_main_does_not_publish_any_tags(self):
-        with patch.object(publish, "upstream_main", return_value="new"), patch.object(publish, "publish_image") as push:
-            publish.publish_development("stale", "credential")
+    def test_development_publication_rechecks_main_before_updating_edge(self):
+        for refs, tags in (
+            (["new"], []),
+            (["current", "new"], ["sha-current-pytesseract"]),
+            (["current", "current"], ["sha-current-pytesseract", "edge-pytesseract"]),
+        ):
+            expected = [call(
+                ["docker", "login", "ghcr.io", "--username", "actor", "--password-stdin"],
+                input="credential", text=True, check=True,
+            )]
+            for tag in tags:
+                for service in ("api", "mcp"):
+                    image = f"ghcr.io/mozarkai/optics-{service}:{tag}"
+                    expected.append(call(["docker", "tag", f"optics-ci/{service}:pytesseract", image], check=True))
+                    expected.append(call(["docker", "push", image], check=True))
 
-        push.assert_not_called()
-
-    def test_main_that_moves_after_commit_tags_leaves_edge_alone(self):
-        with patch.object(publish, "upstream_main", side_effect=["old", "new"]), \
-             patch.object(publish, "publish_image") as push:
-            publish.publish_development("old", "credential")
-
-        self.assertEqual([call.args for call in push.call_args_list], [
-            ("api", "sha-old-pytesseract"), ("mcp", "sha-old-pytesseract"),
-        ])
-
-    def test_main_publishes_commit_tags_then_updates_edge(self):
-        with patch.object(publish, "upstream_main", return_value="current"), patch.object(publish, "publish_image") as push:
-            publish.publish_development("current", "credential")
-
-        self.assertEqual([call.args for call in push.call_args_list], [
-            ("api", "sha-current-pytesseract"), ("mcp", "sha-current-pytesseract"),
-            ("api", "edge-pytesseract"), ("mcp", "edge-pytesseract"),
-        ])
+            with self.subTest(refs=refs), patch.dict(os.environ, MAIN_PUSH, clear=True), \
+                 patch.object(publish, "upstream_main", side_effect=refs), \
+                 patch.object(publish.subprocess, "run") as docker:
+                publish.main()
+                self.assertEqual(docker.call_args_list, expected)
 
     def test_release_checks_both_tags_before_publishing_either(self):
         with patch.object(publish, "manifest_image_ids", side_effect=[None, {OTHER_IMAGE_ID}]), \
@@ -114,17 +117,12 @@ class TestDockerPublish(unittest.TestCase):
                 push.assert_not_called()
 
     def test_forks_manual_runs_and_disabled_publication_never_log_in(self):
-        admin_run = {
-            "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": publish.UPSTREAM,
-            "GITHUB_REF": "refs/heads/main", "OPTICS_PUBLISH_IMAGES": "true",
-            "GITHUB_ACTOR": "actor", "GITHUB_TOKEN": "credential",
-        }
         for change in (
             {"GITHUB_REPOSITORY": "fork/optics-framework"}, {"OPTICS_PUBLISH_IMAGES": "false"},
             {"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"GITHUB_EVENT_NAME": "pull_request"},
             {"GITHUB_REF": "refs/heads/feature"},
         ):
-            with self.subTest(change=change), patch.dict(os.environ, admin_run | change, clear=True), \
+            with self.subTest(change=change), patch.dict(os.environ, MAIN_PUSH | change, clear=True), \
                  patch.object(publish.subprocess, "run") as docker:
                 with self.assertRaisesRegex(RuntimeError, "Image publishing requires"):
                     publish.main()

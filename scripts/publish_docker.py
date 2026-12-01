@@ -26,7 +26,7 @@ def release_tag(version: str, git_tag: str) -> str:
     if git_tag.removeprefix("v") != version:
         raise ValueError(f"Release tag {git_tag!r} does not match wheel version {version!r}")
     tag = f"{version}-{BACKEND}"
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
+    if not re.fullmatch(r"\w[\w.-]{0,127}", tag, re.ASCII):
         raise ValueError(f"Wheel version {version!r} cannot be used in a Docker tag")
     return tag
 

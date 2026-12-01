@@ -1,7 +1,6 @@
 """Verify wheel provenance, OCR and the default server in a built image."""
 
 import argparse
-import asyncio
 import http.client
 import json
 import subprocess  # nosec B404
@@ -11,6 +10,7 @@ from collections.abc import Callable
 
 # Docker can unpack the image on the first run, before the health-check timer starts.
 DOCKER_START_TIMEOUT = 180
+IMAGES = {"api": "optics-ci/api:pytesseract", "mcp": "optics-ci/mcp:pytesseract"}
 
 
 # Run inside each image so the checks use its installed wheel and OCR packages.
@@ -20,7 +20,7 @@ import sys
 from importlib.metadata import distribution
 
 dist = distribution("optics-framework")
-version, wheel_hash = sys.argv[1:]
+version, wheel_hash = json.load(sys.stdin)
 if dist.version != version:
     raise SystemExit(f"Expected Optics {version}, found {dist.version}")
 origin = json.loads(dist.read_text("direct_url.json") or "{}")
@@ -41,6 +41,22 @@ print(f"Tesseract {pytesseract.get_tesseract_version()} read {text!r}", flush=Tr
 """
 
 
+CHECK_MCP = """
+import asyncio
+import sys
+from fastmcp import Client
+
+async def list_tools():
+    async with Client(f"http://127.0.0.1:{sys.argv[1]}/mcp") as client:
+        names = {tool.name for tool in await client.list_tools()}
+    missing = {"observe", "run_keyword"} - names
+    if missing:
+        raise RuntimeError(f"MCP tools missing: {', '.join(sorted(missing))}")
+
+asyncio.run(list_tools())
+"""
+
+
 def api_probe(port: int, version: str, timeout: float) -> None:
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -56,16 +72,13 @@ def api_probe(port: int, version: str, timeout: float) -> None:
 
 
 def mcp_probe(port: int, timeout: float) -> None:
-    from fastmcp import Client
-
-    async def list_tools() -> None:
-        async with Client(f"http://127.0.0.1:{port}/mcp") as client:
-            names = {tool.name for tool in await client.list_tools()}
-        missing = {"observe", "run_keyword"} - names
-        if missing:
-            raise RuntimeError(f"MCP tools missing: {', '.join(sorted(missing))}")
-
-    asyncio.run(asyncio.wait_for(list_tools(), timeout))
+    # Use the FastMCP already in the image to test its published host port.
+    result = subprocess.run([  # nosec B603 B607
+        "docker", "run", "--rm", "--pull=never", "--network=host", "--entrypoint", "python",
+        "--", IMAGES["mcp"], "-c", CHECK_MCP, str(port),
+    ], capture_output=True, text=True, timeout=timeout, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip())
 
 
 def wait_for_server(probe: Callable[[float], None]) -> None:
@@ -73,7 +86,7 @@ def wait_for_server(probe: Callable[[float], None]) -> None:
     last_error = None
     while (remaining := deadline - time.monotonic()) > 0:
         try:
-            probe(min(5, remaining))
+            probe(min(10, remaining))
         except Exception as error:
             last_error = error
             time.sleep(min(1, max(0, deadline - time.monotonic())))
@@ -82,16 +95,17 @@ def wait_for_server(probe: Callable[[float], None]) -> None:
     raise RuntimeError("Server verification did not succeed within 60 seconds") from last_error
 
 
-def smoke(service: str, image: str, version: str, wheel_hash: str) -> None:
+def smoke(service: str, version: str, wheel_hash: str) -> None:
+    image = IMAGES[service]
     subprocess.run(  # nosec B603 B607
-        ["docker", "run", "--rm", "--pull=never", "--entrypoint", "python", image, "-c", CHECK_INSTALL, version, wheel_hash],
-        check=True, timeout=DOCKER_START_TIMEOUT,
+        ["docker", "run", "--rm", "--interactive", "--pull=never", "--entrypoint", "python", "--", image, "-c", CHECK_INSTALL],
+        input=json.dumps([version, wheel_hash]), text=True, check=True, timeout=DOCKER_START_TIMEOUT,
     )
     port = 8000 if service == "api" else 8090
     container = subprocess.check_output([  # nosec B603 B607
         "docker", "run", "--detach", "--pull=never", "--publish", f"127.0.0.1::{port}",
         "--env", "OPTICS_ALLOWED_HOSTS=localhost", "--env", "OPTICS_MCP_TOOLSET=core",
-        "--env", "OPTICS_NO_UPDATE_CHECK=1", image,
+        "--env", "OPTICS_NO_UPDATE_CHECK=1", "--", image,
     ], text=True, timeout=DOCKER_START_TIMEOUT).strip()
     try:
         binding = subprocess.check_output(  # nosec B603 B607
@@ -116,9 +130,8 @@ def smoke(service: str, image: str, version: str, wheel_hash: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", choices=("api", "mcp"))
-    parser.add_argument("image")
+    parser.add_argument("service", choices=IMAGES)
     parser.add_argument("version")
     parser.add_argument("wheel_hash")
     args = parser.parse_args()
-    smoke(args.service, args.image, args.version, args.wheel_hash)
+    smoke(args.service, args.version, args.wheel_hash)
