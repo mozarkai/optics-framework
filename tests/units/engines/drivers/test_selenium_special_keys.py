@@ -39,13 +39,22 @@ def test_enter_text_sends_the_key_not_the_enum(key, expected):
     element.send_keys.assert_called_once_with(expected)
 
 
-def test_enter_text_element_sends_the_key_after_clearing():
+def test_enter_text_element_presses_a_special_key_without_clearing():
     driver, element = _driver()
 
     driver.enter_text_element(element, SpecialKey.TAB)
 
-    assert element.mock_calls[0] == ("clear", (), {})
+    element.clear.assert_not_called()
     element.send_keys.assert_called_once_with(Keys.TAB)
+
+
+def test_enter_text_element_clears_before_typing_text():
+    driver, element = _driver()
+
+    driver.enter_text_element(element, "hello")
+
+    assert element.mock_calls[0] == ("clear", (), {})
+    element.send_keys.assert_called_once_with("hello")
 
 
 def test_enter_text_using_keyboard_sends_the_key():
@@ -69,6 +78,7 @@ def test_enter_text_element_strips_a_sensitive_prefix():
 
     driver.enter_text_element(element, "@:hunter2")
 
+    element.clear.assert_called_once()
     element.send_keys.assert_called_once_with("hunter2")
 
 
@@ -79,3 +89,22 @@ def test_an_unsupported_special_key_is_refused():
         driver.enter_text(SpecialKey.F1)
 
     assert excinfo.value.code == Code.E0403
+
+
+def test_an_unsupported_key_in_keyboard_entry_keeps_its_code():
+    driver, _ = _driver()
+
+    with pytest.raises(OpticsError) as excinfo:
+        driver.enter_text_using_keyboard(SpecialKey.F1)
+
+    assert excinfo.value.code == Code.E0403
+
+
+def test_an_unsupported_key_does_not_clear_the_element():
+    driver, element = _driver()
+
+    with pytest.raises(OpticsError):
+        driver.enter_text_element(element, SpecialKey.F1)
+
+    element.clear.assert_not_called()
+    element.send_keys.assert_not_called()

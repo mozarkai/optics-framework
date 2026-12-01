@@ -373,9 +373,11 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(
                 "Selenium session not started. Call start_session() first.")
         try:
-            element.clear()  # Clear existing text first
+            keys = self._keystrokes(text)
+            if not isinstance(text, SpecialKey):
+                element.clear()  # Clear existing text first
             timestamp = self.event_sdk.get_current_time_for_events()
-            element.send_keys(self._keystrokes(text))
+            element.send_keys(keys)
             internal_logger.debug(
                 f"Entered text '{text}' into element with event: {event_name}")
             if event_name:
@@ -389,10 +391,11 @@ class SeleniumDriver(DriverInterface):
         self._raise_action_not_supported()
 
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
+        keys = self._keystrokes(text)
         try:
             active_element = self.driver.switch_to.active_element
             timestamp = self.event_sdk.get_current_time_for_events()
-            active_element.send_keys(self._keystrokes(text))
+            active_element.send_keys(keys)
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
