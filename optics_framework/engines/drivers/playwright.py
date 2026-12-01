@@ -294,7 +294,7 @@ class Playwright(DriverInterface):
         else:
             internal_logger.info("[Playwright] Launching browser")
             self._browser = await self._launch_browser(browser_type)
-            await self._open_new_context()
+            await self._open_new_context(unmask_headless=self._headless_chromium())
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         self._follow_pages()
 
@@ -418,23 +418,26 @@ class Playwright(DriverInterface):
         self._touch = bool(options.get("has_touch"))
         return options
 
+    def _headless_chromium(self) -> bool:
+        return bool(self._setting("headless", False)) and self._setting("browser", "chromium") == "chromium"
+
     async def _launch_browser(self, browser_type):
         """Launch the browser. Headless Chromium runs as the new headless mode when this install has it: the old
         headless shell names itself HeadlessChrome in its client hints, which sites read as automation."""
         headless = self._setting("headless", False)
         options = self._launch_options()
-        if headless and "channel" not in options and self._setting("browser", "chromium") == "chromium":
+        if self._headless_chromium() and "channel" not in options:
             try:
                 return await browser_type.launch(headless=True, channel="chromium", **options)
             except PlaywrightError as e:
                 internal_logger.warning("[Playwright] New headless Chromium did not start, so the headless shell runs instead: %s", plain(e))
         return await browser_type.launch(headless=headless, **options)
 
-    async def _open_new_context(self):
+    async def _open_new_context(self, unmask_headless: bool = False):
         options = self._context_options()
         if self._setting("storage_state", None):
             options["storage_state"] = self._storage_state()
-        if self._setting("headless", False) and self._setting("browser", "chromium") == "chromium" and "user_agent" not in options:
+        if unmask_headless and "user_agent" not in options:
             agent = await self._unmasked_user_agent()
             if agent:
                 options["user_agent"] = agent

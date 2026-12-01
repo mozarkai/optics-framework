@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -285,6 +286,44 @@ def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cann
     assert run_project(project, use_printer=False) is True
     assert launched == ["chromium", None]
     assert "headless" not in received[-1]["user-agent"].lower()
+
+
+@pytest.fixture
+def remote_headless_chromium(tmp_path):
+    """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
+    async def executable():
+        async with playwright_api.async_playwright() as pw:
+            return pw.chromium.executable_path
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    browser = subprocess.Popen(
+        [asyncio.run(executable()), "--headless=new", f"--remote-debugging-port={port}",
+         f"--user-data-dir={tmp_path / 'remote-profile'}", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            with socket.socket() as ready:
+                if ready.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.1)
+        else:
+            pytest.skip("a headless Chromium would not open its debugging port")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        browser.terminate()
+        browser.wait()
+
+
+def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, site_headers, remote_headless_chromium):
+    url, received = site_headers
+    config = CONFIG.replace("      enabled: true\n      capabilities:", f"      enabled: true\n      url: {remote_headless_chromium}\n      capabilities:", 1)
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"], config=config)
+
+    assert run_project(project, use_printer=False) is True
+    assert "HeadlessChrome" in received[-1]["user-agent"]
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():
