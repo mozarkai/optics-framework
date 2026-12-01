@@ -4,6 +4,42 @@ Guidance for coding agents (Claude Code, Codex, ...) in this repository. `AGENTS
 
 A map of the optics-framework runtime. Line numbers are anchors from the time of writing; `tests/units/test_claude_md_anchors.py` checks every "`symbol` (`path.py:line`)" pair, so when a `path:line` no longer matches its symbol, fix this file instead of trusting it.
 
+## Watch Request (network request capture)
+
+Network request observation for Playwright driver. Allows tests to wait for and capture requests initiated by page interactions.
+
+1. **Setup**: `Playwright._start_browser` (`engines/drivers/playwright.py:310`) initializes `_network_queue` (a `deque` with maxlen 1000) and `_network_interceptor` on each page via `_watch` (`:331`).
+
+2. **Interception**: `PlaywrightNetworkInterceptor` (`engines/drivers/playwright_network.py:120`) registers with `page.route("**/*", ...)` to capture all network traffic. For each request:
+   - Builds `RequestInfo` with URL, method, headers, body
+   - Continues the request (doesn't block)
+   - Captures response status, headers, body
+   - Applies `mask_secrets()` to all fields
+   - Stores in `_network_queue`
+
+3. **Pattern Matching**: `PlaywrightNetworkWatcher` (`engines/drivers/playwright_network.py:52`) polls the queue for requests matching a pattern:
+   - Supports "METHOD /path" format (e.g., "GET /api/users")
+   - Supports regex patterns (e.g., ".*api/v\d+.*")
+   - Clamps timeout to 1-60 seconds
+   - Removes stale requests (older than 2x timeout)
+   - Returns first matching `RequestInfo`, removing it from queue
+
+4. **Keyword**: `watch_request` (`optics.py:1045`) in Optics facade delegates to `ActionKeyword.watch_request` (`api/action_keyword.py:1559`), which calls `driver.watch_network_request()` (`engines/drivers/playwright.py:649`). Returns response dict with method, url, status, headers, body, response_time_ms. With `store_response_as`, stores result in `session.elements`.
+
+5. **Implementation notes**:
+   - Uses `time.monotonic()` for timing, not `time.time()`, to avoid clock skew
+   - Secrets are masked before storage
+   - Works only on Playwright (raises `E0501` on other drivers)
+   - Requests that don't match any pattern within timeout raise `E0201`
+
+**Files**:
+- `optics_framework/engines/drivers/playwright_network.py` — RequestInfo, PlaywrightNetworkWatcher, PlaywrightNetworkInterceptor
+- `optics_framework/engines/drivers/playwright.py` — Integration: `_network_queue`, `_network_interceptor`, `watch_network_request()` method
+- `optics_framework/api/action_keyword.py` — `watch_request()` keyword method
+- `optics_framework/optics.py` — `watch_request` keyword wrapper
+- `tests/units/engines/drivers/test_playwright_network.py` — 16 unit tests
+- `tests/integration/test_playwright_network_requests.py` — 7 integration tests
+
 ## Execute journey (CLI → driver action)
 
 The chain behind `optics execute <folder>`:

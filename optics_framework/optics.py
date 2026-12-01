@@ -1042,6 +1042,39 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.action_keyword.sleep(cast(str, duration))
 
+    @keyword("Watch Request")
+    @fallback_params
+    def watch_request(
+        self,
+        url_pattern: fallback_str,
+        wait_for: fallback_str = "10",
+        store_response_as: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """
+        Wait for and capture a network request matching a URL pattern.
+
+        This keyword observes HTTP requests initiated by page interactions.
+        It captures the request URL, method, response status and body.
+
+        Supported on Playwright driver only.
+
+        Pattern format:
+        - "GET /api/users" - match HTTP method and URL substring
+        - ".*regex.*" - regex pattern to match against full URL
+
+        :param url_pattern: URL pattern to match
+        :param wait_for: Timeout in seconds (default "10", clamped 1-60)
+        :param store_response_as: Optional variable name to store the response
+        :return: Dict with method, url, status, response_time_ms, headers, body
+        """
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.watch_request(
+            url_pattern=cast(str, url_pattern),
+            wait_for=cast(str, wait_for),
+            store_response_as=store_response_as,
+        )
+
     @keyword("Execute Script")
     @fallback_params
     def execute_script(

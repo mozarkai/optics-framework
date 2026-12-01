@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import json
 import os
 import pathlib
@@ -27,6 +28,11 @@ from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.drivers.electron_app import ElectronApp
+from optics_framework.engines.drivers.playwright_network import (
+    PlaywrightNetworkInterceptor,
+    PlaywrightNetworkWatcher,
+    RequestInfo,
+)
 
 
 _FIELD_SELECTOR = (
@@ -165,6 +171,9 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        # Network request capture
+        self._network_queue: Optional[collections.deque] = None
+        self._network_interceptor: Optional[PlaywrightNetworkInterceptor] = None
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -296,6 +305,8 @@ class Playwright(DriverInterface):
             self._browser = await browser_type.launch(headless=self._setting("headless", False), **self._launch_options())
             await self._open_new_context()
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
+        # Initialize network request capture queue
+        self._network_queue = collections.deque(maxlen=1000)
         self._follow_pages()
 
     def _follow_pages(self):
@@ -312,6 +323,13 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        # Setup network interception for this page
+        # Note: All pages share the same network queue, so watch_network_request() captures
+        # requests from any page. If multiple tabs make similar requests simultaneously,
+        # first-match-wins semantics apply (first matching request is returned).
+        if self._network_queue is not None:
+            self._network_interceptor = PlaywrightNetworkInterceptor(page, self._network_queue)
+            run_async(self._network_interceptor.setup())
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -633,6 +651,39 @@ class Playwright(DriverInterface):
         if self._electron is None:
             self._unsupported("execute_main_script")
         return self.run(self._electron.evaluate(script))
+
+    def watch_network_request(self, pattern: str, timeout_s: float = 10.0) -> dict[str, Any]:
+        """
+        Wait for and capture a network request matching the given pattern.
+
+        Args:
+            pattern: URL pattern to match (regex or "METHOD /path")
+            timeout_s: Seconds to wait (clamped 1-60)
+
+        Returns:
+            Dict with captured request and response data
+
+        Raises:
+            OpticsError: If no matching request arrives within timeout_s
+        """
+        if self._network_queue is None:
+            raise OpticsError(Code.E0501, "Network request capture not initialized. Browser may not have been launched.")
+
+        watcher = PlaywrightNetworkWatcher(self._network_queue, timeout_s)
+        req_info = watcher.wait_for_match(pattern)
+
+        # Build response dict for caller to inspect and store
+        response_dict = {
+            "method": req_info.method,
+            "url": req_info.url,
+            "status": req_info.status,
+            "status_text": "OK" if 200 <= (req_info.status or 500) < 300 else "ERROR",
+            "response_time_ms": req_info.response_time_ms,
+            "headers": req_info.response_headers or {},
+            "body": req_info.response_body,
+        }
+        internal_logger.debug(f"[WATCH_REQUEST] Returning response: status={req_info.status}, size={len(req_info.response_body or '') / 1024:.1f}KB")
+        return response_dict
 
     def get_app_version(self) -> str:
         return "get_app_version not supported for Playwright"

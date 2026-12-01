@@ -1520,6 +1520,42 @@ class ActionKeyword:
         return self.driver.execute_main_script(script)
 
     @utils.stores_result
+    def watch_request(self, url_pattern: str, wait_for: str = "10", store_response_as: Optional[str] = None) -> dict[str, Any]:
+        """
+        Wait for and capture a network request matching a URL pattern.
+
+        This keyword observes HTTP requests initiated by page interactions (not explicitly
+        invoked via Invoke API). It captures the request URL, method, response status and
+        body, then returns them for inspection or storage in a session variable.
+
+        Supported on Playwright driver only.
+
+        Pattern format:
+        - "GET /api/users" or "POST /api/data" - match HTTP method and URL substring
+        - ".*regex.*" or "https://example.com/.*" - regex pattern to match against full URL
+
+        :param url_pattern: URL pattern to match (regex or "METHOD /path")
+        :param wait_for: Timeout in seconds (default "10", clamped 1-60)
+        :param store_response_as: Optional variable name to store the response dict
+        :return: Dict with keys: method, url, status, status_text, response_time_ms, headers, body
+        :raises OpticsError: E0201 if no matching request arrives within timeout, E0501 if driver unsupported
+        """
+        internal_logger.info(f"[WATCH_REQUEST] Waiting for pattern: {url_pattern}, timeout: {wait_for}s")
+        
+        try:
+            timeout_s = float(wait_for)
+        except (ValueError, TypeError):
+            raise OpticsError(Code.E0403, f"wait_for must be a number in seconds, got '{wait_for}'")
+
+        response_dict = self.driver.watch_network_request(url_pattern, timeout_s)
+        
+        if store_response_as:
+            self.session.elements.add_element(store_response_as, response_dict)
+            internal_logger.info(f"[WATCH_REQUEST] Stored response in variable: {store_response_as}")
+
+        return response_dict
+
+    @utils.stores_result
     def execute_script(self, script_or_json: str, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript/script in the current context.
