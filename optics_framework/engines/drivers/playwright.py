@@ -50,6 +50,8 @@ _NEARBY_FIELD_JS = """(el, selector) => {
     }
     return null;
 }"""
+# The mouse moves of a drag between its ends: some browsers fire an HTML5 dragover only on a second move.
+_DRAG_STEPS = 10
 
 
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
@@ -967,6 +969,67 @@ class Playwright(DriverInterface):
         Locator, which must not be wrapped in page.locator() again."""
         normalized = self._normalize_locator(element)
         return self.page.locator(normalized) if isinstance(normalized, str) else normalized
+
+    # =====================================================
+    # LONG PRESS / DRAG
+    # =====================================================
+
+    def long_press(self, target: Any, seconds: float, event_name=None):
+        self._refuse_touch("long press")
+        self.run(
+            self._long_press_async(target, seconds),
+            timeout_s=self._call_budget_s(self.element_timeout_s() + seconds),
+        )
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _long_press_async(self, target: Any, seconds: float):
+        if isinstance(target, tuple):
+            await self.page.mouse.move(*target)
+        else:
+            # hover waits until the element can take the pointer, as a click does, and leaves the mouse on it.
+            await self._as_locator(target).hover(timeout=self.element_timeout_s() * 1000)
+        await self.page.mouse.down()
+        await self.page.wait_for_timeout(seconds * 1000)
+        await self.page.mouse.up()
+
+    def drag(self, source: Any, target: Any, event_name=None):
+        self._refuse_touch("drag")
+        self.run(self._drag_async(source, target), timeout_s=self._call_budget_s(self.element_timeout_s()))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _drag_async(self, source: Any, target: Any):
+        if not isinstance(source, tuple) and not isinstance(target, tuple):
+            # drag_to waits until both ends can take the pointer and scrolls each into view.
+            await self._as_locator(source).drag_to(self._as_locator(target), timeout=self.element_timeout_s() * 1000)
+            return
+        # A point is where a screenshot showed it, so nothing may scroll: each end is pressed where it is now.
+        start, end = await self._point_in_view(source), await self._point_in_view(target)
+        await self.page.mouse.move(*start)
+        await self.page.mouse.down()
+        await self.page.mouse.move(*end, steps=_DRAG_STEPS)
+        await self.page.mouse.up()
+
+    async def _point_in_view(self, located: Any) -> tuple[float, float]:
+        if isinstance(located, tuple):
+            return located
+        box = await self._as_locator(located).bounding_box(timeout=self.element_timeout_s() * 1000)
+        view = await self._viewport()
+        if box is not None:
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            if 0 <= x < view["width"] and 0 <= y < view["height"]:
+                return x, y
+        raise OpticsError(Code.E0401, message="The element is outside the page's view, so the drag cannot reach it.")
+
+    def _refuse_touch(self, gesture: str) -> None:
+        """A phone profile's page reads touches, and Playwright's touch screen only taps."""
+        if self._touch:
+            raise OpticsError(
+                Code.E0105,
+                message=f"Playwright cannot {gesture} on a touch screen: it only sends taps there. "
+                "Use a profile without a touch screen, or a phone through Appium.",
+            )
 
     # =====================================================
     # SCROLL / SWIPE
