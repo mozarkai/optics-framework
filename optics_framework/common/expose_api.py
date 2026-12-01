@@ -25,6 +25,7 @@ from optics_framework.common.execution import (
     ExecutionParams,
 )
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
+from optics_framework.common.factories import LLMFactory
 from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
@@ -527,6 +528,11 @@ def _entry_settings(raw: str) -> Tuple[str, Dict[str, Any]]:
             message=f"{ENV_LLM_CONFIG} must hold one llm_models entry, written as {{provider: {{url, capabilities}}}}.",
         )
     provider, settings = next(iter(parsed.items()))
+    engines = LLMFactory.available_engines()
+    if provider not in engines:
+        raise OpticsError(
+            Code.E0503, message=f"{ENV_LLM_CONFIG} must name one of the LLM engines {', '.join(engines)}."
+        )
     settings = {} if settings is None else settings
     if not isinstance(settings, dict):
         raise OpticsError(Code.E0503, message=f"{ENV_LLM_CONFIG}: the entry must be a mapping of {', '.join(_ENTRY_KEYS)}.")

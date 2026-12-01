@@ -84,6 +84,9 @@ def test_a_session_can_still_turn_self_heal_off(operator):
     pytest.param(json.dumps({"openai": "gpt-5"}), "must be a mapping", id="a bare value for the entry"),
     pytest.param(json.dumps({"openai": {"model": "gpt-5"}}), "takes only url, capabilities", id="a capability at the top level"),
     pytest.param(json.dumps({"openai": {"enabled": False}}), "takes only url, capabilities", id="an enabled switch"),
+    pytest.param('{"opnai": {}}', "must name one of the LLM engines anthropic, gemini, openai", id="an engine that does not exist"),
+    pytest.param('{"appium": {}}', "must name one of the LLM engines", id="an engine of another kind"),
+    pytest.param('{"__init__": {}}', "must name one of the LLM engines", id="a module that is no engine"),
     pytest.param("{1: {}}", "must hold one llm_models entry", id="a provider that is not a name"),
     pytest.param("{openai: {1: 2, model: x}}", "takes only url, capabilities", id="keys of mixed types"),
     pytest.param("openai: 2026-99-99", "not valid JSON or YAML", id="an impossible date"),
@@ -108,6 +111,7 @@ def test_a_secret_in_the_operator_entry_is_masked_in_logs(operator):
     pytest.param('{"openai": {"url": ["sk-hidden"]}}', id="a url of the wrong type"),
     pytest.param('{"openai": {"sk-hidden": 1}}', id="an unknown setting"),
     pytest.param('{"sk-hidden": "x"}', id="a provider"),
+    pytest.param('{"sk-hidden": {}}', id="an engine that does not exist"),
 ])
 def test_a_refusal_quotes_nothing_from_the_entry_to_the_caller(operator, written):
     operator(**{ENV_LLM_CONFIG: written})

@@ -117,6 +117,12 @@ class LLMFactory(GenericFactory[LLMInterface]):
     DEFAULT_PACKAGE = "optics_framework.engines.llm_models"
 
     @classmethod
+    def available_engines(cls) -> List[str]:
+        """LLM engine module names; nothing in them is imported, so a missing optional extra hides no engine."""
+        package = importlib.import_module(cls.DEFAULT_PACKAGE)
+        return sorted(m.name for m in pkgutil.iter_modules(package.__path__) if not m.name.startswith("_"))
+
+    @classmethod
     def get_driver(cls, name: List[dict]) -> InstanceFallback[LLMInterface]:
         instances = [cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
         return InstanceFallback(instances)
