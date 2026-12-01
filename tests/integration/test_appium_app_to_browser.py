@@ -189,17 +189,14 @@ def test_platform_lookups_find_what_ids_cannot_tell_apart(tmp_path, emulator):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Settings,Launch App,{SETTINGS}",
-        'Journey,Assert Presence,"uiautomator=new UiSelector().textStartsWith(""Network"")",20',
+        "Journey,Assert Presence,predicate=text BEGINSWITH 'Network',20",
         # Every row title is android:id/title, so the third row is reached by its place.
-        # The iOS predicate is tried first and refused on Android, so the element's next value runs.
+        # Android cannot read the iOS predicate (no label attribute), so the element's next value runs.
         "Journey,Press Element,${apps}",
-        'Journey,Assert Presence,"uiautomator=new UiSelector().textStartsWith(""See all"")",10',
+        "Journey,Assert Presence,classchain=**/android.widget.TextView[`text BEGINSWITH 'See all'`],10",
         "Journey,Go Back",
-        # One lookup scrolls the list until the row shows; the press comes once the list stops.
-        'Journey,Assert Presence,"uiautomator=new UiScrollable(new UiSelector().scrollable(true))'
-        '.scrollIntoView(new UiSelector().text(""About emulated device""))",10',
-        'Journey,Press Element,"uiautomator=new UiSelector().text(""About emulated device"")"',
-        'Journey,Assert Presence,"uiautomator=new UiSelector().text(""Model"")",10',
+        "Journey,Press Element,predicate=text == 'Battery'",
+        "Journey,Assert Presence,classchain=**/android.widget.TextView[`text == 'Battery Saver'`],10",
     ]
     files = {
         "config.yaml": CONFIG.format(url=APPIUM_URL, udid=emulator),

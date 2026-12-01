@@ -4,7 +4,7 @@ from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
 from lxml import etree # type: ignore
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import InvalidSelectorException, NoSuchElementException
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -14,11 +14,12 @@ from optics_framework.engines.drivers.appium import largest_part
 from optics_framework.engines.drivers.appium_platforms import ANDROID, IOS
 
 
-# Each platform lookup, the platform that runs it and how Appium names it.
+# Each platform lookup and how Appium names it on each platform that runs it. UiAutomator2 reads
+# class chains from 10.1.0 and predicates from 10.2.0, under names the Python client has no constant for.
 NATIVE_QUERIES = {
-    "uiautomator=": (ANDROID, AppiumBy.ANDROID_UIAUTOMATOR),
-    "predicate=": (IOS, AppiumBy.IOS_PREDICATE),
-    "classchain=": (IOS, AppiumBy.IOS_CLASS_CHAIN),
+    "uiautomator=": {ANDROID: AppiumBy.ANDROID_UIAUTOMATOR},
+    "predicate=": {ANDROID: "-android predicate string", IOS: AppiumBy.IOS_PREDICATE},
+    "classchain=": {ANDROID: "-android class chain", IOS: AppiumBy.IOS_CLASS_CHAIN},
 }
 
 
@@ -111,10 +112,8 @@ class AppiumFindElement(ElementSourceInterface):
         """The platform lookup ``element`` names, when the session runs on that platform."""
         query = element.strip()
         prefix = next(p for p in NATIVE_QUERIES if query.lower().startswith(p))
-        platform, by = NATIVE_QUERIES[prefix]
-        if self.driver is None or self.driver.native_ui_platform() != platform:
-            return None
-        return by, query[len(prefix):]
+        by = NATIVE_QUERIES[prefix].get(self.driver.native_ui_platform()) if self.driver is not None else None
+        return (by, query[len(prefix):]) if by else None
 
     def _web_ui(self) -> bool:
         return bool(getattr(self.driver, "is_web_ui", lambda: False)())
@@ -155,6 +154,10 @@ class AppiumFindElement(ElementSourceInterface):
             try:
                 found_element = self._find_nth(driver, by, value, position)
             except NoSuchElementException as e:
+                raise ElementNotFound(element, cause=e) from e
+            except InvalidSelectorException as e:
+                # An iOS predicate names attributes Android lacks, and an older driver lacks the lookup.
+                internal_logger.warning("%s cannot be read here: %s", element, e.msg)
                 raise ElementNotFound(element, cause=e) from e
             except Exception as e:
                 internal_logger.exception(f"Unexpected error finding element {element}: {e}")
