@@ -31,6 +31,7 @@ DOM_TAP_INPUT_TYPES = frozenset({"button", "submit", "reset", "image"})
 DOM_TOGGLE_ROLES = frozenset({"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"})
 DOM_TOGGLE_INPUT_TYPES = frozenset({"checkbox", "radio"})
 DOM_EDITABLE_VALUES = frozenset({"", "true", "plaintext-only"})
+DOM_IMAGE_TAG = "img"
 # Tags that read as part of the text around them; any other child breaks it, as a nested list does.
 DOM_INLINE_TAGS = frozenset({
     "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "label", "mark", "q", "s",
@@ -94,10 +95,18 @@ def _inline_text(node) -> str:
     return "".join(parts)
 
 
+def _inline_wrapper(node) -> bool:
+    """A label split across inline children (<span>Watch </span><span>now!</span>) is its parent's words; one child
+    alone already carries the whole label."""
+    return len(node) > 1 and all(child.tag in DOM_INLINE_TAGS for child in node)
+
+
 def dom_words(node) -> str:
     """A TV page node's words when it holds text of its own, read in place with any span inside it."""
     own = (node.text or "") + "".join(child.tail or "" for child in node)
-    return _XPATH_SPACE.sub(" ", _inline_text(node)).strip() if own.strip() else ""
+    if not own.strip() and not _inline_wrapper(node):
+        return ""
+    return _XPATH_SPACE.sub(" ", _inline_text(node)).strip()
 
 
 def _root_of(tree):
@@ -108,7 +117,7 @@ def strategy_values(tree, strategy: str) -> list:
     """Every (node, value) ``strategy`` can match, in document order. A TV page offers only what is on screen: a
     hidden node keeps its attributes for XPath to count, not to be found by."""
     if strategy == DOM_TEXT:
-        return [(node, words) for node in tree.xpath("//*[text()]") if (words := dom_words(node))]
+        return [(node, words) for node in tree.xpath("//*") if (words := dom_words(node))]
     nodes = tree.xpath(f"//*[@{strategy}]")
     if _root_of(tree).tag == DOM_ROOT:
         nodes = [node for node in nodes if node.get("bounds")]
@@ -1058,9 +1067,11 @@ class UIHelper:
             if not self._should_include_element(node, filter_config):
                 continue
 
-            text, used_key = self._extract_display_text(node.attrib)
+            text, used_key = self._dom_words(node) if _is_dom_node(node) else ("", None)
             if not text:
-                text, used_key = self._dom_label(node) if _is_dom_node(node) else (node.tag, None)
+                text, used_key = self._extract_display_text(node.attrib)
+            if not text:
+                text, used_key = node.tag, None
 
             xpath = self.get_xpath(node, index)
             extra = self._build_extra_metadata(node.attrib, used_key, node.tag)
@@ -1082,11 +1093,6 @@ class UIHelper:
             if value:
                 return value, attr
         return "", None
-
-    def _dom_label(self, node: etree.Element) -> Tuple[str, Optional[str]]:
-        """A TV page node's words, else its tag."""
-        words, attr = self._dom_words(node)
-        return (words, attr) if words else (node.tag, None)
 
     def _extract_bounds(self, node: etree.Element) -> Optional[Dict[str, int]]:
         """
@@ -1422,6 +1428,8 @@ class UIHelper:
         return any(f in self._class_of(node) for f in INPUT_CLASS_FRAGMENTS)
 
     def _is_image(self, node: etree.Element) -> bool:
+        if _is_dom_node(node):
+            return node.tag == DOM_IMAGE_TAG
         return self._has_tag(node, "Image", "image")
 
     def _is_text(self, node: etree.Element) -> bool:
@@ -1432,12 +1440,16 @@ class UIHelper:
         # Exclude inputs
         if self._is_input(node):
             return False
+        if _is_dom_node(node):
+            return bool(dom_words(node)) and not self._dom_actions(node)
         return "StaticText" in tag or tag == "static_text" or ("TextView" in tag and "EditText" not in tag)
 
     def _is_probably_interactive(self, node: etree.Element) -> bool:
         """
         Check if element is probably interactive (clickable, enabled, etc.).
         """
+        if _is_dom_node(node):
+            return bool(self._dom_actions(node))
         attrs = node.attrib or {}
         tag = node.tag or ""
 

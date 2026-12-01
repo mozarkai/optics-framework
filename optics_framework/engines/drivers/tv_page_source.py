@@ -22,8 +22,12 @@ SNAPSHOT_JS = r"""
 var SKIP = {HEAD: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, LINK: 1, META: 1, svg: 1};
 var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, ELEMENT = 1, TEXT = 3;
 var ADDED = {bounds: 1, focused: 1};
-// With nothing focused the body is the active element, which a remote's cursor never is.
-var active = document.activeElement === document.body ? null : document.activeElement;
+// A TV app marks a remote's cursor with data-focused (as TvWebApp reads it), else the DOM's own focus. With nothing
+// focused the body is the active element, which a remote's cursor never is.
+var flagged = document.querySelectorAll('[data-focused]:not([data-focused="false"])');
+var active = null;
+for (var f = flagged.length - 1; !active && f >= 0; f--) if (flagged[f].getClientRects().length) active = flagged[f];
+if (!active && document.activeElement !== document.body) active = document.activeElement;
 function keeps(el) { return !SKIP[el.tagName] && XML_NAME.test(el.tagName); }
 function attributes(el) {
   var out = {};
@@ -49,7 +53,7 @@ return JSON.stringify(snap(document.documentElement, false));
 """
 
 FOCUSED = "true"
-_NOT_XML_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_NOT_XML_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _xml_text(value: str) -> str:
