@@ -79,6 +79,26 @@ elements_sources:
       enabled: true
 ```
 
+### appium_flutter
+- What it does: Locates Flutter widgets on Android and iOS via `key=`, `semantics=`, `tooltip=`, `type=`, or `flutter:` locators (and plain text when a `FLUTTER` context is active) using Appium Flutter Driver (`Flutter` or `FlutterIntegration`), then acts natively.
+- Prerequisites: A debug or profile Flutter build with `enableFlutterDriverExtension()` (for `automationName: Flutter`) or `appium-flutter-integration-driver` (`automationName: FlutterIntegration`).
+```yaml
+driver_sources:
+  - appium:
+      enabled: true
+      url: http://127.0.0.1:4723
+      capabilities:
+        platformName: Android # or iOS
+        automationName: Flutter # or FlutterIntegration
+elements_sources:
+  - appium_flutter:
+      enabled: true
+  - appium_find_element:
+      enabled: true
+  - appium_screenshot:
+      enabled: true
+```
+
 ### appium_screenshot
 - What it does: Captures screenshots through Appium.
 ```bash

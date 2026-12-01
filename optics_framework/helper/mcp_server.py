@@ -82,7 +82,7 @@ from optics_framework.helper.version import VERSION
 
 # Unrelated to StrategyFactory's locate-strategy priority in strategies.py —
 # this ranks element-source modules, not locate techniques.
-_SOURCE_RANK = {"find_element": 0, "page_source": 1, "web": 2, "screenshot": 3}
+_SOURCE_RANK = {"find_element": 0, "page_source": 1, "web": 2, "flutter": 3, "screenshot": 4}
 
 
 def _default_sources_for_driver(driver: str) -> list[str]:

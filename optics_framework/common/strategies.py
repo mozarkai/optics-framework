@@ -212,6 +212,33 @@ class XPathStrategy(LocatorStrategy):
         return element_type == "XPath" and LocatorStrategy._is_method_implemented(element_source, "locate")
 
 
+class FlutterStrategy(LocatorStrategy):
+    """Strategy for locating Flutter widgets directly via a Flutter-capable element source."""
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+        self._element_source = element_source
+        self._strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
+        return self.element_source.locate(element, index)
+
+    def can_assert(self, element: str) -> bool:
+        return self.element_source.can_locate(element)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        return self.element_source.check_elements(elements, visible), None
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type == "Flutter" and LocatorStrategy._is_method_implemented(element_source, "locate")
+
+
 class TextElementStrategy(LocatorStrategy):
     """Strategy for locating text elements directly via the element source."""
 
@@ -747,6 +774,7 @@ class StrategyFactory:
         self.strategy_manager = strategy_manager
         self._registry = [
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
+            (FlutterStrategy, "Flutter", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),
             (ImageDetectionStrategy, "Image", {"image_detection": self.image_detection, "strategy_manager": self.strategy_manager}, 4),

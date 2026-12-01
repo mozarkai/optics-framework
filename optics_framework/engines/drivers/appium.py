@@ -300,6 +300,7 @@ class Appium(DriverInterface):
     }
     MOBILE_PREFIX = "mobile:"
     NATIVE_CONTEXT = "NATIVE_APP"
+    FLUTTER_CONTEXT = "FLUTTER"
     BROWSER_SESSION_CONTEXT = "CHROMIUM"
     ANDROID_BROWSER_PACKAGES = {"chrome": "com.android.chrome"}
     MOBILE_CLEAR = "mobile: clear"
@@ -2007,6 +2008,60 @@ class Appium(DriverInterface):
                             "start a new session.",
                     cause=e,
                 ) from e
+
+    def _is_flutter_automation(self) -> bool:
+        automation = str((self._session_capabilities() or {}).get("automationName", "")).strip().lower()
+        return automation in ("flutter", "flutterintegration")
+
+    def has_flutter_context(self) -> bool:
+        """Whether the active mobile session exposes a Flutter widget-tree context."""
+        if self.driver is None or self._active_platform() not in MOBILE:
+            return False
+        if self._is_flutter_automation():
+            return True
+        try:
+            return self.FLUTTER_CONTEXT in (self.driver.contexts or ())
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            return False
+
+    @supported_on(*MOBILE)
+    @contextmanager
+    def flutter_context(self) -> Iterator[WebDriver]:
+        """Run the body in the ``FLUTTER`` context when available, then return to the previous context."""
+        driver = self._require_driver()
+        try:
+            contexts = list(driver.contexts or ())
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            contexts = []
+        if self.FLUTTER_CONTEXT not in contexts:
+            if self._is_flutter_automation():
+                yield driver
+                return
+            raise OpticsError(
+                Code.E0201,
+                message="Flutter context is not available. Ensure the app is a debug/profile Flutter build "
+                        "with enableFlutterDriverExtension() and an Appium Flutter driver is configured.",
+            )
+        previous = getattr(driver, "current_context", None) or self.NATIVE_CONTEXT
+        switched = previous != self.FLUTTER_CONTEXT
+        try:
+            if switched:
+                driver.switch_to.context(self.FLUTTER_CONTEXT)
+            yield driver
+        finally:
+            if switched:
+                try:
+                    driver.switch_to.context(previous)
+                except WebDriverException as e:
+                    raise_if_session_dead(e)
+                    raise OpticsError(
+                        Code.E0106,
+                        message="The session could not return to the native context after reading the Flutter tree; "
+                                "start a new session.",
+                        cause=e,
+                    ) from e
 
     def _enter_android_web_context(self, driver: WebDriver) -> None:
         package = driver.current_package

@@ -342,6 +342,8 @@ def determine_element_type(element):
 
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
+    if el.startswith(("flutter:", "key=", "semantics=", "tooltip=", "type=")):
+        return "Flutter"
     if el.startswith(ID_PREFIX):
         return "XPath"
     if el.endswith((".jpg", ".jpeg", ".png", ".bmp")):
