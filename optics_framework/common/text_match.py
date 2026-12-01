@@ -11,11 +11,7 @@ _UNSPACED = (
     (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0xFF66, 0xFF9F), (0x20000, 0x3FFFF),
 )
 
-_PAIRED_BRACKETS = {
-    "(": ")",
-    "[": "]",
-    "{": "}",
-}
+_PAIRED_BRACKETS = {"(": ")", "[": "]", "{": "}"}
 
 Point = tuple[int, int]
 
@@ -92,17 +88,20 @@ def _has_paired_brackets(text: str) -> set[int]:
     return paired
 
 
-def _levels(text: str) -> list[int]:
-    """Embedding levels for text without explicit embeddings."""
-    base = "R" if _direction(text) < 0 else "L"
-    kinds = [_bidi_class(char) for char in text]
+def _neighbor(kinds: list[str], i: int, step: int) -> str:
+    j = i + step
+    while 0 <= j < len(kinds):
+        if kinds[j]:
+            return kinds[j]
+        j += step
+    return ""
 
-    # W4: resolve numeric separators before weak/neutral resolution.
+
+def _resolve_numeric_separators(kinds: list[str]) -> None:
+    """Apply the Unicode W4 weak-separator resolution rules."""
     for i, kind in enumerate(kinds):
-        if kind not in ("ES", "CS"):
-            continue
-        before = next((kinds[j] for j in range(i - 1, -1, -1) if kinds[j]), "")
-        after = next((kinds[j] for j in range(i + 1, len(kinds)) if kinds[j]), "")
+        before = _neighbor(kinds, i, -1)
+        after = _neighbor(kinds, i, 1)
         if kind == "ES" and before == "EN" and after == "EN":
             kinds[i] = "EN"
         elif kind == "CS":
@@ -111,10 +110,9 @@ def _levels(text: str) -> list[int]:
             elif before in ("EN", "AN") and after in ("EN", "AN"):
                 kinds[i] = "AN"
 
-    # N0: paired brackets take the surrounding/base embedding direction.
-    for i in _has_paired_brackets(text):
-        kinds[i] = base
 
+def _resolve_weak_numbers(kinds: list[str], base: str) -> None:
+    """Apply W7 before resolving neutral characters."""
     last = base
     for i, kind in enumerate(kinds):
         if kind in ("L", "R"):
@@ -122,12 +120,29 @@ def _levels(text: str) -> list[int]:
         elif kind == "EN" and last == "L":
             kinds[i] = "L"
 
+
+def _resolve_neutral_characters(kinds: list[str], base: str) -> None:
     strong = ["R" if kind in ("EN", "AN") else kind for kind in kinds]
     for i, kind in enumerate(kinds):
         if not kind:
             before = next((k for k in reversed(strong[:i]) if k), base)
             after = next((k for k in strong[i + 1:] if k), base)
             kinds[i] = before if before == after else base
+
+
+def _levels(text: str) -> list[int]:
+    """Embedding levels for text without explicit embeddings."""
+    base = "R" if _direction(text) < 0 else "L"
+    kinds = [_bidi_class(char) for char in text]
+
+    _resolve_numeric_separators(kinds)
+
+    # N0: paired brackets take the embedding direction as neutral brackets.
+    for i in _has_paired_brackets(text):
+        kinds[i] = base
+
+    _resolve_weak_numbers(kinds, base)
+    _resolve_neutral_characters(kinds, base)
 
     level = {
         "L": {"L": 0, "R": 1, "EN": 2, "AN": 2},
