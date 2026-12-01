@@ -74,14 +74,36 @@ def _frame_selector(iframe: str) -> str:
     return iframe
 
 
+def _split_frame(value: str) -> tuple[str, str | None]:
+    """``value`` at its first ``>>`` outside quotes: the iframe, and what follows it or ``None``.
+
+    A ``>>`` inside a quoted attribute value (``iframe[title="a >> b"]``) belongs to the selector.
+    """
+    quote = None
+    i = 0
+    while i < len(value):
+        char = value[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif value.startswith(">>", i):
+            return value[:i], value[i + 2:]
+        i += 1
+    return value, None
+
+
 def _in_frame(page: Any, value: str, exact: bool) -> list[Any]:
     """The locators ``frame=<iframe> >> <element>`` names inside that iframe; without ``>>``, the iframe element itself.
 
     Frames nest: ``frame=#outer >> frame=#inner >> Pay``.
     """
-    iframe, found, element = value.partition(_FRAME_JOIN.strip())
+    iframe, element = _split_frame(value)
     selector = _frame_selector(iframe.strip())
-    if not found:
+    if element is None:
         return [page.locator(selector)]
     return candidates(page.frame_locator(selector), element, exact=exact)
 

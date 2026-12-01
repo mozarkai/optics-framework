@@ -581,7 +581,8 @@ def test_a_journey_reaches_the_fields_and_buttons_inside_an_iframe(tmp_path):
         "Assert Presence,paid 4242",
         "Get Text,frame=#payment >> css=#card,store_as=card",
         "Assert Equality,${card},4242",
-        "Assert Visibility,frame=#payment >> Card number",
+        # The >> in the iframe's title belongs to the selector, not to the frame= split.
+        'Assert Visibility,frame=iframe[title="Checkout >> Payment"] >> Card number',
     ])
     assert run_project(project, use_printer=False) is True
 
