@@ -107,10 +107,17 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
 
+    def _shown(self, element: str, seconds: float) -> bool:
+        """Whether ``element`` is shown: in the page and rendered, so a web element under ``display: none`` is not.
+        Where no configured source tells shown from present (a page-source-only setup), presence is the best read."""
+        groups = self._group_elements_by_type(utils.split_locators(element))
+        visible = all(self.strategy_manager.can_tell_visible(group, kind) for kind, group in groups.items() if group)
+        method = "assert_visibility" if visible else "assert_presence"
+        return self._assert_common(element, seconds, "any", None, False, method_name=method)
+
     def _present(self, element: str, seconds: float, begin: bool = True) -> bool:
         try:
-            return self._popup_step("is_element", element, lambda: self._assert_common(
-                element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
+            return self._popup_step("is_element", element, lambda: self._shown(element, seconds), begin=begin)
         except OpticsError as e:
             if e.code in _POPUP_ENDS:
                 raise

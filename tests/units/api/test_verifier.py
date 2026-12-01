@@ -2,7 +2,7 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Node, Phone, phone_keywords
+from tests.units.fakes import Node, Phone, PhoneSource, phone_keywords
 
 SUBMIT = (10, 20)
 
@@ -91,6 +91,24 @@ class TestIsElement:
     def test_an_element_only_ocr_reads(self, verifier):
         expect_failure(lambda: verifier(Node("Submit", SUBMIT, ocr=True), ocr=True).is_element("Submit", "enabled", 0), Code.E0401,
               "Cannot check the enabled state of 'Submit': it was found only by OCR or image.")
+
+    def test_a_hidden_element_is_invisible(self, verifier):
+        check = verifier(Node("Loading", SUBMIT, hidden=True))
+        check.is_element("Loading", "invisible", 0)
+        expect_failure(lambda: check.is_element("Loading", "visible", 0), Code.E0401, "Element 'Loading' is not visible.")
+
+    def test_a_shown_element_is_visible(self, verifier):
+        check = verifier(Node("Loading", SUBMIT))
+        check.is_element("Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Loading", "invisible", 0), Code.E0401,
+                       "Element 'Loading' is visible but expected invisible.")
+
+    def test_a_source_that_cannot_tell_shown_from_present_reads_presence(self, verifier, monkeypatch):
+        monkeypatch.delattr(PhoneSource, "assert_elements_visible")
+        check = verifier(Node("Loading", SUBMIT, hidden=True))
+        check.is_element("Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Loading", "invisible", 0), Code.E0401,
+                       "Element 'Loading' is visible but expected invisible.")
 
 
 class TestAssertText:
