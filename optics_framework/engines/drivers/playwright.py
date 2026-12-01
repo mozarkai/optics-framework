@@ -22,11 +22,13 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.drivers.electron_app import ElectronApp
+from optics_framework.engines.drivers.web_popup import WebPopupScreen, app_id_from_url
 
 
 _FIELD_SELECTOR = (
@@ -1005,6 +1007,10 @@ class Playwright(DriverInterface):
 
     def get_driver_session_id(self):
         return None
+
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        url = self.page.url if self.page is not None else None
+        return WebPopupScreen(source, app_id=app_id_from_url(url))
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """

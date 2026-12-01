@@ -569,3 +569,32 @@ def test_a_journey_answers_dialogs_uploads_files_and_saves_a_download(tmp_path):
     ])
     assert run_project(project, use_printer=False) is True
     assert (tmp_path / "execution_output" / "downloads" / "draft.csv").read_text() == "a,b\n1,2\n"
+
+
+def test_a_journey_dismisses_a_blocking_dom_popup(tmp_path):
+    popup_config = CONFIG + """\
+popup_rules:
+  - name: Cookie Banner
+    check: before_every_step
+    detect:
+      css: "#cookie-dialog[role='dialog']"
+      text_contains:
+        - "We use cookies"
+    action:
+      type: tap
+      target: "css=#accept-cookies"
+    then: retry_step
+"""
+    project = _project(
+        tmp_path,
+        [
+            f"Launch App,{(FIXTURE / 'popup.html').as_uri()}",
+            "Press Element,css=#buy-now",
+            "Assert Presence,Purchased,2",
+        ],
+        config=popup_config,
+    )
+    assert run_project(project, use_printer=False) is True
+    junit = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert 'failures="0"' in junit
+    assert 'errors="0"' in junit

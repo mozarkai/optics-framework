@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Popup Fixture</title>
+  <style>
+    #cookie-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 999;
+      background: rgba(0, 0, 0, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #cookie-dialog {
+      background: #fff;
+      padding: 24px;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <button id="buy-now" onclick="document.getElementById('order-status').textContent = 'Purchased';">Buy Now</button>
+    <p id="order-status"></p>
+  </main>
+  <div id="cookie-overlay">
+    <div id="cookie-dialog" role="dialog" aria-modal="true">
+      <p>We use cookies to improve your experience.</p>
+      <button id="accept-cookies" onclick="document.getElementById('cookie-overlay').remove();">Accept Cookies</button>
+    </div>
+  </div>
+</body>
+</html>

@@ -8,10 +8,12 @@ from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.engines.drivers.web_popup import WebPopupScreen, app_id_from_url
 
 
 class SeleniumDriver(DriverInterface):
@@ -465,6 +467,15 @@ class SeleniumDriver(DriverInterface):
     def get_driver_session_id(self) -> Optional[str]:
         """Not applicable for Selenium; raise NotImplementedError."""
         raise NotImplementedError("Driver session id is not yet implemented for Selenium driver")
+
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        url = None
+        if self.driver is not None:
+            try:
+                url = self.driver.current_url
+            except WebDriverException:
+                url = None
+        return WebPopupScreen(source, app_id=app_id_from_url(url))
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """

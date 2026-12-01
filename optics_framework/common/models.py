@@ -2,6 +2,7 @@ from uuid import uuid4
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
+import soupsieve
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
@@ -345,19 +346,26 @@ class PopupDetect(BaseModel):
     text_contains: List[str] = Field(default_factory=list)
     resource_id: Optional[str] = None
     xpath: Optional[str] = None
+    css: Optional[str] = None
 
     @model_validator(mode="after")
     def _needs_a_key(self) -> "PopupDetect":
         self.text_contains = [t.strip() for t in self.text_contains if t.strip()]
         self.resource_id = (self.resource_id or "").strip() or None
         self.xpath = (self.xpath or "").strip() or None
-        if not (self.text_contains or self.resource_id or self.xpath):
-            raise ValueError("detect needs text_contains, resource_id or xpath")
+        self.css = (self.css or "").strip() or None
+        if not (self.text_contains or self.resource_id or self.xpath or self.css):
+            raise ValueError("detect needs text_contains, resource_id, xpath or css")
         if self.xpath:
             try:
                 etree.XPath(self.xpath)
             except etree.XPathSyntaxError as e:
                 raise ValueError(f"xpath is not valid: {e}") from e
+        if self.css:
+            try:
+                soupsieve.compile(self.css)
+            except soupsieve.SelectorSyntaxError as e:
+                raise ValueError(f"css is not valid: {e}") from e
         return self
 
 
