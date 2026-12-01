@@ -1343,6 +1343,29 @@ class Optics:
             cast(str, date), cast(str, expression), cast(str, output_format), store_as=store_as
         )
 
+    @keyword("Wait For Network Response")
+    @fallback_params
+    def wait_for_network_response(
+        self,
+        url_pattern: fallback_str,
+        status: Optional[fallback_str] = None,
+        body_contains: Optional[fallback_str] = None,
+        timeout: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+        store_as: Optional[str] = None,
+    ) -> dict:
+        """Wait for a network response the page gets, check its status and data, and return it."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        return self.verifier.wait_for_network_response(
+            url_pattern=cast(str, url_pattern),
+            status=cast(str, status or ""),
+            body_contains=cast(str, body_contains or ""),
+            timeout=cast(str, timeout or "10"),
+            event_name=cast(Optional[str], event_name),
+            store_as=store_as,
+        )
+
     @keyword("Quit")
     def quit(self) -> None:
         """Clean up session resources and terminate the session."""
