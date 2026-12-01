@@ -494,13 +494,16 @@ def _check_vars(action: Action, elements: Mapping[str, Any] | None) -> None:
 
 
 def _check_var_slots(calls: Sequence[Call]) -> None:
-    """Refuse a ``${name}`` anywhere but a locator or the text a text-entry keyword types, so no secret reaches a URL or script."""
+    """Refuse a ``${name}`` anywhere but a locator or a VALUE_PARAMS write slot, so no secret reaches a URL or script."""
     for call in calls:
-        allowed = {*ELEMENT_SLOTS, TYPED_VALUE_PARAMS.get(call.keyword, "")}
+        allowed = {*ELEMENT_SLOTS, VALUE_PARAMS.get(call.keyword, "")}
         for name, value in call.params.items():
             items = value if isinstance(value, list) else [value]
             if name not in allowed and any(next(var_refs(str(item)), None) for item in items):
-                raise _invalid(f'{call.keyword} cannot take a ${{name}} in "{name}"; use one only in a locator or the text to type')
+                raise _invalid(
+                    f'{call.keyword} cannot take a ${{name}} in "{name}"; '
+                    "use one only in a locator or a typed/clipboard/assert value"
+                )
 
 
 def _keyword_call(
