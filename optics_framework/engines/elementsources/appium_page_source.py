@@ -321,7 +321,7 @@ class AppiumPageSource(ElementSourceInterface):
 
     def _search_single_text(self, text, strict: bool = False):
         """Searches for a single text across all strategies."""
-        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", *dom_strategies(self.root)]
+        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
         internal_logger.debug(f'Searching for text: {text}')
 
         for attrib in strategies:
