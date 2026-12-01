@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Gestures</title>
+<style>
+  li { padding: 12px; margin: 4px; width: 160px; background: #eef; user-select: none; }
+  #hold { padding: 16px; margin-top: 24px; }
+</style>
+</head>
+<body>
+  <h1>Groceries</h1>
+  <ul id="list">
+    <li draggable="true">Milk</li>
+    <li draggable="true">Eggs</li>
+    <li draggable="true">Bread</li>
+  </ul>
+  <p id="order"></p>
+  <button id="hold">Hold me</button>
+  <p id="held"></p>
+  <script>
+    const list = document.getElementById("list");
+    const showOrder = () => {
+      document.getElementById("order").textContent = "Order: " + [...list.children].map(li => li.textContent).join(", ");
+    };
+    let dragged = null;
+    list.addEventListener("dragstart", e => { dragged = e.target; });
+    list.addEventListener("dragover", e => e.preventDefault());
+    list.addEventListener("drop", e => {
+      e.preventDefault();
+      const target = e.target.closest("li");
+      if (dragged && target && target !== dragged) {
+        target.after(dragged);
+        showOrder();
+      }
+    });
+    showOrder();
+
+    let downAt = 0;
+    const hold = document.getElementById("hold");
+    hold.addEventListener("pointerdown", () => { downAt = performance.now(); });
+    hold.addEventListener("pointerup", () => {
+      document.getElementById("held").textContent = performance.now() - downAt >= 600 ? "Menu opened" : "Tapped";
+    });
+  </script>
+</body>
+</html>

@@ -99,6 +99,7 @@ class Playwright(DriverInterface):
     DEFAULT_NAVIGATION_TIMEOUT_MS = 60000
     DEFAULT_SETTLE_TIMEOUT_MS = 3000
     DEFAULT_ACTION_TIMEOUT_MS = 15000
+    _DRAG_STEP_MS = 20
     DEFAULT_CONNECT_TIMEOUT_MS = 90000
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
@@ -1003,6 +1004,67 @@ class Playwright(DriverInterface):
         for _ in range(2):
             self.run(self._scroll_by(delta_y, delta_x))
             self.run(self.page.wait_for_timeout(120))
+
+    # =====================================================
+    # LONG PRESS / DRAG
+    # =====================================================
+
+    def long_press(self, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        self._refuse_touch_gesture("long_press")
+        self.run(self._long_press_async(target, duration_ms), timeout_s=self._gesture_budget_s(duration_ms))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _long_press_async(self, target: Any, duration_ms: int) -> None:
+        (x, y), = await self._centres(target)
+        await self.page.mouse.move(x, y)
+        await self.page.mouse.down()
+        await self.page.wait_for_timeout(duration_ms)
+        await self.page.mouse.up()
+
+    def drag(self, source: Any, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        self._refuse_touch_gesture("drag")
+        self.run(self._drag_async(source, target, duration_ms), timeout_s=self._gesture_budget_s(duration_ms))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _drag_async(self, source: Any, target: Any, duration_ms: int) -> None:
+        (x0, y0), (x1, y1) = await self._centres(source, target)
+        mouse = self.page.mouse
+        await mouse.move(x0, y0)
+        await mouse.down()
+        # Moved in steps over the duration: a page that reorders on pointer moves sees the path, not one jump.
+        steps = max(1, duration_ms // self._DRAG_STEP_MS)
+        for step in range(1, steps + 1):
+            await mouse.move(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps)
+            await self.page.wait_for_timeout(duration_ms / steps)
+        await mouse.up()
+
+    async def _centres(self, *targets: Any) -> list[tuple[float, float]]:
+        """The centre of each target in viewport pixels; elements are scrolled into view, the last first, before any is measured."""
+        timeout_ms = self.element_timeout_s() * 1000
+        locators = [None if isinstance(t, tuple) else self._as_locator(t) for t in targets]
+        for locator in reversed(locators):
+            if locator is not None:
+                await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+        centres = []
+        for target, locator in zip(targets, locators):
+            if locator is None:
+                centres.append((float(target[0]), float(target[1])))
+                continue
+            box = await locator.bounding_box(timeout=timeout_ms)
+            if box is None:
+                raise OpticsError(Code.E0401, message="The element has no box on the page to press.")
+            centres.append((box["x"] + box["width"] / 2, box["y"] + box["height"] / 2))
+        return centres
+
+    def _refuse_touch_gesture(self, capability: str) -> None:
+        # Playwright's touchscreen only taps, and mobile WebKit ignores mouse presses.
+        if self._touch:
+            self._unsupported(capability)
+
+    def _gesture_budget_s(self, duration_ms: int) -> float:
+        return self._call_budget_s(self.element_timeout_s() * 2 + duration_ms / 1000)
 
 
     # =====================================================

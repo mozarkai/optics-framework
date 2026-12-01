@@ -288,6 +288,9 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
 class Appium(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
+    # Longer than the 0.5 s after which Android and iOS lists pick an item up to reorder it.
+    DRAG_HOLD_S = 0.8
+    DROP_SETTLE_S = 0.2
     # appium-xa11y-driver says this when text went out after the field lost keyboard focus.
     TYPED_ELSEWHERE = "lost keyboard focus while the text was typed"
     NOT_INITIALIZED = "Appium driver is not initialized. Please start the session first."
@@ -1432,6 +1435,46 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
             internal_logger.debug(f"Failed to scroll {direction}: {e}")
+
+    @supported_on(*MOBILE)
+    def long_press(self, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        x, y = self._gesture_point(target)
+        self._touch_gesture((x, y), duration_ms / 1000, None, event_name)
+
+    @supported_on(*MOBILE)
+    def drag(self, source: Any, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        start, end = self._gesture_point(source), self._gesture_point(target)
+        self._touch_gesture(start, self.DRAG_HOLD_S, (end, duration_ms), event_name)
+
+    def _gesture_point(self, target: Any) -> tuple[int, int]:
+        if isinstance(target, tuple):
+            return int(target[0]), int(target[1])
+        part = self._visible_part(target)
+        return part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
+
+    def _touch_gesture(
+        self, start: tuple[int, int], hold_s: float, move: Optional[tuple[tuple[int, int], int]], event_name: Optional[str]
+    ) -> None:
+        """One finger down at ``start`` for ``hold_s``, then, with ``move``, to its point over its milliseconds before lifting."""
+        driver = self._require_driver()
+        finger = PointerInput(interaction.POINTER_TOUCH, "finger")
+        actions = ActionBuilder(driver, mouse=finger)
+        finger.create_pointer_move(duration=0, x=start[0], y=start[1])
+        finger.create_pointer_down(button=0)
+        finger.create_pause(hold_s)
+        if move is not None:
+            (end_x, end_y), move_ms = move
+            finger.create_pointer_move(duration=move_ms, x=end_x, y=end_y)
+            # Lists animate the item into its new place; lifting at once can drop it before it settles.
+            finger.create_pause(self.DROP_SETTLE_S)
+        finger.create_pointer_up(button=0)
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions.perform()
+        except WebDriverException as e:
+            raise OpticsError(Code.E0401, message=f"The touch gesture at {start} failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
     @_on_tv
     @supported_on(*POINTER)

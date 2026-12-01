@@ -44,7 +44,7 @@ DIRECTIONS = ("up", "down", "left", "right")
 # Keywords that pass without proving the goal was reached; a run of them is flailing.
 NON_VERIFYING_KEYWORDS = (
     "press_by_percentage", "press_by_coordinates", "swipe", "swipe_by_percentage", "swipe_from_element",
-    "scroll", "scroll_from_element", "press_keycode", "sleep", "detect_and_press",
+    "scroll", "scroll_from_element", "long_press_element", "drag_element", "press_keycode", "sleep", "detect_and_press",
     "scroll_until_element_appears", "swipe_until_element_appears",
     "enter_text_direct", "enter_text_using_keyboard",
 )
@@ -89,7 +89,7 @@ _FATAL_KINDS = frozenset({"session_lost", "unknown_session"})
 _READ_ONLY_PREFIXES = ("get_", "assert_", "validate_")
 _UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep"})
 _TAPPABLE = frozenset({"tap", "long", "toggle", "input"})
-ELEMENT_SLOTS = ("element", "elements")
+ELEMENT_SLOTS = ("element", "elements", "target_element")
 _TARGETED = frozenset({"tap", "type", "select"})
 _POSITION_RE = re.compile(r"@\s*\d+\s*,\s*\d+(?:\s*,\s*\d+\s*,\s*\d+)?")
 _TIMEOUT_PARAMS = ("timeout", "timeout_str")

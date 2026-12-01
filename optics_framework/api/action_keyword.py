@@ -1,11 +1,12 @@
 import collections
+import contextlib
 import itertools
 import shlex
 import time
 import json
 import pathlib
 from functools import partial
-from typing import Callable, Optional, Any, Tuple, List, Dict
+from typing import Callable, Iterator, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
@@ -195,6 +196,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 
 MAX_REPEAT = 100
+MAX_GESTURE_MS = 10_000
 _MAX_SCREEN_PX = 16_384
 
 
@@ -223,6 +225,10 @@ def _offset(value: Any, name: str) -> int:
 
 def _percent(value: Any, name: str, parse: Callable[[Any], Any] = float) -> Any:
     return _bounded(value, name, 0, 100, parse)
+
+
+def _gesture_ms(value: Any) -> int:
+    return _bounded(value, "duration", 1, MAX_GESTURE_MS)
 
 
 HEAL_GUIDE = HealGuide(
@@ -468,12 +474,8 @@ class ActionKeyword:
         try:
             # Dispatched keywords go through the same locate ladder; self-heal is
             # temporarily disabled so a heal cannot recurse into itself.
-            original_enabled = self.ai_self_heal_enabled
-            self.ai_self_heal_enabled = False
-            try:
+            with self._without_self_heal():
                 method(**bound)
-            finally:
-                self.ai_self_heal_enabled = original_enabled
             return KeywordExecResult(ok=True)
         except OpticsError as exc:
             if exc.code in _POPUP_STOPS:
@@ -482,6 +484,15 @@ class ActionKeyword:
             return KeywordExecResult(ok=False, message=str(exc.message))
         except Exception as exc:  # noqa: BLE001 - never crash the heal loop
             return KeywordExecResult(ok=False, message=str(exc))
+
+    @contextlib.contextmanager
+    def _without_self_heal(self) -> Iterator[None]:
+        original_enabled = self.ai_self_heal_enabled
+        self.ai_self_heal_enabled = False
+        try:
+            yield
+        finally:
+            self.ai_self_heal_enabled = original_enabled
 
     def _heal_catalog(self) -> List[HealKeywordSpec]:
         """Return the keyword catalog for the self-healer (focused subset with signatures)."""
@@ -1284,6 +1295,56 @@ class ActionKeyword:
             element, "scroll_from_element", act, (direction, scroll_length),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
+
+    # Self-heal has no keyword that holds or drags, so a heal could only do another gesture and report it as this one.
+    def long_press_element(self, element: str, duration: str = "1000", index: str = "0", aoi_x: str = "0",
+                           aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+                           event_name: Optional[str] = None) -> None:
+        """
+        Press and hold an element, as a person does to open a context menu or start a selection.
+
+        :param element: The element to hold (text, xpath, image, or a CSS locator in a web page).
+        :param duration: How long to hold, in milliseconds (1-10000). Default: 1000.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the press.
+        """
+        hold_ms = _gesture_ms(duration)
+
+        def act(located: Any) -> None:
+            self.driver.long_press(located, hold_ms, event_name=event_name)
+
+        with self._without_self_heal():
+            self._locate_and_act(
+                element, "long_press_element", act, (duration,),
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            )
+
+    def drag_element(self, element: str, target_element: str, duration: str = "1000", index: str = "0",
+                     target_index: str = "0", event_name: Optional[str] = None) -> None:
+        """
+        Drag an element and drop it on another element, as a person reorders a list or moves a card.
+
+        Both ends are located the way Press Element locates, so the drag follows the elements when the layout changes.
+
+        :param element: The element to drag (text, xpath, image, or a CSS locator in a web page).
+        :param target_element: The element to drop it on.
+        :param duration: How long the move from one to the other takes, in milliseconds (1-10000). Default: 1000.
+        :param index: Index of the dragged element if multiple matches are found.
+        :param target_index: Index of the target element if multiple matches are found.
+        :param event_name: The event triggering the drag.
+        """
+        move_ms = _gesture_ms(duration)
+        with self._without_self_heal():
+            # The element being dragged may sit over the drop place, so the target is found even when covered.
+            drop = self._locate_and_act(target_element, "drag_element", lambda located: located, index=target_index, allow_covered=True)
+            self._locate_and_act(
+                element, "drag_element", lambda located: self.driver.drag(located, drop, move_ms, event_name=event_name),
+                (target_element, duration), index=index,
+            )
 
     # Text input actions
     def enter_text(self, element: str, text: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
