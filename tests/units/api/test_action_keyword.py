@@ -132,6 +132,18 @@ class TestLongPressElement:
             action.long_press_element("Hold Me")
         assert exc.value.code == Code.E0105
 
+    def test_scrolled_selenium_element_uses_viewport_center(self, keywords, monkeypatch):
+        from types import SimpleNamespace
+
+        phone, action = keywords(Node("Hold Me", (30, 70)))
+        source = action.element_source.instances[0]
+        web_parent = SimpleNamespace(execute_script=lambda _script, _el: {"x": 120.4, "y": 210.6})
+        scrolled = SimpleNamespace(location={"x": 100, "y": 1500}, size={"width": 40, "height": 20}, parent=web_parent)
+        monkeypatch.setattr(source, "locate", lambda _el, index=0: scrolled)
+
+        action.long_press_element("Hold Me", duration_ms="500")
+        assert phone.long_presses == [(120, 211, 500)]
+
 
 class TestDragFromElement:
     def test_drag_records_start_end_and_event(self, keywords):
@@ -143,6 +155,40 @@ class TestDragFromElement:
         phone, action = keywords(Node("Item", (20, 30)), Node("Item", (20, 90)))
         action.drag_from_element("Item", "Item", duration_ms="500", index="0", to_index="1")
         assert phone.drags == [(20, 30, 20, 90, 500)]
+
+    def test_drag_refuses_destination_located_on_a_different_driver(self, tmp_path, fake_time):
+        from optics_framework.common.instance_fallback import InstanceFallback
+        from optics_framework.common.strategies import StrategyManager
+        from tests.units.fakes import PhoneDriver, PhoneSource
+
+        phone_a = Phone([Node("From", (10, 20))])
+        phone_b = Phone([Node("To", (80, 90))])
+        action = phone_keywords(phone_a, tmp_path).action_keyword
+        driver_a, driver_b = PhoneDriver(phone_a), PhoneDriver(phone_b)
+        sources = InstanceFallback([PhoneSource(phone_a, driver_a), PhoneSource(phone_b, driver_b)])
+        action.driver = InstanceFallback([driver_a, driver_b])
+        action.element_source = sources
+        action.strategy_manager = StrategyManager(sources, None, None)
+
+        with pytest.raises(OpticsError) as exc:
+            action.drag_from_element("From", "To", duration_ms="500")
+        assert exc.value.code == Code.X0201
+        assert (phone_a.drags, phone_b.drags) == ([], [])
+
+    def test_drag_refreshes_start_coordinates_after_popup_recovery(self, tmp_path, fake_time):
+        from tests.units.popup_helpers import rule
+
+        promo = Layer(
+            [Node("From", (10, 20)), Node("Promo", (50, 50)), Node("Dismiss", (30, 30), closes=True)],
+            hides=True,
+        )
+        phone = Phone([Node("From", (10, 60)), Node("To", (80, 90))])
+        phone.layers.append(promo)
+        popup_rule = rule("Promo", detect={"text_contains": ["promo"]}, action={"type": "tap", "target": "Dismiss"})
+        action = phone_keywords(phone, tmp_path, rules=(popup_rule,)).action_keyword
+
+        action.drag_from_element("From", "To", duration_ms="600")
+        assert phone.drags == [(10, 60, 80, 90, 600)]
 
     @pytest.mark.parametrize("start,end,duration_ms,expected_code", [
         ("MissingStart", "To", "600", Code.E0201),

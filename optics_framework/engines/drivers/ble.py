@@ -497,7 +497,11 @@ class BLEDriver(DriverInterface):
     def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, event_name: Optional[str] = None) -> None:
         """Drag from (start_x, start_y) to (end_x, end_y) via the BLE dongle."""
         self._begin_action(event_name)
-        self._drag(self._to_fractions(start_x, start_y), self._to_fractions(end_x, end_y), int(duration_ms))
+        start = self._to_fractions(start_x, start_y)
+        end = self._to_fractions(end_x, end_y)
+        with _mapped():
+            self._dongle.swipe(start, end, max(1, int(duration_ms)))
+            self._park()
 
     def get_text_element(self, element: str) -> str:
         self._unsupported("get_text_element")

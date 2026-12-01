@@ -523,6 +523,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        popup_guarded: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -555,6 +556,8 @@ class ActionKeyword:
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
 
+        if not popup_guarded:
+            return attempt()
         return self._popup_step(func_name, element, attempt)
 
     def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool) -> Tuple[Any, Any]:
@@ -828,10 +831,27 @@ class ActionKeyword:
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 
+    def _routed_driver(self) -> Any:
+        routed = getattr(self.driver, "instances", None)
+        return routed[0] if isinstance(routed, list) and len(routed) == 1 else None
+
     def _to_center(self, located: Any) -> tuple[int, int]:
-        """Return the (x, y) centre of a located element, whatever form it takes."""
+        """Return the (x, y) viewport centre of a located element, whatever form it takes."""
         if isinstance(located, tuple):
             return int(located[0]), int(located[1])
+        # Selenium WebElements report document coordinates via .location, while W3C viewport
+        # actions expect viewport coordinates. Appium drivers expose .contexts on their class
+        # and already report screen coordinates via .location/.size.
+        parent = getattr(located, "parent", None)
+        if parent is not None and not hasattr(type(parent), "contexts") and callable(getattr(parent, "execute_script", None)):
+            rect = parent.execute_script(
+                "arguments[0].scrollIntoView({block: 'nearest', inline: 'nearest'});"
+                "const r = arguments[0].getBoundingClientRect();"
+                "return {x: r.left + r.width / 2, y: r.top + r.height / 2};",
+                located,
+            )
+            if isinstance(rect, dict) and "x" in rect and "y" in rect:
+                return int(round(rect["x"])), int(round(rect["y"]))
         if hasattr(located, "location") and hasattr(located, "size"):
             loc, size = located.location, located.size
             return loc["x"] + size["width"] // 2, loc["y"] + size["height"] // 2
@@ -887,23 +907,37 @@ class ActionKeyword:
         """
         dur = _positive(duration_ms, "duration_ms")
 
-        start = self._locate_and_act(
-            element, "drag_from_element", self._to_center, (to_element, duration_ms),
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
-        )
-        if start is None:
-            return
-        sx, sy = start
+        def attempt() -> None:
+            def capture_start(located: Any) -> tuple[int, int, Any]:
+                x, y = self._to_center(located)
+                return x, y, self._routed_driver()
 
-        def act(located: Any) -> None:
-            ex, ey = self._to_center(located)
-            internal_logger.info(f"Dragging from ({sx}, {sy}) to ({ex}, {ey})")
-            self.driver.drag_coordinates(sx, sy, ex, ey, dur, event_name=event_name)
+            start = self._locate_and_act(
+                element, "drag_from_element", capture_start, (to_element, duration_ms),
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), popup_guarded=False,
+            )
+            if start is None:
+                return
+            sx, sy, start_driver = start
 
-        self._locate_and_act(
-            to_element, "drag_from_element", act, (element, duration_ms),
-            index=to_index,
-        )
+            def act(located: Any) -> None:
+                dest_driver = self._routed_driver()
+                if start_driver is not None and dest_driver is not None and dest_driver is not start_driver:
+                    raise OpticsError(
+                        Code.E0201,
+                        message=f"Drag destination '{to_element}' was located on a different driver than '{element}'",
+                    )
+                ex, ey = self._to_center(located)
+                internal_logger.info(f"Dragging from ({sx}, {sy}) to ({ex}, {ey})")
+                with self.driver.routed_to(start_driver):
+                    self.driver.drag_coordinates(sx, sy, ex, ey, dur, event_name=event_name)
+
+            self._locate_and_act(
+                to_element, "drag_from_element", act, (element, duration_ms),
+                index=to_index, popup_guarded=False,
+            )
+
+        self._popup_step("drag_from_element", element, attempt)
 
     def pinch_element(
         self, element: str, direction: str, scale: str = "100",

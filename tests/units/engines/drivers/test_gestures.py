@@ -14,8 +14,12 @@ from optics_framework.engines.drivers.selenium import SeleniumDriver
 class _RecordingW3CDriver:
     """Fake WebDriver recording every W3C actions payload passed to ``execute``."""
 
-    def __init__(self) -> None:
+    def __init__(self, width: int = 1080, height: int = 1920) -> None:
         self.payloads: list[dict] = []
+        self._size = {"width": width, "height": height}
+
+    def get_window_size(self) -> dict[str, int]:
+        return dict(self._size)
 
     def execute(self, command: str, params: dict | None = None) -> None:
         if command == Command.W3C_ACTIONS and params is not None:
@@ -115,12 +119,22 @@ class TestAppiumGestures:
         assert f1_moves == [(480, 400), (420, 400)]
         assert f2_moves == [(520, 400), (580, 400)]
 
-    def test_pinch_clamps_left_finger_to_non_negative_x(self):
+    @pytest.mark.parametrize(
+        "center_x,expected_f1,expected_f2",
+        [
+            (20, [(0, 100), (0, 100)], [(40, 100), (120, 100)]),
+            (1050, [(1030, 100), (950, 100)], [(1070, 100), (1079, 100)]),
+        ],
+        ids=["clamps left finger at 0", "clamps right finger at viewport width - 1"],
+    )
+    def test_pinch_clamps_fingers_within_viewport_bounds(self, center_x, expected_f1, expected_f2):
         driver, fake, _ = _appium("Android")
-        driver.pinch_coordinates(20, 100, "out", 100)
+        driver.pinch_coordinates(center_x, 100, "out", 100)
 
-        f1_moves = [(a["x"], a["y"]) for a in fake.payloads[0]["actions"][0]["actions"] if a["type"] == "pointerMove"]
-        assert f1_moves == [(0, 100), (0, 100)]
+        fingers = fake.payloads[0]["actions"]
+        f1_moves = [(a["x"], a["y"]) for a in fingers[0]["actions"] if a["type"] == "pointerMove"]
+        f2_moves = [(a["x"], a["y"]) for a in fingers[1]["actions"] if a["type"] == "pointerMove"]
+        assert (f1_moves, f2_moves) == (expected_f1, expected_f2)
 
     def test_pinch_invalid_direction_raises_e0403(self):
         driver, _, _ = _appium("Android")
@@ -158,7 +172,7 @@ class _RecordingMouse:
     def __init__(self, log: list) -> None:
         self._log = log
 
-    async def move(self, x: int, y: int, steps: int = 1) -> None:
+    async def move(self, x: float, y: float, steps: int = 1) -> None:
         self._log.append(("move", x, y, steps))
 
     async def down(self) -> None:
@@ -169,23 +183,26 @@ class _RecordingMouse:
 
 
 class _RecordingPage:
-    def __init__(self) -> None:
+    def __init__(self, on_wait=None) -> None:
         self.log: list = []
         self.mouse = _RecordingMouse(self.log)
+        self._on_wait = on_wait
 
-    async def wait_for_timeout(self, ms: int) -> None:
+    async def wait_for_timeout(self, ms: float) -> None:
         self.log.append(("wait", ms))
+        if self._on_wait is not None:
+            self._on_wait()
 
 
 class TestPlaywrightGestures:
-    def test_long_press_and_drag_drive_page_mouse(self):
+    def test_long_press_and_drag_drive_page_mouse_with_pacing(self):
         sdk = _RecordingEventSDK()
         pw = Playwright({"capabilities": {"headless": True}}, event_sdk=sdk)  # type: ignore[arg-type]
         page = _RecordingPage()
         pw.page = page
 
         pw.long_press_coordinates(100, 150, duration_ms=700, event_name="held")
-        pw.drag_coordinates(10, 20, 210, 220, duration_ms=500, event_name="dragged")
+        pw.drag_coordinates(10, 20, 210, 220, duration_ms=100, event_name="dragged")
 
         assert page.log == [
             ("move", 100, 150, 1),
@@ -194,10 +211,44 @@ class TestPlaywrightGestures:
             ("up",),
             ("move", 10, 20, 1),
             ("down",),
-            ("move", 210, 220, 10),
+            ("wait", 50.0),
+            ("move", 110.0, 120.0, 1),
+            ("wait", 50.0),
+            ("move", 210.0, 220.0, 1),
             ("up",),
         ]
         assert sdk.events == ["held", "dragged"]
+
+    def test_long_press_and_drag_expand_run_timeout_budget_for_duration(self, monkeypatch):
+        pw = Playwright({"capabilities": {"headless": True}})
+        pw.page = _RecordingPage()
+        budgets: list[float | None] = []
+        orig_run = pw.run
+
+        def spy_run(coro, timeout_s=None):
+            budgets.append(timeout_s)
+            return orig_run(coro, timeout_s=timeout_s)
+
+        monkeypatch.setattr(pw, "run", spy_run)
+        pw.long_press_coordinates(10, 20, duration_ms=20_000)
+        pw.drag_coordinates(10, 20, 30, 40, duration_ms=20_000)
+
+        assert all(b is not None and b >= 35.0 for b in budgets)
+
+    @pytest.mark.parametrize("kind", ["long_press", "drag"])
+    def test_page_swap_mid_gesture_releases_mouse_on_original_page(self, kind):
+        pw = Playwright({"capabilities": {"headless": True}})
+        new_page = _RecordingPage()
+        original = _RecordingPage(on_wait=lambda: setattr(pw, "page", new_page))
+        pw.page = original
+
+        if kind == "long_press":
+            pw.long_press_coordinates(10, 20, duration_ms=100)
+        else:
+            pw.drag_coordinates(10, 20, 50, 60, duration_ms=100)
+
+        assert original.log[-1] == ("up",)
+        assert new_page.log == []
 
     def test_pinch_is_unsupported_e0105(self):
         pw = Playwright({"capabilities": {"headless": True}})
@@ -249,25 +300,39 @@ class TestSeleniumGestures:
         assert exc.value.code == Code.E0105
 
 
+class _RecordingDongle:
+    def __init__(self) -> None:
+        self.swipes: list[tuple] = []
+        self.moves: list[tuple[float, float]] = []
+
+    def swipe(self, start: tuple[float, float], end: tuple[float, float], ms: int) -> None:
+        self.swipes.append((start, end, ms))
+
+    def move(self, x: float, y: float) -> None:
+        self.moves.append((x, y))
+
+
 class TestBLEGestures:
-    def _driver(self) -> tuple[BLEDriver, list, _RecordingEventSDK]:
+    def _driver(self) -> tuple[BLEDriver, _RecordingDongle, _RecordingEventSDK]:
         from optics_framework.engines.drivers.ble import PLATFORMS, Capabilities
 
         sdk = _RecordingEventSDK()
+        dongle = _RecordingDongle()
         driver = BLEDriver.__new__(BLEDriver)
         driver.event_sdk = sdk  # type: ignore[assignment]
         driver.capabilities = Capabilities(port="COM9", platform="ios", frame={"width": 1000, "height": 2000})  # type: ignore[arg-type]
         driver.platform = PLATFORMS["ios"]
-        calls: list = []
-        driver._drag = lambda start, end, ms: calls.append((start, end, ms))  # type: ignore[method-assign]
-        driver._begin_action = lambda name: sdk.capture_event(name) if name else None  # type: ignore[method-assign]
-        return driver, calls, sdk
+        driver._dongle = dongle  # type: ignore[assignment]
+        driver._brightness_due = False
+        return driver, dongle, sdk
 
-    def test_drag_delegates_to_ble_drag_with_fractions(self):
-        driver, calls, sdk = self._driver()
-        driver.drag_coordinates(100, 400, 500, 1200, duration_ms=700, event_name="dragged")
+    def test_drag_preserves_requested_duration_and_parks_pointer(self):
+        driver, dongle, sdk = self._driver()
+        # Short distance (100px = 0.05 heights) would be clamped to ~33ms by _drag's MIN_DRAG_SPEED cap.
+        driver.drag_coordinates(100, 400, 200, 400, duration_ms=800, event_name="dragged")
 
-        assert calls == [((0.1, 0.2), (0.5, 0.6), 700)]
+        assert dongle.swipes == [((0.1, 0.2), (0.2, 0.2), 800)]
+        assert len(dongle.moves) == 1
         assert sdk.events == ["dragged"]
 
     @pytest.mark.parametrize(

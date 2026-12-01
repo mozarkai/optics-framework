@@ -1477,11 +1477,15 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0403, message=f"pinch direction must be 'in' or 'out', got '{direction}'")
         driver = self._require_driver()
         timestamp = self.event_sdk.get_current_time_for_events()
+        size = driver.get_window_size()
+        max_x = max(0, int(size["width"]) - 1)
+        max_y = max(0, int(size["height"]) - 1)
+        cx = max(0, min(int(center_x), max_x))
+        cy = max(0, min(int(center_y), max_y))
         outer = max(int(scale), 2)
         inner = max(min(outer // 4, 20), 1)
-        cx, cy = int(center_x), int(center_y)
-        outer_left, outer_right = max(0, cx - outer), cx + outer
-        inner_left, inner_right = max(0, cx - inner), cx + inner
+        outer_left, outer_right = max(0, cx - outer), min(max_x, cx + outer)
+        inner_left, inner_right = max(0, cx - inner), min(max_x, cx + inner)
         if dir_norm == "in":
             coords = [(outer_left, cy, inner_left, cy), (outer_right, cy, inner_right, cy)]
         else:
