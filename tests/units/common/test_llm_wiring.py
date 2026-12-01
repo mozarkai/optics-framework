@@ -17,6 +17,7 @@ def _bare_controller():
     ctrl._action_keyword = MagicMock()
     ctrl._nl_new_elements = {}
     ctrl._agent_elements = set()
+    ctrl._trace, ctrl._trace_secrets, ctrl._thought = [], set(), None
     return ctrl
 
 
