@@ -24,7 +24,7 @@ from optics_framework.common.execution import (
     ExecutionParams,
 )
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards
+from optics_framework.common.http_guard import add_http_guards, max_sessions_per_caller, CALLER_ANONYMOUS
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -51,12 +51,16 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
         yield
     finally:
         await asyncio.to_thread(session_manager.terminate_all)
+        session_owners.clear()
 
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
 
 # Store last workspace hash per session for change detection
 workspace_hashes: Dict[str, str] = {}
+
+# Session ownership: session_id -> caller name
+session_owners: Dict[str, str] = {}
 
 # --- API / HTTP messages ---
 SESSION_NOT_FOUND = "Session not found"
@@ -121,6 +125,33 @@ DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
 add_http_guards(app)
+
+
+from starlette.requests import Request as StarletteRequest
+
+
+def _caller_from_request(request: StarletteRequest) -> str:
+    """The caller name the auth middleware stored, or anonymous when auth is off."""
+    return request.scope.get("state", {}).get("caller", CALLER_ANONYMOUS)
+
+
+def _require_session_owner(session_id: str, caller: str) -> None:
+    """Raise 403 when the caller is not the session's owner and ownership is enforced."""
+    owner = session_owners.get(session_id)
+    if owner is None or owner == CALLER_ANONYMOUS or caller == CALLER_ANONYMOUS:
+        return
+    if caller != owner:
+        raise HTTPException(status_code=403, detail="This session belongs to another caller")
+
+
+def _enforce_session_cap(caller: str) -> None:
+    """Raise 429 when the caller has reached their session cap."""
+    cap = max_sessions_per_caller()
+    if cap <= 0 or caller == CALLER_ANONYMOUS:
+        return
+    count = sum(1 for owner in session_owners.values() if owner == caller)
+    if count >= cap:
+        raise HTTPException(status_code=429, detail=f"Session limit reached ({cap} per caller)")
 
 
 class AppiumUpdateRequest(BaseModel):
@@ -574,6 +605,7 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     if launch:
         await asyncio.gather(launch, return_exceptions=True)
     await asyncio.to_thread(session_manager.terminate_session, session_id)
+    session_owners.pop(session_id, None)
 
 
 @app.post(
@@ -582,15 +614,18 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     responses={
         400: {"description": "Invalid API data in session config"},
         404: {"description": "Session ended before the app launched"},
+        429: {"description": "Session limit reached for this caller"},
         500: {"description": "Session creation or app launch failed"},
     },
 )
-async def create_session(config: SessionConfig):
+async def create_session(config: SessionConfig, request: Optional[StarletteRequest] = None):
     """
     Create a new Optics session with the provided configuration.
     Returns the session ID if successful.
     """
     try:
+        caller = _caller_from_request(request) if request else CALLER_ANONYMOUS
+        _enforce_session_cap(caller)
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
         normalized = config.normalize_sources()
@@ -631,6 +666,7 @@ async def create_session(config: SessionConfig):
             apis=apis,
             templates=templates,
         )
+        session_owners[session_id] = caller
         launch: Optional[asyncio.Future] = None
         try:
             reconfigure_logging(session_config)
@@ -947,11 +983,17 @@ async def _handle_execution_failure(
     "/v1/sessions/{session_id}/action",
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
+        403: {"description": "Session belongs to another caller"},
         404: {"description": SESSION_NOT_FOUND},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def execute_keyword(session_id: str, request: ExecuteRequest):
+async def execute_keyword_route(session_id: str, request: ExecuteRequest, http_request: StarletteRequest):
+    """Route handler that extracts the caller and delegates to execute_keyword."""
+    return await execute_keyword(session_id, request, _caller=_caller_from_request(http_request))
+
+
+async def execute_keyword(session_id: str, request: ExecuteRequest, *, _caller: str = CALLER_ANONYMOUS):
     """
     Execute a keyword in the specified session.
     Supports both positional and named parameters with fallback support.
@@ -960,6 +1002,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
+    _require_session_owner(session_id, _caller)
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1025,11 +1068,12 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def upload_template(session_id: str, body: TemplateUploadRequest):
+async def upload_template(session_id: str, body: TemplateUploadRequest, request: StarletteRequest):
     """
     Upload a template image for the session. The name can be used in execute
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1084,11 +1128,12 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
+async def replace_session_modules(session_id: str, body: SessionModulesUpdate, request: StarletteRequest):
     """
     Replace the modules the session can run, and add the elements they name. A popup rule that runs a module
     reads them on every check, so the next step already uses them. Empty text removes the modules.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1109,11 +1154,12 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
+async def replace_popup_rules(session_id: str, body: PopupRulesUpdate, request: StarletteRequest):
     """
     Replace the session's popup rules. The popup guard reads them on every check,
     so the next step already uses the new list. An empty list turns popup handling off.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1132,11 +1178,12 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
         500: {"description": "The device refused the settings"},
     },
 )
-async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
+async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate, request: StarletteRequest):
     """
     Change Appium settings of the running session, for example the iOS
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1159,12 +1206,13 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(...)]):
+async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(...)], request: StarletteRequest):
     """
     Add or replace API definitions for the session. Request body must be a JSON
     object: either { "api": { "collections": ... } } or the api content at root.
     Replaces session API data (same semantics as Add API keyword).
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1201,11 +1249,12 @@ async def run_keyword_endpoint(
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def capture_screenshot(session_id: str):
+async def capture_screenshot(session_id: str, request: StarletteRequest):
     """
     Capture a screenshot in the specified session.
     Returns the screenshot result.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     return await run_keyword_endpoint(session_id, "capture_screenshot")
 
 @app.get(
@@ -1216,19 +1265,21 @@ async def capture_screenshot(session_id: str):
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def get_driver_session_id(session_id: str):
+async def get_driver_session_id(session_id: str, request: StarletteRequest):
     """
     Get the underlying Driver session ID for this Optics session.
     Returns ExecutionResponse with the session id in data.result.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     return await run_keyword_endpoint(session_id, "get_driver_session_id")
 
 @app.get(
     "/v1/sessions/{session_id}/variables",
     responses={404: {"description": SESSION_NOT_FOUND}},
 )
-async def get_session_variables(session_id: str):
+async def get_session_variables(session_id: str, request: StarletteRequest):
     """Return the session's ``${variable}`` namespace: name -> ordered values."""
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1245,6 +1296,7 @@ async def get_session_variables(session_id: str):
 )
 async def get_elements(
     session_id: str,
+    request: StarletteRequest,
     filter_config: Optional[List[str]] = Query(None, description="Filter types: all, interactive, buttons, inputs, images, text"),
     compact: bool = Query(False, description="Return only actionable elements (folded labels) plus read-only text, as a compact token-lean list (Appium and Playwright sources)")
 ):
@@ -1267,6 +1319,7 @@ async def get_elements(
     Returns:
         The elements result.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     params: Dict[str, str | List[str]] = {}
     if filter_config:
         params[PARAM_FILTER_CONFIG] = filter_config
@@ -1282,11 +1335,12 @@ async def get_elements(
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def get_pagesource(session_id: str):
+async def get_pagesource(session_id: str, request: StarletteRequest):
     """
     Capture the page source from the current session.
     Returns the page source result.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     return await run_keyword_endpoint(session_id, "capture_pagesource")
 
 @app.get(
@@ -1297,11 +1351,12 @@ async def get_pagesource(session_id: str):
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def screen_elements(session_id: str):
+async def screen_elements(session_id: str, request: StarletteRequest):
     """
     Capture and get screen elements from the current session.
     Returns the screen elements result.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     return await run_keyword_endpoint(session_id, "get_screen_elements")
 
 @app.get(
@@ -1310,10 +1365,11 @@ async def screen_elements(session_id: str):
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def stream_events(session_id: str):
+async def stream_events(session_id: str, request: StarletteRequest):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         internal_logger.error(f"Session not found for event streaming: {session_id}")
@@ -1324,6 +1380,7 @@ async def stream_events(session_id: str):
 @app.get("/v1/sessions/{session_id}/workspace/stream", responses={404: {"description": SESSION_NOT_FOUND}})
 async def stream_workspace(
     session_id: str,
+    request: StarletteRequest,
     interval_ms: int = Query(2000, description="Polling interval in milliseconds (minimum 500ms)"),
     include_source: bool = Query(False, description="Include page source in workspace data"),
     filter_config: Optional[List[str]] = Query(None, description="Filter types for elements: all, interactive, buttons, inputs, images, text")
@@ -1332,6 +1389,7 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     session = session_manager.get_session(session_id)
     if not session:
         internal_logger.error(f"Session not found for workspace streaming: {session_id}")
@@ -1546,11 +1604,12 @@ async def event_generator(session: Session):
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def delete_session(session_id: str):
+async def delete_session(session_id: str, request: StarletteRequest):
     """
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
+    _require_session_owner(session_id, _caller_from_request(request))
     if not session_manager.get_session(session_id):
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     kill_request = ExecuteRequest(
@@ -1564,5 +1623,6 @@ async def delete_session(session_id: str):
         internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
     session_manager.terminate_session(session_id)
     workspace_hashes.pop(session_id, None)
+    session_owners.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
