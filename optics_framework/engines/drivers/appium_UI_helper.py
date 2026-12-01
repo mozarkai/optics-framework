@@ -972,12 +972,18 @@ class UIHelper:
         if area:
             extra["area"] = area
         entry = {"text": label, "bounds": bounds, "act": actions, "extra": extra}
-        # Android says checked="true"; an iOS switch holds 1 or 0 in its value.
-        ticked = node.attrib.get("checked") or {"1": "true", "0": "false"}.get(node.attrib.get("value") or "")
+        ticked = self._ticked(node)
         # A menu item says only when it is ticked: most are not tickable, and each would read as unchecked.
         if "toggle" in actions and (ticked == "true" or (ticked == "false" and "menu" not in extra["class"].lower())):
             entry["checked"] = ticked == "true"
         return entry
+
+    @staticmethod
+    def _ticked(node: etree.Element) -> Optional[str]:
+        """Android says checked="true"; an iOS switch holds 1 or 0 in its value; a TV page's value is what a form submits."""
+        if _is_dom_node(node):
+            return node.get("checked") or node.get("aria-checked")
+        return node.attrib.get("checked") or {"1": "true", "0": "false"}.get(node.attrib.get("value") or "")
 
     @staticmethod
     def _is_password(node: etree.Element) -> bool:
