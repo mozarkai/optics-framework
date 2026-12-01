@@ -32,7 +32,7 @@ def network_site():
                 self.wfile.flush()
                 release_stream.wait(10)
                 return
-            if self.path == "/api/user":
+            if self.path in ("/api/user", "/api/popup"):
                 body = json.dumps({"name": "José"}, ensure_ascii=False).encode()
                 content_type = "application/json"
             else:
@@ -71,6 +71,10 @@ def test_sdk_checks_and_stores_fetches_and_open_stream_metadata(network_site, tm
         assert found["body"] == {"name": "José"}
         assert found["headers"]["set-cookie"] == "session=test; HttpOnly"
         assert json.loads(optics.get_element_value("user")[0]) == found
+        optics.execute_script("() => { window.open('/api/popup'); }")
+        popup = optics.wait_for_network_response(r"/api/popup$", status="200", timeout="3")
+        assert popup["body"] == {"name": "José"}
+        optics.go_back()
         optics.press_element("Watch events")
         metadata = optics.wait_for_network_response(r"/events$", status="200", include_body="false", store_as="stream")
         assert metadata["headers"]["content-type"] == "text/event-stream"

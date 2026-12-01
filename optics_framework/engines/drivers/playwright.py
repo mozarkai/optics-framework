@@ -307,6 +307,7 @@ class Playwright(DriverInterface):
 
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
+        self._context.on("response", self._on_response)
         self._context.on("page", self._on_page_opened)
         for page in self._context.pages:
             self._watch(page)
@@ -319,7 +320,6 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
-        page.on("response", self._on_response)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)

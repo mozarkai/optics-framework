@@ -37,7 +37,8 @@ class FakeResponse:
 
 
 class Page:
-    def __init__(self):
+    def __init__(self, context):
+        self.context = context
         self.listeners = {}
         self.closed = False
 
@@ -45,7 +46,7 @@ class Page:
         self.listeners[event] = callback
 
     def emit(self, response):
-        self.listeners["response"](response)
+        self.context.listeners["response"](response)
 
     def is_closed(self):
         return self.closed
@@ -69,7 +70,7 @@ class Browser:
         return self
 
     async def new_page(self):
-        page = Page()
+        page = Page(self)
         self.pages.append(page)
         if "page" in self.listeners:
             self.listeners["page"](page)
