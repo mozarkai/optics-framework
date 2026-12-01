@@ -288,6 +288,7 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
 class Appium(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
+    supports_session_migration: bool = True
     # appium-xa11y-driver says this when text went out after the field lost keyboard focus.
     TYPED_ELSEWHERE = "lost keyboard focus while the text was typed"
     NOT_INITIALIZED = "Appium driver is not initialized. Please start the session first."
@@ -784,7 +785,9 @@ class Appium(DriverInterface):
         except Exception:
             return UiAutomator2Options()
 
-    def _populate_attached_driver_capabilities(self, driver: WebDriver) -> None:
+    def _populate_attached_driver_capabilities(
+        self, driver: WebDriver, *, raise_on_dead: bool = False
+    ) -> None:
         """Fetch capabilities from the attached session and set them on the driver if possible."""
         try:
             resp = driver.execute(MobileCommand.GET_SESSION, None)
@@ -800,9 +803,18 @@ class Appium(DriverInterface):
             if hasattr(driver, "capabilities"):
                 driver.capabilities = capabilities
         except Exception as e:
+            if raise_on_dead and self.is_dead_session_error(e):
+                raise
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
-    def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
+    def attach_to_session(
+        self,
+        session_id: str,
+        executor_url: Optional[str] = None,
+        event_name: Optional[str] = None,
+        *,
+        verify_session: bool = False,
+    ) -> WebDriver:
         """
         Attach this driver instance to an existing Appium session.
 
@@ -864,10 +876,15 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
-            self._populate_attached_driver_capabilities(attached_driver)
+            self._populate_attached_driver_capabilities(attached_driver, raise_on_dead=verify_session)
 
             self.driver = attached_driver
             self.ui_helper = UIHelper(self)
+            if verify_session and not self._is_session_alive():
+                raise OpticsError(
+                    Code.E0105,
+                    message=f"Appium session '{session_id}' is no longer active on {executor}.",
+                )
             if event_name:
                 self.event_sdk.capture_event(event_name)
             internal_logger.info(f"Attached to existing Appium session with session_id: {session_id}")
@@ -875,11 +892,103 @@ class Appium(DriverInterface):
         except Exception as e:
             internal_logger.debug(f"Failed to attach to existing Appium session {session_id}: {e}")
             self.driver = None
+            self.ui_helper = None
             raise OpticsError(
                 Code.E0102,
                 message=f"Failed to attach to existing Appium session: {session_id} due to: {plain(e)}",
                 cause=e,
             ) from e
+
+    def _merged_capabilities(self) -> Dict[str, Any]:
+        caps = dict(self.capabilities or {})
+        if self.driver is not None:
+            try:
+                live_caps = self.driver.capabilities or {}
+            except Exception:
+                live_caps = {}
+            if isinstance(live_caps, dict):
+                caps.update(live_caps)
+        return caps
+
+    def _resolve_device_id(self, caps: Dict[str, Any]) -> Optional[str]:
+        keys = (
+            self.CAP_SESSION_DEVICE_UDID,
+            self.CAP_APPIUM_UDID,
+            self.CAP_UDID,
+            "appium:deviceName",
+            "deviceName",
+        )
+        for key in keys:
+            value = caps.get(key) or self.capabilities.get(key)
+            if value:
+                return str(value)
+        return None
+
+    def _clear_local_state(self) -> None:
+        self.driver = None
+        self.ui_helper = None
+        self._known_web_contexts.clear()
+        self._frozen_web_contexts.clear()
+        self._tv = None
+        self._ios_web_context = None
+        self._attached_tabs.clear()
+
+    def get_reattach_params(self) -> Dict[str, Any]:
+        caps = self._merged_capabilities()
+        return {
+            "endpoint": self.appium_server_url,
+            "device_id": self._resolve_device_id(caps),
+            "reattach_handle": self.get_driver_session_id(),
+            "capabilities": caps,
+        }
+
+    def detach(self) -> None:
+        self._clear_local_state()
+
+    def _parse_reattach_params(self, reattach_params: Dict[str, Any]) -> tuple[str, str, Dict[str, Any]]:
+        params = reattach_params if isinstance(reattach_params, dict) else {}
+        raw_handle = params.get("reattach_handle")
+        handle = raw_handle.strip() if isinstance(raw_handle, str) else ""
+        endpoint = params.get("endpoint")
+        executor_url = (
+            endpoint.strip()
+            if isinstance(endpoint, str) and endpoint.strip()
+            else self.appium_server_url
+        )
+        raw_caps = params.get("capabilities")
+        extra_caps = promote_appium_options(raw_caps) if isinstance(raw_caps, dict) and raw_caps else {}
+        return handle, executor_url, extra_caps
+
+    def reattach(self, reattach_params: Dict[str, Any], *, strict: bool = True) -> None:
+        handle, executor_url, extra_caps = self._parse_reattach_params(reattach_params)
+        if not handle:
+            if strict:
+                raise OpticsError(
+                    Code.E0105,
+                    message="Cannot reattach Appium session: missing 'reattach_handle'.",
+                )
+            return
+
+        prev_url = self.appium_server_url
+        prev_caps = dict(self.capabilities)
+        self._clear_local_state()
+        if extra_caps:
+            self.capabilities = {**self.capabilities, **extra_caps}
+        self.appium_server_url = executor_url
+
+        try:
+            self.attach_to_session(handle, executor_url=executor_url, verify_session=True)
+        except Exception as exc:
+            self._clear_local_state()
+            self.appium_server_url = prev_url
+            self.capabilities = prev_caps
+            if strict:
+                raise OpticsError(
+                    Code.E0105,
+                    message=f"Failed to reattach Appium session '{handle}': {plain(exc)}",
+                    cause=exc,
+                ) from exc
+            internal_logger.warning(f"Non-strict Appium reattach failed for session '{handle}': {exc}")
 
     def _get_platform_and_options(self, all_caps: Dict[str, Any]) -> tuple[Any, Dict[str, Any]]:
         """Helper to determine platform, create options, and set defaults."""
