@@ -7,6 +7,7 @@ from typing import Any, Optional, Tuple, List
 
 import numpy as np
 
+from optics_framework.common import run_timing
 from optics_framework.common.text_match import find_text
 
 FRAMES_REMEMBERED = 4
@@ -59,7 +60,7 @@ class TextInterface(ABC):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         if "detect_text" in cls.__dict__:
-            cls.detect_text = _once_per_frame(cls.__dict__["detect_text"])
+            cls.detect_text = run_timing.timed_method(run_timing.OCR, _once_per_frame(cls.__dict__["detect_text"]))
 
     def find_element(
         self, input_data, text, index=None, strict=False

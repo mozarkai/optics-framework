@@ -65,6 +65,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_CHORD,
     KEYCODE_RC_NAMED,
 )
+from optics_framework.common import run_timing
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 
@@ -518,11 +519,13 @@ class Appium(DriverInterface):
             self.appium_server_url, self.CONNECTION_TIMEOUT
         )
         try:
-            self.driver = webdriver.Remote(
-                command_executor, options=options, client_config=client_config
-            )  # type: ignore
+            with run_timing.timed(run_timing.DRIVER, "newSession"):
+                self.driver = webdriver.Remote(
+                    command_executor, options=options, client_config=client_config
+                )  # type: ignore
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
+            run_timing.time_webdriver_commands(self.driver)
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
             self.ui_helper = UIHelper(self)
@@ -864,6 +867,7 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
+            run_timing.time_webdriver_commands(attached_driver)
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver

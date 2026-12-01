@@ -5,6 +5,7 @@ from itertools import combinations
 from typing import Optional, Any, Tuple, List, Dict
 from lxml import etree  # type: ignore
 
+from optics_framework.common import run_timing
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound, OpticsError, Code
@@ -1305,7 +1306,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             if should_return:
                 return True, utils.get_timestamp()
 
-            time.sleep(0.3)
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(0.3)
 
         internal_logger.warning(
             "[PlaywrightPageSource] Timeout reached. rule=%s elements=%s",

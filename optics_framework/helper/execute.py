@@ -25,6 +25,7 @@ from optics_framework.common.runner.data_reader import (
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
+from optics_framework.common.timing_report import TIMING_FILE, summary_line
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.models import (
@@ -1052,7 +1053,18 @@ def run_project(
         runner_instance.cleanup()
         return False
     results = _run_until_stopped(runner_instance.execute())
+    _print_timing_summary(getattr(runner_instance, "config", None), output)
     return not _has_failed_results(results)
+
+
+def _print_timing_summary(config: Any, output: OutputMode | None) -> None:
+    """Print one line on where the run's time went, when the run wrote a timing report."""
+    folder = getattr(config, "execution_output_path", None)
+    if not folder or not getattr(config, "timing_report", True):
+        return
+    line = summary_line(Path(folder) / TIMING_FILE)
+    if line:
+        print(line, file=sys.stderr if output is not None and prints_lines(output) else sys.stdout)
 
 
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)

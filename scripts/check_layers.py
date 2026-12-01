@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The first layer imports nothing from the package. A name that ends with "." takes every module below it
 # that no full name claims, and "" is the package root.
 LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("run context", ("common.test_context",)),
+    ("run context", ("common.test_context", "common.run_timing")),
     ("kernel", (
         "common.error", "common.logging_config", "common.async_utils", "common.safe_fs", "common.image_decode",
         "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
@@ -25,7 +25,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("event contract", ("common.events",)),
     ("report", (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
-        "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream",
+        "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream", "common.timing_report",
     )),
     ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen")),
     ("locator pipeline", (

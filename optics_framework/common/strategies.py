@@ -7,6 +7,7 @@ import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
 import numpy as np
+from optics_framework.common import run_timing
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
@@ -1038,7 +1039,8 @@ class StrategyManager:
             now = time.monotonic()
             if now >= state.deadline:
                 break
-            time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now))
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now))
 
         for strategy in state.strategies:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")

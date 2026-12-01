@@ -232,6 +232,8 @@ class Config(BaseModel):
     llm_models: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     file_log: bool = False
     json_log: bool = False
+    # Write execution_output/timing.json: where each keyword's time went (common/timing_report.py).
+    timing_report: bool = True
     save_captures: bool = True
     remote_caller: bool = False
     json_path: Optional[str] = None

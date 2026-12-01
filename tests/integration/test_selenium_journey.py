@@ -77,7 +77,7 @@ def server_url():
         server.wait()
 
 
-def _project(tmp_path, server_url, steps):
+def _project(tmp_path, server_url, steps, config=""):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
@@ -85,7 +85,7 @@ def _project(tmp_path, server_url, steps):
         "Close Store,Close And Terminate App",
     ]
     files = {
-        "config.yaml": CONFIG.format(url=server_url),
+        "config.yaml": CONFIG.format(url=server_url) + config,
         "test_cases/test_cases.csv": TEST_CASES,
         "modules/modules.csv": "\n".join(modules) + "\n",
         "test_data/elements.csv": ELEMENTS,
@@ -197,3 +197,29 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_run_reports_where_its_time_went(tmp_path, server_url, capsys):
+    project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Sleep,1", "Assert Presence,Your orders"])
+    assert run_project(project, use_printer=False) is True
+    report = json.loads((tmp_path / "execution_output" / "timing.json").read_text(encoding="utf-8"))
+    keywords = report["keywords"]
+    assert [row["keyword"] for row in keywords] == [
+        "Launch App", "Enter Text", "Press Element", "Press Element", "Sleep", "Assert Presence",
+        "Close And Terminate App",
+    ]
+    assert all(abs(sum(b["s"] for b in row["buckets"].values()) - row["total_s"]) < 0.01 for row in keywords)
+    sleep = next(row for row in keywords if row["keyword"] == "Sleep")
+    assert sleep["buckets"]["wait"]["s"] >= 1.0
+    assert report["buckets"]["driver"]["calls"] == sum(
+        spent["calls"] for name, spent in report["driver_commands"].items()
+        if name not in ("getPageSource", "screenshot")
+    )
+    assert "Time in keywords" in capsys.readouterr().out
+
+
+def test_a_run_with_timing_report_off_writes_no_report(tmp_path, server_url, capsys):
+    project = _project(tmp_path, server_url, ["Assert Presence,Optics Store"], config="timing_report: false\n")
+    assert run_project(project, use_printer=False) is True
+    assert not (tmp_path / "execution_output" / "timing.json").exists()
+    assert "Time in keywords" not in capsys.readouterr().out

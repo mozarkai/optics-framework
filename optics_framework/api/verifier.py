@@ -1,6 +1,7 @@
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
+from optics_framework.common import run_timing
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
 from optics_framework.common import utils
@@ -133,7 +134,8 @@ class Verifier:
         changing shows the element for a moment. Each look is one pass of the open step, so the popup rules run again."""
         deadline = time.monotonic() + seconds
         while (present := self._present(element, 0, begin=False)) and time.monotonic() < deadline:
-            time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
         return present
 
     def _check_state(self, element: str, state: str) -> None:
@@ -195,7 +197,8 @@ class Verifier:
                 return
             if time.monotonic() >= deadline:
                 raise self._text_failure(element, written, sensitive, actual, result, miss)
-            time.sleep(self._TEXT_POLL_INTERVAL_S)
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(self._TEXT_POLL_INTERVAL_S)
 
     def _text_failure(
         self, element: str, want: str, sensitive: bool,

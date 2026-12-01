@@ -1,6 +1,7 @@
 import time
 from typing import Optional, Any, List, Tuple
 
+from optics_framework.common import run_timing
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -187,7 +188,8 @@ class PlaywrightFindElement(ElementSourceInterface):
                 return True, utils.get_timestamp()
             if time.monotonic() >= deadline:
                 break
-            time.sleep(0.3)
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(0.3)
         internal_logger.warning(
             "[PlaywrightFindElement] Timeout reached. rule=%s elements=%s", rule, elements
         )

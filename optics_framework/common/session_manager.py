@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, Optional
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
+from optics_framework.common.timing_report import cleanup_timing_report, setup_timing_report
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
@@ -50,11 +51,13 @@ def _maybe_setup_junit(
             else str((Path(execution_output_path) / "logs.json").expanduser())
         )
     setup_junit(session_id, config)
+    setup_timing_report(session_id, config)
 
 
 def _release(session_id: str, session_dir: Optional[str]) -> None:
-    """Drop what a session holds outside itself: its JUnit handler, its temp folder and its event manager."""
+    """Drop what a session holds outside itself: its JUnit handler, its timing report, its temp folder and its event manager."""
     cleanup_junit(session_id)
+    cleanup_timing_report(session_id)
     if session_dir:
         try:
             shutil.rmtree(session_dir)

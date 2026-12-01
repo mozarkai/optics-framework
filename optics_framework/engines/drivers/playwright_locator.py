@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from playwright.async_api import Error as PlaywrightError
 
-from optics_framework.common import utils
+from optics_framework.common import run_timing, utils
 from optics_framework.engines.drivers.playwright import Playwright
 
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
@@ -121,7 +121,8 @@ def find(
             return match
         if time.monotonic() >= deadline:
             return None
-        time.sleep(_POLL_INTERVAL_S)
+        with run_timing.timed(run_timing.WAIT):
+            time.sleep(_POLL_INTERVAL_S)
 
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:

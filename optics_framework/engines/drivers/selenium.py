@@ -11,6 +11,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
+from optics_framework.common import run_timing
 from optics_framework.common.error import Code, OpticsError
 
 
@@ -71,10 +72,12 @@ class SeleniumDriver(DriverInterface):
         self._set_options_capabilities(options, all_caps)
 
         try:
-            self.driver = webdriver.Remote(
-                command_executor=self.selenium_server_url,
-                options=options
-            )
+            with run_timing.timed(run_timing.DRIVER, "newSession"):
+                self.driver = webdriver.Remote(
+                    command_executor=self.selenium_server_url,
+                    options=options
+                )
+            run_timing.time_webdriver_commands(self.driver)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")

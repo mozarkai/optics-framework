@@ -3,6 +3,7 @@ import os
 from abc import ABC, abstractmethod
 from typing import Optional, List, Dict, Any
 
+from optics_framework.common import run_timing
 from optics_framework.common.error import OpticsError, Code
 
 
@@ -63,7 +64,14 @@ class LLMInterface(ABC):
     structured-JSON output) so the same engine can be reused by features beyond the
     natural-language ``optics live`` agent. Implementers wrap a concrete provider SDK
     (``gemini``, ``openai``, ``anthropic`` under ``engines/llm_models``).
+
+    Each call to a subclass's ``generate`` counts as LLM time in the run's timing report.
     """
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if "generate" in cls.__dict__:
+            cls.generate = run_timing.timed_method(run_timing.LLM, cls.__dict__["generate"])
 
     @abstractmethod
     def generate(

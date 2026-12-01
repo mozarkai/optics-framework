@@ -26,7 +26,7 @@ from optics_framework.common.logging_config import (
     execution_logger,
     LogCaptureBuffer,
 )
-from optics_framework.common import test_context
+from optics_framework.common import run_timing, test_context
 from optics_framework.common.runner.printers import (
     IResultPrinter,
     TestCaseResult,
@@ -216,6 +216,12 @@ def popup_event(popup: dict, session_id: str, keyword: str, keyword_id: str, mod
         extra={"session_id": session_id},
         args={**popup, "session_id": session_id, "test_case": test_context.current_test_case.get(), **context},
     )
+
+
+def _timing_extra() -> dict[str, str]:
+    """Where the keyword that runs now spent its time, for its PASS or FAIL event; nothing outside a keyword."""
+    clock = run_timing.current()
+    return {"timing": json.dumps(clock.summary())} if clock else {}
 
 
 def run_step(name: str, method: Callable, candidates: List[List[Any]], elements: ElementData) -> dict[str, str]:
@@ -454,6 +460,7 @@ class TestRunner(Runner):
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
                 **self._hint_extra(status, reason),
+                **(_timing_extra() if entity_type == EntityType.KEYWORD else {}),
             },
             args=args,
             start_time=start_time,
@@ -609,27 +616,28 @@ class TestRunner(Runner):
         self, method, param_candidates, keyword_node, module_node, keyword_result, start_time, test_case_result, capture_handler,
     ):
         pop_heal(self.keyword_map)
-        try:
-            stored = run_step(keyword_node.name, method, param_candidates, self.elements)
-        except Exception as exc:
-            await self._handle_keyword_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler)
-            return None if isinstance(exc, fallback.FallbackExhausted) else False
-        finally:
-            heal = pop_heal(self.keyword_map)
-        keyword_result.stored = stored
-        keyword_node.state = State.COMPLETED_PASSED
-        await self._send_event(
-            EntityType.KEYWORD,
-            keyword_node,
-            EventStatus.PASS,
-            parent_id=module_node.id,
-            start_time=start_time,
-            end_time=time.time(),
-            elapsed=time.time() - start_time,
-            logs=capture_handler.records,
-            stored=stored,
-            healed=heal_extra(heal, self._steps_with_refs(heal, keyword_node.params)) if heal else None,
-        )
+        with run_timing.keyword_clock():
+            try:
+                stored = run_step(keyword_node.name, method, param_candidates, self.elements)
+            except Exception as exc:
+                await self._handle_keyword_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler)
+                return None if isinstance(exc, fallback.FallbackExhausted) else False
+            finally:
+                heal = pop_heal(self.keyword_map)
+            keyword_result.stored = stored
+            keyword_node.state = State.COMPLETED_PASSED
+            await self._send_event(
+                EntityType.KEYWORD,
+                keyword_node,
+                EventStatus.PASS,
+                parent_id=module_node.id,
+                start_time=start_time,
+                end_time=time.time(),
+                elapsed=time.time() - start_time,
+                logs=capture_handler.records,
+                stored=stored,
+                healed=heal_extra(heal, self._steps_with_refs(heal, keyword_node.params)) if heal else None,
+            )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
 
@@ -1309,7 +1317,7 @@ class PytestRunner(Runner):
                 message=message,
                 code=code,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, message)},
+                extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, message), **_timing_extra()},
             ),
             self.event_manager
         )
@@ -1322,15 +1330,16 @@ class PytestRunner(Runner):
         self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
 
     def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id):
-        try:
-            stored = run_step(keyword, method, param_candidates, self.elements)
-        except Exception as exc:
-            failure = exc
-        else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored)
-            return True
-        # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        with run_timing.keyword_clock():
+            try:
+                stored = run_step(keyword, method, param_candidates, self.elements)
+            except Exception as exc:
+                failure = exc
+            else:
+                self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored)
+                return True
+            # Outside the except block, so pytest does not print the unmasked error as the failure's context.
+            self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
 
     def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None):
         queue_event_sync(
@@ -1340,7 +1349,11 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.PASS,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **({"stored": json.dumps(stored)} if stored else {})},
+                extra={
+                    "session_id": self.session.session_id,
+                    **({"stored": json.dumps(stored)} if stored else {}),
+                    **_timing_extra(),
+                },
             ),
             self.event_manager
         )
