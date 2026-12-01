@@ -5,6 +5,7 @@ import os
 from typing import Any
 
 from starlette.datastructures import Headers
+from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse, PlainTextResponse
 
@@ -102,16 +103,20 @@ class TokenGuard:
         return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
 
 
-def add_http_guards(app: Any) -> None:
-    """Add the bearer token, the CORS allowlist and the Host check to a Starlette/FastAPI app."""
-    # Added first, so it runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
-    app.add_middleware(TokenGuard)
+def http_guards() -> list[Middleware]:
+    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
     origins = cors_origins()
-    if origins:
-        app.add_middleware(
-            CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
-        )
-    app.add_middleware(HostGuard, hosts=allowed_hosts())
+    cors = [Middleware(
+        CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+    )] if origins else []
+    # The token runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
+    return [Middleware(HostGuard, hosts=allowed_hosts()), *cors, Middleware(TokenGuard)]
+
+
+def add_http_guards(app: Any) -> None:
+    """Add ``http_guards`` to an app built before them, such as the FastAPI app of ``optics serve``."""
+    for guard in reversed(http_guards()):  # the last one added runs outermost
+        app.add_middleware(guard.cls, *guard.args, **guard.kwargs)
 
 
 def warn_if_exposed(server: str, host: str) -> None:
