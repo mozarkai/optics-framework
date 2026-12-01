@@ -151,12 +151,12 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '20'
+          node-version: '22.22.2'
 
       - name: Install Appium and UiAutomator2 driver
         run: |
-          npm install -g appium
-          appium driver install uiautomator2
+          npm install -g appium@4.0.2 --ignore-scripts
+          appium driver install uiautomator2@10.4.1
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -184,7 +184,36 @@ jobs:
           script: |
             appium --address 127.0.0.1 --port 4723 --log appium.log &
             curl --retry 30 --retry-all-errors --retry-delay 1 --fail --silent http://127.0.0.1:4723/status
-            poetry run pytest -c pytest.toml --no-cov -q tests/integration/test_appium_app_to_browser.py
+            poetry run pytest -c pytest.toml --no-cov -q --junitxml=junit.xml tests/integration/test_appium_app_to_browser.py
+
+      - name: Verify tests ran and none were skipped
+        if: always()
+        shell: bash
+        run: |
+          if [ ! -f junit.xml ]; then
+            echo "No JUnit report found — pytest did not run." >&2
+            exit 1
+          fi
+          skipped=$(python3 -c "
+          import xml.etree.ElementTree as ET
+          tree = ET.parse('junit.xml')
+          root = tree.getroot()
+          suites = root.findall('testsuite') or [root]
+          total  = sum(int(s.get('tests',   0)) for s in suites)
+          skip   = sum(int(s.get('skipped', 0)) for s in suites)
+          print(f'{total} {skip}')
+          ")
+          total=$(echo $skipped | cut -d' ' -f1)
+          skip=$(echo $skipped  | cut -d' ' -f2)
+          echo "Tests run: $total  Skipped: $skip"
+          if [ "$total" -eq 0 ]; then
+            echo "No tests executed — the Android journey was entirely skipped." >&2
+            exit 1
+          fi
+          if [ "$skip" -gt 0 ]; then
+            echo "$skip test(s) were skipped — expected 0 skips on CI." >&2
+            exit 1
+          fi
 
       - name: Upload logs on failure
         if: failure()
@@ -193,6 +222,7 @@ jobs:
           name: android-logs
           path: |
             appium.log
+            junit.xml
           if-no-files-found: ignore
 
   # Windows-only, and deliberately not run on pull requests: the pytest matrix
