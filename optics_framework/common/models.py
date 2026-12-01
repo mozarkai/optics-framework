@@ -2,7 +2,7 @@ from uuid import uuid4
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
 
@@ -263,11 +263,30 @@ class RequestDefinition(BaseModel):
     timeout: Optional[int] = None
 
 
+def json_schema_validator(schema: Dict[str, Any]) -> Any:
+    """A validator for ``schema``, of the draft its ``$schema`` names, else of Draft 2020-12."""
+    # Imported here so that only a project with a json_schema pays for loading jsonschema.
+    from jsonschema.validators import Draft202012Validator, validator_for
+    return validator_for(schema, default=Draft202012Validator)(schema)
+
+
 class ExpectedResultDefinition(BaseModel):
     expected_status: Optional[int] = None
     json_schema: Optional[Dict[str, Any]] = None
     jsonpath_assertions: Optional[List[Dict[str, Any]]] = None
     extract: Optional[Dict[str, str]] = None
+
+    @field_validator("json_schema")
+    @classmethod
+    def _refuse_an_invalid_schema(cls, schema: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if schema is None:
+            return None
+        from jsonschema.exceptions import SchemaError
+        try:
+            json_schema_validator(schema).check_schema(schema)
+        except SchemaError as e:
+            raise ValueError(f"not a valid JSON Schema at {e.json_path}: {e.message}") from e
+        return schema
 
 
 class ApiDefinition(BaseModel):

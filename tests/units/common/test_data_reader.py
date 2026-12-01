@@ -94,10 +94,18 @@ class TestYAMLDataReader:
             "fallback": ["//a", "//b"],
         }
 
-    def test_read_api_data_invalid_structure_raises(self, tmp_path):
-        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n    col1:\n      missing: required\n")
-        with pytest.raises(ValueError, match="Invalid API data structure"):
+    @pytest.mark.parametrize("collection, reason", [
+        ("    col1:\n      missing: required\n", "col1.name"),
+        ("    c1:\n      name: C1\n      base_url: http://x\n      apis:\n        a1:\n          name: A1\n"
+         "          endpoint: /a\n          request:\n            method: GET\n          expected_result:\n"
+         "            json_schema:\n              properties:\n                id: {type: integr}\n",
+         "not a valid JSON Schema at $.properties.id.type"),
+    ])
+    def test_read_api_data_invalid_structure_raises(self, tmp_path, collection, reason):
+        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n" + collection)
+        with pytest.raises(ValueError, match="Invalid API data structure") as caught:
             self.reader.read_api_data(path)
+        assert reason in str(caught.value)
 
     def test_read_api_data_merges_into_existing(self, tmp_path):
         first = _write(

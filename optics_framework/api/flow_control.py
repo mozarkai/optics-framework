@@ -16,7 +16,7 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiData, ElementData
+from optics_framework.common.models import ApiData, ElementData, json_schema_validator
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
@@ -28,6 +28,8 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
+# jsonschema quotes the failing value in full, so a long array or text would flood the console and the report.
+MAX_SCHEMA_REASON_CHARS = 300
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1258,6 +1260,9 @@ class FlowControl:
         if response_data is None:
             return
 
+        if api_def.expected_result.json_schema is not None:
+            self._check_json_schema(api_def.name, response_data, api_def.expected_result.json_schema)
+
         self._log_extraction_attempt(api_def.expected_result.extract)
 
         if api_def.expected_result.extract:
@@ -1267,6 +1272,26 @@ class FlowControl:
             self._evaluate_jsonpath_assertions(
                 response_data, api_def.expected_result.jsonpath_assertions
             )
+
+    def _check_json_schema(self, api_name: str, data: Any, schema: dict[str, Any]) -> None:
+        """Fail on the error of ``data`` that best explains why it breaks ``schema``."""
+        from jsonschema.exceptions import best_match
+        from referencing.exceptions import Unresolvable
+        try:
+            error = best_match(json_schema_validator(schema).iter_errors(data))
+        except Unresolvable as e:
+            raise OpticsError(
+                Code.E0503,
+                message=f"The json_schema of API '{api_name}' refers to {e.ref}, which is not in the schema. "
+                "Optics does not download schemas: put the definition under $defs.",
+                cause=e,
+            )
+        if error is None:
+            return
+        reason = error.message
+        if len(reason) > MAX_SCHEMA_REASON_CHARS:
+            reason = reason[: MAX_SCHEMA_REASON_CHARS - 1] + "…"
+        raise AssertionError(f"API '{api_name}' response does not match json_schema at {error.json_path}: {reason}")
 
     def _parse_response_json(self, response: requests.Response):
         """Parses response as JSON, returns None if parsing fails."""
