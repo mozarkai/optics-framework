@@ -1,10 +1,13 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+import json
+
 import pytest
 
 from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.runner.printers import NullResultPrinter
+from optics_framework.common.runner.test_runnner import PytestRunner as _PytestRunner
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, RecordingEvents, elements
 
@@ -191,3 +194,133 @@ class TestDryRunAll:
             record("module", "Bogus Step", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", NOT_A_KEYWORD),
             record("test_case", "T", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", {**NOT_A_KEYWORD, **TEST}),
         ]
+
+    async def test_dry_run_catches_bad_params_and_undefined_variables(self):
+        called = []
+
+        def press_element(element):
+            called.append(element)
+
+        runner, events = setup(
+            {"BadArgs": ["BadM"], "MissingVar": ["MissM"]},
+            {"BadM": [("Press Element", [])], "MissM": [("Press Element", ["${missing}"])]},
+            {"press_element": press_element},
+        )
+        await runner.dry_run_all()
+        assert called == []
+        kw_fails = [r for r in events.records() if r["entity_type"] == "keyword" and r["status"] == FAIL]
+        assert [r["code"] for r in kw_fails] == ["E0403", "E0201"]
+
+
+class _SyncSubscriber:
+    def __init__(self, target):
+        self._target = target
+
+    async def on_event(self, event):
+        self._target.events.append(event)
+
+
+def _pytest_setup(monkeypatch, test_cases, modules, keyword_map, element_data=None):
+    monkeypatch.setattr(_PytestRunner, "instance", None)
+    events = RecordingEvents()
+    events.subscribers = {"rec": _SyncSubscriber(events)}
+    session = FakeSession(test_cases, modules, element_data)
+    session.config_handler = None
+    return _PytestRunner(session, keyword_map, events), events
+
+
+class TestPytestRunnerParity:
+    def test_tries_fallback_locators_until_one_passes(self, monkeypatch):
+        tried = []
+
+        def press(element):
+            tried.append(element)
+            if element == "//v0":
+                raise OpticsError(Code.X0201, message="miss")
+
+        runner, events = _pytest_setup(
+            monkeypatch, {"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
+            {"press_element": press}, cards(2),
+        )
+        result = runner.execute_test_case_sync("T")
+        assert result.status == "PASS"
+        assert tried == ["//v0", "//v1"]
+        assert [r["status"] for r in events.records() if r["entity_type"] == "keyword"] == [RUNNING, PASS]
+
+    def test_exhausted_fallback_emits_fail_event_with_code_and_hint(self, monkeypatch):
+        press = Locators(Code.X0201)
+        runner, events = _pytest_setup(
+            monkeypatch, {"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
+            {"press_element": press.press_element}, cards(3),
+        )
+        with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("T")
+        assert press.tried == ["//v0", "//v1", "//v2"]
+        kw_fail = next(r for r in events.records() if r["entity_type"] == "keyword" and r["status"] == FAIL)
+        assert kw_fail["code"] == "X0201"
+        assert kw_fail["extra"] == NOT_FOUND
+
+    def test_dry_run_validates_params_and_missing_keyword(self, monkeypatch):
+        called = []
+
+        def press(element):
+            called.append(element)
+
+        runner, events = _pytest_setup(
+            monkeypatch,
+            {"Good": ["GoodM"], "BadArgs": ["BadM"], "Unknown": ["UnknownM"]},
+            {
+                "GoodM": [("Press Element", ["${card}"])],
+                "BadM": [("Press Element", [])],
+                "UnknownM": [("Bogus Step", [])],
+            },
+            {"press_element": press},
+            cards(1),
+        )
+        assert runner.execute_test_case_sync("Good", dry_run=True).status == "PASS"
+        assert called == []
+        with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("BadArgs", dry_run=True)
+        with pytest.raises(pytest.fail.Exception):
+            runner.execute_test_case_sync("Unknown", dry_run=True)
+        kw_events = [r for r in events.records() if r["entity_type"] == "keyword"]
+        assert [(r["status"], r["code"]) for r in kw_events] == [(PASS, None), (FAIL, "E0403"), (FAIL, "E0402")]
+
+    def test_records_store_as_and_heal_metadata_with_element_refs(self, monkeypatch):
+        class _Device:
+            def __init__(self):
+                self._heal = None
+
+            def _pop_last_heal_info(self):
+                heal, self._heal = self._heal, None
+                return heal
+
+            def read_and_heal(self, element):
+                self._heal = {
+                    "summary": "recovered press",
+                    "suggested_steps": [{"keyword": "press_element", "params": [element]}],
+                }
+                return f"got:{element}"
+
+        dev = _Device()
+        runner, events = _pytest_setup(
+            monkeypatch, {"T": ["M"]}, {"M": [("Read And Heal", ["${card}", "store_as=out"])]},
+            {"read_and_heal": dev.read_and_heal}, cards(1),
+        )
+        assert runner.execute_test_case_sync("T").status == "PASS"
+        kw_pass = next(r for r in events.records() if r["entity_type"] == "keyword" and r["status"] == PASS)
+        assert json.loads(kw_pass["extra"]["stored"]) == {"out": "got://v0"}
+        assert kw_pass["extra"]["healed"] == "true"
+        assert json.loads(kw_pass["extra"]["heal_steps"]) == [{"keyword": "press_element", "params": ["${card}"]}]
+
+    def test_resolve_param_parity_between_test_and_pytest_runners(self, monkeypatch):
+        test_runner, _ = setup({"T": ["M"]}, {"M": []}, {}, cards(2))
+        pytest_runner, _ = _pytest_setup(monkeypatch, {"T": ["M"]}, {"M": []}, {}, cards(2))
+        assert test_runner.resolve_param("${card}") == "//v0"
+        assert pytest_runner.resolve_param("${card}") == "//v0"
+        assert pytest_runner.resolve_param("literal") == "literal"
+        with pytest.raises(OpticsError) as exc_info:
+            test_runner.resolve_param("${missing}")
+        assert exc_info.value.code == Code.E0201
+        with pytest.raises(pytest.fail.Exception, match="Variable 'missing' not found"):
+            pytest_runner.resolve_param("${missing}")
