@@ -9,6 +9,8 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.error import OpticsError
+from optics_framework.common.logging_config import internal_logger
 
 
 class DeviceFactory(GenericFactory[DriverInterface]):
@@ -118,5 +120,22 @@ class LLMFactory(GenericFactory[LLMInterface]):
 
     @classmethod
     def get_driver(cls, name: List[dict]) -> InstanceFallback[LLMInterface]:
-        instances = [cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
+        """Initialize available LLM engines in configured fallback order."""
+        instances = []
+        last_error = None
+        for config_dict in name:
+            try:
+                instances.append(
+                    cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE)
+                )
+            except OpticsError as exc:
+                last_error = exc
+                # Log the provider and code, not configuration or exception details,
+                # which could contain credentials.
+                provider = next(iter(config_dict), "unknown") if isinstance(config_dict, dict) else "unknown"
+                internal_logger.warning(
+                    f"Skipping LLM engine '{provider}' after initialization failure ({exc.code})"
+                )
+        if not instances and last_error is not None:
+            raise last_error
         return InstanceFallback(instances)
