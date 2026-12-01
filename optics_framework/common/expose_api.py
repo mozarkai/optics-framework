@@ -17,8 +17,9 @@ from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
-from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
+from optics_framework.common.session_manager import MAX_EXPORT_INLINE_TEMPLATE_BYTES, SessionManager, Session
+from optics_framework.common.session_store import create_session_store
+from optics_framework.common.models import ApiData, ElementData, ModuleData, SessionState, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
@@ -28,7 +29,7 @@ from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import Config, DependencyConfig, env_names
+from optics_framework.common.config_handler import Config, DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
@@ -41,25 +42,24 @@ from optics_framework.api.flow_control import reads_environment
 from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
-session_manager = SessionManager()
+session_manager = SessionManager(store=create_session_store())
 
 
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
-    """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    """Releases or detaches local sessions cleanly on shutdown."""
     try:
         yield
     finally:
-        await asyncio.to_thread(session_manager.terminate_all)
+        await asyncio.to_thread(session_manager.shutdown)
 
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
 
-# Store last workspace hash per session for change detection
-workspace_hashes: Dict[str, str] = {}
-
 # --- API / HTTP messages ---
 SESSION_NOT_FOUND = "Session not found"
+SESSION_OWNED_OR_BUSY = "Session is busy or owned by another server instance"
+SESSION_NOT_MIGRATABLE = "Session driver does not support live migration"
 MSG_ONLY_KEYWORD_MODE_SUPPORTED = "Only keyword mode with a keyword is supported"
 MSG_INVALID_KEYWORD_REQUEST = "Invalid mode, missing keyword, or invalid template image"
 MSG_KEYWORD_FAILED = "Keyword execution failed"
@@ -183,6 +183,17 @@ class SessionResponse(BaseModel):
     session_id: str
     driver_id: Optional[str] = None
     status: str = STATUS_CREATED
+    instance_id: Optional[str] = None
+    migratable: bool = False
+
+
+class MigrationResponse(BaseModel):
+    """Response model for detaching a live session so another instance can resume it."""
+
+    session_id: str
+    status: str
+    migratable: bool
+    state: SessionState
 
 
 class ExecutionResponse(BaseModel):
@@ -651,9 +662,14 @@ async def create_session(config: SessionConfig):
             # The caller never gets this id, so nothing else can end the session.
             await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
             raise
+        await asyncio.to_thread(session_manager.sync_state, session_id)
+        session = session_manager.get_local_session(session_id)
+        binding = getattr(getattr(session, "state", None), "driver_binding", None) if session else None
         return SessionResponse(
             session_id=session_id,
-            driver_id=(driver_session.data or {}).get(KEY_RESULT)
+            driver_id=(driver_session.data or {}).get(KEY_RESULT),
+            instance_id=session_manager.instance_id,
+            migratable=bool(binding.migratable) if binding is not None else True,
         )
     except HTTPException:
         raise
@@ -943,11 +959,173 @@ async def _handle_execution_failure(
     raise HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {plain(e)}") from e
 
 
+def _safe_driver_id(session: Session) -> Optional[str]:
+    driver = session.driver.active_instance if session.driver else None
+    getter = getattr(driver, "get_driver_session_id", None) if driver is not None else None
+    if not callable(getter):
+        return None
+    try:
+        return getter()
+    except (NotImplementedError, OpticsError):
+        return None
+
+
+async def _require_session(session_id: str) -> Session:
+    try:
+        session = await asyncio.to_thread(session_manager.get_session, session_id)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    if not session:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    return session
+
+
+def _validate_imported_sources(validated_cfg: Config, state: SessionState) -> None:
+    for kind in (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, "llm_models"):
+        for item in getattr(validated_cfg, kind, []):
+            for name, dep in item.items():
+                _refuse_server_side_reads(name, dep.url, dep.capabilities, dep.enabled)
+    if state.driver_binding is not None:
+        _refuse_server_side_reads(
+            state.driver_binding.driver_type,
+            state.driver_binding.endpoint,
+            state.driver_binding.capabilities,
+            True,
+        )
+
+
+def _validate_imported_templates(inline_templates: Dict[str, str]) -> None:
+    total_bytes = 0
+    for name, b64_value in inline_templates.items():
+        try:
+            _safe_template_filename(name)
+            raw = _decode_template_base64(b64_value)
+        except ValueError as exc:
+            raise OpticsError(Code.E0503, message=str(exc)) from exc
+        total_bytes += len(raw)
+        if total_bytes > MAX_EXPORT_INLINE_TEMPLATE_BYTES:
+            raise OpticsError(
+                Code.E0503,
+                message=f"Inline templates exceed {MAX_EXPORT_INLINE_TEMPLATE_BYTES} bytes import limit.",
+            )
+
+
+def _validate_imported_state(state: SessionState) -> SessionState:
+    config_dict = dict(state.config)
+    if config_dict.get("project_path") and not server_reads_allowed:
+        raise OpticsError(
+            Code.E0501,
+            "project_path names a server folder; send inline_templates instead",
+        )
+    config_dict["remote_caller"] = not server_reads_allowed
+    config_dict["save_captures"] = False
+    config_dict["log_level"] = LOG_LEVEL_DEBUG
+    if not server_reads_allowed:
+        config_dict["project_path"] = None
+        for key in ("execution_output_path", "log_path", "json_path", "event_attributes_json"):
+            config_dict[key] = None
+    validated_cfg = config_from(config_dict)
+    validated_cfg.popup_rules = parse_popup_rules(validated_cfg.popup_rules)
+    _validate_imported_sources(validated_cfg, state)
+    _validate_imported_templates(state.inline_templates)
+    cleaned = state.model_copy(deep=True)
+    cleaned.config = validated_cfg.model_dump(mode="json")
+    return cleaned
+
+
+@app.post(
+    "/v1/sessions/{session_id}/export",
+    response_model=SessionState,
+    responses={
+        404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
+        500: {"description": MSG_EXECUTION_FAILED},
+    },
+)
+async def export_session(session_id: str):
+    """Export the serializable SessionState for cross-cluster portability or debugging."""
+    try:
+        return await asyncio.to_thread(session_manager.export_state, session_id)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+
+
+@app.post(
+    "/v1/sessions/import",
+    response_model=SessionResponse,
+    responses={
+        400: {"description": "Invalid session state or non-migratable driver"},
+        404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
+        422: {"description": "Invalid template image in imported state"},
+        500: {"description": "Session import or reattachment failed"},
+    },
+)
+async def import_session(state: SessionState):
+    """Import a serialized SessionState and strictly reattach to its backend session."""
+    try:
+        validated = _validate_imported_state(state)
+        session = await asyncio.to_thread(session_manager.create_session_from_state, validated)
+        await asyncio.to_thread(reconfigure_logging, session.config)
+        binding = getattr(session.state, "driver_binding", None)
+        internal_logger.info(
+            "Imported session %s (driver=%s, migratable=%s, owner=%s)",
+            session.session_id,
+            binding.driver_type if binding else None,
+            bool(binding.migratable) if binding else True,
+            session_manager.instance_id,
+        )
+        return SessionResponse(
+            session_id=session.session_id,
+            driver_id=_safe_driver_id(session),
+            status=STATUS_STARTED,
+            instance_id=session_manager.instance_id,
+            migratable=bool(binding.migratable) if binding else True,
+        )
+    except HTTPException:
+        raise
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
+
+
+@app.post(
+    "/v1/sessions/{session_id}/migrate",
+    response_model=MigrationResponse,
+    responses={
+        400: {"description": SESSION_NOT_MIGRATABLE},
+        404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
+    },
+)
+async def migrate_session(session_id: str):
+    """Detach a live session cleanly so another instance can rehydrate and resume it."""
+    try:
+        state = await asyncio.to_thread(session_manager.detach_session, session_id)
+        binding = state.driver_binding
+        internal_logger.info(
+            "Detached session %s for migration (status=%s, driver=%s)",
+            session_id,
+            state.status.value,
+            binding.driver_type if binding else None,
+        )
+        return MigrationResponse(
+            session_id=session_id,
+            status=state.status.value,
+            migratable=bool(binding.migratable) if binding else True,
+            state=state,
+        )
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+
+
 @app.post(
     "/v1/sessions/{session_id}/action",
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -960,9 +1138,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
 
     if request.mode != MODE_KEYWORD or not request.keyword:
         raise HTTPException(status_code=400, detail=MSG_ONLY_KEYWORD_MODE_SUPPORTED)  # NOSONAR delete_session turns this into a 500
@@ -971,6 +1147,9 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
+    runtime = getattr(session, "runtime", None)
+    if runtime is not None:
+        runtime.in_flight_actions += 1
 
     try:
         await session.event_queue.put(ExecutionEvent(
@@ -1008,6 +1187,8 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     except Exception as e:
         await _handle_execution_failure(e, session, execution_id, request.keyword)
     finally:
+        if runtime is not None:
+            runtime.in_flight_actions = max(0, runtime.in_flight_actions - 1)
         session.request_template_overrides.clear()
         for dir_path in request_temp_dirs:
             try:
@@ -1016,6 +1197,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
                 internal_logger.warning(
                     "Failed to remove request template directory %s: %s", dir_path, e
                 )
+        await asyncio.to_thread(session_manager.sync_state, session_id)
 
 
 @app.post(
@@ -1023,6 +1205,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     responses={
         400: {"description": "Invalid base64 image data or unsafe template name"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
     },
 )
 async def upload_template(session_id: str, body: TemplateUploadRequest):
@@ -1030,9 +1213,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     Upload a template image for the session. The name can be used in execute
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
     try:
         raw = _decode_template_base64(body.image_base64)
     except Exception as e:
@@ -1046,6 +1227,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
     session.inline_templates[body.name] = path
+    await asyncio.to_thread(session_manager.sync_state, session_id)
     return {"name": body.name, "status": STATUS_OK}
 
 
@@ -1082,6 +1264,7 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
     responses={
         400: {"description": "Modules or elements that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
     },
 )
 async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
@@ -1089,9 +1272,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     Replace the modules the session can run, and add the elements they name. A popup rule that runs a module
     reads them on every check, so the next step already uses them. Empty text removes the modules.
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
     try:
         modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
     except OpticsError as e:
@@ -1099,6 +1280,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     session.modules = modules
     if isinstance(session.elements, ElementData):
         session.elements.elements.update(elements.elements)
+    await asyncio.to_thread(session_manager.sync_state, session_id)
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
@@ -1107,6 +1289,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     responses={
         400: {"description": "A rule list that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
     },
 )
 async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
@@ -1114,13 +1297,12 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     Replace the session's popup rules. The popup guard reads them on every check,
     so the next step already uses the new list. An empty list turns popup handling off.
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
     try:
         session.config.popup_rules = parse_popup_rules(body.popup_rules)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    await asyncio.to_thread(session_manager.sync_state, session_id)
     return {"popup_rules": len(session.config.popup_rules)}
 
 
@@ -1129,6 +1311,7 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     responses={
         400: {"description": "The session's driver cannot change Appium settings"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
         500: {"description": "The device refused the settings"},
     },
 )
@@ -1137,9 +1320,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     Change Appium settings of the running session, for example the iOS
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
     driver = session.driver.active_instance if session.driver else None
     update = getattr(driver, "update_appium_settings", None)
     if update is None:
@@ -1157,6 +1338,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     responses={
         400: {"description": "Invalid API data format"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
     },
 )
 async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(...)]):
@@ -1165,9 +1347,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     object: either { "api": { "collections": ... } } or the api content at root.
     Replaces session API data (same semantics as Add API keyword).
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
     try:
         api_data = _parse_api_data_to_model(body)
     except ValueError as e:
@@ -1176,6 +1356,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
             detail=f"{MSG_INVALID_API_DATA} {e}",
         ) from e
     session.apis = api_data
+    await asyncio.to_thread(session_manager.sync_state, session_id)
 
 
 # Helper for DRY keyword execution endpoints
@@ -1198,6 +1379,7 @@ async def run_keyword_endpoint(
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1213,6 +1395,7 @@ async def capture_screenshot(session_id: str):
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1225,13 +1408,14 @@ async def get_driver_session_id(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/variables",
-    responses={404: {"description": SESSION_NOT_FOUND}},
+    responses={
+        404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
+    },
 )
 async def get_session_variables(session_id: str):
     """Return the session's ``${variable}`` namespace: name -> ordered values."""
-    session = session_manager.get_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
     elements = session.elements
     return {"variables": dict(elements.elements)}
 
@@ -1240,6 +1424,7 @@ async def get_session_variables(session_id: str):
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1279,6 +1464,7 @@ async def get_elements(
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1294,6 +1480,7 @@ async def get_pagesource(session_id: str):
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1308,20 +1495,24 @@ async def screen_elements(session_id: str):
     "/v1/sessions/{session_id}/events",
     responses={
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
     },
 )
 async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        internal_logger.error(f"Session not found for event streaming: {session_id}")
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
     internal_logger.info(f"Starting event stream for session {session_id}")
     return EventSourceResponse(event_generator(session))
 
-@app.get("/v1/sessions/{session_id}/workspace/stream", responses={404: {"description": SESSION_NOT_FOUND}})
+@app.get(
+    "/v1/sessions/{session_id}/workspace/stream",
+    responses={
+        404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
+    },
+)
 async def stream_workspace(
     session_id: str,
     interval_ms: int = Query(2000, description="Polling interval in milliseconds (minimum 500ms)"),
@@ -1332,10 +1523,7 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
-    session = session_manager.get_session(session_id)
-    if not session:
-        internal_logger.error(f"Session not found for workspace streaming: {session_id}")
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = await _require_session(session_id)
 
     # Enforce minimum interval to prevent tight loops
     interval_seconds = max(0.5, interval_ms / 1000.0)
@@ -1427,6 +1615,30 @@ def _compute_workspace_hash(workspace_data: Dict[str, Any]) -> str:
     hash_str = json.dumps(hash_data, sort_keys=True)
     return hashlib.sha256(hash_str.encode()).hexdigest()
 
+async def _next_workspace_event(
+    session: Session,
+    include_source: bool,
+    filter_config: Optional[List[str]],
+    last_heartbeat: float,
+    heartbeat_interval: float,
+) -> tuple[Optional[Dict[str, str]], float]:
+    workspace_data = await _gather_workspace_data(session, include_source, filter_config)
+    current_hash = _compute_workspace_hash(workspace_data)
+    state = getattr(session, "state", None)
+    last_hash = state.metadata.get("workspace_hash") if state is not None else None
+    if last_hash is None or current_hash != last_hash:
+        if state is not None:
+            state.metadata["workspace_hash"] = current_hash
+            await asyncio.to_thread(session_manager.sync_state, session.session_id)
+        internal_logger.debug(f"Workspace data changed for session {session.session_id}, emitting update")
+        return {KEY_DATA: json.dumps(workspace_data)}, asyncio.get_event_loop().time()
+    now = asyncio.get_event_loop().time()
+    if now - last_heartbeat >= heartbeat_interval:
+        internal_logger.debug(f"Heartbeat for workspace stream session {session.session_id}")
+        return {KEY_DATA: json.dumps({KEY_TYPE: WORKSPACE_TYPE_HEARTBEAT, KEY_TIMESTAMP: now})}, now
+    return None, last_heartbeat
+
+
 async def workspace_generator(
     session: Session,
     interval_seconds: float,
@@ -1439,52 +1651,39 @@ async def workspace_generator(
     """
     HEARTBEAT_INTERVAL = 15.0  # seconds
     last_heartbeat = asyncio.get_event_loop().time()
+    runtime = getattr(session, "runtime", None)
+    if runtime is not None:
+        runtime.active_streams += 1
 
-    while True:
-        try:
-            # Check if session still exists
-            if not session_manager.get_session(session.session_id):
-                internal_logger.warning(f"Session {session.session_id} no longer exists, ending workspace stream")
-                break
+    try:
+        while True:
+            try:
+                if not session_manager.get_local_session(session.session_id):
+                    internal_logger.warning(f"Session {session.session_id} no longer active locally, ending workspace stream")
+                    break
+                event, last_heartbeat = await _next_workspace_event(
+                    session, include_source, filter_config, last_heartbeat, HEARTBEAT_INTERVAL
+                )
+                if event is not None:
+                    yield event
+                await asyncio.sleep(interval_seconds)
+            except asyncio.CancelledError:
+                internal_logger.warning(f"Workspace stream cancelled for session {session.session_id}")
+                raise
+            except Exception as e:
+                internal_logger.error(f"Error in workspace stream for session {session.session_id}: {e}")
+                yield {KEY_DATA: json.dumps({
+                    KEY_TYPE: WORKSPACE_TYPE_ERROR,
+                    KEY_MESSAGE: plain(e),
+                    KEY_SCREENSHOT: "",
+                    KEY_ELEMENTS: [],
+                    KEY_SCREENSHOT_FAILED: True
+                })}
+                await asyncio.sleep(interval_seconds)
+    finally:
+        if runtime is not None:
+            runtime.active_streams = max(0, runtime.active_streams - 1)
 
-            # Gather workspace data
-            workspace_data = await _gather_workspace_data(session, include_source, filter_config)
-
-            # Compute hash for change detection
-            current_hash = _compute_workspace_hash(workspace_data)
-            last_hash = workspace_hashes.get(session.session_id)
-
-            # Only emit if data changed
-            if last_hash is None or current_hash != last_hash:
-                workspace_hashes[session.session_id] = current_hash
-                internal_logger.debug(f"Workspace data changed for session {session.session_id}, emitting update")
-                yield {KEY_DATA: json.dumps(workspace_data)}
-                last_heartbeat = asyncio.get_event_loop().time()
-            else:
-                # No change, check if we need to send heartbeat
-                now = asyncio.get_event_loop().time()
-                if now - last_heartbeat >= HEARTBEAT_INTERVAL:
-                    internal_logger.debug(f"Heartbeat for workspace stream session {session.session_id}")
-                    yield {KEY_DATA: json.dumps({KEY_TYPE: WORKSPACE_TYPE_HEARTBEAT, KEY_TIMESTAMP: now})}
-                    last_heartbeat = now
-
-            # Wait for next interval
-            await asyncio.sleep(interval_seconds)
-
-        except asyncio.CancelledError:
-            internal_logger.warning(f"Workspace stream cancelled for session {session.session_id}")
-            raise
-        except Exception as e:
-            internal_logger.error(f"Error in workspace stream for session {session.session_id}: {e}")
-            yield {KEY_DATA: json.dumps({
-                KEY_TYPE: WORKSPACE_TYPE_ERROR,
-                KEY_MESSAGE: plain(e),
-                KEY_SCREENSHOT: "",
-                KEY_ELEMENTS: [],
-                KEY_SCREENSHOT_FAILED: True
-            })}
-            # Wait before retrying to avoid tight error loops
-            await asyncio.sleep(interval_seconds)
 
 async def event_generator(session: Session):
     """
@@ -1492,58 +1691,67 @@ async def event_generator(session: Session):
     Yields events as SSE data.
     """
     HEARTBEAT_INTERVAL = 15  # seconds
-    while True:
-        try:
+    runtime = getattr(session, "runtime", None)
+    if runtime is not None:
+        runtime.active_streams += 1
+    try:
+        while True:
             try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
-                internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
-                yield {KEY_DATA: json.dumps(event)}
-            except asyncio.TimeoutError:
-                # Send heartbeat if no event in interval
-                internal_logger.debug(f"Heartbeat for session {session.session_id}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_HEARTBEAT,
-                    status=STATUS_HEARTBEAT,
-                    message="No new event, sending heartbeat"
-                ).model_dump())}
-            except Exception as exc:
-                internal_logger.error(f"Unexpected error while waiting for event: {exc}")
+                try:
+                    event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
+                    internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
+                    yield {KEY_DATA: json.dumps(event)}
+                except asyncio.TimeoutError:
+                    # Send heartbeat if no event in interval
+                    internal_logger.debug(f"Heartbeat for session {session.session_id}")
+                    yield {KEY_DATA: json.dumps(ExecutionEvent(
+                        execution_id=EXECUTION_ID_HEARTBEAT,
+                        status=STATUS_HEARTBEAT,
+                        message="No new event, sending heartbeat"
+                    ).model_dump())}
+                except Exception as exc:
+                    internal_logger.error(f"Unexpected error while waiting for event: {exc}")
+                    yield {KEY_DATA: json.dumps(ExecutionEvent(
+                        execution_id=EXECUTION_ID_UNKNOWN,
+                        status=STATUS_ERROR,
+                        message=f"Unexpected error while waiting for event: {exc}"
+                    ).model_dump())}
+                    break
+            except AttributeError as attr_err:
+                internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
                 yield {KEY_DATA: json.dumps(ExecutionEvent(
                     execution_id=EXECUTION_ID_UNKNOWN,
                     status=STATUS_ERROR,
-                    message=f"Unexpected error while waiting for event: {exc}"
+                    message=f"AttributeError: {attr_err}"
                 ).model_dump())}
                 break
-        except AttributeError as attr_err:
-            internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"AttributeError: {attr_err}"
-            ).model_dump())}
-            break
-        except asyncio.CancelledError as cancel_err:
-            internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_CANCELLED,
-                message=f"Event streaming cancelled: {cancel_err}"
-            ).model_dump())}
-            raise
-        except Exception as e:
-            internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"Event streaming failed: {e}"
-            ).model_dump())}
-            break
+            except asyncio.CancelledError as cancel_err:
+                internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
+                yield {KEY_DATA: json.dumps(ExecutionEvent(
+                    execution_id=EXECUTION_ID_UNKNOWN,
+                    status=STATUS_CANCELLED,
+                    message=f"Event streaming cancelled: {cancel_err}"
+                ).model_dump())}
+                raise
+            except Exception as e:
+                internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
+                yield {KEY_DATA: json.dumps(ExecutionEvent(
+                    execution_id=EXECUTION_ID_UNKNOWN,
+                    status=STATUS_ERROR,
+                    message=f"Event streaming failed: {e}"
+                ).model_dump())}
+                break
+    finally:
+        if runtime is not None:
+            runtime.active_streams = max(0, runtime.active_streams - 1)
+
 
 @app.delete(
     "/v1/sessions/{session_id}/stop",
     response_model=TerminationResponse,
     responses={
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": SESSION_OWNED_OR_BUSY},
     },
 )
 async def delete_session(session_id: str):
@@ -1551,8 +1759,7 @@ async def delete_session(session_id: str):
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
-    if not session_manager.get_session(session_id):
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    await _require_session(session_id)
     kill_request = ExecuteRequest(
         mode=MODE_KEYWORD,
         keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
@@ -1562,7 +1769,6 @@ async def delete_session(session_id: str):
         await execute_keyword(session_id, kill_request)
     except Exception as e:
         internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
-    session_manager.terminate_session(session_id)
-    workspace_hashes.pop(session_id, None)
+    await asyncio.to_thread(session_manager.terminate_session, session_id)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()

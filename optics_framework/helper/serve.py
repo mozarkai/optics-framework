@@ -3,6 +3,7 @@ import uvicorn
 
 from optics_framework.common.http_guard import api_token, warn_if_exposed
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_store import is_shared_store_configured
 from optics_framework.helper import updates
 
 # Local console format for optics serve only (keeps global logging_config unchanged)
@@ -66,6 +67,13 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
         port (int, optional): Port number. Defaults to 8000.
         workers (int, optional): Number of worker processes. Defaults to 1.
     """
+    if workers < 1:
+        raise ValueError("workers must be at least 1.")
+    if workers > 1 and not is_shared_store_configured():
+        raise ValueError(
+            "optics serve --workers > 1 requires a shared session store. "
+            "Set OPTICS_SESSION_STORE=sqlite:///path/to/sessions.db (or run with --workers 1)."
+        )
     # Apply Optics logging handlers to uvicorn so access/error logs match
     _apply_optics_logging_to_uvicorn()
     if not api_token():

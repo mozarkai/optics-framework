@@ -70,7 +70,7 @@ from optics_framework.common.screen_snapshot import (
     render_row,
     render_rows,
 )
-from optics_framework.common.models import ElementData
+from optics_framework.common.models import ElementData, SessionStatus
 from optics_framework.common.session_manager import Session
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.elementsources import camera_screenshot
@@ -624,15 +624,39 @@ def _only_session() -> str:
     raise _unknown_session(ended[-1]) if ended else Fail("unknown_session", "No session is open.")
 
 
+async def _rehydrate_slot(sid: str) -> _Slot | None:
+    """Rehydrate a session created by another process or surviving restart, enforcing MCP ownership."""
+    store = expose_api.session_manager.store
+    state = await asyncio.to_thread(store.get_state, sid)
+    if state is None or state.status == SessionStatus.TERMINATED:
+        return None
+    owner = state.metadata.get("mcp_owner")
+    if owner and owner != _caller():
+        return None
+    try:
+        session = await asyncio.to_thread(expose_api.session_manager.get_session, sid)
+    except OpticsError as exc:
+        raise as_fail(exc) from exc
+    if session is None:
+        return None
+    slot = await _new_slot(sid)
+    _STATES[sid] = slot
+    return slot
+
+
 async def _slot(session_id: str) -> tuple[str, _Slot]:
     await _sweep()
     sessions = expose_api.session_manager.sessions
+    explicit = bool((session_id or "").strip())
     sid = (session_id or "").strip() or _only_session()
     slot = _owned(sid)
     if slot is None or sid not in sessions:
         if slot is not None:
             _STATES.pop(sid, None)
-        raise _unknown_session(sid)
+        rehydrated = await _rehydrate_slot(sid) if explicit else None
+        if rehydrated is None:
+            raise _unknown_session(sid)
+        slot = rehydrated
     slot.last_used = time.monotonic()
     return sid, slot
 
@@ -703,7 +727,7 @@ async def _new_slot(sid: str) -> _Slot:
     session = expose_api.session_manager.get_session(sid)
     observer = await asyncio.to_thread(session.optics.build, ActionKeyword)
     catalog = keyword_catalog(_keyword_functions(), coordinates=True)
-    drivers = session.driver.instances
+    drivers = session.driver.instances if session.driver else []
     keywords = {
         name: fn for name, fn in catalog.items() if runs_on(fn, lambda method: any(d.supports(method) for d in drivers))
     }
@@ -953,7 +977,10 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
     async def wrapper(**kwargs: Any) -> Any:
         session_id = kwargs.pop("session_id")
         await _sweep()
-        slot = _owned(session_id)
+        try:
+            slot = _owned(session_id) or await _rehydrate_slot(session_id)
+        except Fail as exc:
+            raise ToolError(str(exc)) from exc
         if slot is None:
             raise ToolError(str(_unknown_session(session_id)))
         request_params = _stringify_params(kwargs)
@@ -987,7 +1014,11 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
 
 async def _observe(session_id: str, keyword: str, params: dict[str, Any] | None = None) -> Any:
     """Run a read-only observer keyword and return its unwrapped result."""
-    if _owned(session_id) is None:
+    try:
+        slot = _owned(session_id) or await _rehydrate_slot(session_id)
+    except Fail as exc:
+        raise ToolError(str(exc)) from exc
+    if slot is None:
         raise ToolError(str(_unknown_session(session_id)))
     try:
         return _result(await expose_api.run_keyword_endpoint(session_id, keyword, params))
@@ -1068,6 +1099,12 @@ async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup:
     await _sweep()
     try:
         _STATES[sid] = await _new_slot(sid)
+        caller = _caller()
+        session = expose_api.session_manager.get_local_session(sid)
+        state = getattr(session, "state", None)
+        if state is not None and caller:
+            state.metadata["mcp_owner"] = caller
+            await asyncio.to_thread(expose_api.session_manager.sync_state, sid)
     except BaseException:
         # A session without a slot cannot be reached, yet it holds a browser or device until the server stops.
         await _end(sid)
@@ -1406,7 +1443,7 @@ def run_mcp_server(
         _prune_saved()
         _STATES.clear()
         _ENDED.clear()
-        expose_api.session_manager.terminate_all()
+        expose_api.session_manager.shutdown()
         expose_api.server_reads_allowed = False
     if transport == "stdio" and not drain_console_logs():
         # The listener is stuck writing to an unread stderr while holding the stdout
