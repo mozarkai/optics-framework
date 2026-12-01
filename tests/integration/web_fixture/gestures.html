@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Gesture fixture</title>
+<style>
+  body { font-family: sans-serif; margin: 40px; }
+  #status { font-size: 2em; font-weight: bold; margin-bottom: 20px; }
+  #target { width: 120px; height: 120px; background: #4a90e2; border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-size: 1.2em; cursor: pointer; user-select: none; }
+  #drop-zone { margin-top: 40px; width: 120px; height: 120px; background: #e8e8e8;
+               border: 2px dashed #999; border-radius: 8px;
+               display: flex; align-items: center; justify-content: center;
+               font-size: 1em; color: #666; }
+</style>
+</head>
+<body>
+  <div id="status">Ready</div>
+  <div id="target">Hold me</div>
+  <div id="drop-zone">Drop here</div>
+
+<script>
+  var statusEl = document.getElementById('status');
+  var target = document.getElementById('target');
+  var dropZone = document.getElementById('drop-zone');
+
+  var downAt = 0;
+  var dragging = false;
+
+  target.addEventListener('mousedown', function() {
+    downAt = Date.now();
+    dragging = true;
+  });
+
+  document.addEventListener('mouseup', function(e) {
+    if (!dragging) return;
+    dragging = false;
+    var heldMs = Date.now() - downAt;
+    var rect = dropZone.getBoundingClientRect();
+    var overDrop = (e.clientX >= rect.left && e.clientX <= rect.right &&
+                    e.clientY >= rect.top  && e.clientY <= rect.bottom);
+    if (overDrop) {
+      statusEl.textContent = 'Dragged';
+    } else if (heldMs >= 400) {
+      statusEl.textContent = 'Held';
+    }
+  });
+</script>
+</body>
+</html>

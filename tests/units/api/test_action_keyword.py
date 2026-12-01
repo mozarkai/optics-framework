@@ -95,3 +95,129 @@ class TestScrollUntilElementAppears:
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
+
+
+class TestLongPressElement:
+    @pytest.mark.parametrize("kwargs,camera,expected", [
+        ({"duration_ms": "1500"}, False, (30, 70, 1500)),
+        ({"duration_ms": "900"}, True, (30, 70, 900)),
+        ({"duration_ms": "500", "offset_x": "5", "offset_y": "-3"}, False, (35, 67, 500)),
+    ], ids=["handle", "vision tuple", "with offset"])
+    def test_long_press_reaches_the_driver(self, keywords, kwargs, camera, expected):
+        phone, action = keywords(Node("Hold Me", (30, 70)), camera=camera, ocr=camera)
+        action.long_press_element("Hold Me", event_name="held", **kwargs)
+        assert (phone.long_presses, phone.named) == ([expected], ["held"])
+
+    @pytest.mark.parametrize("element,duration_ms,expected_code", [
+        ("Missing", "1000", Code.E0201),
+        ("Hold Me", "0", Code.E0403),
+        ("Hold Me", "-50", Code.E0403),
+    ], ids=["element missing", "zero duration", "negative duration"])
+    def test_invalid_target_or_duration_fails_without_acting(self, keywords, element, duration_ms, expected_code):
+        phone, action = keywords(Node("Hold Me", (30, 70)))
+        with pytest.raises(OpticsError) as exc:
+            action.long_press_element(element, duration_ms=duration_ms)
+        assert exc.value.code == expected_code
+        assert phone.long_presses == []
+
+    def test_unsupported_driver_raises_e0105(self, keywords, monkeypatch):
+        _, action = keywords(Node("Hold Me", (30, 70)))
+        driver = action.driver.instances[0]
+        monkeypatch.setattr(
+            driver,
+            "long_press_coordinates",
+            lambda *a, **kw: (_ for _ in ()).throw(OpticsError(Code.E0105, message="unsupported")),
+        )
+        with pytest.raises(OpticsError) as exc:
+            action.long_press_element("Hold Me")
+        assert exc.value.code == Code.E0105
+
+
+class TestDragFromElement:
+    def test_drag_records_start_end_and_event(self, keywords):
+        phone, action = keywords(Node("From", (10, 20)), Node("To", (80, 90)))
+        action.drag_from_element("From", "To", duration_ms="600", event_name="dragged")
+        assert (phone.drags, phone.named) == ([(10, 20, 80, 90, 600)], ["dragged"])
+
+    def test_drag_reorders_duplicate_labels_using_index_and_to_index(self, keywords):
+        phone, action = keywords(Node("Item", (20, 30)), Node("Item", (20, 90)))
+        action.drag_from_element("Item", "Item", duration_ms="500", index="0", to_index="1")
+        assert phone.drags == [(20, 30, 20, 90, 500)]
+
+    @pytest.mark.parametrize("start,end,duration_ms,expected_code", [
+        ("MissingStart", "To", "600", Code.E0201),
+        ("From", "MissingDest", "600", Code.E0201),
+        ("From", "To", "0", Code.E0403),
+    ], ids=["missing start", "missing destination", "zero duration"])
+    def test_missing_endpoint_or_invalid_duration_fails_without_dragging(
+        self, keywords, start, end, duration_ms, expected_code
+    ):
+        phone, action = keywords(Node("From", (10, 20)), Node("To", (80, 90)))
+        with pytest.raises(OpticsError) as exc:
+            action.drag_from_element(start, end, duration_ms=duration_ms)
+        assert exc.value.code == expected_code
+        assert phone.drags == []
+
+    def test_unsupported_driver_raises_e0105(self, keywords, monkeypatch):
+        _, action = keywords(Node("From", (10, 20)), Node("To", (80, 90)))
+        driver = action.driver.instances[0]
+        monkeypatch.setattr(
+            driver,
+            "drag_coordinates",
+            lambda *a, **kw: (_ for _ in ()).throw(OpticsError(Code.E0105, message="unsupported")),
+        )
+        with pytest.raises(OpticsError) as exc:
+            action.drag_from_element("From", "To")
+        assert exc.value.code == Code.E0105
+
+
+class TestPinchElement:
+    @pytest.mark.parametrize("direction,scale,expected", [
+        ("in", "80", (50, 50, "in", 80)),
+        ("out", "100", (50, 50, "out", 100)),
+        (" IN ", "100", (50, 50, "in", 100)),
+    ], ids=["in", "out", "case insensitive"])
+    def test_pinch_records_center_direction_and_scale(self, keywords, direction, scale, expected):
+        phone, action = keywords(Node("Map", (50, 50)))
+        action.pinch_element("Map", direction, scale=scale)
+        assert phone.pinches == [expected]
+
+    @pytest.mark.parametrize("element,direction,scale,expected_code", [
+        ("Missing", "in", "100", Code.E0201),
+        ("Map", "sideways", "100", Code.E0403),
+        ("Map", "in", "0", Code.E0403),
+    ], ids=["missing element", "invalid direction", "zero scale"])
+    def test_invalid_pinch_fails_without_acting(self, keywords, element, direction, scale, expected_code):
+        phone, action = keywords(Node("Map", (50, 50)))
+        with pytest.raises(OpticsError) as exc:
+            action.pinch_element(element, direction, scale=scale)
+        assert exc.value.code == expected_code
+        assert phone.pinches == []
+
+    def test_unsupported_driver_raises_e0105(self, keywords, monkeypatch):
+        _, action = keywords(Node("Map", (50, 50)))
+        driver = action.driver.instances[0]
+        monkeypatch.setattr(
+            driver,
+            "pinch_coordinates",
+            lambda *a, **kw: (_ for _ in ()).throw(OpticsError(Code.E0105, message="unsupported")),
+        )
+        with pytest.raises(OpticsError) as exc:
+            action.pinch_element("Map", "in")
+        assert exc.value.code == Code.E0105
+
+
+def test_optics_gesture_wrappers_support_fallback_lists(keywords):
+    from optics_framework.optics import Optics
+
+    phone, action = keywords(Node("From", (10, 20)), Node("To", (80, 90)))
+    optics = Optics()
+    optics.action_keyword = action
+
+    optics.long_press_element(["Missing", "From"], duration_ms="700")
+    optics.drag_from_element(["MissingStart", "From"], ["MissingEnd", "To"], duration_ms="600")
+    optics.pinch_element(["Missing", "To"], "out", scale="120")
+
+    assert phone.long_presses == [(10, 20, 700)]
+    assert phone.drags == [(10, 20, 80, 90, 600)]
+    assert phone.pinches == [(80, 90, "out", 120)]

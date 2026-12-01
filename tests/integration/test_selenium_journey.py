@@ -199,3 +199,17 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_journey_long_presses_and_drags_elements(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'gestures.html').as_uri()}",
+        "Assert Presence,Ready",
+        "Press Element,Hold me",
+        "Assert Presence,Ready",
+        "Long Press Element,Hold me,600",
+        "Assert Presence,Held",
+        "Drag From Element,Hold me,Drop here",
+        "Assert Presence,Dragged",
+    ])
+    assert run_project(project, use_printer=False) is True

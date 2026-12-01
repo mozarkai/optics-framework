@@ -633,3 +633,21 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+GESTURES_URL = (FIXTURE / "gestures.html").as_uri()
+
+
+def test_a_journey_long_presses_and_drags_elements(tmp_path):
+    """A quick click leaves status 'Ready'; Long Press sets 'Held'; Drag onto the drop-zone sets 'Dragged'."""
+    project = _project(tmp_path, [
+        f"Launch App,{GESTURES_URL}",
+        "Assert Presence,Ready",
+        "Press Element,Hold me",
+        "Assert Presence,Ready",
+        "Long Press Element,Hold me,600",
+        "Assert Presence,Held",
+        "Drag From Element,Hold me,Drop here,600",
+        "Assert Presence,Dragged",
+    ])
+    assert run_project(project, use_printer=False) is True

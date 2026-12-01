@@ -88,6 +88,14 @@ class Node:
     enabled: bool = True
     readable: bool = True
 
+    @property
+    def location(self) -> dict[str, int]:
+        return {"x": self.at[0], "y": self.at[1]}
+
+    @property
+    def size(self) -> dict[str, int]:
+        return {"width": 0, "height": 0}
+
 
 @dataclass
 class Layer:
@@ -110,6 +118,9 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.long_presses: list = []
+        self.drags: list = []
+        self.pinches: list = []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -189,6 +200,18 @@ class PhoneDriver(DriverInterface):
 
     def scroll(self, direction, duration=1000, event_name=None):
         self.phone.scroll(direction)
+
+    def long_press_coordinates(self, x, y, duration_ms=1000, event_name=None):
+        self._name(event_name)
+        self.phone.long_presses.append((x, y, duration_ms))
+
+    def drag_coordinates(self, start_x, start_y, end_x, end_y, duration_ms=800, event_name=None):
+        self._name(event_name)
+        self.phone.drags.append((start_x, start_y, end_x, end_y, duration_ms))
+
+    def pinch_coordinates(self, center_x, center_y, direction, scale, event_name=None):
+        self._name(event_name)
+        self.phone.pinches.append((center_x, center_y, direction, scale))
 
     def swipe(self, x_coor, y_coor, direction, swipe_length, event_name=None):
         self.phone.swipes.append((x_coor, y_coor, direction, swipe_length))
