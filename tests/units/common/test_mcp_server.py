@@ -7,6 +7,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
 
 pytest.importorskip("fastmcp")
 
@@ -109,15 +110,17 @@ def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
 ], ids=["no token set", "no credential", "wrong token", "right token"])
 def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
-    server = mcp_server.build_server("core")
-    run = {}
-    monkeypatch.setattr(server, "run", lambda **kwargs: run.update(kwargs))
-    monkeypatch.setattr(mcp_server, "build_server", lambda _toolset: server)
+    served = []
+
+    async def serve(self, sockets=None):
+        served.append(self.config.app)
+    # Only the socket loop is stubbed: the app is the one fastmcp built for uvicorn from run_mcp_server's arguments.
+    monkeypatch.setattr(uvicorn.Server, "serve", serve)
     mcp_server.run_mcp_server("http")
     headers = {"Accept": "application/json, text/event-stream"} | ({"Authorization": authorization} if authorization else {})
     initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                   "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
-    with TestClient(server.http_app(middleware=run["middleware"])) as client:
+    with TestClient(served[0], base_url="http://127.0.0.1:8090") as client:
         assert client.post("/mcp", json=initialize, headers=headers).status_code == status
 
 
