@@ -52,7 +52,20 @@ jobs:
           IFS=, read -ra engines <<< "$OPTICS_TEST_PLAYWRIGHT_ENGINES"
           poetry run playwright install --with-deps "${engines[@]}"
       - name: Run tests
+        if: matrix.os != 'ubuntu-latest'
         run: poetry run pytest -c pytest.toml --no-cov -q
+
+      - name: Run tests with coverage
+        if: matrix.os == 'ubuntu-latest'
+        run: poetry run pytest -c pytest.toml -q --cov=optics_framework --cov-report=xml:coverage.xml --cov-report=term
+
+      - name: Upload coverage
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: warn
 
   wheel:
     runs-on: ubuntu-latest
