@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from optics_framework.common.agent_core import Action, AgentSession, prepare
+from optics_framework.common.agent_core import Action, AgentSession, mask_typed_secret, prepare
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.screen_snapshot import REDACTED, RefTable
 
@@ -144,3 +144,26 @@ def test_assert_text_on_a_password_field_masks_an_unmarked_expected_value():
     assert "${" + held + "}" in modules_csv
     assert "hunter2" not in dumped
     assert REDACTED in elements_csv
+
+
+def test_a_clipboard_value_typed_into_a_password_field_earlier_is_recorded_as_a_secret():
+    async def read(png=None):
+        return []
+
+    async def run(keyword, params):
+        return None, None
+
+    async def go():
+        session = AgentSession(read, run, {"set_clipboard_text": set_clipboard_text})
+        mask_typed_secret("typed-invite-7351")
+        step = await session.act(
+            Action("keyword", keyword="set_clipboard_text", params={"text": "typed-invite-7351"})
+        )
+        modules_csv, elements_csv = session.recorder.csv()
+        return step, modules_csv + elements_csv
+
+    step, dumped = asyncio.run(go())
+
+    assert step.ok
+    assert step.secret
+    assert "typed-invite-7351" not in dumped

@@ -205,8 +205,14 @@ def _reorder() -> None:
 
 
 def is_secret_value(text: str) -> bool:
-    """Whether ``text`` is marked secret inline (``@:``) or is a value registered as a secret."""
-    return text.startswith(SENSITIVE_PREFIX) or text in (_active_secrets.get() or ())
+    """Whether ``text`` is marked secret inline (``@:``) or is a value registered as a secret: the session's, or one
+    this process masks everywhere, such as a value typed into a password field."""
+    return (
+        text.startswith(SENSITIVE_PREFIX)
+        or text in (_active_secrets.get() or ())
+        or text in _config_secrets
+        or text in _unscoped_secrets
+    )
 
 
 def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
