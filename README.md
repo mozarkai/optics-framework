@@ -269,7 +269,7 @@ A captured response is a record with `url`, `method`, `status`, `resource_type`,
 | `Wait For Network Response` | Wait for a response whose URL holds the pattern and return its record. |
 | `Assert Network Response` | Assert a matching response's HTTP status and/or a JSON body value. |
 
-`Get Network Responses` with no pattern returns everything; with a pattern it returns the responses whose URL holds it as a case-insensitive substring. `Wait For Network Response` waits up to its `timeout` in seconds (default 30) for a match. `Get`, `Wait` and `Assert` accept `store_as` to keep their result for a later step, and `Assert` records an `event_name` for the assertion.
+`Get Network Responses` with no pattern returns everything; with a pattern it returns the responses whose URL holds it as a case-insensitive substring. `Wait For Network Response` waits up to its `timeout` in seconds (default 30) for a match. In a CSV or YAML step, `Get`, `Wait` and `Assert` take a `store_as` parameter to keep their result for a later step, and `Assert` records an `event_name` for the assertion. The Python API returns the value instead; the runner is what keeps it.
 
 ```python
 from optics_framework import Optics
@@ -296,7 +296,7 @@ optics.assert_network_response("/api/orders", json_path="order.items[0].name", e
 # Quote it to mean the string "42" instead of the number 42.
 optics.assert_network_response("/api/orders", json_path="order.id", expected='"42"')
 
-optics.get_network_responses("/api/orders", store_as="orders")   # keep it for a later step
+optics.get_network_responses("/api/orders")   # a step keeps these as ${orders} with store_as=orders
 
 optics.stop_network_capture()
 optics.quit()

@@ -61,7 +61,7 @@ def test_api_token_and_otp_flow(mock_api_server, optics):
 
 
 def test_date_evaluate_adds_day(optics):
-    assert optics.date_evaluate('2025-08-14', '+1 day') == '15 August'
+    assert optics.date_evaluate('tomorrow', '2025-08-14', '+1 day') == '15 August'
 
 
 def test_setup_with_a_popup_rule_that_cannot_work():
@@ -115,57 +115,57 @@ class TestNetworkSdkExposure:
         sdk.action_keyword.start_network_capture.assert_called_once_with()
         sdk.action_keyword.stop_network_capture.assert_called_once_with()
 
-    def test_get_network_responses_forwards_the_pattern_and_store_as(self, sdk):
+    def test_get_network_responses_forwards_the_pattern(self, sdk):
         sdk.action_keyword.get_network_responses.return_value = [{"url": "https://api.test/x"}]
 
-        assert sdk.get_network_responses("orders", store_as="got") == [{"url": "https://api.test/x"}]
-        sdk.action_keyword.get_network_responses.assert_called_once_with(url_pattern="orders", store_as="got")
+        assert sdk.get_network_responses("orders") == [{"url": "https://api.test/x"}]
+        sdk.action_keyword.get_network_responses.assert_called_once_with(url_pattern="orders")
 
     def test_get_network_responses_keeps_its_defaults(self, sdk):
         sdk.get_network_responses()
-        sdk.action_keyword.get_network_responses.assert_called_once_with(url_pattern=None, store_as=None)
+        sdk.action_keyword.get_network_responses.assert_called_once_with(url_pattern=None)
 
-    def test_wait_for_network_response_forwards_the_timeout_and_store_as(self, sdk):
+    def test_wait_for_network_response_forwards_the_timeout(self, sdk):
         sdk.action_keyword.wait_for_network_response.return_value = {"url": "https://api.test/x"}
 
-        assert sdk.wait_for_network_response("orders", timeout="5", store_as="got") == {"url": "https://api.test/x"}
+        assert sdk.wait_for_network_response("orders", timeout="5") == {"url": "https://api.test/x"}
         sdk.action_keyword.wait_for_network_response.assert_called_once_with(
-            url_pattern="orders", timeout="5", store_as="got")
+            url_pattern="orders", timeout="5")
 
     def test_wait_for_network_response_defaults_to_thirty_seconds(self, sdk):
         sdk.wait_for_network_response("orders")
         sdk.action_keyword.wait_for_network_response.assert_called_once_with(
-            url_pattern="orders", timeout="30", store_as=None)
+            url_pattern="orders", timeout="30")
 
     def test_assert_network_response_forwards_every_check_and_event_name(self, sdk):
         sdk.verifier.assert_network_response.return_value = True
 
         assert sdk.assert_network_response("orders", status="200", json_path="a.b", expected="42",
-                                           timeout="5", event_name="checked", store_as="ok") is True
+                                           timeout="5", event_name="checked") is True
         sdk.verifier.assert_network_response.assert_called_once_with(
             url_pattern="orders", status="200", json_path="a.b", expected="42",
-            timeout="5", event_name="checked", store_as="ok")
+            timeout="5", event_name="checked")
 
     def test_assert_network_response_keeps_its_defaults(self, sdk):
         sdk.assert_network_response("orders", status="200")
         sdk.verifier.assert_network_response.assert_called_once_with(
             url_pattern="orders", status="200", json_path=None, expected=None,
-            timeout="30", event_name=None, store_as=None)
+            timeout="30", event_name=None)
 
     def test_an_existing_sdk_wrapper_still_delegates(self, sdk):
         sdk.action_keyword.get_dialog_message.return_value = "hello"
 
-        assert sdk.get_dialog_message(store_as="x") == "hello"
-        sdk.action_keyword.get_dialog_message.assert_called_once_with(store_as="x")
+        assert sdk.get_dialog_message() == "hello"
+        sdk.action_keyword.get_dialog_message.assert_called_once_with()
 
     def test_the_public_signatures_keep_their_defaults(self):
         expected = {
-            "get_network_responses": [("url_pattern", None), ("store_as", None)],
+            "get_network_responses": [("url_pattern", None)],
             "wait_for_network_response": [
-                ("url_pattern", inspect.Parameter.empty), ("timeout", "30"), ("store_as", None)],
+                ("url_pattern", inspect.Parameter.empty), ("timeout", "30")],
             "assert_network_response": [
                 ("url_pattern", inspect.Parameter.empty), ("status", None), ("json_path", None), ("expected", None),
-                ("timeout", "30"), ("event_name", None), ("store_as", None)],
+                ("timeout", "30"), ("event_name", None)],
         }
         for name, params in expected.items():
             signature = inspect.signature(getattr(Optics, name))

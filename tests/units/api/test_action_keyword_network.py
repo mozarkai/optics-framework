@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from optics_framework.common import utils
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
@@ -90,8 +91,11 @@ def test_get_network_responses_can_be_stored(network):
     records = [RECORD, {**RECORD, "url": "https://api.test/users"}]
     _, action = network(records=records)
 
-    action.get_network_responses(store_as="all_responses")
+    # A step keeps the keyword's value through the runner's store_as, not a method argument.
+    returned, _ = utils.call_and_store(
+        action.session.elements, action.get_network_responses, [], {}, "all_responses")
 
+    assert returned == records
     assert action.session.elements.elements["all_responses"] == [json.dumps(records)]
 
 
@@ -113,8 +117,11 @@ def test_the_timeout_defaults_to_thirty_seconds(network):
 def test_wait_for_network_response_can_be_stored(network):
     _, action = network(waited=RECORD)
 
-    action.wait_for_network_response("orders", store_as="response")
+    # A step keeps the keyword's value through the runner's store_as, not a method argument.
+    returned, _ = utils.call_and_store(
+        action.session.elements, action.wait_for_network_response, ["orders"], {}, "response")
 
+    assert returned == RECORD
     assert action.session.elements.elements["response"] == [json.dumps(RECORD)]
 
 

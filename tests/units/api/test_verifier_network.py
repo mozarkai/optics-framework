@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from optics_framework.common import utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -433,8 +434,11 @@ class TestBesideExistingKeywords:
     def test_the_assertion_can_be_stored(self, network):
         _, check = network()
 
-        check.assert_network_response("orders", status="200", store_as="ok")
+        # A step keeps the keyword's value through the runner's store_as, not a method argument.
+        returned, _ = utils.call_and_store(
+            check.session.elements, check.assert_network_response, [], {"url_pattern": "orders", "status": "200"}, "ok")
 
+        assert returned is True
         assert check.session.elements.elements["ok"] == ["True"]
 
     def test_the_keyword_joins_the_keyword_map_beside_the_existing_ones(self, tmp_path):
