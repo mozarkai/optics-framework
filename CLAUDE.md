@@ -186,7 +186,7 @@ Adding a method to an API class is **not enough** if the keyword should be reach
 ### Checklist when adding a keyword to `ActionKeyword`
 
 - Add `def <name>(...)` on `ActionKeyword` (`api/action_keyword.py:277`).
-- If it locates an element, return `self._locate_and_act(element, "<name>", act, intent_args, index=index, aoi=(...))` (`action_keyword.py:506`; see `press_element` at `:752`) to get strategies, AOI, retries and self-heal. To make it available to self-heal, add it to `ActionKeyword._heal_dispatch` (`:309`) and say how the model uses it in `HEAL_GUIDE` (`api/action_keyword.py:226`).
+- If it locates an element, return `self._locate_and_act(element, "<name>", act, intent_args, index=index, aoi=(...))` (`action_keyword.py:511`; see `press_element` at `:752`) to get strategies, AOI, retries and self-heal. To make it available to self-heal, add it to `ActionKeyword._heal_dispatch` (`:309`) and say how the model uses it in `HEAL_GUIDE` (`api/action_keyword.py:226`).
 - Add an `optics.py:Optics` wrapper with `@keyword("Pretty Name")` (and `@fallback_params` for element args). `optics generate` calls it.
 - Run `optics list` to confirm reflection picks it up.
 
