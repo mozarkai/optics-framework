@@ -103,3 +103,84 @@ def test_secret_prefix_is_not_typed():
     driver = on_page()
     driver.enter_text_element("#password", "@:secret")
     assert driver.page.log == [("fill", "#password", "secret")]
+
+
+def test_headless_chromium_launch_uses_full_chrome_channel():
+    driver = Playwright({"capabilities": {"headless": True}})
+    options = driver._launch_options()
+    assert options["channel"] == "chromium"
+    assert "--disable-blink-features=AutomationControlled" in options["args"]
+
+
+def test_explicit_channel_is_kept_when_headless():
+    driver = Playwright({"capabilities": {"headless": True, "channel": "chrome"}})
+    assert driver._launch_options()["channel"] == "chrome"
+
+
+def test_headed_chromium_does_not_force_a_channel():
+    driver = Playwright({"capabilities": {"headless": False}})
+    assert "channel" not in driver._launch_options()
+
+
+def test_headless_firefox_does_not_force_chromium_channel():
+    driver = Playwright({"capabilities": {"browser": "firefox", "headless": True}})
+    assert "channel" not in driver._launch_options()
+
+
+def test_headless_chrome_user_agent_drops_headless_label():
+    driver = Playwright({"capabilities": {"headless": True}})
+    raw = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) HeadlessChrome/149.0.0.0 Safari/537.36"
+    )
+    assert "HeadlessChrome" not in driver._headless_chrome_user_agent(raw)
+    assert "Chrome/149.0.0.0" in driver._headless_chrome_user_agent(raw)
+
+
+def test_device_pack_keeps_its_own_user_agent():
+    driver = Playwright({"capabilities": {"headless": True, "device": "Pixel 7"}})
+    raw = "Mozilla/5.0 HeadlessChrome/149.0.0.0 Safari/537.36"
+    assert driver._headless_chrome_user_agent(raw) is None
+
+
+def test_explicit_user_agent_capability_is_not_rewritten():
+    driver = Playwright({"capabilities": {"headless": True, "user_agent": "CustomAgent/1.0"}})
+    raw = "Mozilla/5.0 HeadlessChrome/149.0.0.0 Safari/537.36"
+    assert driver._headless_chrome_user_agent(raw) is None
+
+
+def test_open_new_context_rewrites_headless_user_agent():
+    import asyncio
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    captured = {}
+
+    class Session:
+        async def send(self, method):
+            assert method == "Browser.getVersion"
+            return {
+                "userAgent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) HeadlessChrome/149.0.0.0 Safari/537.36"
+                )
+            }
+
+        async def detach(self):
+            return None
+
+    class Context:
+        async def new_page(self):
+            return Page()
+
+    class Browser:
+        async def new_browser_cdp_session(self):
+            return Session()
+
+        async def new_context(self, **options):
+            captured.update(options)
+            return Context()
+
+    driver._browser = Browser()
+    asyncio.run(driver._open_new_context())
+    assert "HeadlessChrome" not in captured["user_agent"]
+    assert "Chrome/149.0.0.0" in captured["user_agent"]

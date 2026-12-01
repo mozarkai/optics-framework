@@ -133,7 +133,7 @@ class Playwright(DriverInterface):
     _CAPABILITIES = frozenset({
         "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
         "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until", "profile",
-        "protocol", "settle_timeout_ms", "storage_state", "user_data_dir", "viewport",
+        "protocol", "settle_timeout_ms", "storage_state", "user_agent", "user_data_dir", "viewport",
     })
 
     _KEY_ALIASES = {
@@ -339,6 +339,14 @@ class Playwright(DriverInterface):
 
     def _launch_options(self, channel: str | None = None) -> dict:
         channel = channel or self._setting("channel", None)
+        # Default headless Chromium is chromium-headless-shell (product HeadlessChrome). channel=chromium
+        # uses the full build's new headless mode so the product is Chrome (#683).
+        if (
+            channel is None
+            and self._setting("browser", "chromium") == "chromium"
+            and self._setting("headless", False)
+        ):
+            channel = "chromium"
         options = {"channel": channel} if channel else {}
         if self._setting("browser", "chromium") != "chromium":
             return options
@@ -346,6 +354,21 @@ class Playwright(DriverInterface):
         return options | {
             "args": ["--disable-blink-features=AutomationControlled"], "ignore_default_args": ["--enable-automation"],
         }
+
+    def _headless_chrome_user_agent(self, browser_user_agent: str) -> str | None:
+        """Replace HeadlessChrome in the browser UA when headless Chromium would otherwise advertise it.
+
+        ``channel=chromium`` changes Browser.getVersion().product to Chrome, but the default
+        navigator / HTTP user agent still says HeadlessChrome. Device packs and an explicit
+        ``user_agent`` capability keep their own string.
+        """
+        if self._setting("browser", "chromium") != "chromium" or not self._setting("headless", False):
+            return None
+        if self._setting("device", None) or self._setting("user_agent", None):
+            return None
+        if "HeadlessChrome" not in browser_user_agent:
+            return None
+        return browser_user_agent.replace("HeadlessChrome", "Chrome")
 
     async def _open_persistent(self, browser_type):
         """Launch with a user data directory: ``user_data_dir`` as is, or a copy of the local ``profile``."""
@@ -368,12 +391,16 @@ class Playwright(DriverInterface):
                 *options.get("ignore_default_args", []), "--use-mock-keychain", "--password-store=basic",
             ]
         internal_logger.info("[Playwright] Launching browser with a user data directory")
+        context_options = self._context_options()
         self._context = await browser_type.launch_persistent_context(
             str(pathlib.Path(user_data).expanduser()), headless=self._setting("headless", False),
-            **options, **self._context_options(),
+            **options, **context_options,
         )
         pages = self._context.pages
         self.page = pages[0] if pages else await self._context.new_page()
+        # Persistent contexts cannot read Browser.getVersion before launch; rewrite after.
+        if "user_agent" not in context_options:
+            await self._override_headless_chrome_user_agent()
 
     async def _open_electron(self, browser_type):
         """Start the Electron app in ``app`` and drive its windows over CDP."""
@@ -415,6 +442,8 @@ class Playwright(DriverInterface):
             options = {k: v for k, v in self._pw.devices[device].items() if k != "default_browser_type"}
         if self._setting("viewport", None):
             options["viewport"] = self._setting("viewport", None)
+        if self._setting("user_agent", None):
+            options["user_agent"] = self._setting("user_agent", None)
         self._touch = bool(options.get("has_touch"))
         return options
 
@@ -422,8 +451,26 @@ class Playwright(DriverInterface):
         options = self._context_options()
         if self._setting("storage_state", None):
             options["storage_state"] = self._storage_state()
+        if "user_agent" not in options:
+            session = await self._browser.new_browser_cdp_session()
+            try:
+                version = await session.send("Browser.getVersion")
+            finally:
+                await session.detach()
+            if ua := self._headless_chrome_user_agent(version.get("userAgent", "")):
+                options["user_agent"] = ua
         self._context = await self._browser.new_context(**options)
         self.page = await self._context.new_page()
+
+    async def _override_headless_chrome_user_agent(self) -> None:
+        """Rewrite HeadlessChrome → Chrome on an already-open page (persistent contexts)."""
+        if self.page is None or self._context is None:
+            return
+        current = await self.page.evaluate("navigator.userAgent")
+        if not (ua := self._headless_chrome_user_agent(current)):
+            return
+        session = await self._context.new_cdp_session(self.page)
+        await session.send("Emulation.setUserAgentOverride", {"userAgent": ua})
 
     def _storage_state(self) -> dict:
         """The ``storage_state`` setting: a state object, or a file path read from the project folder."""
