@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout</title></head>
+<body>
+  <h1>Checkout</h1>
+  <p id="status">unpaid</p>
+  <p><button onclick="document.getElementById('status').textContent = 'paid at the counter'">Pay</button></p>
+  <iframe id="payment" title="Payment form" src="payment.html" width="400" height="160"></iframe>
+  <iframe id="receipt" title="Receipt" src="payment.html" hidden></iframe>
+  <script>
+    addEventListener('message', (e) => { document.getElementById('status').textContent = e.data; });
+  </script>
+</body>
+</html>

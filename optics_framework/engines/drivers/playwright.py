@@ -793,8 +793,10 @@ class Playwright(DriverInterface):
         if control:
             return control
         text = (await locator.inner_text()).strip()
+        # Looked up from the page, a field inside the caption's iframe is missed.
+        scope = await self._frame_of(locator) if text else None
         for exact in (True, False) if text else ():
-            labelled = self.page.get_by_label(text, exact=exact)
+            labelled = scope.get_by_label(text, exact=exact)
             if await labelled.count() == 1:
                 internal_logger.info(f"'{text}' is not a text field; using the field it labels.")
                 return labelled
@@ -802,6 +804,10 @@ class Playwright(DriverInterface):
         if nearby:
             internal_logger.info(f"'{text}' is not a text field; using the only field next to it.")
         return nearby or locator
+
+    async def _frame_of(self, locator):
+        """The frame that holds ``locator``'s element."""
+        return await (await locator.element_handle()).owner_frame() or self.page
 
     def _type(self, keyboard, text):
         if isinstance(text, SpecialKey):

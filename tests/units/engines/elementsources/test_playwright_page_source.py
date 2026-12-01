@@ -13,6 +13,7 @@ class Page:
 
     def __init__(self, html, answer):
         self.html, self.answer, self.scripts = html, answer, []
+        self.main_frame, self.frames = self, [self]
 
     async def content(self):
         return self.html
@@ -47,6 +48,31 @@ def _uniform_rects(script, xpaths):
 
 def _page_navigated(script, xpaths):
     raise RuntimeError("page navigated mid-evaluate")
+
+
+class Frame:
+    """An iframe of ``page`` that is rendered, but whose document cannot be read."""
+
+    def __init__(self, page):
+        self.parent_frame, self.url = page, "about:blank"
+
+    async def frame_element(self):
+        return self
+
+    async def bounding_box(self):
+        return {"x": 10, "y": 20, "width": 100, "height": 50}
+
+    async def evaluate(self, script, arg=None):
+        return [0, 0, True, "/html/body/iframe"]
+
+    async def content(self):
+        raise RuntimeError("frame navigated mid-read")
+
+
+def test_a_frame_that_cannot_be_read_is_left_out_and_the_page_rows_stay():
+    src, page = _source('<html><body><button id="go">Go</button></body></html>', _uniform_rects)
+    page.frames.append(Frame(page))
+    assert [el["text"] for el in src.get_interactive_elements()] == ["Go"]
 
 
 class TestOutputShapeAndFiltering:

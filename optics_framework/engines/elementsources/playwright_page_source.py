@@ -1,6 +1,7 @@
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from itertools import combinations
 from typing import Optional, Any, Tuple, List, Dict
 from lxml import etree  # type: ignore
@@ -981,6 +982,32 @@ class WebDomInspector:
         return extra
 
 
+# For an iframe element: where its content starts inside its box, whether it is on screen, and its path in its document.
+_FRAME_ELEMENT_JS = """el => {
+    const parts = [];
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+        const same = node.parentElement ? Array.from(node.parentElement.children).filter((c) => c.tagName === node.tagName) : [node];
+        parts.unshift(node.tagName.toLowerCase() + (same.length > 1 ? `[${same.indexOf(node) + 1}]` : ''));
+    }
+    const style = window.getComputedStyle(el);
+    return [
+        el.clientLeft + parseFloat(style.paddingLeft), el.clientTop + parseFloat(style.paddingTop),
+        (""" + utils.VISIBLE_FLAGS_JS + """)([el], true)[0], '/' + parts.join('/'),
+    ];
+}"""
+
+
+@dataclass(frozen=True)
+class _FramePlacement:
+    """Where an iframe's content sits on the page, and what names its elements from the page."""
+
+    frame: Any
+    x: float
+    y: float
+    shown: bool
+    prefix: str
+
+
 class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     """
     Playwright Page Source Element Source
@@ -993,6 +1020,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.page = None
         self.tree = None
         self.root = None
+        self._placement: Optional[_FramePlacement] = None
 
     # ---------------------------------------------------------
     # Internal helpers
@@ -1090,7 +1118,9 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
 
         Returns:
             List of dictionaries with keys: text, bounds, xpath, extra. In compact
-            mode each dict carries ``act`` instead of ``xpath``.
+            mode each dict carries ``act`` instead of ``xpath``. The elements inside
+            the page's iframes follow the page's own, with bounds on the page and
+            ``loc`` and ``xpath`` prefixed with ``frame=<iframe> >> ``.
         """
         # Ensure page source is fetched and parsed
         self.get_page_source()  # Returns (html, timestamp); updates self.tree
@@ -1099,7 +1129,101 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             internal_logger.error("[PlaywrightPageSource] Tree is None, cannot extract elements")
             return []
 
-        return self._web_interactive_elements(filter_config, compact)
+        elements = self._web_interactive_elements(filter_config, compact)
+        for placement in self._frame_placements():
+            elements.extend(self._frame_elements(placement, filter_config, compact))
+        return elements
+
+    # ---------------------------------------------------------
+    # Frames
+    # ---------------------------------------------------------
+
+    def _frame_placements(self) -> List[_FramePlacement]:
+        """Every rendered iframe of the page, parents before their children; one that is not rendered hides its children."""
+        page = self._require_page()
+        placed: Dict[Any, Optional[_FramePlacement]] = {page.main_frame: _FramePlacement(page.main_frame, 0.0, 0.0, True, "")}
+
+        def place(frame: Any) -> Optional[_FramePlacement]:
+            if frame not in placed:
+                parent = place(frame.parent_frame) if frame.parent_frame is not None else None
+                placed[frame] = self._place_frame(frame, parent) if parent is not None else None
+            return placed[frame]
+
+        for frame in page.frames:
+            place(frame)
+        return [placement for frame, placement in placed.items() if placement is not None and frame is not page.main_frame]
+
+    def _place_frame(self, frame: Any, parent: _FramePlacement) -> Optional[_FramePlacement]:
+        """Where ``frame`` shows on the page, or ``None`` for an iframe that is not rendered or has gone."""
+        from optics_framework.engines.drivers import playwright_locator  # here, so AppiumWeb can import this module without playwright
+        try:
+            element = self.driver.run(frame.frame_element())
+            box = self.driver.run(element.bounding_box())
+            if box is None:
+                return None
+            left, top, shown, xpath = self.driver.run(element.evaluate(_FRAME_ELEMENT_JS))
+            locator = self._suggest_locators(frame.parent_frame, [xpath])[0]
+        except Exception as e:
+            internal_logger.debug("[PlaywrightPageSource] Frame %s is not placed: %s", frame.url, e)
+            return None
+        prefix = parent.prefix + playwright_locator.frame_prefix(self._iframe_value(locator, xpath))
+        return _FramePlacement(frame, box["x"] + left, box["y"] + top, parent.shown and bool(shown), prefix)
+
+    @staticmethod
+    def _iframe_value(locator: Optional[str], xpath: str) -> str:
+        """The iframe as ``frame=`` names it: its unique CSS selector or XPath when one was found, else its path."""
+        value = locator or xpath
+        for prefix in ("css=", "xpath="):
+            if value.lower().startswith(prefix):
+                return value[len(prefix):]
+        return value
+
+    def _frame_elements(self, placement: _FramePlacement, filter_config: Optional[List[str]], compact: bool) -> List[Dict]:
+        """The rows of one iframe's document, placed on the page and named from it."""
+        try:
+            tree = etree.HTML(self.driver.run(placement.frame.content()))
+        except Exception as e:
+            internal_logger.debug("[PlaywrightPageSource] Frame %s is not read: %s", placement.frame.url, e)
+            return []
+        if tree is None:
+            return []
+        page_tree, self.tree, self._placement = self.tree, tree, placement
+        try:
+            rows = self._web_interactive_elements(filter_config, compact)
+        except OpticsError as e:
+            # A frame that navigates mid-read leaves the list; the page's own rows stand.
+            internal_logger.debug("[PlaywrightPageSource] Frame %s is not listed: %s", placement.frame.url, e)
+            rows = []
+        finally:
+            self.tree, self._placement = page_tree, None
+        for row in rows:
+            if row.get("xpath"):
+                row["xpath"] = placement.prefix + row["xpath"]
+        return rows
+
+    def _scope(self) -> Any:
+        """The document being inspected: the iframe's frame while its rows are listed, else the page."""
+        return self._placement.frame if self._placement is not None else self._require_page()
+
+    def _on_page(self, rects: Optional[List[Optional[Dict[str, Any]]]]) -> Optional[List[Optional[Dict[str, Any]]]]:
+        """Frame-relative rects moved onto the page; off screen when the frame itself is."""
+        placement = self._placement
+        if placement is None or rects is None:
+            return rects
+        placed = []
+        for rect in rects:
+            if isinstance(rect, dict):
+                rect = {**rect, "x": rect["x"] + placement.x, "y": rect["y"] + placement.y}
+                if not placement.shown:
+                    rect["offscreen"] = True
+            placed.append(rect)
+        return placed
+
+    def _named_from_page(self, locators: List[Optional[str]]) -> List[Optional[str]]:
+        placement = self._placement
+        if placement is None:
+            return locators
+        return [placement.prefix + locator if locator else None for locator in locators]
 
     # ---------------------------------------------------------
     # Browser side of the shared web inspector
@@ -1108,11 +1232,11 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     def _inspect_nodes(
         self, xpaths: List[Optional[str]], locate: List[Optional[str]]
     ) -> Tuple[Optional[List[Optional[Dict[str, Any]]]], List[Optional[str]]]:
-        page = self._require_page()
-        rects = self._resolve_bounds_batch(page, xpaths)
+        scope = self._scope()
+        rects = self._on_page(self._resolve_bounds_batch(scope, xpaths))
         if rects is None or not any(locate):
             return rects, [None] * len(xpaths)
-        return rects, self._suggest_locators(page, locate)
+        return rects, self._named_from_page(self._suggest_locators(scope, locate))
 
     def _resolve_bounds_batch(
         self, page: Any, xpaths: List[Optional[str]]
@@ -1149,13 +1273,13 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         :param node: Element node
         :return: Tuple of (text_value, attribute_used) or (None, None)
         """
-        page = self._require_page()
+        scope = self._scope()
         try:
             xpath = self._build_simple_xpath(node)
             if not xpath:
                 return None, None
 
-            locator = page.locator(f"xpath={xpath}")
+            locator = scope.locator(f"xpath={xpath}")
             count = self.driver.run(locator.count())
             if count > 0:
                 inner_text = self.driver.run(locator.first.inner_text())

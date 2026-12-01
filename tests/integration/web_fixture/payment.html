@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Payment</title></head>
+<body>
+  <label for="card">Card number</label>
+  <input id="card">
+  <button onclick="parent.postMessage('paid ' + document.getElementById('card').value, '*')">Pay</button>
+</body>
+</html>

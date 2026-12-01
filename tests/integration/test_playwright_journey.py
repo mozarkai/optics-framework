@@ -569,3 +569,53 @@ def test_a_journey_answers_dialogs_uploads_files_and_saves_a_download(tmp_path):
     ])
     assert run_project(project, use_printer=False) is True
     assert (tmp_path / "execution_output" / "downloads" / "draft.csv").read_text() == "a,b\n1,2\n"
+
+
+def test_a_journey_reaches_the_fields_and_buttons_inside_an_iframe(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'checkout.html').as_uri()}",
+        "Enter Text,Card number,4242",
+        "Press Element,Pay",
+        "Assert Presence,paid at the counter",
+        "Press Element,frame=#payment >> Pay",
+        "Assert Presence,paid 4242",
+        "Get Text,frame=#payment >> css=#card,store_as=card",
+        "Assert Equality,${card},4242",
+        "Assert Visibility,frame=#payment >> Card number",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+async def test_mcp_lists_an_iframes_elements_on_the_page_and_fills_them():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server()) as client:
+        started = await client.call_tool(
+            "start_session", {"driver": "playwright", "capabilities": {"headless": True}}
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            await client.call_tool(
+                "launch_app", {"session_id": session_id, "app_identifier": (FIXTURE / "checkout.html").as_uri()}
+            )
+            resource = await client.read_resource(f"optics://session/{session_id}/elements")
+            rows = json.loads(resource[0].text)
+            card = [(el["cls"], el["loc"]) for el in rows if el["label"] == "Card number"]
+            pays = [el for el in rows if el["label"] == "Pay"]
+
+            # The hidden iframe's copies are not listed.
+            assert card == [
+                ("label", "frame=#payment >> xpath=//label[normalize-space()='Card number']"),
+                ("input", "frame=#payment >> css=#card"),
+            ]
+            assert [el["loc"] for el in pays] == [
+                "xpath=//button[normalize-space()='Pay']", "frame=#payment >> xpath=//button[normalize-space()='Pay']",
+            ]
+            # The frame's button is drawn under the page's own, so its row is placed there too.
+            assert pays[1]["bounds"][1] > pays[0]["bounds"][3]
+
+            await client.call_tool("enter_text", {"session_id": session_id, "element": card[1][1], "text": "4242"})
+            await client.call_tool("press_element", {"session_id": session_id, "element": pays[1]["loc"]})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "paid 4242"})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})

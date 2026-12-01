@@ -13,6 +13,8 @@ _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=
 # Other agent browsers' spellings of the same locators.
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
+FRAME_PREFIX = "frame="
+_FRAME_JOIN = " >> "
 _POLL_INTERVAL_S = 0.25
 
 
@@ -39,6 +41,8 @@ def _semantic(page: Any, value: str, kinds: tuple, exact: bool) -> list[Any]:
 
 def _prefixed(page: Any, element: str, exact: bool) -> list[Any] | None:
     """The locators a prefixed ``element`` names, or ``None`` when it has no known prefix."""
+    if (value := _strip_prefix(element, FRAME_PREFIX)) is not None:
+        return _in_frame(page, value, exact)
     if (value := _strip_prefix(element, "xpath=")) is not None:
         return [page.locator(f"xpath={value}")]
     if (value := _strip_prefix(element, "css=")) is not None:
@@ -50,6 +54,36 @@ def _prefixed(page: Any, element: str, exact: bool) -> list[Any] | None:
             inner = _unquote(value)
             return _semantic(page, value if inner is None else inner, (kind,), exact or inner is not None)
     return None
+
+
+def frame_prefix(iframe: str) -> str:
+    """What goes before an element value to name it inside the iframe that ``iframe``, a CSS selector or XPath, matches."""
+    return f"{FRAME_PREFIX}{iframe}{_FRAME_JOIN}"
+
+
+def names_frame(element: str) -> bool:
+    return element.strip()[: len(FRAME_PREFIX)].lower() == FRAME_PREFIX
+
+
+def _frame_selector(iframe: str) -> str:
+    """A Playwright selector for the iframe: ``css=`` and ``xpath=`` as given, a bare XPath prefixed, anything else CSS."""
+    if (css := _strip_prefix(iframe, "css=")) is not None:
+        return css
+    if utils.determine_element_type(iframe) == "XPath" and not iframe.lower().startswith("xpath="):
+        return f"xpath={iframe}"
+    return iframe
+
+
+def _in_frame(page: Any, value: str, exact: bool) -> list[Any]:
+    """The locators ``frame=<iframe> >> <element>`` names inside that iframe; without ``>>``, the iframe element itself.
+
+    Frames nest: ``frame=#outer >> frame=#inner >> Pay``.
+    """
+    iframe, found, element = value.partition(_FRAME_JOIN.strip())
+    selector = _frame_selector(iframe.strip())
+    if not found:
+        return [page.locator(selector)]
+    return candidates(page.frame_locator(selector), element, exact=exact)
 
 
 def _unquote(value: str) -> str | None:
@@ -102,12 +136,12 @@ def find(
     on_screen: bool = False,
     warn_if_ambiguous: bool = False,
 ) -> Any | None:
-    """The ``index``-th (visible) match of ``element`` on the page in front, or ``None`` after ``timeout_s``."""
+    """The ``index``-th (visible) match of ``element`` in the page in front, else in one of its frames, or ``None`` after ``timeout_s``."""
     deadline = time.monotonic() + timeout_s
     while True:
         page = driver.page
         try:
-            match, count = _first_match(candidates(page, element, exact=exact), index, visible_only, on_screen, driver.run)
+            match, count = _match_in_scopes(page, element, index, exact, visible_only, on_screen, driver.run)
         except PlaywrightError:
             if driver.page is page:
                 raise
@@ -125,8 +159,21 @@ def find(
 
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
-    """How many visible nodes the first matching candidate of ``element`` has."""
-    return _first_match(candidates(driver.page, element, exact=exact), 0, True, False, driver.run)[1]
+    """How many visible nodes the first matching candidate of ``element`` has, in the page or the first frame with one."""
+    return _match_in_scopes(driver.page, element, 0, exact, True, False, driver.run)[1]
+
+
+def _match_in_scopes(
+    page: Any, element: str, index: int, exact: bool, visible_only: bool, on_screen: bool, run: Callable
+) -> tuple[Any | None, int]:
+    """The first match in the page, then in each of its frames; a value that names its frame is looked for there only."""
+    scopes = [page] if names_frame(element) else [page, *(frame for frame in page.frames if frame is not page.main_frame)]
+    count = 0
+    for scope in scopes:
+        match, count = _first_match(candidates(scope, element, exact=exact), index, visible_only, on_screen, run)
+        if match is not None:
+            return match, count
+    return None, count
 
 
 def _first_match(options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
