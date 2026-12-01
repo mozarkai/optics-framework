@@ -12,6 +12,7 @@ from optics_framework.helper.execute import run_project
 pytestmark = pytest.mark.black_box
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
+GESTURES_URL = (FIXTURE / "gestures.html").as_uri()
 
 DRIVERS = {
     "playwright": """\
@@ -90,7 +91,7 @@ def config(request):
 def _project(tmp_path, config, steps):
     modules = [
         "module_name,module_step,param_1,param_2",
-        f"Open Gestures,Launch App,{(FIXTURE / 'gestures.html').as_uri()}",
+        f"Open Gestures,Launch App,{GESTURES_URL}",
         *(f"Gestures,{step}" for step in steps),
         "Close Gestures,Close And Terminate App",
     ]
@@ -118,5 +119,24 @@ def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config
         'Assert Presence,"Order: Ship it, Write tests, Review code",5',
         "Drag Element,grip.png,${review_row}",
         'Assert Presence,"Order: Write tests, Ship it, Review code",5',
+        "Long Press Element,Open help on hold",
+        "Switch Window,Gestures",
+        "Assert Presence,Released after opening help,5",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize(("capabilities", "offered"), [
+    pytest.param({}, True, id="a desktop browser"),
+    pytest.param({"device": "Pixel 7"}, False, id="a phone profile, whose touch screen only taps"),
+])
+def test_playwright_offers_long_press_and_drag_only_with_a_mouse(capabilities, offered):
+    _require_chromium()
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True, **capabilities}})
+    try:
+        driver.launch_app(GESTURES_URL)
+        assert [driver.supports(name) for name in ("long_press", "drag", "press_element")] == [offered, offered, True]
+    finally:
+        driver.terminate()

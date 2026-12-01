@@ -11,12 +11,14 @@
 <body>
   <h1>Gestures</h1>
   <button>Hold to edit</button>
+  <button id="open">Open help on hold</button>
   <ul id="tasks">
     <li draggable="true">Write tests</li>
     <li draggable="true">Review code</li>
     <li draggable="true">Ship it<img src="grip.png" alt="" draggable="false"></li>
   </ul>
   <p id="held"></p>
+  <p id="released"></p>
   <p id="order"></p>
   <script>
     // Only a press held for 600 ms counts: a click releases long before.
@@ -26,6 +28,14 @@
       if (pressed) timer = setTimeout(() => { document.getElementById("held").textContent = "Held: " + pressed.textContent; }, 600);
     });
     for (const end of ["pointerup", "pointercancel"]) document.addEventListener(end, () => clearTimeout(timer));
+
+    // A press that opens a tab: the release still belongs to this page.
+    let opening = false;
+    document.getElementById("open").addEventListener("pointerdown", () => { opening = true; window.open("help.html"); });
+    document.addEventListener("pointerup", () => {
+      if (opening) document.getElementById("released").textContent = "Released after opening help";
+      opening = false;
+    });
 
     // An HTML5 sortable list: a task dropped on another moves before it.
     const tasks = document.getElementById("tasks");
@@ -41,7 +51,7 @@
     tasks.addEventListener("drop", (event) => {
       event.preventDefault();
       const onto = event.target.closest("li");
-      if (dragged && onto && onto !== dragged) tasks.insertBefore(dragged, onto);
+      if (dragged && onto && onto !== dragged) onto.before(dragged);
       showOrder();
     });
     showOrder();
