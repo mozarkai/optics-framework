@@ -127,6 +127,8 @@ class TestYAMLDataReader:
         (_with_schema('{properties: {user: {$ref: "#/$defs/Missing"}}}'), "$ref #/$defs/Missing is not in the schema"),
         (_with_schema('{type: object, $ref: "#/type"}'),
          "$ref #/type does not point at a valid schema: 'object' is not of type 'object', 'boolean'"),
+        (_with_schema('{$ref: "#/x-hidden", x-hidden: {$ref: "#/$defs/Missing"}}'),
+         "$ref #/$defs/Missing is not in the schema"),
     ])
     def test_read_api_data_invalid_structure_raises(self, tmp_path, collection, reason):
         path = _write(tmp_path, "api.yaml", "api:\n  collections:\n" + collection)
@@ -146,14 +148,17 @@ class TestYAMLDataReader:
             self.reader.read_api_data(path)
         assert (long_text in str(caught.value), explanation in str(caught.value)) == (False, True)
 
-    def test_read_api_data_keeps_refs_to_an_object_or_a_boolean_schema(self, tmp_path):
-        schema = ('{$defs: {User: {type: object}, Never: false},'
-                  ' properties: {user: {$ref: "#/$defs/User"}, legacy: {$ref: "#/$defs/Never"}}}')
-        api = self.reader.read_api_data(_write(tmp_path, "api.yaml", "api:\n  collections:\n" + _with_schema(schema)))
-        assert api.collections["c1"].apis["a1"].expected_result.json_schema == {
-            "$defs": {"User": {"type": "object"}, "Never": False},
-            "properties": {"user": {"$ref": "#/$defs/User"}, "legacy": {"$ref": "#/$defs/Never"}},
-        }
+    @pytest.mark.parametrize("json_schema, loaded", [
+        ('{$defs: {User: {type: object}, Never: false},'
+         ' properties: {user: {$ref: "#/$defs/User"}, legacy: {$ref: "#/$defs/Never"}}}',
+         {"$defs": {"User": {"type": "object"}, "Never": False},
+          "properties": {"user": {"$ref": "#/$defs/User"}, "legacy": {"$ref": "#/$defs/Never"}}}),
+        ('{$ref: "#/x-node", x-node: {type: object, properties: {child: {$ref: "#/x-node"}}}}',
+         {"$ref": "#/x-node", "x-node": {"type": "object", "properties": {"child": {"$ref": "#/x-node"}}}}),
+    ])
+    def test_read_api_data_keeps_a_schema_whose_refs_all_resolve(self, tmp_path, json_schema, loaded):
+        api = self.reader.read_api_data(_write(tmp_path, "api.yaml", "api:\n  collections:\n" + _with_schema(json_schema)))
+        assert api.collections["c1"].apis["a1"].expected_result.json_schema == loaded
 
     def test_read_api_data_never_downloads_a_schema(self, tmp_path):
         server = ThreadingHTTPServer(("127.0.0.1", 0), _SchemaHost)

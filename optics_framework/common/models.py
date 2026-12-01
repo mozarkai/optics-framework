@@ -288,31 +288,41 @@ def json_schema_validator(schema: Dict[str, Any]) -> Any:
     return validator_for(schema, default=Draft202012Validator)(schema, registry=Registry())
 
 
-def _refuse_a_bad_ref(resource: Any, resolver: Any, validator_class: Any) -> None:
-    """Refuse a ``$ref`` or ``$dynamicRef`` in ``resource`` or below it that is not in the schema or is no schema."""
-    if isinstance(resource.contents, dict):
-        for keyword in ("$ref", "$dynamicRef"):
-            ref = resource.contents.get(keyword)
-            if isinstance(ref, str):
-                _refuse_a_ref(ref, resolver, validator_class)
+def _refuse_a_bad_ref(resource: Any, resolver: Any, specification: Any, validator_class: Any, seen: set[int]) -> None:
+    """Refuse a ``$ref`` or ``$dynamicRef`` that is not in the schema or is no schema, in ``resource``, below it,
+    or in a schema one of them points at. ``seen`` holds the schemas already walked, so a recursive schema ends.
+    """
+    if not isinstance(resource.contents, dict) or id(resource.contents) in seen:
+        return
+    seen.add(id(resource.contents))
+    for keyword in ("$ref", "$dynamicRef"):
+        ref = resource.contents.get(keyword)
+        if isinstance(ref, str):
+            # A $ref can reach a schema that no keyword holds, such as one under "x-hidden", so it is walked too.
+            target = _refuse_a_ref(ref, resolver, validator_class)
+            target_specification = specification.detect(target.contents)
+            _refuse_a_bad_ref(target_specification.create_resource(target.contents), target.resolver,
+                              target_specification, validator_class, seen)
     for subresource in resource.subresources():
-        _refuse_a_bad_ref(subresource, resolver.in_subresource(subresource), validator_class)
+        _refuse_a_bad_ref(subresource, resolver.in_subresource(subresource), specification.detect(subresource.contents),
+                          validator_class, seen)
 
 
-def _refuse_a_ref(ref: str, resolver: Any, validator_class: Any) -> None:
-    """Refuse ``ref`` when ``resolver`` cannot find it, or when the value it points at is not a valid schema."""
+def _refuse_a_ref(ref: str, resolver: Any, validator_class: Any) -> Any:
+    """What ``ref`` points at; refused when ``resolver`` cannot find it, or when it is not a valid schema."""
     from jsonschema.exceptions import SchemaError
     from jsonschema.validators import validator_for
     from referencing.exceptions import Unresolvable
     shown = clip_middle(ref, MAX_SCHEMA_PLACE_CHARS)
     try:
-        target = resolver.lookup(ref).contents
+        resolved = resolver.lookup(ref)
     except Unresolvable:
         raise ValueError(
             f"$ref {shown} is not in the schema. Optics does not download schemas: put the definition under $defs."
         ) from None
     # A pointer can reach any value of the schema, such as the "object" of a "type", and only an object or a
     # boolean is a schema; a target with its own $schema is checked against its own draft.
+    target = resolved.contents
     target_class = validator_for(target, default=validator_class) if isinstance(target, dict) else validator_class
     try:
         target_class.check_schema(target)
@@ -320,6 +330,7 @@ def _refuse_a_ref(ref: str, resolver: Any, validator_class: Any) -> None:
         raise ValueError(
             f"$ref {shown} does not point at a valid schema: {clip_middle(e.message, MAX_SCHEMA_REASON_CHARS)}"
         ) from e
+    return resolved
 
 
 class ExpectedResultDefinition(BaseModel):
@@ -335,7 +346,6 @@ class ExpectedResultDefinition(BaseModel):
             return None
         from jsonschema.exceptions import SchemaError
         from jsonschema_specifications import REGISTRY
-        from referencing import Resource
         from referencing.jsonschema import DRAFT202012
         validator = json_schema_validator(schema)
         try:
@@ -346,8 +356,9 @@ class ExpectedResultDefinition(BaseModel):
                 f"not a valid JSON Schema at {where}: {clip_middle(e.message, MAX_SCHEMA_REASON_CHARS)}"
             ) from e
         # A $ref is followed only when the response reaches it, so one under an absent property would never fail.
-        root = Resource.from_contents(schema, default_specification=DRAFT202012)
-        _refuse_a_bad_ref(root, REGISTRY.resolver_with_root(root), type(validator))
+        specification = DRAFT202012.detect(schema)
+        root = specification.create_resource(schema)
+        _refuse_a_bad_ref(root, REGISTRY.resolver_with_root(root), specification, type(validator), set())
         return schema
 
 
