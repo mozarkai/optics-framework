@@ -185,6 +185,19 @@ def test_large_bodies_are_capped_and_marked(driver):
     assert found["body_truncated"] is True
 
 
+def test_header_retrieval_uses_the_same_deadline_as_the_body(driver, fake_time, monkeypatch):
+    class SlowHeadersResponse(FakeResponse):
+        async def all_headers(self):
+            fake_time.now += 2
+            return await super().all_headers()
+
+    monkeypatch.setattr(pw_driver, "time", fake_time)
+    emit(driver, SlowHeadersResponse("https://app.test/api/slow-headers"))
+    with pytest.raises(OpticsError, match="body did not finish") as raised:
+        driver.wait_for_network_response("slow-headers", 1)
+    assert raised.value.code == Code.E0401
+
+
 def test_responses_from_other_tabs_are_captured_but_not_from_a_previous_session(driver):
     driver.launch_other_app(None)
     emit(driver, FakeResponse("https://app.test/popup"))

@@ -344,7 +344,7 @@ class Playwright(DriverInterface):
         while True:
             matched = next((r for r in reversed(self._responses) if pattern.search(r.url)), None)
             if matched is not None:
-                return await self._read_response(matched, include_body, max(0, deadline - time.monotonic()))
+                return await self._read_response(matched, include_body, deadline)
             if time.monotonic() >= deadline:
                 seen = [r.url for r in list(self._responses)[-5:]]
                 raise OpticsError(
@@ -354,7 +354,7 @@ class Playwright(DriverInterface):
             await asyncio.sleep(min(_RESPONSE_POLL_S, max(0, deadline - time.monotonic())))
 
     @staticmethod
-    async def _read_response(response: Response, include_body: bool, remaining_s: float) -> dict:
+    async def _read_response(response: Response, include_body: bool, deadline: float) -> dict:
         result: dict[str, Any] = {
             "url": response.url,
             "method": response.request.method,
@@ -365,7 +365,7 @@ class Playwright(DriverInterface):
         if not include_body:
             return result
         try:
-            raw = await asyncio.wait_for(response.body(), timeout=remaining_s)
+            raw = await asyncio.wait_for(response.body(), timeout=max(0, deadline - time.monotonic()))
         except asyncio.TimeoutError as e:
             raise OpticsError(
                 Code.E0401,
