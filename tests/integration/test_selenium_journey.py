@@ -55,9 +55,13 @@ orders_link,css=#welcome a
 @pytest.fixture(scope="module")
 def server_url():
     try:
-        chromedriver = SeleniumManager().binary_paths(["--browser", "chrome", "--offline"])["driver_path"]
+        chromedriver = SeleniumManager().binary_paths(["--browser", "chrome", "--offline"]).get("driver_path")
     except Exception as e:
         pytest.skip(f"chromedriver is not installed: {e}")
+    if not chromedriver:
+        pytest.skip("chromedriver is not available in Selenium Manager's offline cache")
+    if not pathlib.Path(chromedriver).is_file():
+        pytest.skip(f"chromedriver does not exist at {chromedriver!r}")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
