@@ -16,11 +16,11 @@ _PREFIX_XPATH = "xpath="
 _TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-cy", "data-automation")
 _SEMANTIC_ATTRS = ("aria-label", "name", "placeholder", "title", "alt", "content-desc")
 _TEST_ATTR_SYNTAX_RE = re.compile(
-    r"(?:\[\s*(?:@?\b(?:data-testid|data-test|data-test-id|data-qa|data-cy|data-automation)\b\s*=))",
+    r"\[\s*@?\b(?:data-testid|data-test|data-test-id|data-qa|data-cy|data-automation)\b\s*=",
     re.IGNORECASE,
 )
-_SEMANTIC_ATTR_SYNTAX_RE = re.compile(
-    r"(?:^role=[A-Za-z_-]+|\[\s*(?:@?\b(?:aria-label|name|placeholder|title|alt|content-desc)\b\s*=))",
+_SEMANTIC_ATTR_BRACKET_RE = re.compile(
+    r"\[\s*@?\b(?:aria-label|name|placeholder|title|alt|content-desc)\b\s*=",
     re.IGNORECASE,
 )
 _GENERATED_HEX_RE = re.compile(r"[0-9a-f]{6,}", re.IGNORECASE)
@@ -136,7 +136,7 @@ def _has_test_attr(locator: str) -> bool:
 
 
 def _has_semantic_attr(locator: str) -> bool:
-    return bool(_SEMANTIC_ATTR_SYNTAX_RE.search(locator))
+    return bool(_ROLE_LOCATOR_RE.match(locator.lower()) or _SEMANTIC_ATTR_BRACKET_RE.search(locator))
 
 
 def _classify_locator(locator: str) -> tuple[str, int, list[str]]:

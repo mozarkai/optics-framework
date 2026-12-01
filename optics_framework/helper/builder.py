@@ -123,7 +123,7 @@ def _read_with_reader(path: str, kind: str, module_names: Optional[set[str]] = N
         return yaml_reader.read_elements(path)
     csv_reader = CSVDataReader()
     if kind == "test_cases":
-        return csv_reader.read_test_cases(path)
+        return csv_reader.read_test_cases(path)  # NOSONAR - upstream CSVDataReader false positive
     if kind == "modules":
         return csv_reader.read_modules(path, module_names=module_names)
     return csv_reader.read_elements(path)
