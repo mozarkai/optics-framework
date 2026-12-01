@@ -4,6 +4,7 @@ from collections.abc import Iterable, Sequence
 from itertools import accumulate
 from operator import itemgetter
 from typing import NamedTuple
+import math
 
 # Scripts written without spaces between words: each character is a token there.
 _UNSPACED = (
@@ -50,15 +51,16 @@ def _word_goes_on(text: str, i: int) -> bool:
     return _joins_word(text[i]) or (text[i] in "'’" and i + 1 < len(text) and _joins_word(text[i + 1]))
 
 
+
 def _bidi_class(char: str) -> str:
-    """L or R for a letter, N for a number, empty for a neutral character."""
+    """Return the Unicode bidi class relevant to text positioning."""
     kind = unicodedata.bidirectional(char)
+
     if kind in ("R", "AL"):
         return "R"
     if kind in ("EN", "AN"):
-        return "N"
+        return kind
     return "L" if kind == "L" else ""
-
 
 def _direction(text: str) -> int:
     """1 for left to right, -1 for right to left, 0 when the text has no letter that sets a direction."""
@@ -66,24 +68,41 @@ def _direction(text: str) -> int:
     return next(({"L": 1, "R": -1, "AL": -1}[kind] for kind in strong if kind in ("L", "R", "AL")), 0)
 
 
+
 def _levels(text: str) -> list[int]:
-    """Embedding levels by the Unicode bidirectional rules W7, N1 and I1-I2, for text with no explicit embeddings."""
+    """Calculate embedding levels for text without explicit embeddings."""
     base = "R" if _direction(text) < 0 else "L"
     kinds = [_bidi_class(char) for char in text]
+
     last = base
     for i, kind in enumerate(kinds):
         if kind in ("L", "R"):
             last = kind
-        elif kind == "N" and last == "L":
+        elif kind == "EN" and last == "L":
             kinds[i] = "L"
-    strong = ["R" if kind == "N" else kind for kind in kinds]
+
+    strong = [
+        "R" if kind in ("EN", "AN") else kind
+        for kind in kinds
+    ]
+
     for i, kind in enumerate(kinds):
         if not kind:
-            before = next((k for k in reversed(strong[:i]) if k), base)
-            after = next((k for k in strong[i + 1:] if k), base)
+            before = next(
+                (k for k in reversed(strong[:i]) if k), base
+            )
+            after = next(
+                (k for k in strong[i + 1:] if k), base
+            )
             kinds[i] = before if before == after else base
-    level = {"L": {"L": 0, "R": 1, "N": 2}, "R": {"L": 2, "R": 1, "N": 2}}[base]
-    return [level[kind] for kind in kinds]
+
+    levels = {
+        "L": {"L": 0, "R": 1, "EN": 2, "AN": 2},
+        "R": {"L": 2, "R": 1, "EN": 2, "AN": 2},
+    }
+
+    return [levels[base][kind] for kind in kinds]
+
 
 
 def _reverse_runs(order: list[int], levels: list[int], level: int) -> None:
