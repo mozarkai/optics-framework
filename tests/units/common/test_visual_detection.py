@@ -2,16 +2,10 @@ import cv2
 import numpy as np
 import pytest
 
-from optics_framework.api.verifier import Verifier
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common.visual_detection import (
-    MAX_VISUAL_IMAGE_EDGE,
-    _encode_model_image,
-    _validated_box,
-    parse_visual_locator,
-)
+from optics_framework.common.visual_detection import MAX_VISUAL_IMAGE_EDGE, parse_visual_locator
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_keywords
 
 
@@ -183,6 +177,85 @@ def test_press_element_uses_visual_coordinates_through_the_existing_action_path(
     assert len(model.calls) == 1
 
 
+def test_ambiguous_visual_action_does_not_use_ai_self_heal(tmp_path, monkeypatch):
+    model = FakeVisionModel({
+        "found": True,
+        "ambiguous": True,
+        "x_min": 0.1,
+        "y_min": 0.1,
+        "x_max": 0.5,
+        "y_max": 0.5,
+    })
+    phone = Phone([])
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+    heal_calls = []
+    monkeypatch.setattr(action, "_ai_self_heal", lambda *args, **kwargs: heal_calls.append(args) or True)
+
+    with pytest.raises(OpticsError) as caught:
+        action.press_element("visual:a Pay button")
+
+    assert caught.value.code == Code.E0201
+    assert heal_calls == []
+    assert phone.taps == []
+
+
+def test_visual_action_preserves_provider_errors(tmp_path):
+    failure = OpticsError(Code.E0801, message="vision endpoint unavailable")
+    model = FakeVisionModel(failure)
+    phone = Phone([])
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+
+    with pytest.raises(OpticsError) as caught:
+        action.press_element("visual:the blue Pay button")
+
+    assert caught.value.code == Code.E0801
+    assert len(model.calls) == 1
+    assert phone.taps == []
+
+
+@pytest.mark.parametrize("state", ["visible", "invisible"])
+@pytest.mark.parametrize("error_code", [Code.E0501, Code.E0801])
+def test_visual_visibility_checks_propagate_provider_and_configuration_errors(tmp_path, state, error_code):
+    if error_code == Code.E0501:
+        keywords = phone_keywords(Phone([]), tmp_path)
+    else:
+        failure = OpticsError(error_code, message="vision endpoint unavailable")
+        keywords = phone_keywords(Phone([]), tmp_path, llm=FakeVisionModel(failure))
+
+    with pytest.raises(OpticsError) as caught:
+        keywords.verifier.is_element("visual:the blue Pay button", state, 1)
+
+    assert caught.value.code == error_code
+
+
+@pytest.mark.parametrize("error_code", [Code.E0501, Code.E0801])
+def test_validate_screen_propagates_visual_provider_and_configuration_errors(tmp_path, error_code):
+    if error_code == Code.E0501:
+        keywords = phone_keywords(Phone([]), tmp_path)
+    else:
+        failure = OpticsError(error_code, message="vision endpoint unavailable")
+        keywords = phone_keywords(Phone([]), tmp_path, llm=FakeVisionModel(failure))
+
+    with pytest.raises(OpticsError) as caught:
+        keywords.verifier.validate_screen("visual:the blue Pay button", timeout="1")
+
+    assert caught.value.code == error_code
+
+
+@pytest.mark.parametrize("error_code", [Code.E0501, Code.E0801])
+def test_visual_element_state_check_propagates_provider_and_configuration_errors(tmp_path, error_code):
+    if error_code == Code.E0501:
+        keywords = phone_keywords(Phone([]), tmp_path)
+    else:
+        failure = OpticsError(error_code, message="vision endpoint unavailable")
+        keywords = phone_keywords(Phone([]), tmp_path, llm=FakeVisionModel(failure))
+
+    with pytest.raises(OpticsError) as caught:
+        keywords.verifier.is_element("visual:the blue Pay button", "enabled", 1)
+
+    assert caught.value.code == error_code
+
+
 def test_visual_provider_errors_are_not_reported_as_element_not_found():
     failure = OpticsError(Code.E0801, message="vision endpoint unavailable")
     manager, _ = _manager(Phone([Node("Pay", (30, 40))]), FakeVisionModel(failure))
@@ -236,15 +309,25 @@ def test_ambiguous_visual_result_is_not_actionable():
         {"found": True, "ambiguous": False, "x_min": float("nan"), "y_min": 0.1, "x_max": 0.5, "y_max": 0.5},
     ],
 )
-def test_invalid_model_box_is_rejected(response):
+def test_invalid_model_box_is_rejected_through_public_locator(response):
+    model = FakeVisionModel(response)
+    manager, _ = _manager(Phone([]), model)
+
     with pytest.raises(OpticsError) as caught:
-        _validated_box(response, 100, 100)
+        list(manager.locate("visual:the Pay button"))
+
     assert caught.value.code == Code.E0801
+    assert len(model.calls) == 1
 
 
 def test_visual_image_preprocessing_bounds_the_long_edge():
-    data = np.full((2400, 1200, 3), 255, dtype=np.uint8)
-    encoded = _encode_model_image(data)
+    model = FakeVisionModel(_found_box())
+    manager, source = _manager(Phone([]), model)
+    source.capture = lambda: np.full((2400, 1200, 3), 255, dtype=np.uint8)
+
+    list(manager.locate("visual:the Pay button"))
+
+    encoded = model.calls[0]["images"][0]
     decoded = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_COLOR)
     assert max(decoded.shape[:2]) == MAX_VISUAL_IMAGE_EDGE
 
@@ -258,8 +341,12 @@ def test_missing_llm_configuration_fails_only_when_visual_locator_is_used():
     assert caught.value.code == Code.E0501
 
 
-def test_verifier_groups_visual_locators_for_assertions():
-    verifier = Verifier.__new__(Verifier)
-    grouped = verifier._group_elements_by_type(["visual:the blue Pay button", "Submit"])
-    assert grouped["Visual"] == ["visual:the blue Pay button"]
-    assert grouped["Text"] == ["Submit"]
+def test_verifier_asserts_mixed_visual_and_text_locators_through_public_api(tmp_path):
+    model = FakeVisionModel(_found_box())
+    phone = Phone([Node("Submit", (60, 80))])
+    verifier = phone_keywords(phone, tmp_path, llm=model).verifier
+
+    assert verifier.assert_presence(
+        "visual:the blue Pay button|Submit", timeout_str="1", rule="all"
+    ) is True
+    assert len(model.calls) == 1

@@ -114,7 +114,7 @@ class Verifier:
             return self._popup_step("is_element", element, lambda: self._assert_common(
                 element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or not _is_miss(e):
                 raise
             return False
 
@@ -142,6 +142,8 @@ class Verifier:
         try:
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
+            if utils.determine_element_type(element) == "Visual" and not _is_miss(e):
+                raise
             result, missed = None, e
         else:
             missed = None
@@ -326,7 +328,7 @@ class Verifier:
         return result
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+        """Group elements by their type (Text, XPath, Image, Visual)."""
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
@@ -417,7 +419,7 @@ class Verifier:
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or not _is_miss(e):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False

@@ -639,6 +639,7 @@ class ActionKeyword:
         value: str | None = None,
     ) -> Any:
         """Run ``act`` on each locate result until one succeeds; heal/wrap on failure."""
+        visual_locator = isinstance(element, str) and utils.determine_element_type(element) == "Visual"
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -653,7 +654,9 @@ class ActionKeyword:
             except StopIteration:
                 break
             except OpticsError as e:
-                # No strategy found it: leave self-heal a chance and keep this error as the cause.
+                # A visual lookup must not hide provider/configuration failures behind generic self-heal.
+                if visual_locator and e.code != Code.E0201:
+                    raise
                 internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
                 locate_error = e
                 break
@@ -674,7 +677,9 @@ class ActionKeyword:
             raise locate_error
         if result_count == 0:
             self._popup_before_self_heal()
-            if self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
+            # A visual miss (including an ambiguous match) is a hard failure: the generic
+            # healer may invent percentage coordinates instead of respecting the visual result.
+            if not visual_locator and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
                 return None
             raise _not_located(element, locate_error)
         heal = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value)
