@@ -168,6 +168,7 @@ class Playwright(DriverInterface):
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
         self._responses: collections.deque[Response] = collections.deque(maxlen=200)
+        self._responses: collections.deque[Response] = collections.deque(maxlen=200)
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -679,31 +680,38 @@ class Playwright(DriverInterface):
         deadline = loop.time() + timeout_s
         found: Response | None = None
         while True:
+            snapshot = list(self._responses)
             found = next(
-                (r for r in self._responses if self._matches_response(r, url_pattern, compiled_regex, wanted_method)),
+                (r for r in snapshot if self._matches_response(r, url_pattern, compiled_regex, wanted_method)),
                 None,
             )
             if found is not None:
                 break
             if loop.time() >= deadline:
-                seen = ", ".join(r.url for r in list(self._responses)[-10:]) or "none"
+                seen = ", ".join(r.url for r in snapshot[-10:]) or "none"
                 method_desc = f"{wanted_method} " if wanted_method else ""
                 raise OpticsError(
                     Code.E0401,
                     message=f"No {method_desc}network response matching '{url_pattern}' arrived within {timeout_s:g}s; recent responses: {seen}",
                 )
             await asyncio.sleep(self.SETTLE_POLL_S)
-        self._responses.remove(found)
         try:
-            body_text = await found.text()
-        except PlaywrightError as e:
-            internal_logger.debug("[Playwright] Could not read response body for %s: %s", found.url, e)
+            self._responses.remove(found)
+        except ValueError:
+            pass
+        if found.status in (204, 304):
             body_text = ""
+        else:
+            try:
+                body_text = await found.text()
+            except (PlaywrightError, TimeoutError, UnicodeDecodeError) as e:
+                internal_logger.debug("[Playwright] Could not read response body for %s: %s", found.url, e)
+                body_text = ""
         return {
             "url": found.url,
             "status": found.status,
             "method": found.request.method,
-            "headers": dict(found.headers),
+            "headers": dict(found.headers or {}),
             "body": body_text,
         }
 
@@ -1053,6 +1061,7 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._responses.clear()
         self._responses.clear()
         try:
             if browser is not None:
