@@ -816,6 +816,35 @@ class Playwright(DriverInterface):
     def press_coordinates(self, x: int, y: int, event_name=None):
         self.run(self._press_at(x, y))
 
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name=None) -> None:
+        """Long-press at (x, y) using mouse.down / wait / mouse.up."""
+        self.run(self._long_press_async(x, y, duration_ms))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _long_press_async(self, x: int, y: int, duration_ms: int) -> None:
+        # Playwright touchscreen only exposes tap() with no hold duration; mouse events drive both mouse and pointer listeners.
+        await self.page.mouse.move(x, y)
+        await self.page.mouse.down()
+        try:
+            await self.page.wait_for_timeout(int(duration_ms))
+        finally:
+            await self.page.mouse.up()
+
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, event_name=None) -> None:
+        """Drag from (start_x, start_y) to (end_x, end_y) using mouse.down / mouse.move / mouse.up."""
+        self.run(self._drag_async(start_x, start_y, end_x, end_y, duration_ms))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _drag_async(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int) -> None:
+        await self.page.mouse.move(start_x, start_y)
+        await self.page.mouse.down()
+        try:
+            await self.page.mouse.move(end_x, end_y, steps=max(1, int(duration_ms) // 50))
+        finally:
+            await self.page.mouse.up()
+
     def press_percentage_coordinates(self, px, py, repeat=1, event_name=None):
         self.run(self._press_percentage_async(px, py, repeat))
 

@@ -864,6 +864,73 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Long Press Element")
+    @fallback_params
+    def long_press_element(
+        self,
+        element: fallback_str,
+        duration_ms: fallback_str = "1000",
+        offset_x: fallback_str = "0",
+        offset_y: fallback_str = "0",
+        index: fallback_str = "0",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Long-press an element for ``duration_ms`` milliseconds."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.long_press_element(
+            element=cast(str, element),
+            duration_ms=cast(str, duration_ms),
+            offset_x=cast(str, offset_x),
+            offset_y=cast(str, offset_y),
+            index=cast(str, index),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Drag From Element")
+    @fallback_params
+    def drag_from_element(
+        self,
+        element: fallback_str,
+        to_element: fallback_str,
+        duration_ms: fallback_str = "800",
+        index: fallback_str = "0",
+        to_index: fallback_str = "0",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Drag from ``element`` to ``to_element`` over ``duration_ms`` milliseconds."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.drag_from_element(
+            element=cast(str, element),
+            to_element=cast(str, to_element),
+            duration_ms=cast(str, duration_ms),
+            index=cast(str, index),
+            to_index=cast(str, to_index),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Pinch Element")
+    @fallback_params
+    def pinch_element(
+        self,
+        element: fallback_str,
+        direction: fallback_str,
+        scale: fallback_str = "100",
+        index: fallback_str = "0",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Pinch at ``element``; direction 'in' zooms out, 'out' zooms in; scale is half the finger spread in pixels."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.pinch_element(
+            element=cast(str, element),
+            direction=cast(str, direction),
+            scale=cast(str, scale),
+            index=cast(str, index),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Scroll")
     @fallback_params
     def scroll(

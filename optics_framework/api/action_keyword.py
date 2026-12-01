@@ -217,6 +217,11 @@ def _pixel(value: Any, name: str) -> int:
     return _bounded(value, name, 0, _MAX_SCREEN_PX)
 
 
+def _positive(value: Any, name: str) -> int:
+    """Positive integer; E0403 when zero or negative."""
+    return _bounded(value, name, 1, 1_000_000)
+
+
 def _offset(value: Any, name: str) -> int:
     return _bounded(value, name, -_MAX_SCREEN_PX, _MAX_SCREEN_PX)
 
@@ -243,7 +248,9 @@ keycode.
 The two gesture keywords name directions differently:
 - `scroll` names the way you move through the content: "down" reveals content further down.
 - `swipe_by_percentage` names the way the finger moves: "up" (finger drags bottom to top) reveals \
-content further down.""",
+content further down.
+
+Use `long_press_element` when a tap opens nothing but a long press would (context menus, drag handles).""",
 )
 
 
@@ -331,6 +338,7 @@ class ActionKeyword:
             "swipe_by_percentage": self.swipe_by_percentage,
             "press_keycode": self.press_keycode,
             "press_by_percentage": self.press_by_percentage,
+            "long_press_element": self.long_press_element,
         }
 
     def _record_successful_step(self, func_name: str, element: Any, args: tuple, value: str | None = None) -> None:
@@ -817,6 +825,111 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "press_element", act, (repeat, offset_x, offset_y),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def _to_center(self, located: Any) -> tuple[int, int]:
+        """Return the (x, y) centre of a located element, whatever form it takes."""
+        if isinstance(located, tuple):
+            return int(located[0]), int(located[1])
+        if hasattr(located, "location") and hasattr(located, "size"):
+            loc, size = located.location, located.size
+            return loc["x"] + size["width"] // 2, loc["y"] + size["height"] // 2
+        if hasattr(located, "bounding_box") and hasattr(self.driver, "run"):
+            box = self.driver.run(located.bounding_box())
+            if box is None:
+                raise OpticsError(Code.E0201, message="Element has no bounding box on screen")
+            return int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2)
+        raise OpticsError(Code.E0201, message=f"Cannot determine coordinates from element of type {type(located).__name__}")
+
+    def long_press_element(
+        self, element: str, duration_ms: str = "1000", offset_x: str = "0", offset_y: str = "0",
+        index: str = "0", aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
+        aoi_height: str = "100", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Long-press a specified element for ``duration_ms`` milliseconds.
+
+        :param element: The element to be long-pressed (text, xpath or image).
+        :param duration_ms: How long to hold the press in milliseconds. Default: 1000.
+        :param offset_x: X offset from the element centre.
+        :param offset_y: Y offset from the element centre.
+        :param index: Index of the element if multiple matches are found.
+        :param event_name: The event triggering the long press.
+        """
+        dur = _positive(duration_ms, "duration_ms")
+        dx, dy = _offset(offset_x, "offset_x"), _offset(offset_y, "offset_y")
+
+        def act(located: Any) -> None:
+            x, y = self._to_center(located)
+            self.driver.long_press_coordinates(x + dx, y + dy, dur, event_name=event_name)
+
+        self._locate_and_act(
+            element, "long_press_element", act, (duration_ms, offset_x, offset_y),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def drag_from_element(
+        self, element: str, to_element: str, duration_ms: str = "800",
+        index: str = "0", to_index: str = "0",
+        aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+        event_name: Optional[str] = None
+    ) -> None:
+        """
+        Drag from ``element`` to ``to_element`` over ``duration_ms`` milliseconds.
+
+        :param element: The element to drag from (text, xpath or image).
+        :param to_element: The element to drag to (text, xpath or image).
+        :param duration_ms: How long the drag lasts in milliseconds. Default: 800.
+        :param index: Index of the start element if multiple matches are found.
+        :param to_index: Index of the end element if multiple matches are found.
+        :param event_name: The event triggering the drag.
+        """
+        dur = _positive(duration_ms, "duration_ms")
+
+        start = self._locate_and_act(
+            element, "drag_from_element", self._to_center, (to_element, duration_ms),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+        if start is None:
+            return
+        sx, sy = start
+
+        def act(located: Any) -> None:
+            ex, ey = self._to_center(located)
+            internal_logger.info(f"Dragging from ({sx}, {sy}) to ({ex}, {ey})")
+            self.driver.drag_coordinates(sx, sy, ex, ey, dur, event_name=event_name)
+
+        self._locate_and_act(
+            to_element, "drag_from_element", act, (element, duration_ms),
+            index=to_index,
+        )
+
+    def pinch_element(
+        self, element: str, direction: str, scale: str = "100",
+        index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
+        aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Pinch at the centre of ``element``; direction 'in' zooms out, 'out' zooms in.
+
+        :param element: The element to pinch (text, xpath or image).
+        :param direction: 'in' to zoom out, 'out' to zoom in.
+        :param scale: Half the finger spread in pixels. Default: 100.
+        :param index: Index of the element if multiple matches are found.
+        :param event_name: The event triggering the pinch.
+        """
+        dir_norm = str(direction).strip().lower()
+        if dir_norm not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"pinch direction must be 'in' or 'out', got '{direction}'")
+        sc = _positive(scale, "scale")
+
+        def act(located: Any) -> None:
+            cx, cy = self._to_center(located)
+            self.driver.pinch_coordinates(cx, cy, dir_norm, sc, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (dir_norm, scale),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 

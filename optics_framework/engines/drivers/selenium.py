@@ -3,6 +3,7 @@ from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowEx
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
@@ -454,6 +455,34 @@ class SeleniumDriver(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
         self.driver.back()
+
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        """Mouse long-press at viewport coordinates (x, y) using W3C pointer actions."""
+        if self.driver is None:
+            raise RuntimeError(self.SETUP_NOT_INITIALIZED)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        actions = ActionBuilder(self.driver)
+        actions.pointer_action.source.create_pointer_move(duration=0, x=int(x), y=int(y), origin="viewport")
+        actions.pointer_action.pointer_down()
+        actions.pointer_action.pause(int(duration_ms) / 1000)
+        actions.pointer_action.pointer_up()
+        actions.perform()
+
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, event_name: Optional[str] = None) -> None:
+        """Mouse drag from (start_x, start_y) to (end_x, end_y) over ``duration_ms`` ms using W3C pointer actions."""
+        if self.driver is None:
+            raise RuntimeError(self.SETUP_NOT_INITIALIZED)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        actions = ActionBuilder(self.driver)
+        actions.pointer_action.source.create_pointer_move(duration=0, x=int(start_x), y=int(start_y), origin="viewport")
+        actions.pointer_action.pointer_down()
+        actions.pointer_action.source.create_pointer_move(
+            duration=int(duration_ms), x=int(end_x), y=int(end_y), origin="viewport"
+        )
+        actions.pointer_action.pointer_up()
+        actions.perform()
 
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)

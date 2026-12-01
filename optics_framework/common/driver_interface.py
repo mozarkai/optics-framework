@@ -314,6 +314,18 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        """Long-press at absolute coordinates for ``duration_ms`` milliseconds."""
+        self._unsupported("long_press_coordinates")
+
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, event_name: Optional[str] = None) -> None:
+        """Drag from (start_x, start_y) to (end_x, end_y) over ``duration_ms`` milliseconds."""
+        self._unsupported("drag_coordinates")
+
+    def pinch_coordinates(self, center_x: int, center_y: int, direction: str, scale: int, event_name: Optional[str] = None) -> None:
+        """Pinch at (center_x, center_y); direction 'in' zooms out, 'out' zooms in; scale is half the finger spread in pixels."""
+        self._unsupported("pinch_coordinates")
+
     def device_platform(self) -> Optional[str]:
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None

@@ -1433,6 +1433,71 @@ class Appium(DriverInterface):
         except Exception as e:
             internal_logger.debug(f"Failed to scroll {direction}: {e}")
 
+    def _pointer_input(self) -> PointerInput:
+        if self._is_desktop():
+            return PointerInput(interaction.POINTER_MOUSE, "mouse")
+        return PointerInput(interaction.POINTER_TOUCH, "touch")
+
+    @supported_on(*POINTER)
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        """Long-press at absolute coordinates using W3C pointer actions."""
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        pointer = self._pointer_input()
+        actions = ActionBuilder(driver, mouse=pointer)
+        pointer.create_pointer_move(duration=0, x=int(x), y=int(y), origin="viewport")
+        pointer.create_pointer_down(button=0)
+        pointer.create_pause(int(duration_ms) / 1000)
+        pointer.create_pointer_up(button=0)
+        actions.perform()
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    @supported_on(*POINTER)
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, event_name: Optional[str] = None) -> None:
+        """Drag from start to end over ``duration_ms`` milliseconds using W3C pointer actions."""
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        pointer = self._pointer_input()
+        actions = ActionBuilder(driver, mouse=pointer)
+        pointer.create_pointer_move(duration=0, x=int(start_x), y=int(start_y), origin="viewport")
+        pointer.create_pointer_down(button=0)
+        pointer.create_pause(0.1)
+        pointer.create_pointer_move(duration=int(duration_ms), x=int(end_x), y=int(end_y), origin="viewport")
+        pointer.create_pointer_up(button=0)
+        actions.perform()
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    @supported_on(*MOBILE)
+    def pinch_coordinates(self, center_x: int, center_y: int, direction: str, scale: int, event_name: Optional[str] = None) -> None:
+        """Two-finger pinch at ``center_x, center_y``; direction 'in' zooms out, 'out' zooms in; scale is half the spread in pixels."""
+        dir_norm = str(direction).strip().lower()
+        if dir_norm not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"pinch direction must be 'in' or 'out', got '{direction}'")
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        outer = max(int(scale), 2)
+        inner = max(min(outer // 4, 20), 1)
+        cx, cy = int(center_x), int(center_y)
+        outer_left, outer_right = max(0, cx - outer), cx + outer
+        inner_left, inner_right = max(0, cx - inner), cx + inner
+        if dir_norm == "in":
+            coords = [(outer_left, cy, inner_left, cy), (outer_right, cy, inner_right, cy)]
+        else:
+            coords = [(inner_left, cy, outer_left, cy), (inner_right, cy, outer_right, cy)]
+        actions = ActionBuilder(driver)
+        for name, (sx, sy, ex, ey) in (("finger1", coords[0]), ("finger2", coords[1])):
+            finger = actions.add_pointer_input(interaction.POINTER_TOUCH, name)
+            finger.create_pointer_move(duration=0, x=sx, y=sy, origin="viewport")
+            finger.create_pointer_down(button=0)
+            finger.create_pause(0.1)
+            finger.create_pointer_move(duration=600, x=ex, y=ey, origin="viewport")
+            finger.create_pointer_up(button=0)
+        actions.perform()
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
     @_on_tv
     @supported_on(*POINTER)
     def enter_text_element(self, element: Any, text: str | SpecialKey, event_name: Optional[str] = None) -> None:
