@@ -39,7 +39,7 @@ from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common import utils
-from optics_framework.common.utils import SpecialKey
+from optics_framework.common.utils import SpecialKey, promote_appium_options, server_address
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_fields, tv_page_source
@@ -49,7 +49,6 @@ from optics_framework.engines.drivers.appium_platforms import (
     PlatformProfile,
     get_profile,
     normalize_platform,
-    promote_appium_options,
     SESSION_ID_CAPS,
     require_app_at_start,
     session_to_attach,
@@ -621,7 +620,8 @@ class Appium(DriverInterface):
         if activity:
             # In front before launch_app checks it, so the check never reopens the package's default activity.
             # The device's shell reads the intent, and would take "$Inner" in a class name for a variable.
-            intent = f"{package}/{activity}".replace("$", "\\$")
+            # A device server can report appActivity as the whole component, package included.
+            intent = (activity if "/" in activity else f"{package}/{activity}").replace("$", "\\$")
             driver.execute_script("mobile: startActivity", {"intent": intent, "wait": wait})
             if not wait:
                 self._settled_front(driver, package)
@@ -701,7 +701,7 @@ class Appium(DriverInterface):
         self._launch_starts_app = True
         platform = self._active_platform()
         phone = self._get_android_device_serial() if platform == ANDROID else self._get_ios_device_udid()
-        return (self.appium_server_url, str(phone)) if phone and platform in MOBILE else None
+        return (server_address(self.appium_server_url), str(phone)) if phone and platform in MOBILE else None
 
     def keep_alive(self) -> None:
         if self.driver is not None:

@@ -1010,8 +1010,10 @@ class LiveTUI:
         get_app().invalidate()
 
     def _select_device(self, identifier: str) -> None:
+        discard = self._discard_armed == identifier
+        self._discard_armed = None
         try:
-            self.controller.select_device(identifier, discard=self._discard_armed == identifier)
+            self.controller.select_device(identifier, discard=discard)
         except UnsavedStepsError as unsaved:
             self._discard_armed = identifier
             self._info(
@@ -1022,7 +1024,6 @@ class LiveTUI:
         except OpticsError as error:
             self._info(error.message)
             return
-        self._discard_armed = None
         self._info(f"Active device is now {identifier}")
 
     def _cmd_elements(self, _arg: str) -> None:

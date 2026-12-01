@@ -9,6 +9,8 @@ fallback_candidates: ContextVar[tuple[Sequence[Any], ...] | None] = ContextVar("
 fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_alternatives", default=None)
 # The runner's own record of the run's popups; without a runner (a library or live session) a keyword layer keeps its own.
 popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
+# Every name that the step in progress stores into, the keywords it runs inside it too; a live session puts them back when it drops the step.
+step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
 
 
 @contextmanager

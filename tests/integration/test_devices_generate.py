@@ -50,7 +50,7 @@ def _project(folder, elements=ELEMENTS, cases="csv"):
 
 
 @pytest.mark.parametrize(("framework", "cases"), [("pytest", "csv"), ("robot", "yaml")])
-def test_the_generated_file_runs_each_module_on_the_device_of_its_step(tmp_path, cli, framework, cases):
+def test_the_generated_file_runs_each_module_on_the_device_of_its_step(tmp_path, cli, framework, cases, chromium):
     if importlib.util.find_spec(framework) is None:
         pytest.skip(f"{framework} is not installed")
     folder = tmp_path / "ride"

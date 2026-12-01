@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from optics_framework import api
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.common import expose_api, keyword_outcome
+from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
     ADVICE,
@@ -221,11 +222,11 @@ _TOOLS = {
 
 
 def _call_timeout_s() -> float:
-    return expose_api.env_number(ENV_CALL_TIMEOUT_S, _DEFAULT_CALL_TIMEOUT_S) or _DEFAULT_CALL_TIMEOUT_S
+    return env_number(ENV_CALL_TIMEOUT_S, _DEFAULT_CALL_TIMEOUT_S) or _DEFAULT_CALL_TIMEOUT_S
 
 
 def _idle_lease_s() -> int:
-    return int(expose_api.env_number(ENV_SESSION_IDLE_S, _DEFAULT_IDLE_S))
+    return int(env_number(ENV_SESSION_IDLE_S, _DEFAULT_IDLE_S))
 
 
 def _require_fastmcp() -> None:
@@ -577,8 +578,11 @@ async def _sweep() -> None:
     def together(slot: _Slot) -> list[_Slot]:
         return [other for other in _STATES.values() if other.group == slot.group] if slot.group else [slot]
 
-    idle = [sid for sid, slot in _STATES.items() if slot.owner != caller and all(map(waits, together(slot)))]
-    for sid in idle:
+    def idle(slot: _Slot) -> bool:
+        return slot.owner != caller and all(map(waits, together(slot)))
+
+    # Ending a session waits for its driver, so each pick reads the sessions again: a call that came in that time has its session in use.
+    while (sid := next((sid for sid, slot in _STATES.items() if idle(slot)), None)) is not None:
         internal_logger.info("Ending MCP session %s after %d s idle", sid, lease)
         await _end(sid, why=f"It ended after {lease} s idle.")
 
@@ -1077,7 +1081,7 @@ def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[s
     """A platform that attaches when the session starts takes the app in the capabilities, unless they name one already."""
     if driver != "appium":
         return capabilities
-    from optics_framework.engines.drivers.appium_platforms import get_profile, promote_appium_options
+    from optics_framework.engines.drivers.appium_platforms import get_profile
 
     capabilities = promote_appium_options(capabilities)
     if not app or any(capabilities.get(key) for key in ("app", "appium:app", "appName", "appium:appName")):
