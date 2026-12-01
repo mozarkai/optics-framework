@@ -332,7 +332,7 @@ class TextDetectionStrategy(LocatorStrategy):
         strict = self._strict()
         rows = []
         for box, text, confidence in results:
-            # Google Vision reports no confidence.
+            # Fallback annotation paths without confidence report None.
             if not text.strip() or (confidence is not None and confidence < OCR_ROW_MIN_CONFIDENCE):
                 continue
             xs, ys = [p[0] for p in box], [p[1] for p in box]

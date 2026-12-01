@@ -4,8 +4,8 @@ import pytest
 from optics_framework.common.text_match import TextMatch, find_text
 
 
-def detection(text, left, top, right, bottom):
-    return [(left, top), (right, top), (right, bottom), (left, bottom)], text, 0.9
+def detection(text, left, top, right, bottom, confidence=0.9):
+    return [(left, top), (right, top), (right, bottom), (left, bottom)], text, confidence
 
 
 def match(center, top_left, bottom_right):
@@ -88,3 +88,48 @@ def test_find_text(detections, text, strict, found):
 ])
 def test_find_text_does_not_join_separate_controls(text):
     assert find_text(GALAXY_S22, text, strict=True) == []
+
+
+def test_find_text_prefers_higher_confidence_over_reading_order():
+    detections = [
+        detection("Pay", 0, 0, 40, 20, confidence=0.55),
+        detection("Pay", 100, 100, 180, 140, confidence=0.95),
+    ]
+    assert find_text(detections, "Pay", strict=True) == [
+        match((140, 120), (100, 100), (180, 140)),
+        match((20, 10), (0, 0), (40, 20)),
+    ]
+
+
+def test_find_text_filters_detections_below_min_confidence():
+    detections = [
+        detection("noise Target", 0, 0, 80, 20, confidence=0.1),
+        detection("Target", 100, 100, 180, 140, confidence=0.9),
+    ]
+    assert find_text(detections, "Target", strict=False) == [match((140, 120), (100, 100), (180, 140))]
+    assert find_text([detection("Target", 0, 0, 80, 20, confidence=0.1)], "Target", strict=False) == []
+
+
+def test_find_text_ranks_multi_word_span_by_lowest_word_confidence():
+    detections = [
+        detection("Sign", 0, 0, 40, 20, confidence=0.95),
+        detection("in", 50, 0, 80, 20, confidence=0.4),
+        detection("Sign", 0, 100, 40, 120, confidence=0.85),
+        detection("in", 50, 100, 80, 120, confidence=0.88),
+    ]
+    assert find_text(detections, "Sign in", strict=True) == [
+        match((40, 110), (0, 100), (80, 120)),
+        match((40, 10), (0, 0), (80, 20)),
+    ]
+
+
+def test_find_text_normalizes_percentage_confidence_and_keeps_none_fallback():
+    detections = [
+        detection("Home", 0, 0, 80, 20, confidence=None),
+        detection("Home", 0, 50, 80, 70, confidence=10.0),
+        detection("Home", 0, 100, 80, 120, confidence=85.0),
+    ]
+    assert find_text(detections, "Home", strict=True) == [
+        match((40, 110), (0, 100), (80, 120)),
+        match((40, 10), (0, 0), (80, 20)),
+    ]
