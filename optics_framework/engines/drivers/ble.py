@@ -22,6 +22,9 @@ except ImportError:
 
 LEGACY_KEYS = frozenset({"device_id", "x_invert", "y_invert", "pixel_width", "pixel_height", "mickeys_width", "mickeys_height"})
 SWIPE_MS = 1000
+# Android and iOS lift a row or a view for a drag only after a long press, so a drag on a phone holds before it moves.
+DRAG_HOLD_MS = 1000
+DRAG_MS = 1000
 # In frame heights per second; iOS reads a slower drag as a tap at its start, or ignores it.
 MIN_DRAG_SPEED = 0.75
 WHEEL_LINES = 5
@@ -324,6 +327,19 @@ class BLEDriver(DriverInterface):
         with _mapped():
             for _ in range(repeat):
                 self._dongle.tap(percentage_x / 100, percentage_y / 100)
+            self._park()
+
+    def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
+        self._begin_action(event_name)
+        with _mapped():
+            self._dongle.hold(*self._to_fractions(*target), round(seconds * 1000))
+            self._park()
+
+    def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
+        self._begin_action(event_name)
+        with _mapped():
+            hold_ms = DRAG_HOLD_MS if self.platform.touch else 0
+            self._dongle.swipe(self._to_fractions(*source), self._to_fractions(*target), DRAG_MS, hold_ms)
             self._park()
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
