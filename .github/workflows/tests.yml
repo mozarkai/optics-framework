@@ -62,6 +62,71 @@ jobs:
       - name: Run the Electron journey
         run: xvfb-run -a poetry run pytest -c pytest.toml --no-cov -q tests/integration/test_electron_journey.py
 
+  # Run the simulator after merge and on demand while we measure its runtime.
+  ios-journey:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      OPTICS_E2E_APPIUM_URL: http://127.0.0.1:4723
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ':all:'
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry install --with test --extras appium
+      - name: Boot the iOS simulator
+        shell: bash
+        run: |
+          udid=$(xcrun simctl list devices available -j | jq -er '
+            first(.devices["com.apple.CoreSimulator.SimRuntime.iOS-18-5"][]? |
+              select(.name == "iPhone 16") | .udid)
+          ')
+          xcrun simctl bootstatus "$udid" -b
+          echo "OPTICS_E2E_SIMULATOR=$udid" >> "$GITHUB_ENV"
+      - name: Start Appium
+        run: |
+          npm install --global appium@3.1.2
+          appium driver install xcuitest@10.1.0
+          # A cold WebDriverAgent build can take longer than the default 60 seconds.
+          appium --address 127.0.0.1 \
+            --default-capabilities '{"appium:wdaLaunchTimeout":180000,"appium:wdaStartupRetries":1}' \
+            > "$RUNNER_TEMP/appium.log" 2>&1 &
+          for _ in {1..30}; do
+            if curl -fs --max-time 2 "$OPTICS_E2E_APPIUM_URL/status" > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Appium did not start" >&2
+          exit 1
+      - name: Run the iOS journey
+        run: |
+          report="$RUNNER_TEMP/ios-journey.xml"
+          poetry run pytest -c pytest.toml --no-cov -q tests/integration/test_appium_ios_app_to_browser.py --junitxml "$report"
+          python - "$report" <<'PY'
+          from sys import argv
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(argv[1]).findall('.//testcase')
+          if not cases or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('The iOS journey must run without skips.')
+          PY
+      - name: Show the Appium log on failure
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/appium.log" ]; then
+            tail -n 100 "$RUNNER_TEMP/appium.log"
+          fi
+
   # The desktop suite needs a real Host: the xa11y driver's Linux container, or a
   # Windows runner prepared by the driver's own setup script. macOS runners need
   # Accessibility and Screen Recording grants, so macOS runs on a prepared Mac.
