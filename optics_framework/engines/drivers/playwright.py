@@ -965,7 +965,7 @@ class Playwright(DriverInterface):
         )
 
     def force_terminate_app(self, app_name: str, event_name=None):
-        raise NotImplementedError("force_terminate_app not supported")
+        self._unsupported("force_terminate_app")
 
     def terminate(self):
         self.run(self._terminate_async())
