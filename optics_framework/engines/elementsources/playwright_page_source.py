@@ -1232,6 +1232,11 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             )
             raise ElementNotFound(original_element, cause=e) from e
 
+    def get_bbox_for_element(self, element: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+        """Return the bounding box of an already-located Playwright locator, or None."""
+        from optics_framework.engines.drivers import playwright_locator
+        return playwright_locator.bbox(self.driver, element)
+
     # ---------------------------------------------------------
     # Assertions
     # ---------------------------------------------------------

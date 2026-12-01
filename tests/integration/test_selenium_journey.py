@@ -2,6 +2,7 @@
 
 import json
 import pathlib
+import shutil
 import socket
 import subprocess
 import time
@@ -77,7 +78,7 @@ def server_url():
         server.wait()
 
 
-def _project(tmp_path, server_url, steps):
+def _project(tmp_path, server_url, steps, config=CONFIG):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
@@ -85,7 +86,7 @@ def _project(tmp_path, server_url, steps):
         "Close Store,Close And Terminate App",
     ]
     files = {
-        "config.yaml": CONFIG.format(url=server_url),
+        "config.yaml": config.format(url=server_url),
         "test_cases/test_cases.csv": TEST_CASES,
         "modules/modules.csv": "\n".join(modules) + "\n",
         "test_data/elements.csv": ELEMENTS,
@@ -139,6 +140,25 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
     failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+
+
+CORNERS_URL = (FIXTURE / "corners.html").as_uri()
+IMAGE_CONFIG = CONFIG + "image_detection:\n  - templatematch:\n      enabled: true\n"
+BOTTOM_RIGHT = "aoi_x=50,aoi_y=50,aoi_width=50,aoi_height=50"
+
+
+def _icon_project(tmp_path, server_url, steps):
+    for icon in ("cart_icon.png", "gift_icon.png"):
+        shutil.copyfile(FIXTURE / icon, tmp_path / icon)
+    return _project(tmp_path, server_url, [f"Launch Other App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
+
+
+@pytest.mark.parametrize("step", [
+    pytest.param(f"Press Element,Add to cart,{BOTTOM_RIGHT}", id="a match outside the area"),
+    pytest.param("Assert Presence,gift_icon.png,2", id="an image the page does not show"),
+])
+def test_a_step_fails_on_what_its_area_or_the_page_does_not_hold(tmp_path, server_url, step):
+    assert run_project(_icon_project(tmp_path, server_url, [step]), use_printer=False) is False
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):

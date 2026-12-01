@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import pathlib
+import shutil
 import signal
 import socket
 import subprocess
@@ -124,6 +125,25 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+
+
+CORNERS_URL = (FIXTURE / "corners.html").as_uri()
+IMAGE_CONFIG = CONFIG + "image_detection:\n  - templatematch:\n      enabled: true\n"
+BOTTOM_RIGHT = "aoi_x=50,aoi_y=50,aoi_width=50,aoi_height=50"
+
+
+def _icon_project(tmp_path, steps):
+    for icon in ("cart_icon.png", "gift_icon.png"):
+        shutil.copyfile(FIXTURE / icon, tmp_path / icon)
+    return _project(tmp_path, [f"Launch App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
+
+
+@pytest.mark.parametrize("step", [
+    pytest.param(f"Press Element,Add to cart,{BOTTOM_RIGHT}", id="a match outside the area"),
+    pytest.param("Assert Presence,gift_icon.png,2", id="an image the page does not show"),
+])
+def test_a_step_fails_on_what_its_area_or_the_page_does_not_hold(tmp_path, step):
+    assert run_project(_icon_project(tmp_path, [step]), use_printer=False) is False
 
 
 PHONE_CONFIG = CONFIG.replace("headless: true\n", "headless: true\n        device: Pixel 7\n")

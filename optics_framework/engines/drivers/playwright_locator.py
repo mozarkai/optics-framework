@@ -144,3 +144,29 @@ def is_present(driver: Playwright, element: str, *, exact: bool = False) -> bool
 
 def is_visible(driver: Playwright, element: str, *, exact: bool = False) -> bool:
     return find(driver, element, exact=exact, on_screen=True) is not None
+
+
+# Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
+_RECT_SCRIPT = """els => {
+    if (!els.length) return [];
+    if (window !== window.top) return null;
+    const r = els[0].getBoundingClientRect();
+    return [r.x, r.y, r.width, r.height];
+}"""
+
+
+def bbox(driver: Playwright, locator: Any) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The viewport box of a located element, or None."""
+    if locator is None:
+        return None
+    try:
+        # One round trip; bounding_box() costs several and waits on a missing element.
+        rect = driver.run(locator.evaluate_all(_RECT_SCRIPT))
+        if rect is None:
+            box = driver.run(locator.first.bounding_box())
+            rect = [box["x"], box["y"], box["width"], box["height"]]
+        x, y, width, height = rect
+    except (TypeError, ValueError, AttributeError):
+        return None
+    x1, y1 = int(x), int(y)
+    return ((x1, y1), (int(x1 + width), int(y1 + height)))

@@ -7,14 +7,6 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
 
-# Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
-_RECT_SCRIPT = """els => {
-    if (!els.length) return [];
-    if (window !== window.top) return null;
-    const r = els[0].getBoundingClientRect();
-    return [r.x, r.y, r.width, r.height];
-}"""
-
 
 class PlaywrightFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "playwright"
@@ -127,19 +119,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
         """Return the bounding box of an already-located Playwright locator, or None."""
-        if element is None:
-            return None
-        try:
-            # One round trip; bounding_box() costs several and waits on a missing element.
-            rect = self.driver.run(element.evaluate_all(_RECT_SCRIPT))
-            if rect is None:
-                box = self.driver.run(element.first.bounding_box())
-                rect = [box["x"], box["y"], box["width"], box["height"]]
-            x, y, width, height = rect
-        except (TypeError, ValueError, AttributeError):
-            return None
-        x1, y1 = int(x), int(y)
-        return ((x1, y1), (int(x1 + width), int(y1 + height)))
+        return playwright_locator.bbox(self.driver, element)
 
     # --------------------------------------------------
     # Assertions

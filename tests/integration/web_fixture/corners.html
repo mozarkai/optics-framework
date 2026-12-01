@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Corners</title></head>
+<body>
+  <ol id="pressed" style="margin-left: 200px"></ol>
+  <div style="position: fixed; top: 40px; left: 20px">
+    <button type="button" style="border: 0; padding: 0; background: none" onclick="press('top icon')"><img src="cart_icon.png" alt="Cart"></button>
+    <button onclick="press('top button')">Add to cart</button>
+  </div>
+  <div style="position: fixed; bottom: 20px; right: 20px">
+    <button type="button" style="border: 0; padding: 0; background: none" onclick="press('bottom icon')"><img src="cart_icon.png" alt="Cart"></button>
+    <button onclick="press('bottom button')">Add to cart</button>
+  </div>
+  <script>
+    function press(what) {
+      const list = document.getElementById('pressed');
+      const item = document.createElement('li');
+      item.textContent = `${list.children.length + 1} ${what}`;
+      list.append(item);
+    }
+  </script>
+</body>
+</html>
