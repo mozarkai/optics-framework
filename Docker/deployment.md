@@ -134,7 +134,7 @@ docker build -f Docker/mcp/prod/Dockerfile -t optics-mcp-prod .
 docker run -d -p 127.0.0.1:8090:8090 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-mcp-prod optics-mcp-prod
 ```
 
-`OPTICS_API_TOKEN` works here as for the REST API: once it is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry.
+`OPTICS_API_TOKEN` works here as for the REST API: once it is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
 
 #### Vision Backend Selection
 Same as the REST API images: use `--build-arg VISION_BACKEND=...` (`easyocr`, `google-vision`, or `pytesseract`).
