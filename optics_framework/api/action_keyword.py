@@ -6,6 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
+from jsonpath_ng import parse as jsonpath_parse
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
@@ -13,13 +14,13 @@ from optics_framework.common.strategies import (
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import keyword_outcome, test_context, utils
+from optics_framework.common import expression, keyword_outcome, test_context, utils
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.agent_core import bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, OpticsError, element_label, is_element_not_found, plain
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -871,6 +872,118 @@ class ActionKeyword:
         """
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
+
+    @utils.stores_result
+    def wait_for_network_response(
+        self,
+        url_pattern: str,
+        method: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        jsonpath: Optional[str] = None,
+        expected_value: Optional[str] = None,
+        contains_text: Optional[str] = None,
+        timeout: str = "30",
+    ) -> Any:
+        """
+        Wait for a network response matching ``url_pattern``, validate its status/body, and return the extracted value or response dict.
+
+        :param url_pattern: Substring or ``regex:<pattern>`` to match against the response URL.
+        :param method: Optional HTTP method filter (e.g., ``GET``, ``POST``).
+        :param expected_status: Optional expected HTTP status code (e.g., ``200``).
+        :param jsonpath: Optional JSONPath expression (e.g., ``$.data.id`` or ``data.id``) to extract and return.
+        :param expected_value: Optional expected value (exact match, or ``$`` expression via ``expression.check_condition``) for ``jsonpath``.
+        :param contains_text: Optional substring that must appear in the response body text.
+        :param timeout: Seconds to wait for a matching response.
+        :return: Extracted JSONPath value when ``jsonpath`` is given, else ``{url, status, method, headers, body}``.
+        """
+        try:
+            timeout_s = float(timeout)
+        except ValueError as e:
+            raise OpticsError(Code.E0403, message=f"timeout must be a number, not '{timeout}'") from e
+        if timeout_s <= 0:
+            raise OpticsError(Code.E0403, message=f"timeout must be positive, not '{timeout}'")
+
+        raw = self.driver.wait_for_network_response(url_pattern, method, timeout_s)
+        self._validate_network_status(raw, expected_status)
+
+        body_text = raw.get("body", "")
+        if contains_text is not None and contains_text not in body_text:
+            raise OpticsError(
+                Code.E0401,
+                message=f"Response from '{raw['url']}' did not contain '{contains_text}'.",
+            )
+
+        if jsonpath is not None:
+            return self._extract_and_check_jsonpath(raw, body_text, jsonpath, expected_value)
+
+        return {**raw, "body": self._try_parse_json(body_text)}
+
+    def clear_network_responses(self) -> None:
+        """Clear buffered network responses captured by the driver."""
+        self.driver.clear_network_responses()
+
+    @staticmethod
+    def _validate_network_status(raw: dict[str, Any], expected_status: Optional[str]) -> None:
+        if expected_status is None or str(expected_status).strip() == "":
+            return
+        try:
+            want_status = int(expected_status)
+        except ValueError as e:
+            raise OpticsError(Code.E0403, message=f"expected_status must be an integer, not '{expected_status}'") from e
+        if raw.get("status") != want_status:
+            raise OpticsError(
+                Code.E0401,
+                message=f"Network response from '{raw['url']}' returned status {raw.get('status')}, expected {want_status}.",
+            )
+
+    @staticmethod
+    def _try_parse_json(body_text: str) -> Any:
+        try:
+            return json.loads(body_text)
+        except (json.JSONDecodeError, TypeError):
+            return body_text
+
+    @staticmethod
+    def _extract_and_check_jsonpath(
+        raw: dict[str, Any],
+        body_text: str,
+        jsonpath: str,
+        expected_value: Optional[str],
+    ) -> Any:
+        try:
+            parsed = json.loads(body_text)
+        except (json.JSONDecodeError, TypeError) as e:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Network response from '{raw['url']}' is not valid JSON: {plain(e)}",
+                cause=e,
+            ) from e
+        expr = jsonpath if jsonpath.lstrip().startswith("$") else f"$.{jsonpath}"
+        try:
+            matches = jsonpath_parse(expr).find(parsed)
+        except Exception as e:  # noqa: BLE001 - invalid user JSONPath expression
+            raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{jsonpath}': {plain(e)}", cause=e) from e
+        if not matches:
+            raise OpticsError(
+                Code.E0401,
+                message=f"JSONPath '{jsonpath}' matched nothing in response from '{raw['url']}'.",
+            )
+        matched_value = matches[0].value
+        if expected_value is not None:
+            passed = (
+                bool(expression.check_condition(expected_value, matched_value))
+                if "$" in expected_value
+                else str(matched_value) == str(expected_value)
+            )
+            if not passed:
+                raise OpticsError(
+                    Code.E0401,
+                    message=(
+                        f"JSONPath '{jsonpath}' on '{raw['url']}' returned {matched_value!r}, "
+                        f"expected {expected_value!r}."
+                    ),
+                )
+        return matched_value
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """

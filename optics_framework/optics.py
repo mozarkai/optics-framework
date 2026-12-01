@@ -1109,6 +1109,39 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout, store_as=store_as)
 
+    @keyword("Wait For Network Response")
+    def wait_for_network_response(
+        self,
+        url_pattern: str,
+        method: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        jsonpath: Optional[str] = None,
+        expected_value: Optional[str] = None,
+        contains_text: Optional[str] = None,
+        timeout: str = "30",
+        store_as: Optional[str] = None,
+    ) -> Any:
+        """Wait for a network response matching ``url_pattern``, validate it, and optionally store extracted data."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.wait_for_network_response(
+            url_pattern=url_pattern,
+            method=method,
+            expected_status=expected_status,
+            jsonpath=jsonpath,
+            expected_value=expected_value,
+            contains_text=contains_text,
+            timeout=timeout,
+            store_as=store_as,
+        )
+
+    @keyword("Clear Network Responses")
+    def clear_network_responses(self) -> None:
+        """Clear buffered network responses captured by the driver."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.clear_network_responses()
+
     ### Verifier Methods ###
     @keyword("Validate Element")
     @fallback_params
