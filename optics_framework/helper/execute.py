@@ -713,9 +713,10 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
             if isinstance(error, OpticsError) and not asked:
                 return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
                                     code=error.code.value)
-            runner.report_no_start()
-            # Inside the block, where a second stop is ignored: the cleanup ends the sessions that did start.
-            runner.cleanup()
+            # A stop here would cut short the cleanup that ends the sessions that did start.
+            with _stops(signal.SIG_IGN):
+                runner.report_no_start()
+                runner.cleanup()
             stop_if_asked()
             raise
     return None
@@ -1161,15 +1162,13 @@ _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 @contextmanager
 def _stops(handler):
     """Ctrl-C and SIGTERM call ``handler`` in the main thread for as long as the block runs."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS}
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    previous = {stop: signal.signal(stop, handler) for stop in _STOP_SIGNALS} if in_main_thread else {}
     try:
         yield
     finally:
-        for stop, handler in previous.items():
-            signal.signal(stop, handler)
+        for stop, earlier in previous.items():
+            signal.signal(stop, earlier)
 
 
 def _run_until_stopped(coroutine):

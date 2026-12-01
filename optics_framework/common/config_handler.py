@@ -13,6 +13,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
+from optics_framework.common.utils import promote_appium_options, server_address
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
@@ -29,7 +30,7 @@ _PHYSICAL_THING = {
 }
 # Only a phone has a udid: an Appium desktop or TV is the machine at the server's url.
 _PHONE_PLATFORMS = frozenset({"android", "ios"})
-_BASE_KEY = "$from"
+BASE_KEY = "$from"
 DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
@@ -99,21 +100,27 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     return node.value if isinstance(node, yaml.SequenceNode) else []
 
 
-def resolve_config_file(data: dict, base_dir: str) -> dict:
+def resolve_config_file(data: dict, base_dir: str | None) -> dict:
     """Expand environment references and resolve ``./`` paths against ``base_dir`` in a parsed config file.
 
+    With no ``base_dir``, as in generated code that holds a copy of the file, a path stays as written.
     ``element_sources`` is read as ``elements_sources``; when both are set, ``elements_sources`` wins."""
     resolved = _resolve_fields(_Resolver(base_dir), data)
     _register_secret_values(resolved)
     return resolved
 
 
+def refers_to_environment(data: dict) -> bool:
+    """True when a parsed config file holds a ``$`` in a field that ``resolve_config_file`` reads."""
+    return "$" in json.dumps({key: value for key, value in data.items() if key not in _VERBATIM_FIELDS}, default=str)
+
+
 def is_devices_block(value: Any) -> bool:
-    """True for the shape of a ``devices`` block, a map of entries of which one at least holds ``driver_sources``."""
-    return isinstance(value, dict) and any(
+    """True for the shape of a ``devices`` block: a map that takes entries from ``$from``, or of which one entry at least holds ``driver_sources``."""
+    return isinstance(value, dict) and (BASE_KEY in value or any(
         isinstance(entry, DeviceEntry) or isinstance(entry, dict) and "driver_sources" in entry
         for entry in value.values()
-    )
+    ))
 
 
 def _resolve_fields(resolver: "_Resolver", data: dict) -> dict:
@@ -127,10 +134,24 @@ def _resolve_field(resolver: "_Resolver", key: str, value: Any) -> Any:
     if key in _VERBATIM_FIELDS:
         return value
     if key == "devices" and is_devices_block(value):
-        return {identifier: _resolve_device(resolver, entry) for identifier, entry in value.items()}
+        return _resolve_devices(resolver, value)
     if key == "driver_sources" and isinstance(value, list):
         return [resolver.driver(entry) for entry in value]
     return resolver.value(value, key not in _OUTPUT_PATH_FIELDS)
+
+
+def _resolve_devices(resolver: "_Resolver", block: dict) -> dict:
+    """Each device of the block resolved. A ``$from`` value gives devices as they are, and an entry of the file replaces one of its identifier."""
+    written = {identifier: _resolve_device(resolver, entry) for identifier, entry in block.items() if identifier != BASE_KEY}
+    if BASE_KEY not in block:
+        return written
+    devices = {**_base_map(block[BASE_KEY]), **written}
+    if not is_devices_block(devices):
+        raise OpticsError(
+            Code.E0501,
+            message=f"The config takes its devices from {_named(block[BASE_KEY])}, but no device of that value holds driver_sources.",
+        )
+    return devices
 
 
 def _resolve_device(resolver: "_Resolver", entry: Any) -> Any:
@@ -147,7 +168,7 @@ def _resolve_device(resolver: "_Resolver", entry: Any) -> Any:
 class _Resolver:
     """Resolves one config file; a container that YAML aliases share is resolved once and stays shared."""
 
-    def __init__(self, base_dir: str) -> None:
+    def __init__(self, base_dir: str | None) -> None:
         self.base_dir = base_dir
         self.done: dict[tuple[int, bool, frozenset[str]], Any] = {}
 
@@ -167,7 +188,7 @@ class _Resolver:
         if not isinstance(value, str):
             return value
         value = expand_env(value)
-        if not value.startswith(_RELATIVE_PREFIXES):
+        if self.base_dir is None or not value.startswith(_RELATIVE_PREFIXES):
             return value
         path = os.path.abspath(os.path.join(self.base_dir, value))
         if must_exist and not os.path.exists(path):
@@ -178,9 +199,9 @@ class _Resolver:
         resolved = {
             key: _checked(item) if key in keep else self.value(item, must_exist, keep)
             for key, item in value.items()
-            if key != _BASE_KEY
+            if key != BASE_KEY
         }
-        return {**_base_map(value[_BASE_KEY]), **resolved} if _BASE_KEY in value else resolved
+        return {**_base_map(value[BASE_KEY]), **resolved} if BASE_KEY in value else resolved
 
 
 def _base_map(reference: Any) -> dict:
@@ -190,15 +211,19 @@ def _base_map(reference: Any) -> dict:
     except (TypeError, json.JSONDecodeError):
         base = None
     if not isinstance(base, dict):
-        named = reference if isinstance(reference, str) and env_names(reference) else "a value"
-        raise OpticsError(Code.E0501, message=f"The config takes $from: {named}, but its value is not a JSON object.")
+        raise OpticsError(Code.E0501, message=f"The config takes $from: {_named(reference)}, but its value is not a JSON object.")
     return base
+
+
+def _named(reference: Any) -> str:
+    """A ``$from`` value as an error shows it: the reference as written, and never a value written in its place."""
+    return reference if isinstance(reference, str) and env_names(reference) else "a value"
 
 
 def _checked(value: Any) -> Any:
     """Raise for an unset reference in ``value``, but return it unexpanded."""
     if isinstance(value, dict):
-        if _BASE_KEY in value:
+        if BASE_KEY in value:
             raise OpticsError(
                 Code.E0501,
                 message="The config takes $from in a map the driver expands at run time, such as Playwright headers. Give its keys one by one.",
@@ -288,11 +313,21 @@ class DeviceEntry(BaseModel):
         return self
 
 
+def _phone_platform(caps: Dict[str, Any]) -> bool:
+    return str(caps.get("platformName") or caps.get("appium:platformName")).lower() in _PHONE_PLATFORMS
+
+
+def _server_of(kind: str, details: DependencyConfig) -> Optional[str]:
+    """Only a phone is at its server's url; a camera or a dongle is on this machine."""
+    return server_address(details.url) if kind == "appium" and details.url else None
+
+
 def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, List[DependencyConfig]]) -> None:
     """Refuse a device that does not name its own ``kind``, and one that names the ``kind`` of another device."""
     taken: Dict[tuple, str] = {}
     for identifier, details in ((identifier, details) for identifier, found in users.items() for details in found):
-        key = next((key for key in keys if details.capabilities.get(key) is not None), None)
+        caps = promote_appium_options(details.capabilities)
+        key = next((key for key in keys if caps.get(key) is not None), None)
         if key is None and kind == "appium":
             # An Appium server or a device farm picks the phone; the connect step refuses one phone for two devices.
             continue
@@ -302,8 +337,8 @@ def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, L
                 f"devices: {identifier} sets no {keys[0]} for {kind}, and {other} uses {kind} too, so both can take the same one;"
                 f" set {keys[0]} in the own entry of each device")
         name = key.removeprefix("appium:")
-        # Only a phone is at its server's url; a camera or a dongle is on this machine, and 0 and "0" are one camera.
-        thing = (details.url if kind == "appium" else None, name, str(details.capabilities[key]))
+        # 0 and "0" are one camera.
+        thing = (_server_of(kind, details), name, str(caps[key]))
         if taken.setdefault(thing, identifier) != identifier:
             raise ValueError(
                 f"devices: {taken[thing]} and {identifier} both name {name} {thing[2]} for {kind};"
@@ -343,7 +378,11 @@ class Config(BaseModel):
     @classmethod
     def _devices_block_only(cls, devices: Any) -> Any:
         # Config ignores a key it does not know, and a config written before the block may hold its own ``devices``.
-        return devices if is_devices_block(devices) else {}
+        if not is_devices_block(devices):
+            return {}
+        if BASE_KEY in devices:
+            raise ValueError(f"{BASE_KEY} gives the devices only when a run reads config.yaml; write each device out to use it here")
+        return devices
 
     @field_validator("devices")
     @classmethod
@@ -383,8 +422,7 @@ class Config(BaseModel):
         found = [source[kind] for source in [*entry.driver_sources, *elements] if kind in source and source[kind].enabled]
         if kind != "appium":
             return found
-        return [details for details in found if str(
-            details.capabilities.get("platformName") or details.capabilities.get("appium:platformName")).lower() in _PHONE_PLATFORMS]
+        return [details for details in found if _phone_platform(promote_appium_options(details.capabilities))]
 
     @field_validator("popup_rules")
     @classmethod

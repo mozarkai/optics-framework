@@ -36,7 +36,7 @@ from optics_framework.common.runner.data_reader import csv_rows, elements_from_r
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common import utils
-from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, redact_url
+from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
@@ -675,14 +675,6 @@ async def create_session(config: SessionConfig):
     the next request, so the device's server can end a session that its client left.
     """
     return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
-
-
-def env_number(name: str, default: float) -> float:
-    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
-    try:
-        return max(float(os.environ.get(name, "") or default), 0.0)
-    except ValueError:
-        return default
 
 
 async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
@@ -1680,6 +1672,6 @@ async def delete_session(session_id: str):
         except Exception as e:
             internal_logger.warning(f"Could not close the app of session {ended}; terminating it anyway: {e}")
         workspace_hashes.pop(ended, None)
-    session_manager.terminate_session(session_id)
+    await asyncio.to_thread(session_manager.terminate_session, session_id)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()

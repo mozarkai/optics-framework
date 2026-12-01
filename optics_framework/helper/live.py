@@ -124,6 +124,7 @@ _NL_STATUS_MAP: Dict[str, NLRunStatus] = {
     "aborted": NLRunStatus.ABORTED,
     "exhausted": NLRunStatus.MAX_STEPS,
 }
+_KEPT_RUNS =frozenset({"done", "done_unverified"})
 
 
 @dataclass
@@ -140,6 +141,8 @@ class ActionResult:
     error: BaseException | None = None
     value: Any = None
     recorded: bool = False
+    # What the store held under each name the step's ``store_as`` kept, before the step (None: nothing).
+    stored: Dict[str, Optional[List[str]]] = field(default_factory=dict)
     # Set by the TUI when this entry belongs to a natural-language run, so the
     # history pane can render it as an indented child / muted thinking line.
     nl_child: bool = False
@@ -418,6 +421,8 @@ class LiveController:
         self._stored_names: set[str] = set()
         # What the store held under a name before the steps not yet saved stored into it (None: nothing), for a discard.
         self._unsaved_stores: dict[str, Optional[List[str]]] = {}
+        # The same, for the natural-language run in progress: its steps are kept or dropped as one.
+        self._run_stores: dict[str, Optional[List[str]]] = {}
         self._focus = Focus()
 
     # -- Logging ------------------------------------------------------------------
@@ -604,9 +609,12 @@ class LiveController:
             )
 
         method = self.keyword_map[func_name]
+        call_params, store_as = utils.split_store_as(params)
 
         try:
-            param_candidates = step_candidates(method, params, self._session_elements(), _undefined_element)
+            if store_as is not None:
+                utils.require_store_name(store_as)
+            param_candidates = step_candidates(method, call_params, self._session_elements(), _undefined_element)
         except OpticsError as exc:
             return ActionResult(
                 raw=raw,
@@ -620,29 +628,35 @@ class LiveController:
 
         if self._action_keyword is not None:
             self._action_keyword._start_popup_run()
-        typing = self._typing(method, func_name, params)
+        typing = self._typing(method, func_name, call_params)
         secret = self._typed_secret(func_name, typing)
         if secret:
             mask_typed_secret(secret)
-        held = dict(self.session.group.elements.elements)
-        kept: dict[str, str] = {}
-        keeping = test_context.stored.set(kept)
-        try:
-            result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
-        finally:
-            test_context.stored.reset(keeping)
+        result = self._attempt_combos(method, param_candidates, raw, func_name, params, start, store_as=store_as)
         if result.status is ActionStatus.PASS:
-            self._record(func_name, self._redact_typed_secret(method, func_name, params, typing, secret), {name: held.get(name) for name in kept})
+            self._keep_stores(result.stored)
+            self.recorded.append((func_name, self._redact_typed_secret(method, func_name, params, typing, secret)))
+            self.saved = False
             result.recorded = True
         return result
 
-    def _record(self, keyword: str, params: List[str], stored: dict[str, Optional[List[str]]]) -> None:
-        """Keep a passed step and, for each name its ``store_as`` kept, what the store held under it before the step."""
+    def _keep_stores(self, stored: dict[str, Optional[List[str]]], written: set[str] | None = None) -> None:
+        """Note what the store held under each name before the recorded steps, and the names that they write: ``written``, else each one."""
         for name, held in stored.items():
-            self._stored_names.add(name)
             self._unsaved_stores.setdefault(name, held)
-        self.recorded.append((keyword, params))
-        self.saved = False
+            if written is None or name in written:
+                self._stored_names.add(name)
+
+    def _put_back(self, stored: dict[str, Optional[List[str]]]) -> None:
+        """Give the store what it held under each name before the steps that are now dropped."""
+        if not stored:
+            return
+        held = self.session.group.elements.elements
+        for name, before in stored.items():
+            if before is None:
+                del held[name]
+            else:
+                held[name] = before
 
     def _match_keyword(self, tokens: List[str]) -> Tuple[Optional[str], List[str]]:
         """Resolve the leading tokens to a keyword in ``self.keyword_map``.
@@ -687,25 +701,34 @@ class LiveController:
             "check `optics list` or Tab-complete for the signature."
         )
 
-    def _run_single_combo(self, method: Callable[..., Any], combo: Tuple[str, ...]) -> tuple[Any, str | None]:
+    def _run_single_combo(self, method: Callable[..., Any], combo: Tuple[str, ...], store_as: str | None = None) -> tuple[Any, str | None]:
         """Run one combination; returns its value and strategy, raising E0401 for an error logged without a raise."""
         with keyword_outcome.capture() as outcome:
             positional, keywords = step_arguments(method, combo, self._session_elements(), _undefined_element)
-            value = self.session.on_device(method, *positional, **keywords)
+            value, _ = self.session.on_device(
+                utils.call_and_store, self.session.elements, method, positional, keywords, store_as
+            )
         if outcome.silent is not None:
             raise OpticsError(Code.E0401, message=outcome.silent)
         return value, outcome.strategy
 
     def _attempt_combos(
         self, method: Callable[..., Any], param_candidates: List[List[str]],
-        raw: str, func_name: str, params: List[str], start: float,
+        raw: str, func_name: str, params: List[str], start: float, *, store_as: str | None = None,
     ) -> ActionResult:
-        """Try the fallback combinations in order; return the first success."""
+        """Try the fallback combinations in order; return the first success, with what its ``store_as`` replaced."""
         self.ensure_elements_loaded()
+        held = dict(self.session.group.elements.elements)
+        kept: set[str] = set()
+        keeping = test_context.step_stores.set(kept)
         try:
-            value, strategy = fallback.run(param_candidates, partial(self._run_single_combo, method), f"'{func_name}'")
+            value, strategy = fallback.run(
+                param_candidates, partial(self._run_single_combo, method, store_as=store_as), f"'{func_name}'"
+            )
         # Surfaced to the user, never crashes the controller.
         except Exception as exc:  # noqa: BLE001
+            # A keyword can store its value and then fail the step through an error it only logged.
+            self._put_back({name: held.get(name) for name in kept})
             return ActionResult(
                 raw=raw,
                 keyword=func_name,
@@ -715,6 +738,8 @@ class LiveController:
                 message=self._failure_message(func_name, exc),
                 error=exc,
             )
+        finally:
+            test_context.step_stores.reset(keeping)
         return ActionResult(
             raw=raw,
             keyword=func_name,
@@ -723,6 +748,7 @@ class LiveController:
             elapsed=time.time() - start,
             strategy=strategy,
             value=value,
+            stored={name: held.get(name) for name in kept},
         )
 
     def _failure_message(self, func_name: str, exc: Exception) -> str:
@@ -734,15 +760,20 @@ class LiveController:
     def _agent_call(self, keyword: str, params: dict[str, Value]) -> tuple[Any, str | None]:
         """Run one agent call as ``name=value`` params, each list a fallback; returns its value and strategy."""
         method = self.keyword_map[keyword]
-        values = [v for v in params.values() if not isinstance(v, list)]
+        store_raw = params.get(utils.STORE_AS)
+        store_as = utils.store_name(store_raw if isinstance(store_raw, str) else "") if utils.STORE_AS in params else None
+        call_params = {name: value for name, value in params.items() if name != utils.STORE_AS}
+        values = [v for v in call_params.values() if not isinstance(v, list)]
         expanded = iter(step_candidates(method, values, self._session_elements(), _undefined_element))
         candidates = [
             [f"{name}={v}" for v in (value if isinstance(value, list) else next(expanded))]
-            for name, value in params.items()
+            for name, value in call_params.items()
         ]
-        result = self._attempt_combos(method, candidates, keyword, keyword, [], time.time())
+        result = self._attempt_combos(method, candidates, keyword, keyword, [], time.time(), store_as=store_as)
         if result.error is not None:
             raise result.error
+        for name, before in result.stored.items():
+            self._run_stores.setdefault(name, before)
         return result.value, result.strategy
 
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
@@ -1050,13 +1081,8 @@ class LiveController:
 
     def _discard_recording(self) -> None:
         """Drop the steps not saved, and put back what the store held before they stored into it."""
-        held = self.session.group.elements.elements
-        for name, before in self._unsaved_stores.items():
-            if before is None:
-                del held[name]
-                self._stored_names.discard(name)
-            else:
-                held[name] = before
+        self._put_back(self._unsaved_stores)
+        self._stored_names -= {name for name, before in self._unsaved_stores.items() if before is None}
         self.recorded, self._unsaved_stores, self.saved = [], {}, True
 
     def devices(self) -> List[str]:
@@ -1201,6 +1227,8 @@ class LiveController:
         concept. The picked device must match the session's configured platform — picking
         a cross-platform device surfaces a clear session-rebuild failure rather than a crash.
         """
+        if self.device is not None:
+            raise OpticsError(Code.E0501, message="config.yaml names the phone of each device; choose one of its devices with /device <identifier>.")
         if not self.supports_device_switching():
             raise OpticsError(
                 Code.E0501,
@@ -1328,7 +1356,7 @@ class LiveController:
         if not model:
             return None
         entry = next(
-            (details for item in self.config.llm_models for _name, details in item.items() if details.enabled),
+            (details for item in self.session.config.llm_models for _name, details in item.items() if details.enabled),
             None,
         )
         if entry is None:
@@ -1397,12 +1425,15 @@ class LiveController:
 
         heal = self._action_keyword.ai_self_heal_enabled
         self._action_keyword.ai_self_heal_enabled = False
+        self._run_stores = {}
+        kept = False
         try:
             result: AgentResult = agent.run(
                 instruction,
                 on_step=lambda step: self._emit_nl_step(step, on_step),
                 should_abort=should_abort,
             )
+            kept = result.status in _KEPT_RUNS
         except Exception as exc:  # noqa: BLE001 - never crash the controller
             return NLSummary(
                 instruction, NLRunStatus.FAIL, 0, time.time() - start, f"{type(exc).__name__}: {exc}"
@@ -1410,8 +1441,10 @@ class LiveController:
         finally:
             self._action_keyword.ai_self_heal_enabled = heal
             self._focus = Focus()
+            if not kept:
+                self._put_back(self._run_stores)
 
-        if result.status in ("done", "done_unverified"):
+        if kept:
             self._commit(result)
 
         return NLSummary(
@@ -1436,6 +1469,10 @@ class LiveController:
             self._agent_elements.add(new)
             if name in result.secrets:
                 self._secret_names.add(new)
+        # Curation can drop the step that stored a value and keep one that reads it: /save then writes that value as an element.
+        self._keep_stores(self._run_stores, {
+            utils.store_name(token.partition("=")[2]) for _keyword, tokens in steps for token in tokens
+            if token.startswith(f"{utils.STORE_AS}=")})
         if steps:
             self.recorded.extend(steps)
             self.saved = False

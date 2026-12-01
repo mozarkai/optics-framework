@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import internal_logger, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
@@ -109,6 +109,7 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         target = self._target()
         if target is None:
             return func(self, *args, **kwargs)
+        use_secrets(target.session.elements.secrets)
         bound = inspect.signature(func).bind(self, *args, **kwargs)
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
@@ -150,6 +151,7 @@ class _OnDevice:
 
         @wraps(found)
         def call(*args: Any, **kwargs: Any) -> Any:
+            use_secrets(self._target.session.elements.secrets)
             with self._target.idle.busy(self._target.device):
                 return found(*args, **kwargs)
         return call
@@ -716,11 +718,11 @@ class Optics:
 
     @keyword("Get App Version")
     @fallback_params
-    def get_app_version(self, app_package: Optional[str] = None) -> Optional[str]:
+    def get_app_version(self, app_package: Optional[fallback_str] = None) -> Optional[str]:
         """Get the application version."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.get_app_version(app_package=app_package)
+        return self.app_management.get_app_version(app_package=cast(Optional[str], app_package))
 
     @keyword("Get Window Titles")
     def get_window_titles(self) -> list[str]:
@@ -1067,11 +1069,12 @@ class Optics:
         )
 
     @keyword("Go Back")
-    def go_back(self, event_name: Optional[str] = None) -> None:
+    @fallback_params
+    def go_back(self, event_name: Optional[fallback_str] = None) -> None:
         """Go back one screen."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-        self.action_keyword.go_back(event_name=event_name)
+        self.action_keyword.go_back(event_name=cast(Optional[str], event_name))
 
     @keyword("Clear Element Text")
     @fallback_params

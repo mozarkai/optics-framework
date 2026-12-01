@@ -7,6 +7,8 @@ current_test_case: ContextVar[str] = ContextVar("current_test_case", default=Non
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 # The runner's own record of the run's popups; without a runner (a library or live session) a keyword layer keeps its own.
 popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
+# Every name that the step in progress stores into, the keywords it runs inside it too; a live session puts them back when it drops the step.
+step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
 
 
 @contextmanager
