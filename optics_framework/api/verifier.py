@@ -49,6 +49,7 @@ class Verifier:
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection,
             annotate_assertions=builder.session_config.save_captures,
+            llm_provider=builder.get_llm if getattr(getattr(builder, "config", None), "llm_config", None) else None,
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir

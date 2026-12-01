@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 _INTERNAL_LOGGER_NAME = "optics.internal"
-_LABELS = {"TextElementStrategy": "Text", "TextDetectionStrategy": "OCR", "ImageDetectionStrategy": "Image"}
+_LABELS = {"TextElementStrategy": "Text", "TextDetectionStrategy": "OCR", "ImageDetectionStrategy": "Image", "VisualGroundingStrategy": "Visual"}
 _NOT_LOOKUPS = frozenset({"ScreenshotStrategy", "PagesourceStrategy"})
 
 
