@@ -1409,7 +1409,8 @@ class ActionKeyword:
         """
         Read plaintext text from the device clipboard.
 
-        Supported on Appium Android and iOS sessions. Other drivers raise E0105.
+        Supported on Appium Android and iOS sessions, and Playwright sessions in Chromium or WebKit.
+        Other drivers and browsers raise E0105.
         Use ``store_as`` with a secret-named variable (for example ``api_token``) so the
         value is masked in logs and reports.
         """
@@ -1420,7 +1421,8 @@ class ActionKeyword:
         """
         Put plaintext text on the device clipboard.
 
-        Supported on Appium Android and iOS sessions. Other drivers raise E0105.
+        Supported on Appium Android and iOS sessions, and Playwright sessions in Chromium or WebKit.
+        Other drivers and browsers raise E0105.
         Prefix a secret with ``@:`` (for example ``@:invite_token``) so it is masked
         in logs and reports.
         """
