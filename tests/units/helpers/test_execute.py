@@ -188,9 +188,10 @@ class TestApiFile:
         (("      base_url:", "      url:"), ["api.collections.shop.base_url: Field required", "api.collections.shop.url"]),
         (("api:\n", "apis:\n"), ["the top-level key is 'api', not 'apis'"]),
         (("api:\n", "API:\n"), ["the top-level key is 'api', not 'API'"]),
+        (("api:\n", "API: {}\napi:\n"), ["the top-level key is 'api', not 'API'"]),
     ], ids=["expected_result", "expected_status", "jsonpath_assertions", "condition", "no path", "bad path",
             "blank condition", "request headers", "timeout type", "global_headers", "base_url", "top-level key",
-            "top-level key case"])
+            "top-level key case", "top-level key beside api"])
     @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
     def test_a_field_it_cannot_use_stops_the_run_before_any_request(
         self, tmp_path, api_server, monkeypatch, capsys, entry, edit, expected
@@ -210,7 +211,9 @@ class TestApiFile:
     @pytest.mark.parametrize("edit, field", [
         (("timeout: 5", "Authorizaton: Bearer s3cr3t-T0KEN"), "request.Authorizaton"),
         (("timeout: 5", "timeout: s3cr3t-T0KEN"), "request.timeout"),
-    ], ids=["misspelled header", "value of the wrong type"])
+        (("{path: $.order.id, ", "{name: s3cr3t-T0KEN, path: $.order.id, "), "jsonpath_assertions.0.name"),
+        (("path: $.order.id", "path: $.order s3cr3t-T0KEN"), "jsonpath_assertions.0.path"),
+    ], ids=["misspelled header", "value of the wrong type", "named assertion", "token in a JSONPath"])
     def test_the_error_names_the_field_but_not_its_value(self, tmp_path, api_server, monkeypatch, capsys, edit, field):
         monkeypatch.setenv("COLUMNS", "400")
         folder = _api_project(tmp_path, _order_api(api_server, 200, 200, edit))

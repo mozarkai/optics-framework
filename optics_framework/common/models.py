@@ -279,8 +279,9 @@ class JsonPathAssertion(_ApiModel):
     def _parses(cls, path: str) -> str:
         try:
             jsonpath_parse(path)
-        except JSONPathError as e:
-            raise ValueError(f"not a valid JSONPath: {e}") from e
+        except JSONPathError:
+            # The parser's message quotes the path, and an API file's values stay out of its errors.
+            raise ValueError("not a valid JSONPath") from None
         return path
 
     @field_validator("condition")
@@ -440,7 +441,7 @@ def _invalid_field(problem: Any, data: Any, path: str, show_values: bool) -> str
     node = data
     for key in problem["loc"]:
         node = _child(node, key)
-        name = node.get("name") if isinstance(key, int) and isinstance(node, dict) else None
+        name = node.get("name") if show_values and isinstance(key, int) and isinstance(node, dict) else None
         if isinstance(name, str):
             path += f"[{name!r}]"
         elif path:
@@ -478,7 +479,7 @@ def parse_api_data(raw: Any, source: str = "") -> ApiData:
     prefix = f"{source}: " if source else ""
     # The project loader routes a file by its keys in any case, so a near miss of `api` is named here.
     near_miss = [k for k in raw if str(k).strip().lower() in ("api", "apis") and k != "api"] if isinstance(raw, dict) else []
-    if near_miss and "api" not in raw:
+    if near_miss:
         raise OpticsError(Code.E0503, message=f"{prefix}the top-level key is 'api', not {str(near_miss[0])!r}")
     content = raw["api"] if isinstance(raw, dict) and "api" in raw else raw
     try:
