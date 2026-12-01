@@ -208,6 +208,15 @@ class ElementData(BaseModel):
         vals = self.elements.get(name)
         return vals[0] if vals else None
 
+    def for_device(self, values: Optional[Dict[str, List[str]]]) -> "ElementData":
+        """Copy these elements with ``values`` overriding keys for one device."""
+        merged = {name: list(vals) for name, vals in self.elements.items()}
+        for name, vals in (values or {}).items():
+            for val in vals:
+                register_marked_secret(val)
+            merged[name] = list(vals)
+        return ElementData(elements=merged, secrets=set(self.secrets))
+
     def resolve_with_fallback(
         self,
         name: str,

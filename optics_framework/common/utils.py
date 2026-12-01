@@ -1558,3 +1558,27 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
 def appium_page_source(driver: Any) -> str:
     """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
     return driver.page_source() if hasattr(driver, "driver") else driver.page_source
+
+
+def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
+    """Capabilities as the Appium server reads them: each key in ``appium:options`` moves up with ``appium:``."""
+    options = caps.get("appium:options")
+    if not isinstance(options, dict):
+        return caps
+    rest = {k: v for k, v in caps.items() if k != "appium:options"}
+    return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
+
+
+def server_address(url: str) -> str:
+    """Normalized host and port from a driver server ``url`` for comparing endpoints."""
+    raw = url.strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw if "://" in raw else f"//{raw}")
+    host = (parsed.hostname or "").lower()
+    if host in {"127.0.0.1", "::1"}:
+        host = "localhost"
+    port = parsed.port
+    if port is None:
+        port = {"http": 80, "ws": 80, "https": 443, "wss": 443}.get(parsed.scheme.lower())
+    return f"{host}:{port}" if port is not None else host

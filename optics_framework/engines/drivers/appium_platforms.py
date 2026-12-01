@@ -17,6 +17,7 @@ from appium.options.ios import XCUITestOptions  # type: ignore
 from appium.options.common.base import AppiumOptions
 
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.utils import promote_appium_options as promote_appium_options
 
 # --- canonical platform keys (normalized `platformName`) --------------------
 ANDROID = "android"
@@ -121,13 +122,8 @@ def get_profile(platform_name: Any) -> PlatformProfile | None:
     return PROFILES.get(normalize_platform(platform_name))
 
 
-def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
-    """The capabilities as the Appium server reads them: each key in appium:options moves up with the appium: prefix."""
-    options = caps.get("appium:options")
-    if not isinstance(options, dict):
-        return caps
-    rest = {k: v for k, v in caps.items() if k != "appium:options"}
-    return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
+# ``promote_appium_options`` lives in ``optics_framework.common.utils`` so lower layers
+# (such as config validation) can normalize capabilities without importing drivers.
 
 
 def supported_platforms() -> str:
