@@ -709,7 +709,7 @@ class _NamedParamsContext(NamedTuple):
     param_is_list: Dict[str, bool]
 
 
-def _keyword_execution_params(session_id: str, keyword: str, param_list: List[str]) -> ExecutionParams:
+def _keyword_execution_params(session_id: str, keyword: str, param_list: List[str | None]) -> ExecutionParams:
     """Build ExecutionParams for a single keyword run."""
     return ExecutionParams(
         session_id=session_id,
@@ -801,16 +801,18 @@ def _build_positional_normalized(
 def _combo_to_positional_named(
     combo: tuple,
     ctx: _NamedParamsContext,
-) -> List[str]:
+) -> List[str | None]:
     """Map one named-param combo to positional args in method order."""
     combo_dict = dict(zip(ctx.provided_param_names, combo))
-    out: List[str] = []
+    out: List[str | None] = []
     for param_name in ctx.all_param_names:
         if param_name in combo_dict:
             out.append(combo_dict[param_name])
         elif param_name in ctx.param_defaults:
             default_val = ctx.param_defaults[param_name]
-            if ctx.param_is_list.get(param_name, False) and isinstance(default_val, list):
+            if default_val is None:
+                out.append(None)
+            elif ctx.param_is_list.get(param_name, False) and isinstance(default_val, list):
                 out.append(json.dumps(default_val))
             else:
                 out.append(default_val if isinstance(default_val, str) else str(default_val))
