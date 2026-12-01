@@ -737,6 +737,14 @@ def _decode_template_base64(value: str) -> bytes:
     return data
 
 
+def _read_bytes_if_exists(path: str) -> Optional[bytes]:
+    """Read bytes from an existing file (sync). Use via asyncio.to_thread in async code."""
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def _write_bytes_to_path(path: str, data: bytes) -> None:
     """Write bytes to a file (sync). Use via asyncio.to_thread in async code."""
     with open(path, "wb") as f:
@@ -1048,10 +1056,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         raise HTTPException(status_code=400, detail=str(e)) from e
     path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
     prev_path = session.inline_templates.get(body.name)
-    prev_bytes = None
-    if os.path.isfile(path):
-        with open(path, "rb") as f:
-            prev_bytes = f.read()
+    prev_bytes = await asyncio.to_thread(_read_bytes_if_exists, path)
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
     session.inline_templates[body.name] = path
     try:
@@ -1538,9 +1543,10 @@ async def workspace_generator(
         _adjust_active_streams(tracked_session, -1)
 
 
-async def _poll_session_event(current_session: Session, timeout: float) -> tuple[bool, Any]:
+async def _poll_session_event(current_session: Session, poll_timeout: float) -> tuple[bool, Any]:
     try:
-        return True, await asyncio.wait_for(current_session.event_queue.get(), timeout=timeout)
+        async with asyncio.timeout(poll_timeout):
+            return True, await current_session.event_queue.get()
     except asyncio.TimeoutError:
         return False, None
 
@@ -1558,13 +1564,13 @@ def _event_payload(status_val: str, message: str, execution_id: str = EXECUTION_
 
 
 async def _step_event_stream(
-    session_id: str, tracked_session: Session, timeout: float
+    session_id: str, tracked_session: Session, poll_timeout: float
 ) -> tuple[Optional[Session], Optional[Dict[str, str]], bool]:
     current_session = _active_stream_session(session_id)
     if not current_session:
         return None, None, True
     tracked_session = _swap_tracked_session(tracked_session, current_session)
-    received, event = await _poll_session_event(current_session, timeout)
+    received, event = await _poll_session_event(current_session, poll_timeout)
     if received:
         if event is None:
             return tracked_session, None, True

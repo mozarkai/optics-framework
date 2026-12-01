@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import binascii
 import os
 import re
 import shutil
@@ -101,7 +100,7 @@ def _decode_inline_templates(
     for idx, (name, encoded) in enumerate(inline_templates_b64.items()):
         try:
             raw = base64.b64decode(encoded)
-        except (binascii.Error, ValueError, TypeError) as exc:
+        except (ValueError, TypeError) as exc:
             raise OpticsError(
                 Code.E0503,
                 message=f"Invalid base64 encoding for inline template '{name}'.",
@@ -777,7 +776,7 @@ class SessionManager(SessionHandler):
 
     def terminate_all(self) -> None:
         """Terminates every session; one session failing to close does not spare the rest."""
-        for session_id in list(self._local_runtimes):
+        for session_id in tuple(self._local_runtimes):
             try:
                 self.terminate_session(session_id)
             except Exception as e:
