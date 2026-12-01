@@ -19,6 +19,7 @@ from optics_framework.common.utils import substitute_vars, var_refs, whole_var_n
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
 from optics_framework.common.logging_config import (
     is_secret_name,
+    is_secret_value,
     register_config_secret,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
@@ -60,7 +61,11 @@ COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
 TYPED_VALUE_PARAMS = {
     "enter_text": "text", "enter_number": "number", "enter_text_direct": "text", "enter_text_using_keyboard": "text_input",
 }
-VALUE_PARAMS = {**TYPED_VALUE_PARAMS, "assert_text": "expected"}
+VALUE_PARAMS = {
+    **TYPED_VALUE_PARAMS,
+    "assert_text": "expected",
+    "set_clipboard_text": "text",
+}
 _FOCUSING = frozenset({"press_element", "clear_element_text", "select_dropdown_option", *TYPED_VALUE_PARAMS})
 HIDDEN_PARAMS = ("event_name", "fail", "aoi_x", "aoi_y", "aoi_width", "aoi_height")
 ADVICE = {
@@ -959,11 +964,13 @@ class AgentSession:
         return after, verdict, error
 
     def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
-        """Whether the value ``p`` types goes into a secret field; if so, mask it in the log."""
+        """Whether the value ``p`` writes is secret (typed into a secret field, or marked ``@:``); if so, mask it."""
         written = _value(p.calls, VALUE_PARAMS)
-        secret = typed_secret(into, written, self.elements or ())
+        if not written:
+            return False
+        secret = typed_secret(into, written, self.elements or ()) or is_secret_value(written)
         if secret:
-            mask_typed_secret(written)
+            mask_typed_secret(utils.strip_sensitive_prefix(written))
         return secret
 
     async def _look(self, locators: list[str], deadline: float) -> list[Check]:
