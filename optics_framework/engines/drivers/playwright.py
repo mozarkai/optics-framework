@@ -984,14 +984,16 @@ class Playwright(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     async def _long_press_async(self, target: Any, seconds: float):
+        # A tab the press opens becomes self.page, and the release must reach the page that took the press.
+        page = self.page
         if isinstance(target, tuple):
-            await self.page.mouse.move(*target)
+            await page.mouse.move(*target)
         else:
             # hover waits until the element can take the pointer, as a click does, and leaves the mouse on it.
             await self._as_locator(target).hover(timeout=self.element_timeout_s() * 1000)
-        await self.page.mouse.down()
-        await self.page.wait_for_timeout(seconds * 1000)
-        await self.page.mouse.up()
+        await page.mouse.down()
+        await page.wait_for_timeout(seconds * 1000)
+        await page.mouse.up()
 
     def drag(self, source: Any, target: Any, event_name=None):
         self._refuse_touch("drag")
@@ -1005,11 +1007,12 @@ class Playwright(DriverInterface):
             await self._as_locator(source).drag_to(self._as_locator(target), timeout=self.element_timeout_s() * 1000)
             return
         # A point is where a screenshot showed it, so nothing may scroll: each end is pressed where it is now.
+        page = self.page
         start, end = await self._point_in_view(source), await self._point_in_view(target)
-        await self.page.mouse.move(*start)
-        await self.page.mouse.down()
-        await self.page.mouse.move(*end, steps=_DRAG_STEPS)
-        await self.page.mouse.up()
+        await page.mouse.move(*start)
+        await page.mouse.down()
+        await page.mouse.move(*end, steps=_DRAG_STEPS)
+        await page.mouse.up()
 
     async def _point_in_view(self, located: Any) -> tuple[float, float]:
         if isinstance(located, tuple):
@@ -1021,6 +1024,12 @@ class Playwright(DriverInterface):
             if 0 <= x < view["width"] and 0 <= y < view["height"]:
                 return x, y
         raise OpticsError(Code.E0401, message="The element is outside the page's view, so the drag cannot reach it.")
+
+    def supports(self, capability: str) -> bool:
+        """A touch profile refuses a long press and a drag, so an agent is not offered them there."""
+        if self._touch and capability in ("long_press", "drag"):
+            return False
+        return super().supports(capability)
 
     def _refuse_touch(self, gesture: str) -> None:
         """A phone profile's page reads touches, and Playwright's touch screen only taps."""
