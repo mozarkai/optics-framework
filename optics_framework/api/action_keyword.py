@@ -835,17 +835,25 @@ class ActionKeyword:
         routed = getattr(self.driver, "instances", None)
         return routed[0] if isinstance(routed, list) and len(routed) == 1 else None
 
-    def _to_center(self, located: Any) -> tuple[int, int]:
-        """Return the (x, y) viewport centre of a located element, whatever form it takes."""
-        if isinstance(located, tuple):
-            return int(located[0]), int(located[1])
+    @staticmethod
+    def _selenium_parent(located: Any) -> Any:
         # Selenium WebElements report document coordinates via .location, while W3C viewport
         # actions expect viewport coordinates. Appium drivers expose .contexts on their class
         # and already report screen coordinates via .location/.size.
         parent = getattr(located, "parent", None)
         if parent is not None and not hasattr(type(parent), "contexts") and callable(getattr(parent, "execute_script", None)):
+            return parent
+        return None
+
+    def _to_center(self, located: Any, *, scroll: bool = True) -> tuple[int, int]:
+        """Return the (x, y) viewport centre of a located element, whatever form it takes."""
+        if isinstance(located, tuple):
+            return int(located[0]), int(located[1])
+        parent = self._selenium_parent(located)
+        if parent is not None:
+            scroll_js = "arguments[0].scrollIntoView({block: 'nearest', inline: 'nearest'});" if scroll else ""
             rect = parent.execute_script(
-                "arguments[0].scrollIntoView({block: 'nearest', inline: 'nearest'});"
+                f"{scroll_js}"
                 "const r = arguments[0].getBoundingClientRect();"
                 "return {x: r.left + r.width / 2, y: r.top + r.height / 2};",
                 located,
@@ -908,9 +916,9 @@ class ActionKeyword:
         dur = _positive(duration_ms, "duration_ms")
 
         def attempt() -> None:
-            def capture_start(located: Any) -> tuple[int, int, Any]:
+            def capture_start(located: Any) -> tuple[Any, int, int, Any]:
                 x, y = self._to_center(located)
-                return x, y, self._routed_driver()
+                return located, x, y, self._routed_driver()
 
             start = self._locate_and_act(
                 element, "drag_from_element", capture_start, (to_element, duration_ms),
@@ -918,7 +926,7 @@ class ActionKeyword:
             )
             if start is None:
                 return
-            sx, sy, start_driver = start
+            start_located, sx, sy, start_driver = start
 
             def act(located: Any) -> None:
                 dest_driver = self._routed_driver()
@@ -928,9 +936,15 @@ class ActionKeyword:
                         message=f"Drag destination '{to_element}' was located on a different driver than '{element}'",
                     )
                 ex, ey = self._to_center(located)
-                internal_logger.info(f"Dragging from ({sx}, {sy}) to ({ex}, {ey})")
+                # Scrolling the destination into view on Selenium can shift the source's viewport position.
+                start_x, start_y = (
+                    self._to_center(start_located, scroll=False)
+                    if self._selenium_parent(start_located) is not None
+                    else (sx, sy)
+                )
+                internal_logger.info(f"Dragging from ({start_x}, {start_y}) to ({ex}, {ey})")
                 with self.driver.routed_to(start_driver):
-                    self.driver.drag_coordinates(sx, sy, ex, ey, dur, event_name=event_name)
+                    self.driver.drag_coordinates(start_x, start_y, ex, ey, dur, event_name=event_name)
 
             self._locate_and_act(
                 to_element, "drag_from_element", act, (element, duration_ms),

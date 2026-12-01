@@ -190,6 +190,31 @@ class TestDragFromElement:
         action.drag_from_element("From", "To", duration_ms="600")
         assert phone.drags == [(10, 60, 80, 90, 600)]
 
+    def test_drag_rereads_selenium_source_after_destination_scrolls_viewport(self, keywords, monkeypatch):
+        from types import SimpleNamespace
+
+        phone, action = keywords(Node("From", (100, 400)), Node("To", (100, 710)))
+        source = action.element_source.instances[0]
+        state = {"scroll_y": 0}
+        scripts: list[str] = []
+
+        def execute_script(script, el):
+            scripts.append(script)
+            if "scrollIntoView" in script and el.doc_y + 10 > state["scroll_y"] + 600:
+                state["scroll_y"] = el.doc_y + 10 - 600
+            return {"x": el.doc_x, "y": el.doc_y - state["scroll_y"]}
+
+        parent = SimpleNamespace(execute_script=execute_script)
+        els = {
+            "From": SimpleNamespace(doc_x=100, doc_y=400, location={"x": 90, "y": 390}, size={"width": 20, "height": 20}, parent=parent),
+            "To": SimpleNamespace(doc_x=100, doc_y=710, location={"x": 90, "y": 700}, size={"width": 20, "height": 20}, parent=parent),
+        }
+        monkeypatch.setattr(source, "locate", lambda name, index=0: els[name])
+
+        action.drag_from_element("From", "To", duration_ms="600")
+        assert phone.drags == [(100, 280, 100, 590, 600)]
+        assert "scrollIntoView" not in scripts[-1]
+
     @pytest.mark.parametrize("start,end,duration_ms,expected_code", [
         ("MissingStart", "To", "600", Code.E0201),
         ("From", "MissingDest", "600", Code.E0201),
