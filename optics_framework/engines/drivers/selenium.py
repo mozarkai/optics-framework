@@ -1,5 +1,6 @@
 from selenium import webdriver
 from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, WebDriverException
+from urllib3.exceptions import HTTPError as Urllib3HTTPError
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
@@ -473,7 +474,7 @@ class SeleniumDriver(DriverInterface):
         if self.driver is not None:
             try:
                 url = self.driver.current_url
-            except WebDriverException:
+            except (WebDriverException, Urllib3HTTPError, OSError):
                 url = None
         return WebPopupScreen(source, app_id=app_id_from_url(url))
 

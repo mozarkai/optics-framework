@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 from selenium.common.exceptions import WebDriverException
+from urllib3.exceptions import MaxRetryError
+from urllib3.poolmanager import PoolManager
 
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.eventSDK import EventSDK
@@ -61,6 +63,10 @@ class TestReadableAndMeta:
 
     @pytest.mark.parametrize(("url", "expected"), [
         pytest.param("https://shop.example.com:8443/checkout?token=secret", "shop.example.com:8443", id="https with port and query"),
+        pytest.param("https://alice:s3cr3t@shop.example.com:8443/cart", "shop.example.com:8443", id="credentials stripped with port"),
+        pytest.param("https://alice:s3cr3t@shop.example.com/cart", "shop.example.com", id="credentials stripped without port"),
+        pytest.param("http://[::1]:8080/test", "[::1]:8080", id="IPv6 with port"),
+        pytest.param("http://[2001:db8::1]/", "[2001:db8::1]", id="IPv6 without port"),
         pytest.param("http://localhost:3000/login", "localhost:3000", id="localhost"),
         pytest.param("file:///tmp/index.html", None, id="file URL"),
         pytest.param(None, None, id="None URL"),
@@ -91,6 +97,18 @@ class TestVisibilityAndDialog:
     def test_dialog_metadata(self, source, expected):
         screen = WebPopupScreen(source)
         assert (screen.has_dialog(), screen.kind(), screen.popup_text(), screen.popup_title()) == expected
+
+    def test_nested_html_text_preserves_document_order(self):
+        html = '<html><body><p>Click <a href="#">here</a> to continue</p></body></html>'
+        screen = WebPopupScreen(html)
+        assert screen.text == "Click here to continue"
+        assert screen.matches(PopupDetect(text_contains=["Click here to continue"])) == ["text_contains"]
+
+    def test_repeated_visible_words_are_preserved(self):
+        html = "<html><body><span>you'll</span> <span>see</span> <span>you'll</span> <span>save</span></body></html>"
+        screen = WebPopupScreen(html)
+        assert screen.text == "you'll see you'll save"
+        assert screen.matches(PopupDetect(text_contains=["you'll see you'll save"])) == ["text_contains"]
 
     def test_point_of_always_returns_none_for_locate_path(self):
         assert WebPopupScreen(COOKIE_DIALOG_HTML).point_of("css=#accept-cookies") is None
@@ -127,6 +145,17 @@ class TestMatches:
 
     def test_css_skips_hidden_element(self):
         assert WebPopupScreen(PLAIN_HTML).matches(PopupDetect(css="div[hidden]")) is None
+
+    @pytest.mark.parametrize("html", [
+        pytest.param('<html><body><div hidden><button id="x">Go</button></div></body></html>', id="hidden ancestor"),
+        pytest.param('<html><body><div inert><button id="x">Go</button></div></body></html>', id="inert ancestor"),
+        pytest.param('<html><body><div aria-hidden="true"><button id="x">Go</button></div></body></html>', id="aria-hidden ancestor"),
+        pytest.param('<html><body><dialog><button id="x">Go</button></dialog></body></html>', id="closed dialog ancestor"),
+    ])
+    def test_xpath_skips_hidden_ancestors(self, html):
+        screen = WebPopupScreen(html)
+        assert screen.matches(PopupDetect(xpath="//button[@id='x']")) is None
+        assert screen.missed == "xpath"
 
     def test_unreadable_screen_matches_nothing(self):
         assert WebPopupScreen(None).matches(PopupDetect(css="#cookie-banner")) is None
@@ -207,3 +236,13 @@ class TestDriverPopupScreenHook:
         fallback_screen = driver.popup_screen(PLAIN_HTML)
         assert isinstance(fallback_screen, WebPopupScreen)
         assert fallback_screen.app_id is None
+
+        class _UnreachableGrid:
+            @property
+            def current_url(self):
+                raise MaxRetryError(PoolManager(), "http://localhost:4444/wd/hub", reason=OSError("refused"))
+
+        driver.driver = _UnreachableGrid()
+        grid_screen = driver.popup_screen(PLAIN_HTML)
+        assert isinstance(grid_screen, WebPopupScreen)
+        assert grid_screen.app_id is None

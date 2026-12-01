@@ -160,6 +160,9 @@ class AppiumScreen:
         """The detect keys that matched when every one given did, else None; ``missed`` names the key that did not."""
         found: List[str] = []
         self.missed = ""
+        if detect.css:
+            self.missed = "css"
+            return None
         if detect.text_contains:
             lowered = self.text.lower()
             if not any(t.lower() in lowered for t in detect.text_contains):

@@ -157,6 +157,15 @@ class TestMatches:
         assert screen.matches(PopupDetect(xpath="//*")) is None
         assert screen.missed == "xpath"
 
+    @pytest.mark.parametrize("detect", [
+        pytest.param(PopupDetect(css="#rate-us"), id="css only"),
+        pytest.param(PopupDetect(text_contains=["Rate Us"], css="#rate-us"), id="mixed text_contains and css"),
+    ])
+    def test_css_rules_are_rejected(self, detect):
+        screen = AppiumScreen(RATE_US)
+        assert screen.matches(detect) is None
+        assert screen.missed == "css"
+
 
 class TestAddAlert:
     def test_add_alert_to_no_page_source(self):

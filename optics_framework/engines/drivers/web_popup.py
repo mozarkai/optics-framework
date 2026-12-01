@@ -1,4 +1,4 @@
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 import soupsieve
@@ -16,10 +16,16 @@ _HTML_PARSER = etree.HTMLParser(encoding="utf-8")
 
 
 def app_id_from_url(url: Optional[str]) -> Optional[str]:
-    """Return the host:port of ``url`` (never query/path), or None when unavailable."""
+    """Return host[:port] of ``url`` with credentials stripped, or None when unavailable."""
     if not url:
         return None
-    return urlsplit(url).netloc or None
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    if not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{host}:{parsed.port}" if parsed.port is not None else host
 
 
 def _is_hidden(node: Any) -> bool:
@@ -47,20 +53,36 @@ def _visible_walk(root: Any) -> Iterator[Any]:
         stack.extend(reversed(list(node)))
 
 
-def _visible_texts(root: Any) -> List[str]:
-    """Collect normalized visible text fragments from ``root``, excluding hidden subtrees."""
-    seen: Dict[str, None] = {}
-    for node in _visible_walk(root):
-        if node.text:
-            cleaned = " ".join(node.text.split())
+def _collect_visible_texts(node: Any, out: List[str]) -> None:
+    if _is_hidden(node):
+        return
+    if node.text:
+        cleaned = " ".join(node.text.split())
+        if cleaned:
+            out.append(cleaned)
+    for child in node:
+        _collect_visible_texts(child, out)
+        if child.tail:
+            cleaned = " ".join(child.tail.split())
             if cleaned:
-                seen.setdefault(cleaned)
-        for child in node:
-            if child.tail:
-                cleaned = " ".join(child.tail.split())
-                if cleaned:
-                    seen.setdefault(cleaned)
-    return list(seen)
+                out.append(cleaned)
+
+
+def _visible_texts(root: Any) -> List[str]:
+    """Collect normalized visible text fragments from ``root`` in document order, preserving repeats."""
+    out: List[str] = []
+    _collect_visible_texts(root, out)
+    return out
+
+
+def _is_visible_lxml(node: Any) -> bool:
+    """True when an lxml node (or text/attribute parent) has no hidden, inert, aria-hidden, or closed <dialog> ancestor."""
+    cur = node if isinstance(getattr(node, "tag", None), str) else getattr(node, "getparent", lambda: None)()
+    while cur is not None:
+        if _is_hidden(cur):
+            return False
+        cur = cur.getparent()
+    return True
 
 
 def _is_visible_bs4(tag: Any) -> bool:
@@ -172,10 +194,13 @@ class WebPopupScreen:
         if self.root is None:
             return False
         try:
-            return bool(self.root.xpath(expr))
+            result = self.root.xpath(expr)
         except etree.XPathError as e:
             internal_logger.debug("Popup guard: xpath %r is not valid: %s", expr, e)
             return False
+        if isinstance(result, list):
+            return any(_is_visible_lxml(item) for item in result)
+        return bool(result)
 
     def matches(self, detect: PopupDetect) -> Optional[List[str]]:
         """The detect keys that matched when every one given did, else None; ``missed`` names the key that did not."""
