@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 import textwrap
 
@@ -8,6 +9,7 @@ from optics_framework.helper import live as live_mod
 from optics_framework.helper.live import LiveController
 from optics_framework.common.config_handler import Config, DependencyConfig
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.session_manager import SessionManager
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
 
@@ -115,25 +117,41 @@ def _fake_run(adb_out="", ios_out="", missing=()):
 
 
 class TestDeviceListing:
-    def test_list_android_devices(self, monkeypatch):
-        monkeypatch.setattr(live_mod.subprocess, "run", _fake_run(adb_out=_ADB_OUT))
-        assert LiveController.list_android_devices() == ["emulator-5554", "ABCD1234"]
+    @pytest.mark.parametrize(
+        ("adb_out", "ios_out", "missing", "expected"),
+        [
+            (_ADB_OUT, _IDEVICE_OUT, (), [
+                ("emulator-5554", "android"), ("ABCD1234", "android"),
+                ("00008030-001A2D3E1234567A", "ios"), ("00008101-AABBCCDDEEFF0011", "ios"),
+            ]),
+            ("", _IDEVICE_OUT, ("adb",), [
+                ("00008030-001A2D3E1234567A", "ios"), ("00008101-AABBCCDDEEFF0011", "ios"),
+            ]),
+            ("", "", ("adb", "idevice_id"), []),
+        ],
+    )
+    def test_list_devices(self, monkeypatch, adb_out, ios_out, missing, expected):
+        ctrl = _shell("appium", {"platformName": "Android"})
+        manager = SessionManager()
+        session_id = manager.create_session(ctrl.config, None, None, None, None)
+        ctrl.session = manager.get_session(session_id)
+        commands = []
+        fake_run = _fake_run(adb_out, ios_out, missing)
 
-    def test_missing_tools_degrade_gracefully(self, monkeypatch):
-        monkeypatch.setattr(
-            live_mod.subprocess, "run", _fake_run(missing=("adb", "idevice_id"))
-        )
-        assert LiveController.list_android_devices() == []
-        assert LiveController.list_ios_devices() == []
-        assert LiveController.list_devices() == []
+        def run(cmd, **kwargs):
+            commands.append(cmd)
+            return fake_run(cmd, **kwargs)
 
-    def test_only_ios_present(self, monkeypatch):
-        # adb returns nothing, idevice_id has devices -> /device still shows the iOS ones.
-        monkeypatch.setattr(live_mod.subprocess, "run", _fake_run(ios_out=_IDEVICE_OUT))
-        assert LiveController.list_devices() == [
-            ("00008030-001A2D3E1234567A", "ios"),
-            ("00008101-AABBCCDDEEFF0011", "ios"),
-        ]
+        monkeypatch.setattr(subprocess, "run", run)
+        try:
+            assert ctrl.list_devices() == expected
+            commands.clear()
+            assert ctrl.list_android_devices() == [
+                serial for serial, platform in expected if platform == "android"
+            ]
+            assert commands == [["adb", "devices"]]
+        finally:
+            manager.terminate_session(session_id)
 
 
 class _FakeManager:
