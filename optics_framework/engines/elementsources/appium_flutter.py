@@ -19,7 +19,7 @@ _INTEGRATION_BY = {
     "tooltip": "-flutter tooltip",
     "type": "-flutter type",
 }
-_RENDER_NODE_RE = re.compile(r"^[│├└─\s]*([A-Za-z_]\w*)(?:#[0-9a-fA-F]+)?")
+_RENDER_NODE_RE = re.compile(r"^[│├└─\s]*([A-Za-z_]\w*)#[0-9a-fA-F]+\b")
 _RENDER_SIZE_RE = re.compile(r"size:\s*Size\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)")
 _RENDER_OFFSET_RE = re.compile(r"offset:\s*Offset\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)")
 _RENDER_TEXT_RE = re.compile(r'(?:text|label):\s*"([^"]*)"')
@@ -96,7 +96,7 @@ def parse_render_tree(render_tree: Any) -> list[dict[str, Any]]:
 
     for line in render_tree.splitlines():
         node_match = _RENDER_NODE_RE.match(line)
-        if node_match and "#" in line:
+        if node_match:
             flush()
             current = {"class": node_match.group(1), "actions": ["tap"]}
             offset = None
@@ -248,35 +248,59 @@ class AppiumFlutter(ElementSourceInterface):
                     return False
                 if not matches:
                     return False
-                return any(self._is_integration_element_visible(m) for m in matches) if visible else True
+                return any(self._is_integration_element_visible(driver, m) for m in matches) if visible else True
         finder = serialize_flutter_finder(kind, value)
         try:
             driver.execute_script("flutter:waitFor", finder, _CHECK_TIMEOUT_MS)
             if not visible:
                 return True
-            top_left = driver.execute_script("flutter:getTopLeft", finder)
-            bottom_right = driver.execute_script("flutter:getBottomRight", finder)
-            return self._has_positive_bounds(top_left, bottom_right)
+            top_left = driver.execute_script("flutter:getOffset", finder, {"offsetType": "topLeft"})
+            bottom_right = driver.execute_script("flutter:getOffset", finder, {"offsetType": "bottomRight"})
+            return self._has_positive_bounds(top_left, bottom_right, driver=driver)
         except WebDriverException as e:
             raise_if_session_dead(e)
             return False
 
-    @staticmethod
-    def _is_integration_element_visible(element: Any) -> bool:
+    @classmethod
+    def _is_integration_element_visible(cls, driver: Any, element: Any) -> bool:
         displayed = getattr(element, "is_displayed", None)
         if callable(displayed) and not displayed():
             return False
         rect = getattr(element, "rect", None) or {}
-        return rect.get("width", 0) > 0 and rect.get("height", 0) > 0
+        x, y = rect.get("x", 0), rect.get("y", 0)
+        width, height = rect.get("width", 0), rect.get("height", 0)
+        if width <= 0 or height <= 0:
+            return False
+        return cls._intersects_viewport(x, y, x + width, y + height, driver)
 
-    @staticmethod
-    def _has_positive_bounds(top_left: Any, bottom_right: Any) -> bool:
+    @classmethod
+    def _has_positive_bounds(cls, top_left: Any, bottom_right: Any, *, driver: Any = None) -> bool:
         if not isinstance(top_left, dict) or not isinstance(bottom_right, dict):
             return False
-        return (
-            bottom_right.get("dx", 0) > top_left.get("dx", 0)
-            and bottom_right.get("dy", 0) > top_left.get("dy", 0)
-        )
+        x1, y1 = top_left.get("dx"), top_left.get("dy")
+        x2, y2 = bottom_right.get("dx"), bottom_right.get("dy")
+        if not all(isinstance(v, (int, float)) for v in (x1, y1, x2, y2)):
+            return False
+        if x2 <= x1 or y2 <= y1:
+            return False
+        return cls._intersects_viewport(x1, y1, x2, y2, driver)
+
+    @staticmethod
+    def _intersects_viewport(x1: float, y1: float, x2: float, y2: float, driver: Any) -> bool:
+        if x2 <= 0 or y2 <= 0:
+            return False
+        get_size = getattr(driver, "get_window_size", None)
+        if not callable(get_size):
+            return True
+        try:
+            win = get_size()
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            return True
+        if not isinstance(win, dict):
+            return True
+        win_w, win_h = win.get("width", 0), win.get("height", 0)
+        return (win_w <= 0 or x1 < win_w) and (win_h <= 0 or y1 < win_h)
 
     def get_interactive_elements(self, filter_config: Optional[list[str]] = None, compact: bool = False) -> list[dict[str, Any]]:
         if self.driver is None or not self.driver.has_flutter_context():

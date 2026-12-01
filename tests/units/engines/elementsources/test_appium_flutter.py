@@ -40,6 +40,7 @@ class _FakeFlutterWebDriver:
         centers: dict[str, tuple[float, float]] | None = None,
         texts: dict[str, str] | None = None,
         bounds: dict[str, tuple[tuple[float, float], tuple[float, float]]] | None = None,
+        window_size: dict[str, int] | None = None,
         render_tree: str = "",
         integration_elements: dict[tuple[str, str], list[object]] | None = None,
     ):
@@ -50,9 +51,13 @@ class _FakeFlutterWebDriver:
         self._centers = centers or {}
         self._texts = texts or {}
         self._bounds = bounds or {}
+        self._window_size = window_size or {"width": 400, "height": 800}
         self._render_tree = render_tree
         self._integration_elements = integration_elements or {}
         self.switch_to = _FakeSwitchTo(self)
+
+    def get_window_size(self) -> dict[str, int]:
+        return dict(self._window_size)
 
     def execute_script(self, script: str, *args):
         if script == "flutter:getRenderTree":
@@ -67,12 +72,11 @@ class _FakeFlutterWebDriver:
                 raise WebDriverException(f"Widget not found: {finder}")
             dx, dy = self._centers[finder]
             return {"dx": dx, "dy": dy}
-        if script == "flutter:getTopLeft":
-            tl, _ = self._bounds[finder]
-            return {"dx": tl[0], "dy": tl[1]}
-        if script == "flutter:getBottomRight":
-            _, br = self._bounds[finder]
-            return {"dx": br[0], "dy": br[1]}
+        if script == "flutter:getOffset":
+            offset_type = (args[1] or {}).get("offsetType") if len(args) > 1 and isinstance(args[1], dict) else None
+            tl, br = self._bounds[finder]
+            dx, dy = tl if offset_type == "topLeft" else br
+            return {"dx": dx, "dy": dy}
         if script == "flutter:getText":
             return self._texts.get(finder)
         raise WebDriverException(f"Unsupported script: {script}")
@@ -189,7 +193,7 @@ def test_appium_flutter_assertions_and_render_tree():
         "RenderParagraph#a1b2c\n"
         "  offset: Offset(10.0, 20.0)\n"
         "  size: Size(100.0, 40.0)\n"
-        '  text: "Submit"\n'
+        '  text: "Color #fff"\n'
     )
     fake_wd = _FakeFlutterWebDriver(centers={finder: (60, 40)}, render_tree=render_tree)
     appium = _appium_with_fake(fake_wd)
@@ -202,25 +206,28 @@ def test_appium_flutter_assertions_and_render_tree():
         source.assert_elements(["semantics=Submit", "key=missing"], rule="all")
 
     elements = source.get_interactive_elements()
-    assert elements == [{"class": "RenderParagraph", "actions": ["tap"], "text": "Submit", "bounds": "[10,20][110,60]"}]
+    assert elements == [{"class": "RenderParagraph", "actions": ["tap"], "text": "Color #fff", "bounds": "[10,20][110,60]"}]
     assert parse_render_tree("") == []
 
 
-def test_appium_flutter_visibility_checks_bounds():
+def test_appium_flutter_visibility_checks_bounds_and_viewport():
     visible_finder = serialize_flutter_finder("key", "shown")
     hidden_finder = serialize_flutter_finder("key", "zero_size")
+    offscreen_finder = serialize_flutter_finder("key", "offscreen")
     fake_wd = _FakeFlutterWebDriver(
         bounds={
             visible_finder: ((10.0, 20.0), (110.0, 60.0)),
             hidden_finder: ((10.0, 20.0), (10.0, 20.0)),
+            offscreen_finder: ((10.0, 900.0), (110.0, 950.0)),
         },
+        window_size={"width": 400, "height": 800},
     )
     appium = _appium_with_fake(fake_wd)
     source = AppiumFlutter(driver=appium)
 
-    assert source.check_elements(["key=shown", "key=zero_size"], visible=False) == [True, True]
-    assert source.check_elements(["key=shown", "key=zero_size"], visible=True) == [True, False]
+    assert source.check_elements(["key=shown", "key=zero_size", "key=offscreen"], visible=False) == [True, True, True]
+    assert source.check_elements(["key=shown", "key=zero_size", "key=offscreen"], visible=True) == [True, False, False]
     ok, _ = source.assert_elements_visible(["key=shown"], rule="all")
     assert ok is True
     with pytest.raises(TimeoutError):
-        source.assert_elements_visible(["key=zero_size"], rule="all")
+        source.assert_elements_visible(["key=offscreen"], rule="all")
