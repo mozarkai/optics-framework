@@ -130,7 +130,8 @@ class TestVisualGroundingStrategy:
         assert results[0].annotated_frame is not None
         assert len(model.calls) == 1
         call = model.calls[0]
-        assert call["images"] and call["images"][0].startswith(b"\x89PNG")
+        assert call["images"]
+        assert call["images"][0].startswith(b"\x89PNG")
         assert call["system"] == VISUAL_GROUNDING_SYSTEM
         assert call["response_schema"] == VISUAL_GROUNDING_RESPONSE_SCHEMA
         assert "the blue Pay button" in call["prompt"]
@@ -163,16 +164,18 @@ class TestVisualGroundingStrategy:
 
     def test_model_not_found_result_never_yields_a_tap_point(self):
         manager, _, _ = _manager({"found": False, "bbox": None})
+        lookup = manager.locate("visual:the blue Pay button")
         with pytest.raises(OpticsError) as caught:
-            list(manager.locate("visual:the blue Pay button"))
+            next(lookup)
         assert caught.value.code == Code.E0201
 
     def test_invalid_model_box_is_a_provider_response_error(self):
         manager, _, _ = _manager(
             {"found": True, "bbox": {"x_min": -0.2, "y_min": 0.2, "x_max": 0.6, "y_max": 0.6}}
         )
+        lookup = manager.locate("visual:the blue Pay button")
         with pytest.raises(OpticsError) as caught:
-            list(manager.locate("visual:the blue Pay button"))
+            next(lookup)
         assert caught.value.code == Code.E0801
 
     def test_regular_locators_do_not_call_the_visual_model(self):
@@ -181,7 +184,8 @@ class TestVisualGroundingStrategy:
 
         results = list(manager.locate("Submit"))
 
-        assert results and results[0].value.text == "Submit"
+        assert results
+        assert results[0].value.text == "Submit"
         assert model.calls == []
 
     def test_visual_presence_assertion_uses_the_same_grounding_strategy(self):
@@ -213,8 +217,9 @@ class TestVisualGroundingStrategy:
         manager = StrategyManager(
             InstanceFallback([source]), None, None, llm_provider=lambda: model
         )
+        lookup = manager.locate("visual:the blue Pay button")
         with pytest.raises(OpticsError) as caught:
-            list(manager.locate("visual:the blue Pay button"))
+            next(lookup)
         assert caught.value.code == Code.E0801
 
     def test_visual_locator_does_not_use_automatic_vision_polling(self):
@@ -226,16 +231,18 @@ class TestVisualGroundingStrategy:
         source = PhoneSource(phone, PhoneDriver(phone))
         manager = StrategyManager(InstanceFallback([source]), None, None)
 
+        lookup = manager.locate("visual:the blue Pay button")
         with pytest.raises(OpticsError) as caught:
-            list(manager.locate("visual:the blue Pay button"))
+            next(lookup)
 
         assert caught.value.code == Code.E0201
         assert "llm_models" in (caught.value.hint or "")
 
     def test_empty_visual_locator_is_a_validation_error(self):
         manager, _, _ = _manager(_match())
+        lookup = manager.locate("visual:")
         with pytest.raises(OpticsError) as caught:
-            list(manager.locate("visual:"))
+            next(lookup)
         assert caught.value.code == Code.E0205
 
     def test_visual_locator_press_uses_the_existing_coordinate_action_path(self, tmp_path):
