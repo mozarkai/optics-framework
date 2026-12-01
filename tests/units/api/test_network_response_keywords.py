@@ -871,3 +871,76 @@ def test_truncated_body_does_not_shadow_envelope_metadata_jsonpath(monkeypatch):
         assert actual["status"] == 200
     finally:
         cleanup()
+
+
+@pytest.mark.parametrize(
+    "param_name",
+    [
+        "token",
+        "access_token",
+        "id_token",
+        "refresh_token",
+        "api_key",
+        "apikey",
+        "password",
+        "passwd",
+        "secret",
+        "client_secret",
+        "authorization",
+        "auth",
+        "session",
+        "session_id",
+    ],
+)
+def test_redact_url_secrets_redacts_all_sensitive_params_and_credentials(param_name):
+    from optics_framework.common import utils
+
+    raw = f"https://alice:s3cr3t@shop.test:8443/api/cb?{param_name}=secret_val&page=2#frag"
+    redacted = utils.redact_url_secrets(raw)
+    assert redacted == f"https://shop.test:8443/api/cb?{param_name}=<redacted>&page=2#frag"
+    for leak in ("alice", "s3cr3t", "secret_val"):
+        assert leak not in redacted
+
+
+def test_redact_url_secrets_edge_cases():
+    from optics_framework.common import utils
+
+    # Case-insensitive, duplicate, and URL-encoded parameter names/values.
+    encoded = "https://shop.test/cb?ToKeN=v1&token=v2&api%5Fkey=my%20secret&tag=a&tag=b&q=ok%20go"
+    assert utils.redact_url_secrets(encoded) == (
+        "https://shop.test/cb?ToKeN=<redacted>&token=<redacted>&api_key=<redacted>&tag=a&tag=b&q=ok+go"
+    )
+    assert "my secret" not in utils.redact_url_secrets(encoded)
+
+    # URLs without credentials or sensitive parameters remain unchanged.
+    clean = "https://shop.test:8443/api/health?page=2&sort=asc#top"
+    assert utils.redact_url_secrets(clean) == clean
+
+    # Malformed URLs do not leak credentials.
+    malformed = "https://alice:s3cr3t@[::1"
+    redacted_malformed = utils.redact_url_secrets(malformed)
+    assert redacted_malformed == "<unparsable url>"
+    assert "s3cr3t" not in redacted_malformed
+
+
+def test_serialized_response_redacts_url_while_matching_uses_raw_url(monkeypatch):
+    _session, page, driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        raw_url = "https://alice:s3cr3t@shop.test:8443/api/auth?Token=tok123&page=2#done"
+        driver.run(page.emit_async("response", FakeResponse(raw_url, status=200, body='{"ok": true}')))
+        res = keywords.action_keyword.wait_for_network_response("exact:" + raw_url, timeout="1")
+        assert res["url"] == "https://shop.test:8443/api/auth?Token=<redacted>&page=2#done"
+        serialized = json.dumps(res)
+        for secret in ("alice", "s3cr3t", "tok123"):
+            assert secret not in serialized
+
+        # Regex and substring matching against query parameters still match internal raw URL.
+        driver.run(page.emit_async("response", FakeResponse(raw_url, status=200, body='{"ok": true}')))
+        regex_res = keywords.action_keyword.wait_for_network_response(r"regex:Token=tok123", timeout="1")
+        assert regex_res["url"] == "https://shop.test:8443/api/auth?Token=<redacted>&page=2#done"
+
+        driver.run(page.emit_async("response", FakeResponse(raw_url, status=200, body='{"ok": true}')))
+        sub_res = keywords.action_keyword.wait_for_network_response("tok123", timeout="1")
+        assert sub_res["url"] == "https://shop.test:8443/api/auth?Token=<redacted>&page=2#done"
+    finally:
+        cleanup()

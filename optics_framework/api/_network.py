@@ -100,7 +100,7 @@ def serialize_captured_response(record: CapturedNetworkResponse) -> dict[str, An
         except (json.JSONDecodeError, TypeError):
             body_value = record.body
     return {
-        "url": record.url,
+        "url": utils.redact_url_secrets(record.url),
         "method": record.method,
         "status": record.status,
         "headers": utils.redact_headers(record.headers),

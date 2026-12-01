@@ -14,7 +14,7 @@ from datetime import timezone, timedelta
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 import inspect
 from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
@@ -524,6 +524,49 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
         key: (REDACTED_HEADER_VALUE if str(key).strip().lower() in SENSITIVE_HEADERS else value)
         for key, value in headers.items()
     }
+
+
+SENSITIVE_QUERY_PARAMS = frozenset({
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "api_key",
+    "apikey",
+    "password",
+    "passwd",
+    "secret",
+    "client_secret",
+    "authorization",
+    "auth",
+    "session",
+    "session_id",
+})
+
+
+def redact_url_secrets(url: str) -> str:
+    """Strip URL userinfo credentials and redact sensitive query parameter values."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<unparsable url>"
+
+    netloc = parts.netloc.rsplit("@", 1)[1] if "@" in parts.netloc else parts.netloc
+    query = parts.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        if any(key.strip().lower() in SENSITIVE_QUERY_PARAMS for key, _ in pairs):
+            rendered: list[str] = []
+            for key, value in pairs:
+                if key.strip().lower() in SENSITIVE_QUERY_PARAMS:
+                    rendered.append(f"{quote_plus(key)}={REDACTED_HEADER_VALUE}")
+                else:
+                    rendered.append(urlencode([(key, value)]))
+            query = "&".join(rendered)
+
+    if netloc == parts.netloc and query == parts.query:
+        return url
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
 def get_timestamp():
