@@ -705,7 +705,8 @@ class LiveController:
         element = str(bound.get("element", ""))
         var = utils.whole_var_name(element) or ""
         locators = (self.session.elements.get_element(var) if var and self.session.elements else None) or [element]
-        named = (None, None, (var, *locators)) if element else None
+        # An empty raw stands for an unknown field, which is_secret judges by every secret field on the screen.
+        named = (None, None, tuple(raw for raw in (var, *locators) if raw)) if element else None
         if not bound.get(value_param):
             return bound, named, None
         row, snap, raws = self._focus.into(named, self._screen)

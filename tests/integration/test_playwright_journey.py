@@ -358,6 +358,25 @@ async def test_mcp_rows_show_what_a_field_holds_but_never_a_password():
     assert '= "Small"' in seen.content[0].text
 
 
+def test_live_saves_a_typed_email_and_redacts_only_the_password(tmp_path):
+    from optics_framework.helper.live import ActionStatus, LiveController
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    live = LiveController(str(tmp_path))
+    try:
+        for step in (f"Launch App {STORE_URL}", "Enter Text Email ava@example.com", "Enter Text Password secret"):
+            assert live.run_keyword(step).status is ActionStatus.PASS, step
+        saved = live.save("SignIn", "SignInFlow")
+    finally:
+        live.teardown()
+
+    modules = pathlib.Path(saved.modules_path).read_text(encoding="utf-8")
+    elements = pathlib.Path(saved.elements_path).read_text(encoding="utf-8")
+    assert "Enter Text,Email,ava@example.com" in modules
+    assert "Enter Text,Password,${password_value}" in modules
+    assert "password_value,<redacted>" in elements
+    assert "ava@example.com" not in elements
+
+
 async def test_mcp_selects_an_option_of_a_native_list():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
