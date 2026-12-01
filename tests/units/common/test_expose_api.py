@@ -149,3 +149,30 @@ def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
     assert resp.status_code == 200
     assert resp.json()["variables"] == {}
+
+
+def test_create_session_loads_project_config_yaml_and_allows_overrides(monkeypatch, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "file_log: true\n"
+        "log_level: INFO\n"
+        "strict_element_match: true\n"
+        "driver_sources:\n"
+        "  - appium:\n"
+        "      enabled: true\n"
+        "      url: http://localhost:4723\n"
+        "elements_sources:\n"
+        "  - appium_find_element:\n"
+        "      enabled: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    cfg = expose_api.SessionConfig(
+        project_path=str(tmp_path),
+        strict_element_match=False,
+    )
+    resolved = expose_api._build_session_config(cfg, cfg.normalize_sources())
+    assert resolved.file_log is True
+    assert resolved.log_level == "INFO"
+    assert resolved.strict_element_match is False
+    assert resolved.driver_sources
+    assert "appium" in resolved.driver_sources[0]
