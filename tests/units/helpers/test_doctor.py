@@ -177,6 +177,54 @@ class TestValidateProject:
         rows = doctor.validate_project(folder)
         assert any(r.status == "fail" for r in rows)
 
+    def test_valid_devices_block_passes(self, tmp_path):
+        raw = """
+elements_sources:
+  - playwright_find_element: {enabled: true}
+devices:
+  web_a:
+    driver_sources:
+      - playwright: {enabled: true, capabilities: {browser: chromium, headless: true}}
+  web_b:
+    driver_sources:
+      - playwright: {enabled: true, capabilities: {browser: chromium, headless: true}}
+"""
+        rows = doctor.validate_project(_write_config(tmp_path, raw=raw))
+        assert all(r.status == "ok" for r in rows)
+        assert rows[-1].detail.startswith("2 devices")
+
+    def test_devices_block_reports_hardware_collision(self, tmp_path):
+        raw = """
+devices:
+  phone_a:
+    driver_sources:
+      - appium: {enabled: true, url: "http://localhost:4723", capabilities: {platformName: Android, udid: "emu-1", appPackage: "a", appActivity: "b"}}
+    elements_sources:
+      - appium_find_element: {enabled: true}
+  phone_b:
+    driver_sources:
+      - appium: {enabled: true, url: "http://localhost:4725", capabilities: {platformName: Android, udid: "emu-1", appPackage: "a", appActivity: "b"}}
+    elements_sources:
+      - appium_find_element: {enabled: true}
+"""
+        rows = doctor.validate_project(_write_config(tmp_path, raw=raw))
+        assert any(r.status == "fail" and "same hardware" in r.detail for r in rows)
+
+    def test_devices_block_reports_missing_element_source_on_one_device(self, tmp_path):
+        raw = """
+devices:
+  good_web:
+    driver_sources:
+      - playwright: {enabled: true, capabilities: {headless: true}}
+    elements_sources:
+      - playwright_find_element: {enabled: true}
+  bad_web:
+    driver_sources:
+      - playwright: {enabled: true, capabilities: {headless: true}}
+"""
+        rows = doctor.validate_project(_write_config(tmp_path, raw=raw))
+        assert any(r.status == "fail" and "[bad_web]" in r.name for r in rows)
+
 
 @pytest.mark.usefixtures("machine")
 class TestRunDoctor:
