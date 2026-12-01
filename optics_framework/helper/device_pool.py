@@ -7,7 +7,6 @@ them all: a device takes the next one when it is free, longest first by the time
 """
 import asyncio
 import multiprocessing
-import os
 import signal
 import sys
 import time
@@ -48,11 +47,6 @@ class _Project(BaseRunner):
         super().__init__(args)
 
     def _exit_wrong_devices(self) -> None:
-        if sys.platform == "win32":
-            # Windows has no signal that a process can send another one: os.kill ends it at once, so a stopped device
-            # would write no report of its own and leave its driver session open.
-            abort_with_panel(["--on does not run on Windows yet: a stop there would end each device at once, without "
-                              "its report or the end of its driver session."], Code.E0503.value)
         if self.runner != "test_runner":
             abort_with_panel([f"--on runs the suite with the test_runner, and this run asks for {self.runner}."], Code.E0503.value)
         if not self.config.devices:
@@ -77,6 +71,8 @@ class _Device:
     name: str
     process: BaseProcess
     link: Connection
+    # Only the pool writes to it, and only a stop: a pipe and not os.kill, which on Windows ends a process at once.
+    stops: Connection
     # The test case handed to it, from the answer until it asks again: its suite setup may run before it begins.
     assigned: Optional[str] = None
     case: Optional[str] = None
@@ -158,12 +154,15 @@ class _Pool:
         for name in project.devices:
             ours, theirs = context.Pipe()
             meet_ours, meet_theirs = context.Pipe()
+            stop_read, stop_write = context.Pipe(duplex=False)
             assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split)
-            process = context.Process(target=work, args=(theirs, meet_theirs, assignment), name=f"optics {name}")
+            process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
             process.start()
             theirs.close()
             meet_theirs.close()
-            self.devices[ours] = _Device(name, process, ours, meeting=meet_ours)
+            # The device's end only: when this process ends, however it ends, the device reads the end of the pipe.
+            stop_read.close()
+            self.devices[ours] = _Device(name, process, ours, stop_write, meeting=meet_ours)
 
     def _stop(self, signum: int, _frame: object) -> None:
         if self.stopping:
@@ -326,6 +325,7 @@ class _Pool:
         if device in self.waiting:
             self.waiting.remove(device)
         device.link.close()
+        device.stops.close()
         if device.meeting:
             device.meeting.close()
             device.meeting = None
@@ -403,11 +403,8 @@ def _tell(link: Connection, message: tuple) -> None:
 
 
 def _send(device: _Device, signum: int) -> None:
-    """Stop ``device`` as the pool was stopped; one that already stopped ignores it."""
-    try:
-        os.kill(device.process.pid, signum)
-    except ProcessLookupError:
-        pass
+    """Stop ``device`` as the pool was stopped; one whose process already ended is left to the loop."""
+    _tell(device.stops, (signum,))
 
 
 def _view(output: OutputMode, cases: list[str], devices: list[str]) -> PoolView:
