@@ -10,6 +10,7 @@ from rich.console import Console
 
 from optics_framework.helper import doctor, project_config
 from optics_framework.helper.doctor import Check
+from optics_framework.helper.environment import EnvKind, Environment
 from tests.conftest import set_home
 
 # The real header `adb devices` prints. Tests must quote adb verbatim —
@@ -122,6 +123,39 @@ class TestCheckWeb:
         pw = next(r for r in doctor.check_web() if r.name == "playwright browser")
         assert pw.status == "warn"
         assert "playwright install chromium" in pw.hint
+
+
+HEADLESS_CV2 = {"opencv-python-headless": "5.0.0.93"}
+GUI_CV2_LEFT_BEHIND = HEADLESS_CV2 | {"opencv-python": "4.11.0.86"}
+REINSTALL_HEADLESS = "--no-deps opencv-python-headless==5.0.0.93"
+
+
+def _environment(kind, *, has_pip=True, manager=None):
+    return Environment(kind=kind, python="/py", prefix="/prefix", has_pip=has_pip,
+                       writable=True, manager=manager, uv="/usr/bin/uv")
+
+
+class TestCheckCore:
+    @pytest.mark.parametrize(("builds", "env", "hint"), [
+        (HEADLESS_CV2, _environment(EnvKind.VENV), None),
+        (GUI_CV2_LEFT_BEHIND, _environment(EnvKind.VENV),
+         f"pip uninstall -y opencv-python, then pip install --force-reinstall {REINSTALL_HEADLESS}"),
+        (GUI_CV2_LEFT_BEHIND | {"opencv-contrib-python": "4.11.0.86"}, _environment(EnvKind.VENV),
+         f"pip uninstall -y opencv-python opencv-contrib-python, then pip install --force-reinstall {REINSTALL_HEADLESS}"),
+        (GUI_CV2_LEFT_BEHIND, _environment(EnvKind.VENV, has_pip=False),
+         f"uv pip uninstall --python /py opencv-python, then uv pip install --python /py --reinstall {REINSTALL_HEADLESS}"),
+        (GUI_CV2_LEFT_BEHIND, _environment(EnvKind.TOOL, has_pip=False, manager="uv"),
+         "uv tool install --reinstall optics-framework"),
+    ])
+    def test_opencv_builds_that_share_cv2_warn_with_the_fix_for_the_environment(self, monkeypatch, builds, env, hint):
+        def installed(package):
+            if package not in builds:
+                raise PackageNotFoundError(package)
+            return builds[package]
+        monkeypatch.setattr(doctor, "version", installed)
+        monkeypatch.setattr(doctor, "detect_environment", lambda: env)
+        opencv = [(row.status, row.hint) for row in doctor.check_core() if row.name == "opencv"]
+        assert opencv == ([("warn", hint)] if hint else [])
 
 
 XA11Y_INSTALL = "appium driver install --source=npm appium-xa11y-driver"

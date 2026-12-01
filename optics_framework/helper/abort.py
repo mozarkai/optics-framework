@@ -4,7 +4,7 @@ import shlex
 import sys
 from typing import NoReturn
 
-from optics_framework.helper.environment import (EnvKind, detect,
+from optics_framework.helper.environment import (EnvKind, Environment, detect,
                                                  project_add_command)
 
 
@@ -15,28 +15,29 @@ class MissingExtraError(RuntimeError):
         super().__init__(f"{feature} needs the {extra} extra. Install it with:\n\n  optics setup --install {extra}")
 
 
-def reinstall_guidance() -> tuple[str, ...]:
-    """Reinstall advice for the environment actually in use.
+def reinstall_command(env: Environment) -> str:
+    """The command that reinstalls optics-framework in ``env``.
 
     A broken install is precisely the case where a hardcoded ``pip install`` is
     most likely to be wrong: uv and pipx environments have no pip to run, and a
     manager-owned one would discard the reinstall on its next sync."""
-    env = detect()
     package = "optics-framework"
     if env.kind is EnvKind.TOOL:
-        command = (f"pipx reinstall {package}" if env.manager == "pipx"
-                   else f"uv tool install --reinstall {package}")
-    elif env.kind is EnvKind.PROJECT:
-        command = f"{project_add_command(env)} {package}"
-    elif not env.has_pip and env.uv:
-        command = (f"uv pip install --python {shlex.quote(env.python)} "
-                   f"--reinstall {package}")
-    else:
-        command = f"pip install --force-reinstall {package}"
+        return (f"pipx reinstall {package}" if env.manager == "pipx"
+                else f"uv tool install --reinstall {package}")
+    if env.kind is EnvKind.PROJECT:
+        return f"{project_add_command(env)} {package}"
+    if not env.has_pip and env.uv:
+        return f"uv pip install --python {shlex.quote(env.python)} --reinstall {package}"
+    return f"pip install --force-reinstall {package}"
+
+
+def reinstall_guidance() -> tuple[str, ...]:
+    """Reinstall advice for the environment actually in use."""
     return (
         "Reinstall the package and its dependencies, then re-run:",
         "",
-        f"  {command}",
+        f"  {reinstall_command(detect())}",
     )
 
 

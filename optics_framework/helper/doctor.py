@@ -17,6 +17,7 @@ import importlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess  # nosec B404
@@ -37,7 +38,9 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
+from optics_framework.helper.abort import reinstall_command
 from optics_framework.helper.console import can_encode, safe_console
+from optics_framework.helper.environment import EnvKind
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
 from optics_framework.helper import updates
@@ -74,6 +77,8 @@ _XA11Y_INSTALL = f"appium driver install --source=npm {_XA11Y_PACKAGE}"
 _LOCAL_APPIUM = {("127.0.0.1", 4723), ("localhost", 4723)}
 _DESKTOP_SYSTEMS = {"mac": "Darwin", "windows": "Windows", "linux": "Linux"}
 _MACOS_PERMISSIONS = "macOS permissions"
+_HEADLESS_CV2 = "opencv-python-headless"
+_CV2_DISTRIBUTIONS = (_HEADLESS_CV2, "opencv-python", "opencv-contrib-python", "opencv-contrib-python-headless")
 
 
 class _Glyphs(NamedTuple):
@@ -119,8 +124,46 @@ def check_core() -> list[Check]:
     row = describe_environment(detect_environment())
     if row:
         rows.append(Check("environment", *row))
+    rows.extend(check_opencv())
     rows.extend(check_release())
     return rows
+
+
+def check_opencv() -> list[Check]:
+    """A row only when more than one OpenCV build is installed.
+
+    Every OpenCV build on PyPI ships the same ``cv2`` package, and pip does not
+    remove ``opencv-python`` when an upgrade asks for ``opencv-python-headless``
+    instead. Whichever build wrote ``cv2`` last wins, so a GUI build left behind
+    breaks the CLI on a machine without libxcb."""
+    installed = {name: found for name in _CV2_DISTRIBUTIONS if (found := _installed_version(name))}
+    if len(installed) < 2:
+        return []
+    others = [name for name in installed if name != _HEADLESS_CV2]
+    headless = f"{_HEADLESS_CV2}=={installed[_HEADLESS_CV2]}" if _HEADLESS_CV2 in installed else _HEADLESS_CV2
+    return [Check("opencv", "warn", f"{len(installed)} builds share the cv2 module: {', '.join(installed)}",
+                  _opencv_fix(others, headless))]
+
+
+def _installed_version(distribution: str) -> str | None:
+    try:
+        return version(distribution)
+    except PackageNotFoundError:
+        return None
+
+
+def _opencv_fix(others: list[str], headless: str) -> str:
+    """Remove the other builds, then reinstall the headless one, whose ``cv2`` files the removal deleted."""
+    env = detect_environment()
+    if env.kind is EnvKind.TOOL:
+        # pipx and uv rebuild a tool's environment, which keeps only the headless build optics asks for.
+        return reinstall_command(env)
+    names = " ".join(others)
+    if not env.has_pip and env.uv:
+        python = shlex.quote(env.python)
+        return (f"uv pip uninstall --python {python} {names}, "
+                f"then uv pip install --python {python} --reinstall --no-deps {headless}")
+    return f"pip uninstall -y {names}, then pip install --force-reinstall --no-deps {headless}"
 
 
 def check_release() -> list[Check]:
