@@ -107,6 +107,9 @@ SPOKEN = [(" Payment", 1.2), (" done.", 1.6), (" Thank", 2.1), (" you,", 2.3), (
     pytest.param([("done", 1.0), ("done", 2.0)], "done", 1.0, id="the first time it was said"),
     pytest.param([("支付", 0.8), ("完成", 1.4)], "支付完成", 1.4, id="a script without spaces"),
     pytest.param([("₹500", 0.9), ("paid", 1.3)], "500 paid", 1.3, id="a currency symbol"),
+    pytest.param([("Don’t", 0.4), ("stop", 0.9)], "don't stop", 0.9, id="a curly apostrophe the engine wrote"),
+    pytest.param([("Don't", 0.4), ("stop", 0.9)], "don’t stop", 0.9, id="a curly apostrophe the suite wrote"),
+    pytest.param([("dont", 0.4), ("stop", 0.9)], "don't stop", 0.9, id="an apostrophe the engine left out"),
 ])
 def test_find_spoken(words, text, end):
     assert find_spoken(words, text) == end

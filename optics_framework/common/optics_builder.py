@@ -6,7 +6,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
-from optics_framework.common.audio_interface import AudioSourceInterface
+from optics_framework.common.audio_interface import AudioSourceInterface, close_all
 from optics_framework.common.speech_interface import SpeechInterface
 from optics_framework.common.listener import Listener
 from optics_framework.common.error import OpticsError, Code
@@ -190,8 +190,7 @@ class OpticsBuilder:
         """Stop listening, so the session no longer holds the audio input."""
         self._instances.pop("listener", None)
         listening = self._instances.pop("audio_source", None)
-        for source in getattr(listening, "instances", []):
-            source.close()
+        close_all(getattr(listening, "instances", []))
 
     # Retrieval methods
     def get_driver(self) -> InstanceFallback[DriverInterface]:

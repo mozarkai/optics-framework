@@ -35,19 +35,21 @@ class Listener:
         """Listen up to ``timeout`` seconds for ``text`` among the words said since the previous check.
 
         Each look transcribes everything since the previous check again, so a phrase cut off by one look is read
-        whole by the next. A match counts once ``TAIL_S`` of sound follows it, or at the deadline, and moves the
-        next check to the end of the matched words; a miss moves it to the end of what was heard.
+        whole by the next. A match counts once ``TAIL_S`` of sound follows it, or on the last look, and moves the
+        next check to the end of the matched words. The last look takes the sound at or after the deadline, so a
+        slow transcription never decides a miss on sound taken earlier; a miss moves the next check to the end
+        of what it heard.
         """
         deadline = time.monotonic() + timeout
         while True:
+            last = time.monotonic() >= deadline
             sound = self._source.heard(self._since)
             words = self._speech.transcribe(sound) if len(sound.samples) else []
             end = find_spoken(((word.text, word.end) for word in words), text)
-            left = deadline - time.monotonic()
-            if end is not None and (sound.end - sound.start - end >= TAIL_S or left <= 0):
+            if end is not None and (sound.end - sound.start - end >= TAIL_S or last):
                 self._since = sound.start + end
                 return Heard(sound, words, True)
-            if left <= 0:
+            if last:
                 self._since = sound.end
                 return Heard(sound, words, False)
-            time.sleep(min(POLL_S, left))
+            time.sleep(min(POLL_S, max(0.0, deadline - time.monotonic())))

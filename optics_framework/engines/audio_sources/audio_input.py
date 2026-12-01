@@ -74,8 +74,10 @@ class AudioInput(AudioSourceInterface):
         return Sound(samples, self.rate, first / self.rate)
 
     def close(self) -> None:
-        self._stream.stop()
-        self._stream.close()
+        try:
+            self._stream.stop()
+        finally:
+            self._stream.close()
 
 
 def _input_device(wanted: Any) -> tuple[int, dict]:

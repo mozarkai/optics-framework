@@ -261,7 +261,7 @@ class Verifier:
             kept = f" The sound is in {recording}." if recording else ""
             message = f"The device did not say '{text}' within {timeout} seconds: {said}.{kept}"
             raise OpticsError(Code.E0401, message=mask_secrets(message))
-        internal_logger.info(mask_secrets(f"Heard '{heard.text}'"))
+        internal_logger.info(f"Heard '{heard.text}'")
         if event_name:
             self.event_sdk.capture_event(event_name)
 

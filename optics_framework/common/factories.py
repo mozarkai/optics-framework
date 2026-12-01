@@ -3,7 +3,7 @@ import pkgutil
 from typing import List
 
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common.audio_interface import AudioSourceInterface
+from optics_framework.common.audio_interface import AudioSourceInterface, close_all
 from optics_framework.common.base_factory import GenericFactory
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -129,7 +129,14 @@ class AudioSourceFactory(GenericFactory[AudioSourceInterface]):
 
     @classmethod
     def get_driver(cls, name: List[dict]) -> InstanceFallback[AudioSourceInterface]:
-        instances = [cls.create_instance_dynamic(config_dict, AudioSourceInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
+        """Each source listens from when it is built, so one that fails to open closes those built before it."""
+        instances: List[AudioSourceInterface] = []
+        try:
+            for config_dict in name:
+                instances.append(cls.create_instance_dynamic(config_dict, AudioSourceInterface, cls.DEFAULT_PACKAGE))
+        except BaseException:
+            close_all(instances)
+            raise
         return InstanceFallback(instances)
 
 

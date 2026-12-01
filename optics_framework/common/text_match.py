@@ -255,10 +255,13 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
 
 
 def spoken_words(text: str) -> list[str]:
-    """The words of ``text`` in lower case, without punctuation or symbols: a word, or one character of an unspaced script."""
+    """The words of ``text`` in lower case, with no punctuation inside or around them, so ``don’t`` is ``dont``.
+
+    A word is a run of letters and digits, or one character of a script written without spaces.
+    """
     text = _normalized(text)
-    tokens = (text[start:end] for start, end in _spans(text))
-    return [token.casefold() for token in tokens if any(_in_word(char) for char in token)]
+    tokens = ("".join(filter(_in_word, text[start:end])) for start, end in _spans(text))
+    return [token.casefold() for token in tokens if token]
 
 
 def find_spoken(words: Iterable[tuple[str, float]], text: str) -> float | None:
