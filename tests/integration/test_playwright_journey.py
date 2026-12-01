@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import threading
+import xml.etree.ElementTree as ET  # nosec B405
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -184,6 +185,21 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
         failed_press = report.find(".//kw[@name='Press Element'][@status='FAIL']")
         assert failed_press is not None
         assert webkit_reason in failed_press.attrib["message"]
+
+
+def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path):
+    project = _project(tmp_path, ["Press Element,${sign_in}", "Press Element,#not-on-the-page"])
+
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    found, missing = [kw for kw in report.iter("kw") if kw.get("name") == "Press Element"]
+    for kw in (found, missing):
+        lookups = {lookup.get("strategy"): float(lookup.get("time")) for lookup in kw.findall("lookup")}
+        assert "Text" in lookups
+        assert sum(lookups.values()) <= float(kw.get("elapsed"))
+    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
+    assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
+    assert missing.get("status") == "FAIL"
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):

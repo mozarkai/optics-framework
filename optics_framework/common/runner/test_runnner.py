@@ -55,7 +55,7 @@ from optics_framework.common.events import (
 from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, utils
+from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -415,6 +415,7 @@ class TestRunner(Runner):
         stored: dict[str, str] | None = None,
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
+        lookups: dict[str, float] | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -437,6 +438,7 @@ class TestRunner(Runner):
                 **({"kind": node.kind.value} if isinstance(node, TestCaseNode) else {}),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
+                **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 **self._hint_extra(status, reason),
             },
             args=args,
@@ -602,9 +604,12 @@ class TestRunner(Runner):
 
         pop_heal(self.keyword_map)
         try:
-            stored = fallback.run(param_candidates, attempt, f"keyword '{keyword_node.name}'")
+            with keyword_outcome.capture() as outcome:
+                stored = fallback.run(param_candidates, attempt, f"keyword '{keyword_node.name}'")
         except Exception as exc:
-            await self._handle_keyword_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler)
+            await self._handle_keyword_failure(
+                keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, outcome.lookup_s,
+            )
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         finally:
             heal = pop_heal(self.keyword_map)
@@ -621,6 +626,7 @@ class TestRunner(Runner):
             logs=capture_handler.records,
             stored=stored,
             healed=heal_extra(heal, self._steps_with_refs(heal, keyword_node.params)) if heal else None,
+            lookups=outcome.lookup_s,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -636,7 +642,9 @@ class TestRunner(Runner):
             for step in heal.get("suggested_steps", [])
         ]
 
-    async def _handle_keyword_failure(self, keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler):
+    async def _handle_keyword_failure(
+        self, keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, lookups=None,
+    ):
         keyword_node.state = State.COMPLETED_FAILED
         explanation = explain(exc)
         reason = explanation.summary
@@ -657,6 +665,7 @@ class TestRunner(Runner):
             end_time=time.time(),
             elapsed=time.time() - start_time,
             logs=capture_handler.records,
+            lookups=lookups,
         )
         self._update_status(keyword_result, "FAIL", time.time() - start_time, test_case_result.name)
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
