@@ -33,6 +33,8 @@ TV_PAGE = PROD_HEAD + """<body style="margin:0">
   <input placeholder="Search titles">
   <div :data-v="1" @click="go">Play</div>
   <button id="watch">Watch <span>now</span>!</button>
+  <button id="split"><span>Watch </span><span>later</span></button>
+  <img id="poster" alt="Poster" width="40" height="40" src="data:,">
   <div style="visibility:hidden"><p id="ghost">Ghost</p><p id="back" style="visibility:visible">Back</p></div>
   <div id="edge" tabindex="0" style="position:absolute;left:-20px;top:900px;width:100px;height:40px">Edge</div>
   <p hidden>Again</p><p id="again-1">Again</p><p id="again-2">Again</p>
@@ -133,6 +135,14 @@ def test_the_focused_node_is_marked_and_the_pages_own_focus_attribute_is_not(bro
     assert focused_ids(browser_page) == ["tile-3"]
 
 
+def test_a_remotes_data_focused_cursor_is_the_focused_node(browser_page):
+    browser_page.evaluate("document.getElementById('tile-5').setAttribute('data-focused', 'true')")
+    try:
+        assert focused_ids(browser_page) == ["tile-5"]
+    finally:
+        browser_page.evaluate("document.getElementById('tile-5').removeAttribute('data-focused')")
+
+
 def test_nothing_is_marked_focused_when_only_the_body_has_focus(browser_page):
     browser_page.evaluate("document.activeElement.blur()")
     try:
@@ -181,6 +191,7 @@ def test_a_text_locator_names_a_node_the_app_has(browser_page):
     ("Settings", "settings"),  # not the closed menu named the same
     ("Stop", "stop"),  # not the first button sharing its name
     ("2", "two"),  # not the pager reading 1/2
+    ("Watch later", "split"),  # a label split across spans
 ])
 def test_a_text_locator_finds_the_node_the_element_list_shows(browser_page, words, node):
     assert located(browser_page, words) == [node]
@@ -227,3 +238,23 @@ def test_a_tv_session_snapshots_the_dom_and_a_phone_reads_its_hierarchy(monkeypa
     phone = started_driver(monkeypatch, AppiumServer(page="<hierarchy/>"),
                            {"platformName": "Android", "appium:automationName": "UiAutomator2"})
     assert phone.page_source() == "<hierarchy/>"
+
+
+def listed(page, *filters: str) -> set:
+    return {element["text"] for element in tv_helper(page).get_interactive_elements(filter_config=list(filters))}
+
+
+def test_the_element_list_names_a_tv_node_by_its_words_before_its_name_attribute(browser_page):
+    assert {"Play now", "Stop", "Watch later"} <= listed(browser_page)
+    assert "act" not in listed(browser_page)
+
+
+@pytest.mark.parametrize(("kind", "shown", "left_out"), [
+    ("images", "Poster", "Watch now!"),
+    ("text", "Tom & Jerry", "Watch now!"),
+    ("interactive", "Watch now!", "Tom & Jerry"),
+])
+def test_the_element_filters_read_a_tv_pages_html(browser_page, kind, shown, left_out):
+    entries = listed(browser_page, kind)
+    assert shown in entries
+    assert left_out not in entries
