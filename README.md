@@ -266,7 +266,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
-`optics list` prints every keyword, and `optics list press_element` prints the parameters of one. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
+`optics list` prints every keyword with the columns it takes, and `optics list press_element` prints the parameters of one in full. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
 
 ## CLI
 
@@ -276,7 +276,7 @@ optics init         Make a project (--template for a sample)
 optics configure    Write or edit config.yaml
 optics doctor       Check engines, tools and project config (--check for CI)
 optics setup        Install engines (--list, --install)
-optics list         Print the keywords, or the parameters of one
+optics list         Print the keywords and their columns, or one keyword's parameters
 optics dry_run      Check a project without a device
 optics execute      Run a project (--include, --exclude)
 optics live         Run keywords one at a time on a device

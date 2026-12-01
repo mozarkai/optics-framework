@@ -9,7 +9,7 @@ from tests.units.fakes import Phone, phone_keywords
 def test_optics_list_and_optics_serve_name_no_keyword_a_session_cannot_run(capsys, tmp_path):
     list_keywords()
     listings = {
-        "optics list": {"_".join(name.split()).lower() for name in capsys.readouterr().out.splitlines()},
+        "optics list": {"_".join(line.split("(")[0].split()).lower() for line in capsys.readouterr().out.splitlines()},
         "optics serve": {k["keyword_slug"] for k in TestClient(expose_api.app).get("/v1/keywords").json()},
     }
     runnable = set(phone_keywords(Phone([]), tmp_path).keyword_map)
