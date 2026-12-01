@@ -414,6 +414,39 @@ def _add_selection_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_device_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add --device, --each-device, --split and --jobs for multi-device runs."""
+    device_group = parser.add_mutually_exclusive_group()
+    device_group.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        metavar="DEVICE",
+        help="Run on one named device from the config.yaml devices section.",
+    )
+    device_group.add_argument(
+        "--each-device",
+        nargs="*",
+        default=None,
+        metavar="DEVICE",
+        help="Run the full suite in parallel on every configured device, or only the named ones.",
+    )
+    device_group.add_argument(
+        "--split",
+        nargs="*",
+        default=None,
+        metavar="DEVICE",
+        help="Distribute regular test cases across every configured device, or only the named ones.",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Maximum number of device worker processes to run concurrently.",
+    )
+
+
 def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
     output_group = parser.add_mutually_exclusive_group()
     output_group.add_argument(
@@ -451,6 +484,10 @@ class DryRunArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    device: str | None = None
+    each_device: list[str] | None = None
+    split: list[str] | None = None
+    jobs: int | None = None
 
 
 class DryRunCommand(Command):
@@ -469,6 +506,7 @@ class DryRunCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        _add_device_arguments(parser)
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -478,6 +516,10 @@ class DryRunCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            device=args.device,
+            each_device=args.each_device,
+            split=args.split,
+            jobs=args.jobs,
         )
         dryrun_main(
             dry_run_args.folder_path,
@@ -485,6 +527,10 @@ class DryRunCommand(Command):
             output=dry_run_args.output,
             include=dry_run_args.include,
             exclude=dry_run_args.exclude,
+            device=dry_run_args.device,
+            each_device=dry_run_args.each_device,
+            split=dry_run_args.split,
+            jobs=dry_run_args.jobs,
         )
 
 
@@ -495,6 +541,10 @@ class ExecuteArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    device: str | None = None
+    each_device: list[str] | None = None
+    split: list[str] | None = None
+    jobs: int | None = None
 
 
 class ExecuteCommand(Command):
@@ -513,6 +563,7 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        _add_device_arguments(parser)
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -522,6 +573,10 @@ class ExecuteCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            device=args.device,
+            each_device=args.each_device,
+            split=args.split,
+            jobs=args.jobs,
         )
         execute_main(
             execute_args.folder_path,
@@ -529,6 +584,10 @@ class ExecuteCommand(Command):
             output=execute_args.output,
             include=execute_args.include,
             exclude=execute_args.exclude,
+            device=execute_args.device,
+            each_device=execute_args.each_device,
+            split=execute_args.split,
+            jobs=execute_args.jobs,
         )
 
 

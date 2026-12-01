@@ -40,7 +40,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("recovery", ("common.fallback", "common.popup_guard", "common.ai_self_heal")),
     ("keyword API", ("api.", "common.runner.keyword_register")),
     ("project reader", ("common.runner.data_reader",)),
-    ("execution engine", ("common.execution", "common.runner.test_runnner", "helper.execute")),
+    ("execution engine", ("common.execution", "common.runner.test_runnner", "helper.execute", "helper.device_runner")),
     ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "")),
 )
 

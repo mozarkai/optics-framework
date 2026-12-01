@@ -32,6 +32,8 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from optics_framework.common.config_handler import (
+    Config,
+    config_from,
     load_project_yaml,
     resolve_config_file,
 )
@@ -399,6 +401,53 @@ def _is_enabled(value: object) -> bool:
         return False
 
 
+def _validate_driver_set(
+    drivers: dict[str, dict],
+    sources: set[str],
+    folder: str,
+    prefix: str = "",
+) -> list[Check]:
+    rows: list[Check] = []
+    driver_row_name = f"config: {prefix}driver" if prefix else _CONFIG_DRIVER
+    if not drivers:
+        rows.append(Check(
+            driver_row_name, "fail", "no driver enabled",
+            "Set enabled: true under exactly one driver_sources entry."))
+    elif len(drivers) > 1:
+        rows.append(Check(
+            driver_row_name, "warn", f"{len(drivers)} drivers enabled "
+            f"({', '.join(sorted(drivers))})",
+            "Enable exactly one unless you deliberately want driver fallback."))
+    else:
+        rows.append(Check(driver_row_name, "ok",
+                          f"{next(iter(drivers))} enabled"))
+
+    for driver, cfg in sorted(drivers.items()):
+        src_row = _source_row(driver, sources)
+        set_row = _settings_row(driver, cfg, folder)
+        if prefix:
+            tag = prefix.rstrip(": ")
+            src_row = src_row._replace(name=f"{src_row.name} [{tag}]")
+            set_row = set_row._replace(name=f"{set_row.name} [{tag}]")
+        rows.extend((src_row, set_row))
+    return rows
+
+
+def _validate_devices(config_obj: Config, top_drivers: dict[str, dict], top_sources: set[str], folder: str) -> list[Check]:
+    rows: list[Check] = []
+    if top_drivers:
+        rows.extend(_validate_driver_set(top_drivers, top_sources, folder))
+    for dev_id in config_obj.devices:
+        dev_cfg = config_obj.for_device(dev_id).model_dump()
+        dev_drivers = _enabled_entries(dev_cfg.get("driver_sources"))
+        dev_sources = set(_enabled_entries(dev_cfg.get("elements_sources")))
+        rows.extend(_validate_driver_set(dev_drivers, dev_sources, folder, prefix=f"{dev_id}: "))
+    if all(row.status == "ok" for row in rows):
+        rows.append(Check("config: project", "ok",
+                          f"{len(config_obj.devices)} devices, element sources and settings look runnable"))
+    return rows
+
+
 def validate_project(folder: str) -> list[Check]:
     """Lint ``<folder>/config.yaml`` structurally.
 
@@ -410,26 +459,18 @@ def validate_project(folder: str) -> list[Check]:
     if problem:
         return [problem]
 
-    rows: list[Check] = []
     drivers = _enabled_entries(data.get("driver_sources"))
     sources = set(_enabled_entries(data.get("elements_sources")))
-    if not drivers:
-        rows.append(Check(
-            _CONFIG_DRIVER, "fail", "no driver enabled",
-            "Set enabled: true under exactly one driver_sources entry."))
-    elif len(drivers) > 1:
-        rows.append(Check(
-            _CONFIG_DRIVER, "warn", f"{len(drivers)} drivers enabled "
-            f"({', '.join(sorted(drivers))})",
-            "Enable exactly one unless you deliberately want driver fallback."))
-    else:
-        rows.append(Check(_CONFIG_DRIVER, "ok",
-                          f"{next(iter(drivers))} enabled"))
+    raw_devices = data.get("devices")
+    if isinstance(raw_devices, dict) and raw_devices:
+        try:
+            config_obj = config_from(data)
+        except OpticsError as exc:
+            return [Check("config: devices", "fail", exc.message,
+                          "Fix the devices section in config.yaml, then re-run.")]
+        return _validate_devices(config_obj, drivers, sources, folder)
 
-    for driver, cfg in sorted(drivers.items()):
-        rows.append(_source_row(driver, sources))
-        rows.append(_settings_row(driver, cfg, folder))
-
+    rows = _validate_driver_set(drivers, sources, folder)
     if all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
@@ -637,9 +678,19 @@ def check_usb_screen(usb_caps: dict | None, ble_caps: dict | None) -> list[Check
     return [Check(_USB_SCREEN, "ok", f"{width}x{height} from {source.serial}")]
 
 
+def _section_entries_for_project(data: dict, key: str) -> dict[str, dict]:
+    combined = _enabled_entries(data.get(key))
+    raw_devices = data.get("devices")
+    if isinstance(raw_devices, dict):
+        for entry in raw_devices.values():
+            if isinstance(entry, dict):
+                combined.update(_enabled_entries(entry.get(key)))
+    return combined
+
+
 def _usb_caps(folder: str | None) -> dict | None:
     data, _ = _load_project_yaml(folder) if folder else (None, None)
-    cfg = _enabled_entries((data or {}).get("elements_sources")).get("usb_screenshot")
+    cfg = _section_entries_for_project(data or {}, "elements_sources").get("usb_screenshot")
     return None if cfg is None else cfg.get("capabilities") or {}
 
 
@@ -647,7 +698,7 @@ def _ble_caps(folder: str | None) -> dict | None:
     data, _ = _load_project_yaml(folder) if folder else (None, None)
     if data is None:
         return None
-    cfg = _enabled_entries(data.get("driver_sources")).get("ble")
+    cfg = _section_entries_for_project(data, "driver_sources").get("ble")
     return None if cfg is None else cfg.get("capabilities") or {}
 
 
@@ -704,7 +755,7 @@ def _enabled_driver_names(folder: str) -> set[str]:
     data, _ = _load_project_yaml(folder)
     if data is None:
         return set()
-    return set(_enabled_entries(data.get("driver_sources")))
+    return set(_section_entries_for_project(data, "driver_sources"))
 
 
 def _mandatory_hints(rows: list[Check], drivers: set[str], target: str = "android") -> list[str]:
@@ -745,7 +796,7 @@ def _appium_entry(folder: str) -> dict | None:
     data, _ = _load_project_yaml(folder)
     if data is None:
         return None
-    cfg = _enabled_entries(data.get("driver_sources")).get("appium")
+    cfg = _section_entries_for_project(data, "driver_sources").get("appium")
     return cfg if isinstance(cfg, dict) else None
 
 
@@ -765,7 +816,7 @@ def _appium_target(folder: str) -> tuple[str, int] | None:
 def _playwright_browser(folder: str | None) -> str | None:
     """The browser an enabled playwright entry brings, so no Chromium download is needed: a remote one or an Electron app."""
     data, _ = _load_project_yaml(folder) if folder else (None, None)
-    cfg = _enabled_entries(data.get("driver_sources")).get("playwright") if data is not None else None
+    cfg = _section_entries_for_project(data, "driver_sources").get("playwright") if data is not None else None
     if not isinstance(cfg, dict):
         return None
     if cfg.get("url"):

@@ -13,7 +13,7 @@ import yaml
 from pydantic import BaseModel, field_validator
 from pathlib import Path
 from optics_framework.api import ActionKeyword, AppManagement, Verifier
-from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, resolve_config_file
+from optics_framework.common.config_handler import Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
@@ -24,7 +24,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
-from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
+from optics_framework.common.Junit_eventhandler import _suite_name, get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.models import (
@@ -43,6 +43,13 @@ from optics_framework.common.models import (
 )
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
+from optics_framework.helper.device_runner import (
+    ENV_DEVICE_OUTPUT_DIR,
+    output_root,
+    regular_case_names,
+    resolve_target_devices,
+    run_devices,
+)
 
 
 def _reader_accepts_module_names(reader) -> bool:
@@ -198,9 +205,10 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
 
 def _is_config_file(yaml_data: dict) -> bool:
     """Check if YAML data represents a configuration file."""
-    return (isinstance(yaml_data, dict) and
-            "driver_sources" in yaml_data and
-            ("element_sources" in yaml_data or "elements_sources" in yaml_data))
+    return isinstance(yaml_data, dict) and (
+        ("driver_sources" in yaml_data and ("element_sources" in yaml_data or "elements_sources" in yaml_data))
+        or is_devices_block(yaml_data)
+    )
 
 
 def _process_csv_file(file_path: str, file_collections: dict):
@@ -709,6 +717,10 @@ class RunnerArgs(BaseModel):
     output: OutputMode | None = None
     include: list[str] | None = None
     exclude: list[str] | None = None
+    device: str | None = None
+    each_device: list[str] | None = None
+    split: list[str] | None = None
+    jobs: int | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -765,7 +777,33 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
+
+        try:
+            self.multi_device_plan = resolve_target_devices(
+                self.config,
+                device=args.device,
+                each_device=args.each_device,
+                split=args.split,
+                jobs=args.jobs,
+            )
+        except OpticsError as e:
+            abort_with_panel([e.message], e.code.value)
+
+        self.device: Optional[str] = args.device if self.multi_device_plan is None else None
+        self.project_config = self.config
+        if self.multi_device_plan is None:
+            if self.device is not None:
+                entry = self.config.devices[self.device]
+                self.config = self.config.for_device(self.device)
+                self.config.project_path = self.folder_path
+                self.elements_data = self.elements_data.for_device(entry.values)
+            self._apply_device_output_dir()
+
         self._load_popup_rules()
+
+        if self.multi_device_plan is not None:
+            self._filter_and_build_execution_queue()
+            return
 
         # Load templates after config is set
         self._load_templates()
@@ -775,6 +813,17 @@ class BaseRunner:
 
         self._filter_and_build_execution_queue()
         self._setup_session()
+
+    def _apply_device_output_dir(self) -> None:
+        dev_out = os.environ.get(ENV_DEVICE_OUTPUT_DIR, "").strip()
+        if not dev_out:
+            return
+        os.makedirs(dev_out, exist_ok=True)
+        self.config.execution_output_path = dev_out
+        if self.config.log_path:
+            self.config.log_path = os.path.join(dev_out, os.path.basename(self.config.log_path))
+        if self.config.json_path:
+            self.config.json_path = os.path.join(dev_out, os.path.basename(self.config.json_path))
 
     def _init_data_readers(self):
         self.csv_reader = CSVDataReader()
@@ -912,6 +961,7 @@ class BaseRunner:
                 self.api_data,
                 self.templates_data,
                 self.error_definitions_data,
+                device=self.device,
             )
         except OpticsError as error:
             abort_with_panel([
@@ -1017,11 +1067,55 @@ def execute_main(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    device: str | None = None,
+    each_device: list[str] | None = None,
+    split: list[str] | None = None,
+    jobs: int | None = None,
 ):
     """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
-    if not run_project(folder_path, runner, use_printer, include, exclude, output):
+    if not run_project(
+        folder_path,
+        runner,
+        use_printer,
+        include,
+        exclude,
+        output,
+        device=device,
+        each_device=each_device,
+        split=split,
+        jobs=jobs,
+    ):
         sys.exit(1)
+
+
+def _run_multi_device(
+    runner_instance: BaseRunner,
+    folder_path: str,
+    runner: str,
+    mode_cmd: str,
+    include: list[str] | None,
+    exclude: list[str] | None,
+    output: OutputMode | None,
+    use_printer: bool,
+) -> bool:
+    plan = runner_instance.multi_device_plan
+    if plan is None:
+        raise RuntimeError("multi_device_plan must be set")
+    suite_name = _suite_name(runner_instance.project_config) or Path(folder_path).resolve().name or "Optics"
+    return run_devices(
+        folder_path=folder_path,
+        plan=plan,
+        test_names=regular_case_names(runner_instance.execution_queue),
+        suite_name=suite_name,
+        out_root=output_root(runner_instance.project_config, folder_path),
+        runner=runner,
+        mode_cmd=mode_cmd,
+        include=include,
+        exclude=exclude,
+        output=output,
+        use_printer=use_printer,
+    )
 
 
 def run_project(
@@ -1031,6 +1125,10 @@ def run_project(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    device: str | None = None,
+    each_device: list[str] | None = None,
+    split: list[str] | None = None,
+    jobs: int | None = None,
 ) -> bool:
     """Execute a project; True when nothing failed.
 
@@ -1041,10 +1139,22 @@ def run_project(
     caller can read the outcome instead of catching the ``SystemExit`` the CLI
     reports failure with."""
     args = RunnerArgs(
-        folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
+        folder_path=folder_path,
+        runner=runner,
+        use_printer=use_printer,
+        output=output,
+        include=include,
+        exclude=exclude,
+        device=device,
+        each_device=each_device,
+        split=split,
+        jobs=jobs,
     )
     runner_instance = ExecuteRunner(args)
+    if runner_instance.multi_device_plan is not None:
+        return _run_multi_device(
+            runner_instance, folder_path, runner, "execute", include, exclude, output, use_printer
+        )
     problem = _preflight(getattr(runner_instance, "config", None), folder_path)
     if problem is not None:
         show_start_panel(problem.lines, problem.code)
@@ -1086,16 +1196,40 @@ def dryrun_main(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    device: str | None = None,
+    each_device: list[str] | None = None,
+    split: list[str] | None = None,
+    jobs: int | None = None,
 ):
     """Entry point for dry run command."""
     output = _output_for_process(output, use_printer)
     args = RunnerArgs(
-        folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
+        folder_path=folder_path,
+        runner=runner,
+        use_printer=use_printer,
+        output=output,
+        include=include,
+        exclude=exclude,
+        device=device,
+        each_device=each_device,
+        split=split,
+        jobs=jobs,
     )
     runner_instance = DryRunRunner(args)
-    results = _run_until_stopped(runner_instance.execute())
     note_stream = sys.stderr if prints_lines(output) else sys.stdout
+    if runner_instance.multi_device_plan is not None:
+        ok = _run_multi_device(
+            runner_instance, folder_path, runner, "dry_run", include, exclude, output, use_printer
+        )
+        print(
+            "\ndry_run checks the keywords, their params and the names they use. "
+            "It does not check locators, the app or the device: optics execute does.",
+            file=note_stream,
+        )
+        if not ok:
+            sys.exit(1)
+        return
+    results = _run_until_stopped(runner_instance.execute())
     print("\ndry_run checks the keywords, their params and the names they use. "
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
     if _has_failed_results(results):
