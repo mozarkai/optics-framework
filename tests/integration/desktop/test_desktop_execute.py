@@ -60,6 +60,9 @@ def test_a_csv_suite_loops_branches_and_edits(tmp_path, host, desktop):
             "Edit,Press Keycode,Escape",
             "Edit,Enter Text,${Editor},<backspace>",
             "Edit,Assert Text,${Editor},agai",
+            "Edit,Enter Text,${Editor},n\\n",
+            "Edit,Enter Text,${Editor},next",
+            "Edit,Assert Text,${Editor},again\\nnext",
             "Close,Close And Terminate App",
         ]) + "\n",
     })
