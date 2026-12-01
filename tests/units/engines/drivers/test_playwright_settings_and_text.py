@@ -14,6 +14,10 @@ class PlaywrightProcess:
 
     def __init__(self):
         self.log = []
+        self.selectors = self
+
+    async def register(self, name, script, *, content_script=False):
+        pass
 
     async def start(self):
         self.log.append("start")

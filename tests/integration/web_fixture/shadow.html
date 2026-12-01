@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Shadow DOM inventory</title>
+<div id="first"><button data-testid="save">Light Save</button></div>
+<div id="second"></div>
+<div id="private"></div>
+<output id="result">No action</output>
+<script>
+  const result = document.querySelector("#result");
+  const first = document.querySelector("#first");
+  first.querySelector("button").onclick = () => result.textContent = "Light saved";
+  first.attachShadow({mode: "open"}).innerHTML = `
+    <slot></slot>
+    <button data-testid="save">First Save</button>
+    <button hidden>Hidden Save</button>
+    <div id="inner"></div>`;
+  first.shadowRoot.querySelector("button").onclick = () => result.textContent = "First saved";
+  first.shadowRoot.querySelector("#inner").attachShadow({mode: "open"}).innerHTML =
+    '<input id="email" aria-label="Shadow email" value="initial">' +
+    '<input type="password" aria-label="Shadow password" value="fixture-secret">';
+  const second = document.querySelector("#second").attachShadow({mode: "open"});
+  second.innerHTML = '<button data-testid="save">Second Save</button><div><button>Other Save</button></div>';
+  second.querySelector("button").onclick = () => result.textContent = "Second saved";
+  second.querySelector("div button").onclick = () => result.textContent = "Other saved";
+  document.querySelector("#private").attachShadow({mode: "closed"}).innerHTML =
+    "<button>Private Save</button>";
+</script>
+</html>

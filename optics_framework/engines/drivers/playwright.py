@@ -42,6 +42,18 @@ _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
+_SHADOW_SELECTOR_JS = """(() => {
+    const queryAll = (host, selector) => {
+        const root = host.shadowRoot;
+        if (!root) return [];
+        if (!selector.startsWith('>')) return Array.from(root.querySelectorAll(selector));
+        const node = selector.slice(1).split('>').reduce(
+            (parent, step) => Array.from(parent?.children ?? []).find((child) => child.matches(step.trim())), root
+        );
+        return node ? [node] : [];
+    };
+    return {query: (host, selector) => queryAll(host, selector)[0] ?? null, queryAll};
+})()"""
 # The only field in the nearest container that holds one; none when that container holds several.
 _NEARBY_FIELD_JS = """(el, selector) => {
     for (let node = el; node; node = node.parentElement) {
@@ -284,6 +296,7 @@ class Playwright(DriverInterface):
         if remote and local_only:
             raise OpticsError(Code.E0501, f"{local_only} applies to a browser Optics launches, not to a remote one in url")
         self._pw = await async_playwright().start()
+        await self._pw.selectors.register("optics-shadow", _SHADOW_SELECTOR_JS, content_script=True)
         browser_type = getattr(self._pw, self._setting("browser", "chromium"))
         if self._setting("app", None):
             await self._open_electron(browser_type)

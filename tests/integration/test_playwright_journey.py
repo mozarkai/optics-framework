@@ -167,6 +167,38 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+def test_shadow_inventory_locators_reach_the_discovered_controls(tmp_path):
+    from optics_framework import Optics
+
+    optics = Optics()
+    optics.setup(config=CONFIG, execution_output_path_param=str(tmp_path))
+    try:
+        optics.launch_app((FIXTURE / "shadow.html").as_uri())
+        compact = {entry["label"]: entry for entry in optics.get_interactive_elements(compact=True)}
+        assert {"Light Save", "First Save", "Second Save", "Other Save", "Shadow email"} <= compact.keys()
+        assert {"Hidden Save", "Private Save"}.isdisjoint(compact)
+        assert "input" in compact["Shadow email"]["act"]
+        assert compact["First Save"]["bounds"] != compact["Second Save"]["bounds"]
+
+        full = {entry["text"]: entry for entry in optics.get_screen_elements()["elements"]}
+        for label in ("First Save", "Second Save", "Shadow email"):
+            assert full[label]["loc"] == compact[label]["loc"]
+            assert full[label]["xpath"] is None
+        assert "value" not in full["Shadow password"]["extra"]
+
+        for label, outcome in (
+            ("Light Save", "Light saved"), ("First Save", "First saved"),
+            ("Second Save", "Second saved"), ("Other Save", "Other saved"),
+        ):
+            optics.press_element(compact[label]["loc"])
+            optics.assert_text("css=#result", outcome, timeout="2")
+        email = compact["Shadow email"]["loc"]
+        optics.enter_text(email, "updated")
+        optics.assert_text(email, "updated", timeout="2")
+    finally:
+        optics.quit()
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

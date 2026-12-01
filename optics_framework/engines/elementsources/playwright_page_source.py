@@ -42,15 +42,16 @@ WEB_TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-c
 WEB_COMPACT_LABEL_MAX_CHARS = 120
 
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
-BOUNDS_JS = r"""
-(xpaths) => {
+_NODE_DETAILS_JS = r"""
+(elements) => {
     const vv = window.visualViewport;
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
     const shows = (el, rect) => {
         let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-        for (let node = el.parentElement; node; node = node.parentElement) {
+        const parent = (node) => node.assignedSlot || node.parentElement || node.getRootNode().host;
+        for (let node = parent(el); node; node = parent(node)) {
             if (window.getComputedStyle(node).overflow === 'visible') continue;
             const clip = node.getBoundingClientRect();
             [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
@@ -73,13 +74,9 @@ BOUNDS_JS = r"""
         if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' || !el.value) return {};
         return type === 'password' ? {filled: true} : {value: String(el.value).slice(0, 2000)};
     };
-    return xpaths.map((xp) => {
-        if (!xp) return null;
+    return elements.map((el) => {
+        if (!el) return null;
         try {
-            const el = document.evaluate(
-                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-            ).singleNodeValue;
-            if (!el) return null;
             const rect = el.getBoundingClientRect();
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const style = window.getComputedStyle(el);
@@ -94,6 +91,67 @@ BOUNDS_JS = r"""
             return null;
         }
     });
+}
+"""
+
+BOUNDS_JS = "(xpaths) => (" + _NODE_DETAILS_JS + r""")(xpaths.map((xp) => {
+    if (!xp) return null;
+    try {
+        return document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+    } catch (e) {
+        return null;
+    }
+}))"""
+
+# Each open root gets its own parsed tree so labels and duplicate IDs stay scoped to that root.
+_SHADOW_SNAPSHOTS_JS = r"""
+(testAttrs) => {
+    const snapshots = [];
+    const details = (""" + _NODE_DETAILS_JS + r""");
+    const inert = document.implementation.createHTMLDocument();
+    const uniqueAttribute = (el, root) => {
+        for (const attr of [...testAttrs, 'id']) {
+            const value = el.getAttribute(attr);
+            if (!value) continue;
+            const candidate = `[${attr}=${CSS.escape(value)}]`;
+            const hits = root.querySelectorAll(candidate);
+            if (hits.length === 1 && hits[0] === el) return candidate;
+        }
+        return null;
+    };
+    const selector = (el, root) => {
+        const named = uniqueAttribute(el, root);
+        if (named) return named;
+        const parts = [];
+        for (let node = el; node; node = node.parentElement) {
+            const index = Array.prototype.indexOf.call(node.parentNode.children, node);
+            parts.unshift(`:nth-child(${index + 1})`);
+        }
+        return (root === document ? '' : '> ') + parts.join(' > ');
+    };
+    const visit = (root, hostSelector) => {
+        const elements = Array.from(root.querySelectorAll('*'));
+        if (hostSelector) {
+            const wrapper = inert.createElement('optics-shadow-root');
+            for (const node of root.childNodes) wrapper.append(inert.importNode(node, true));
+            wrapper.querySelectorAll('*').forEach((node, index) => {
+                node.setAttribute('data-optics-shadow-index', index);
+                if (elements[index].type === 'password') node.removeAttribute('value');
+            });
+            snapshots.push({
+                html: wrapper.outerHTML,
+                rects: details(elements),
+                locators: elements.map((el) => `css=${hostSelector} >> optics-shadow=${selector(el, root)}`),
+            });
+        }
+        for (const host of elements) {
+            if (!host.shadowRoot) continue;
+            const scope = hostSelector ? hostSelector + ' >> optics-shadow=' : 'css:light=';
+            visit(host.shadowRoot, scope + selector(host, root));
+        }
+    };
+    visit(document, null);
+    return snapshots;
 }
 """
 
@@ -937,7 +995,7 @@ class WebDomInspector:
         xpath = f"//{tag}[normalize-space(.)={utils.xpath_literal(text)}]"
         return self._probe(node, xpath, lambda index: index.derived_matches(tag, "text", text, _normalized_text))
 
-    def get_xpath(self, node: etree.Element) -> str:
+    def get_xpath(self, node: etree.Element) -> Optional[str]:
         """Locator for ``node``: stable attributes, attribute pairs, short text, softer attributes, then its path."""
         if node is None or not hasattr(node, "tag"):
             return ""
@@ -979,6 +1037,32 @@ class WebDomInspector:
         extra["href"] = attrs.get("href")  # For links
 
         return extra
+
+
+class _ShadowRootInspector(WebDomInspector):
+    def __init__(self, snapshot: dict[str, Any]):
+        self.tree = etree.HTML(snapshot["html"])
+        self._indices = {
+            node: node.attrib.pop("data-optics-shadow-index")
+            for node in self.tree.iter(etree.Element)
+            if "data-optics-shadow-index" in node.attrib
+        }
+        self._rects = snapshot["rects"]
+        self._locators = snapshot["locators"]
+
+    def _build_simple_xpath(self, node: etree.Element) -> Optional[str]:
+        return self._indices.get(node)
+
+    def _inspect_nodes(
+        self, xpaths: List[Optional[str]], locate: List[Optional[str]]
+    ) -> Tuple[List[Optional[Dict[str, Any]]], List[Optional[str]]]:
+        return (
+            [self._rects[int(key)] if key is not None else None for key in xpaths],
+            [self._locators[int(key)] if key is not None else None for key in locate],
+        )
+
+    def get_xpath(self, node: etree.Element) -> None:
+        return None
 
 
 class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
@@ -1099,7 +1183,25 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             internal_logger.error("[PlaywrightPageSource] Tree is None, cannot extract elements")
             return []
 
-        return self._web_interactive_elements(filter_config, compact)
+        entries = self._web_interactive_elements(filter_config, compact)
+        try:
+            snapshots = self.driver.run(self.page.evaluate(_SHADOW_SNAPSHOTS_JS, list(WEB_TEST_ATTRS)))
+        except Exception as e:
+            internal_logger.debug("[PlaywrightPageSource] Shadow DOM inventory unavailable: %s", e)
+            return entries
+
+        if not isinstance(snapshots, list):
+            return entries
+        roots = [root for root in snapshots if isinstance(root, dict) and {"html", "rects", "locators"} <= root.keys()]
+        if not roots:
+            return entries
+        for entry in entries:
+            loc = entry.get("loc", "")
+            if loc.startswith("css="):
+                entry["loc"] = f"css=css:light={loc[4:]}"
+        for snapshot in roots:
+            entries.extend(_ShadowRootInspector(snapshot)._web_interactive_elements(filter_config, compact))
+        return entries
 
     # ---------------------------------------------------------
     # Browser side of the shared web inspector
