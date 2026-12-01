@@ -10,8 +10,19 @@ from lxml import etree  # type: ignore
 
 from optics_framework.common import screen_snapshot, utils
 
+_PREFIX_TEXT_ONLY = "TEXT_ONLY:"
+_PREFIX_CSS_ID = "css=#"
+_PREFIX_XPATH = "xpath="
 _TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-cy", "data-automation")
 _SEMANTIC_ATTRS = ("aria-label", "name", "placeholder", "title", "alt", "content-desc")
+_TEST_ATTR_SYNTAX_RE = re.compile(
+    r"(?:\[\s*(?:@?\b(?:data-testid|data-test|data-test-id|data-qa|data-cy|data-automation)\b\s*=))",
+    re.IGNORECASE,
+)
+_SEMANTIC_ATTR_SYNTAX_RE = re.compile(
+    r"(?:^role=[A-Za-z_-]+|\[\s*(?:@?\b(?:aria-label|name|placeholder|title|alt|content-desc)\b\s*=))",
+    re.IGNORECASE,
+)
 _GENERATED_HEX_RE = re.compile(r"[0-9a-f]{6,}", re.IGNORECASE)
 _MANY_DIGITS_RE = re.compile(r"\d{3,}")
 _ANY_DIGIT_RE = re.compile(r"\d")
@@ -121,34 +132,30 @@ def _looks_generated(value: str) -> bool:
 
 
 def _has_test_attr(locator: str) -> bool:
-    lowered = locator.lower()
-    return any(attr in lowered for attr in _TEST_ATTRS)
+    return bool(_TEST_ATTR_SYNTAX_RE.search(locator))
 
 
 def _has_semantic_attr(locator: str) -> bool:
-    lowered = locator.lower()
-    if _ROLE_LOCATOR_RE.match(lowered):
-        return True
-    return any(attr in lowered for attr in _SEMANTIC_ATTRS)
+    return bool(_SEMANTIC_ATTR_SYNTAX_RE.search(locator))
 
 
 def _classify_locator(locator: str) -> tuple[str, int, list[str]]:
     trimmed = locator.strip()
-    if trimmed.startswith("TEXT_ONLY:"):
+    if trimmed.startswith(_PREFIX_TEXT_ONLY):
         return "ocr", _SCORE_OCR, []
+    if utils.determine_element_type(trimmed) == "Text" and not _ROLE_LOCATOR_RE.match(trimmed.lower()):
+        return "text", _SCORE_TEXT, ["Matches visible element text"]
     if _has_test_attr(trimmed):
         return "test_attr", _SCORE_TEST_ATTR, ["Uses dedicated test attribute"]
-    if trimmed.startswith(("id:", "css=#")) or "[id=" in trimmed or "@resource-id=" in trimmed or "@id=" in trimmed:
+    if trimmed.startswith(("id:", _PREFIX_CSS_ID)) or "[id=" in trimmed or "@resource-id=" in trimmed or "@id=" in trimmed:
         return "id", _SCORE_ID, ["Targets element identifier"]
     if _has_semantic_attr(trimmed):
         return "semantic", _SCORE_SEMANTIC, ["Uses semantic or accessibility attribute"]
-    if utils.determine_element_type(trimmed) == "Text":
-        return "text", _SCORE_TEXT, ["Matches visible element text"]
     if trimmed.startswith("css=") and not trimmed.startswith("css=html"):
         if ">" in trimmed and trimmed.count(">") >= _DEEP_PATH_THRESHOLD:
             return "css", _SCORE_STRUCTURAL, []
         return "css", _SCORE_RELATIVE_ATTR, ["Uses CSS selector"]
-    path = trimmed.removeprefix("xpath=")
+    path = trimmed.removeprefix(_PREFIX_XPATH)
     if path.startswith("/") and not path.startswith("//"):
         return "xpath", _SCORE_STRUCTURAL, []
     if path.startswith("("):
@@ -156,8 +163,8 @@ def _classify_locator(locator: str) -> tuple[str, int, list[str]]:
     return "xpath", _SCORE_RELATIVE_ATTR, ["Uses relative XPath"]
 
 
-def _path_depth(locator: str) -> int:
-    body = locator.removeprefix("xpath=").removeprefix("css=")
+def _path_depth(locator: str, unquoted: str) -> int:
+    body = unquoted.removeprefix(_PREFIX_XPATH).removeprefix("css=")
     if locator.startswith("css="):
         return body.count(">") + body.count(" ")
     return body.lstrip("/").count("/")
@@ -196,22 +203,23 @@ def score_locator(
         warnings.append(_WARN_OCR)
 
     unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', '""', locator)
-    if _POSITIONAL_RE.search(unquoted) or locator.removeprefix("xpath=").startswith("("):
+    if _POSITIONAL_RE.search(unquoted) or locator.removeprefix(_PREFIX_XPATH).startswith("("):
         score -= _PENALTY_POSITIONAL
         warnings.append(_WARN_POSITIONAL)
 
-    if kind != "text" and _path_depth(locator) >= _DEEP_PATH_THRESHOLD:
+    if kind not in ("text", "ocr") and _path_depth(locator, unquoted) >= _DEEP_PATH_THRESHOLD:
         score -= _PENALTY_DEEP_PATH
         warnings.append(_WARN_DEEP_PATH)
 
     tokens = _extract_quoted_tokens(locator)
-    id_part = locator.removeprefix("id:").removeprefix("css=#") if locator.startswith(("id:", "css=#")) else ""
-    if _looks_generated(id_part) or any(_looks_generated(t) for t in tokens) or _STATE_CLASS_RE.search(unquoted):
+    id_part = locator.removeprefix("id:").removeprefix(_PREFIX_CSS_ID) if locator.startswith(("id:", _PREFIX_CSS_ID)) else ""
+    has_state_class = kind not in ("text", "ocr") and bool(_STATE_CLASS_RE.search(unquoted))
+    if _looks_generated(id_part) or any(_looks_generated(t) for t in tokens) or has_state_class:
         score -= _PENALTY_GENERATED
         warnings.append(_WARN_GENERATED)
 
     if kind in ("text", "ocr"):
-        text_body = locator.removeprefix("TEXT_ONLY:").removeprefix("text=")
+        text_body = locator.removeprefix(_PREFIX_TEXT_ONLY).removeprefix("text=")
         if holds_value or _ANY_DIGIT_RE.search(text_body):
             score -= _PENALTY_VOLATILE_TEXT
             warnings.append(_WARN_VOLATILE_TEXT)
@@ -264,14 +272,14 @@ class PageMatcher:
         trimmed = locator.strip()
         if not trimmed:
             return 0
-        if trimmed.startswith("TEXT_ONLY:"):
-            return self._count_snapshot_text(trimmed.removeprefix("TEXT_ONLY:"))
+        if trimmed.startswith(_PREFIX_TEXT_ONLY):
+            return self._count_snapshot_text(trimmed.removeprefix(_PREFIX_TEXT_ONLY))
         if trimmed.startswith("id:"):
             return self._count_id(trimmed.removeprefix("id:"))
         if trimmed.startswith("css="):
             return self._count_css(trimmed.removeprefix("css="))
-        if trimmed.startswith(("xpath=", "/", "(")):
-            return self._count_xpath(trimmed.removeprefix("xpath="))
+        if trimmed.startswith((_PREFIX_XPATH, "/", "(")):
+            return self._count_xpath(trimmed.removeprefix(_PREFIX_XPATH))
         if utils.determine_element_type(trimmed) == "Text":
             return self._count_snapshot_text(trimmed.removeprefix("text="))
         return None
@@ -335,7 +343,7 @@ def _candidates_from_attrs(
     if elem_id:
         val = str(elem_id)
         if _CSS_ID_RE.match(val) and tag and tag == tag.lower():
-            _add_candidate(seen, candidates, f"css=#{val}")
+            _add_candidate(seen, candidates, f"{_PREFIX_CSS_ID}{val}")
         _add_candidate(seen, candidates, f"id:{val}")
     for attr in _SEMANTIC_ATTRS:
         val = attrs.get(attr)
@@ -375,7 +383,7 @@ def _node_attrs_for_row(row: screen_snapshot.Row, raw_el: dict[str, Any], matche
     if row.loc.startswith("css=") and not raw_el.get("xpath"):
         attrs.update(_attrs_from_css(matcher._soup, row.loc.removeprefix("css=")))
         return attrs
-    probe_xp = raw_el.get("xpath") or (row.loc.removeprefix("xpath=") if row.loc.startswith(("xpath=", "/", "(")) else "")
+    probe_xp = raw_el.get("xpath") or (row.loc.removeprefix(_PREFIX_XPATH) if row.loc.startswith((_PREFIX_XPATH, "/", "(")) else "")
     if isinstance(probe_xp, str) and probe_xp:
         attrs.update(_attrs_from_xpath(matcher._xml_tree, probe_xp))
     return attrs
@@ -396,7 +404,7 @@ def collect_candidates(
 
     if row.rid:
         if row.web and _CSS_ID_RE.match(row.rid):
-            _add_candidate(seen, candidates, f"css=#{row.rid}")
+            _add_candidate(seen, candidates, f"{_PREFIX_CSS_ID}{row.rid}")
         _add_candidate(seen, candidates, f"id:{row.rid}")
         _add_candidate(seen, candidates, f"//*[@{row.rid_attr}={utils.xpath_literal(row.rid)}]")
 
@@ -405,11 +413,11 @@ def collect_candidates(
 
     raw_xpath = raw_el.get("xpath")
     if isinstance(raw_xpath, str) and raw_xpath.strip():
-        _add_candidate(seen, candidates, f"xpath={raw_xpath.strip()}" if not raw_xpath.startswith("xpath=") else raw_xpath.strip())
+        _add_candidate(seen, candidates, f"{_PREFIX_XPATH}{raw_xpath.strip()}" if not raw_xpath.startswith(_PREFIX_XPATH) else raw_xpath.strip())
 
     if row.label and not (row.holds_value and row.name != row.label):
         _add_candidate(seen, candidates, f"text={row.label}")
-        _add_candidate(seen, candidates, f"TEXT_ONLY:{row.label}")
+        _add_candidate(seen, candidates, f"{_PREFIX_TEXT_ONLY}{row.label}")
 
     return candidates
 

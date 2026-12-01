@@ -28,6 +28,7 @@ from optics_framework.helper.execute import find_files
 
 SuiteFormat = Literal["yaml", "csv"]
 
+_YAML_EXTS = (".yaml", ".yml")
 _DEFAULT_TEST_CASE = "Visual Test"
 _DEFAULT_MODULE = "Main Flow"
 _YAML_TEST_CASES_REL = "test_cases/test_cases.yaml"
@@ -102,25 +103,36 @@ def _digest_files(paths: list[str], root: str) -> str:
     return hasher.hexdigest()
 
 
+def _is_yaml_path(path: str) -> bool:
+    return path.lower().endswith(_YAML_EXTS)
+
+
 def _detect_format(paths: list[str]) -> SuiteFormat:
-    if any(p.lower().endswith(".csv") for p in paths) and not any(p.lower().endswith((".yaml", ".yml")) for p in paths):
+    if any(p.lower().endswith(".csv") for p in paths) and not any(_is_yaml_path(p) for p in paths):
         return "csv"
     return "yaml"
 
 
 def _read_with_reader(path: str, kind: str, module_names: Optional[set[str]] = None) -> dict[str, Any]:
-    reader = YAMLDataReader() if path.lower().endswith((".yaml", ".yml")) else CSVDataReader()
+    if _is_yaml_path(path):
+        yaml_reader = YAMLDataReader()
+        if kind == "test_cases":
+            return yaml_reader.read_test_cases(path)
+        if kind == "modules":
+            return yaml_reader.read_modules(path, module_names=module_names)
+        return yaml_reader.read_elements(path)
+    csv_reader = CSVDataReader()
     if kind == "test_cases":
-        return reader.read_test_cases(path)
+        return csv_reader.read_test_cases(path)
     if kind == "modules":
-        return reader.read_modules(path, module_names=module_names)
-    return reader.read_elements(path)
+        return csv_reader.read_modules(path, module_names=module_names)
+    return csv_reader.read_elements(path)
 
 
 def _load_modules_map(mod_files: list[str]) -> dict[str, list[BuilderStep]]:
     module_names: set[str] = set()
     for path in mod_files:
-        reader = YAMLDataReader() if path.lower().endswith((".yaml", ".yml")) else CSVDataReader()
+        reader = YAMLDataReader() if _is_yaml_path(path) else CSVDataReader()
         module_names.update(reader.read_module_names(path))
     modules: dict[str, list[BuilderStep]] = {}
     for path in mod_files:
@@ -136,6 +148,8 @@ def load_suite_from_project(project_path: str) -> BuilderSuite:
     """Load test cases, modules, and elements from ``project_path`` into a ``BuilderSuite``."""
     tc_files, mod_files, el_files = _collect_suite_files(project_path)
     all_files = [*tc_files, *mod_files, *el_files]
+    # Snapshot baseline digest before reading files so mid-load edits are flagged as conflicts.
+    baseline_digest = _digest_files(all_files, project_path)
     fmt = _detect_format(all_files)
 
     test_cases: dict[str, list[str]] = {}
@@ -170,7 +184,7 @@ def load_suite_from_project(project_path: str) -> BuilderSuite:
         modules=modules,
         elements=elements,
         file_map=file_map,
-        disk_digest=_digest_files(all_files, project_path),
+        disk_digest=baseline_digest,
         dirty=False,
     )
 
@@ -185,11 +199,11 @@ def _render_yaml_files(suite: BuilderSuite) -> dict[str, str]:
     tc_path = suite.file_map.get("test_cases") or _YAML_TEST_CASES_REL
     mod_path = suite.file_map.get("modules") or _YAML_MODULES_REL
     el_path = suite.file_map.get("elements") or _YAML_ELEMENTS_REL
-    if not tc_path.lower().endswith((".yaml", ".yml")):
+    if not _is_yaml_path(tc_path):
         tc_path = _YAML_TEST_CASES_REL
-    if not mod_path.lower().endswith((".yaml", ".yml")):
+    if not _is_yaml_path(mod_path):
         mod_path = _YAML_MODULES_REL
-    if not el_path.lower().endswith((".yaml", ".yml")):
+    if not _is_yaml_path(el_path):
         el_path = _YAML_ELEMENTS_REL
 
     tc_doc = {"Test Cases": {name: list(steps) for name, steps in suite.test_cases.items()}}
@@ -304,6 +318,17 @@ def _safe_join(root: Path, rel_path: str) -> Path:
     return candidate
 
 
+def _remove_stale_other_format_files(target: str, suite_format: SuiteFormat, kept_paths: set[Path]) -> None:
+    tc_files, mod_files, el_files = _collect_suite_files(target)
+    for raw in (*tc_files, *mod_files, *el_files):
+        resolved = Path(raw).resolve()
+        if resolved in kept_paths:
+            continue
+        is_other = _is_yaml_path(raw) if suite_format == "csv" else raw.lower().endswith(".csv")
+        if is_other and resolved.is_file():
+            resolved.unlink()
+
+
 def save_suite_to_project(
     suite: BuilderSuite,
     project_path: Optional[str] = None,
@@ -326,14 +351,20 @@ def save_suite_to_project(
     rendered = render_suite_files(suite)
     root = Path(target)
     written_paths: list[str] = []
+    written_resolved: set[Path] = set()
+    rel_keys = list(rendered.keys())
     for rel_path, content in rendered.items():
         dest = _safe_join(root, rel_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
         written_paths.append(str(dest))
+        written_resolved.add(dest.resolve())
 
-    tc_files, mod_files, el_files = _collect_suite_files(target)
-    suite.disk_digest = _digest_files([*tc_files, *mod_files, *el_files], target)
+    _remove_stale_other_format_files(target, suite.format, written_resolved)
+    if len(rel_keys) == 3:
+        suite.file_map = {"test_cases": rel_keys[0], "modules": rel_keys[1], "elements": rel_keys[2]}
+
+    suite.disk_digest = _digest_files(written_paths, target)
     suite.dirty = False
     return {
         "saved_files": written_paths,

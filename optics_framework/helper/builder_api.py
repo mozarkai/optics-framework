@@ -74,6 +74,10 @@ def _suite_payload(suite: BuilderSuite) -> dict[str, Any]:
     }
 
 
+async def _async_suite_payload(suite: BuilderSuite) -> dict[str, Any]:
+    return await asyncio.to_thread(_suite_payload, suite)
+
+
 def _require_session(get_session: Callable[[str], Optional[Session]], session_id: str) -> Session:
     session = get_session(session_id)
     if session is None:
@@ -131,20 +135,26 @@ def _raise_for_optics_error(exc: Exception) -> None:
     raise HTTPException(status_code=500, detail=plain(exc)) from exc
 
 
-async def _run_builder_step_impl(session: Session, body: RunBuilderStepRequest) -> dict[str, Any]:
+def _execute_and_record_step(session: Session, body: RunBuilderStepRequest) -> dict[str, Any]:
     suite = builder_workspace.get_or_create(session.session_id)
     _register_element_in_suite(suite, body)
     execution: Optional[dict[str, Any]] = None
+    if body.execute:
+        execution = execute_builder_step(session, suite, body.keyword, body.params)
+    _record_builder_step(suite, body, execution)
     inspect_after: Optional[dict[str, Any]] = None
+    if body.execute:
+        try:
+            inspect_after = inspect_screen_with_stability(session)
+        except Exception:
+            inspect_after = None
+    return {"execution": execution, "inspect": inspect_after, **_suite_payload(suite)}
+
+
+async def _run_builder_step_impl(session: Session, body: RunBuilderStepRequest) -> dict[str, Any]:
     try:
         async with session.keyword_lock:
-            if body.execute:
-                execution = await asyncio.to_thread(
-                    execute_builder_step, session, suite, body.keyword, body.params
-                )
-                inspect_after = await asyncio.to_thread(inspect_screen_with_stability, session)
-        _record_builder_step(suite, body, execution)
-        return {"execution": execution, "inspect": inspect_after, **_suite_payload(suite)}
+            return await asyncio.to_thread(_execute_and_record_step, session, body)
     except Exception as exc:
         _raise_for_optics_error(exc)
 
@@ -212,25 +222,28 @@ def create_builder_router(
 
     @router.get("/v1/builder/sessions/{session_id}/suite", responses={404: {"description": _SESSION_NOT_FOUND}})
     async def get_builder_suite(session_id: str) -> dict[str, Any]:
-        _require_session(get_session, session_id)
-        return _suite_payload(builder_workspace.get_or_create(session_id))
+        session = _require_session(get_session, session_id)
+        async with session.keyword_lock:
+            suite = await asyncio.to_thread(builder_workspace.get_or_create, session_id)
+            return await _async_suite_payload(suite)
 
     @router.put("/v1/builder/sessions/{session_id}/suite", responses={404: {"description": _SESSION_NOT_FOUND}})
     async def update_builder_suite(session_id: str, body: SuiteUpdateRequest) -> dict[str, Any]:
-        _require_session(get_session, session_id)
-        existing = builder_workspace.get_or_create(session_id)
-        updated = BuilderSuite(
-            format=body.format,
-            project_path=existing.project_path,
-            test_cases=body.test_cases or existing.test_cases,
-            modules=body.modules or existing.modules,
-            elements=body.elements,
-            secret_elements=set(body.secret_elements),
-            file_map=existing.file_map,
-            disk_digest=existing.disk_digest,
-            dirty=True,
-        )
-        return _suite_payload(builder_workspace.replace(session_id, updated))
+        session = _require_session(get_session, session_id)
+        async with session.keyword_lock:
+            existing = await asyncio.to_thread(builder_workspace.get_or_create, session_id)
+            updated = BuilderSuite(
+                format=body.format,
+                project_path=existing.project_path,
+                test_cases=body.test_cases if "test_cases" in body.model_fields_set else existing.test_cases,
+                modules=body.modules if "modules" in body.model_fields_set else existing.modules,
+                elements=body.elements if "elements" in body.model_fields_set else existing.elements,
+                secret_elements=set(body.secret_elements),
+                file_map=existing.file_map,
+                disk_digest=existing.disk_digest,
+                dirty=True,
+            )
+            return await _async_suite_payload(builder_workspace.replace(session_id, updated))
 
     @router.post(
         "/v1/builder/sessions/{session_id}/steps/run",
@@ -253,10 +266,12 @@ def create_builder_router(
         },
     )
     async def save_builder_suite(session_id: str, body: SaveSuiteRequest) -> dict[str, Any]:
-        _require_session(get_session, session_id)
+        session = _require_session(get_session, session_id)
         bound = _require_disk_access(allow_disk)
         try:
-            return save_suite_to_project(builder_workspace.get_or_create(session_id), bound, force=body.force)
+            async with session.keyword_lock:
+                suite = await asyncio.to_thread(builder_workspace.get_or_create, session_id)
+                return await asyncio.to_thread(save_suite_to_project, suite, bound, force=body.force)
         except Exception as exc:
             _raise_for_optics_error(exc)
 
@@ -269,8 +284,10 @@ def create_builder_router(
         },
     )
     async def reload_builder_suite(session_id: str) -> dict[str, Any]:
-        _require_session(get_session, session_id)
-        reloaded = load_suite_from_project(_require_disk_access(allow_disk))
-        return _suite_payload(builder_workspace.replace(session_id, reloaded))
+        session = _require_session(get_session, session_id)
+        bound = _require_disk_access(allow_disk)
+        async with session.keyword_lock:
+            reloaded = await asyncio.to_thread(load_suite_from_project, bound)
+            return await _async_suite_payload(builder_workspace.replace(session_id, reloaded))
 
     return router

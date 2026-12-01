@@ -32,6 +32,15 @@ def test_stability_scoring_prefers_test_attr_and_unique_id_over_fragile_locators
     assert ambiguous_text.match_count == 2
     assert ambiguous_text.score < stable_id.score
 
+    # Visible text containing attribute/state words must remain "text" without state-class penalty.
+    username_text = score_locator("text=Username", match_count=1)
+    hidden_text = score_locator("text=Show hidden files", match_count=1)
+    quoted_placeholder = score_locator('css=input[placeholder="Enter your email address here"]', match_count=1)
+    assert username_text.kind == "text"
+    assert not hidden_text.warnings
+    assert quoted_placeholder.kind == "semantic"
+    assert not quoted_placeholder.warnings
+
 
 def test_analyze_screen_ranks_unique_candidates_and_protects_secrets():
     elements = [

@@ -601,7 +601,8 @@ class BuilderCommand(Command):
             import webbrowser
 
             browser_host = "127.0.0.1" if builder_args.host in ("0.0.0.0", "::") else builder_args.host  # nosec B104
-            url = f"http://{browser_host}:{builder_args.port}/builder"
+            url_host = f"[{browser_host}]" if ":" in browser_host and not browser_host.startswith("[") else browser_host
+            url = f"http://{url_host}:{builder_args.port}/builder"  # NOSONAR - local loopback dev UI
             timer = threading.Timer(0.8, webbrowser.open, args=[url])
             timer.daemon = True
             timer.start()
