@@ -74,3 +74,51 @@ def test_real_engines_find_multi_word_text_and_reject_partial_words(name, monkey
         assert ocr.find_element(frame, text, strict=True) is None, text
     strategy = TextDetectionStrategy(element_source=_strict_source(), text_detection=ocr, strategy_manager=None)
     assert strategy.check_elements(["Sign in to your account", "Pay"], True, frame)[0] == [True, False]
+
+
+LABELS = (
+    "Account", "Billing", "Invoices", "Notifications", "Privacy", "Security", "Archive", "Downloads",
+    "Calendar", "Contacts", "Favorites", "Library", "Inventory", "Shipping", "Returns", "Analytics",
+    "Customers", "Refresh", "Export report", "Delete workspace",
+)
+LONG_LINES = (
+    "Order confirmation will be sent to your registered email address shortly",
+    "Your subscription renews automatically at the end of every billing period unless you cancel it first",
+)
+
+
+def _wide_screen(width, height):
+    """15 px labels spread over a large desktop frame, plus long lines that run across its middle."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 15)
+    boxes = {}
+    columns = 5
+    for i, label in enumerate(LABELS):
+        x = 60 + (i % columns) * (width - 200) // columns
+        y = 80 + (i // columns) * (height // 2 - 120) // 4
+        draw.text((x, y), label, fill="black", font=font)
+        boxes[label] = draw.textbbox((x, y), label, font=font)
+    for j, line in enumerate(LONG_LINES):
+        x, y = width // 2 - 500, height * 3 // 4 + 60 * j
+        draw.text((x, y), line, fill="black", font=font)
+        boxes[line] = draw.textbbox((x, y), line, font=font)
+    return np.array(image)[:, :, ::-1].copy(), boxes
+
+
+@pytest.mark.skipif(not os.path.exists("/System/Library/Frameworks/Vision.framework"), reason="Apple Vision runs on macOS only")
+@pytest.mark.parametrize("size", [(2560, 1440), (3440, 1440), (3840, 2160)], ids=["qhd", "ultrawide", "4k"])
+def test_apple_vision_reads_small_text_on_large_frames(size):
+    pytest.importorskip("Vision")
+    from optics_framework.engines.vision_models.ocr_models.apple_vision import AppleVisionHelper
+
+    frame, boxes = _wide_screen(*size)
+    ocr = AppleVisionHelper({})
+    for text, (left, top, right, bottom) in boxes.items():
+        found = ocr.find_element(frame, text, strict=True)
+        assert found, f"{text!r} not read on a {size[0]}x{size[1]} frame"
+        x, y = found[1]
+        assert left - 4 <= x <= right + 4, f"{text!r} tapped at x={x}, drawn at {boxes[text]}"
+        assert top - 4 <= y <= bottom + 4, f"{text!r} tapped at y={y}, drawn at {boxes[text]}"
