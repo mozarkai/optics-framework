@@ -382,6 +382,7 @@ class ExecutionEngine:
         if session is None:
             raise RuntimeError("session must not be None after _validate_execution_params")
 
+        event_manager.device = getattr(session, "device", None)
         event_manager.start()
         output = resolve_output_mode(params.output)
         use_printer = output is OutputMode.TREE

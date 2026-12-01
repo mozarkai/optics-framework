@@ -38,7 +38,10 @@ def _get_enabled_config_list(config: object, attr_name: str) -> list:
 
 
 def _maybe_setup_junit(
-    config: Config, session_id: str, execution_output_path: Optional[str]
+    config: Config,
+    session_id: str,
+    execution_output_path: Optional[str],
+    device: Optional[str] = None,
 ) -> None:
     """Configure json_path when json_log is enabled and enable JUnit event logging for the session."""
     if execution_output_path is None:
@@ -49,7 +52,7 @@ def _maybe_setup_junit(
             if config.json_path
             else str((Path(execution_output_path) / "logs.json").expanduser())
         )
-    setup_junit(session_id, config)
+    setup_junit(session_id, config, device=device)
 
 
 def _release(session_id: str, session_dir: Optional[str]) -> None:
@@ -72,7 +75,8 @@ class SessionHandler(ABC):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       device: Optional[str] = None) -> str:
         pass
 
     @abstractmethod
@@ -118,8 +122,10 @@ class Session:
                  elements: Optional[ElementData],
                  apis: Optional[ApiData],
                  templates: Optional[TemplateData] = None,
-                 error_definitions: Optional[ErrorDefinitions] = None):
+                 error_definitions: Optional[ErrorDefinitions] = None,
+                 device: Optional[str] = None):
         self.session_id = session_id
+        self.device = device
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
@@ -165,7 +171,8 @@ class Session:
             enabled_image_configs, self.config.project_path or "", self._template_resolver
         )
         self.optics.add_llm(enabled_llm_configs)
-        _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
+        get_event_manager_registry().get_event_manager(self.session_id).device = self.device
+        _maybe_setup_junit(config, self.session_id, self.config.execution_output_path, device=self.device)
 
         self.driver = self.optics.get_driver() if enabled_driver_configs else None
         self.event_queue = asyncio.Queue()
@@ -184,10 +191,13 @@ class SessionManager(SessionHandler):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       device: Optional[str] = None) -> str:
         """Creates a new session with a unique ID."""
         session_id = str(uuid.uuid4())
-        self.sessions[session_id] = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+        self.sessions[session_id] = Session(
+            session_id, config, test_cases, modules, elements, apis, templates, error_definitions, device=device
+        )
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:

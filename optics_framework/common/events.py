@@ -88,13 +88,20 @@ class EventSubscriber(ABC):
 
 class EventManager:
     """Centralized manager for events and commands."""
-    def __init__(self):
+    def __init__(self, device: Optional[str] = None):
         self.event_queue: asyncio.Queue[Event] = asyncio.Queue()
         self.command_queue: asyncio.Queue[Command] = asyncio.Queue()
         self.subscribers: Dict[str, EventSubscriber] = {}
+        self.device: Optional[str] = device
         self._running = False
         self._process_task = None
         internal_logger.debug(f"EventManager initialized: {id(self)}")
+
+    def stamp(self, event: Event) -> Event:
+        """Attach ``self.device`` to ``event.extra`` when running for a named device."""
+        if self.device and "device" not in event.extra:
+            return event.model_copy(update={"extra": {**event.extra, "device": self.device}})
+        return event
 
     def start(self):
         """Start the event processing loop."""
@@ -140,7 +147,7 @@ class EventManager:
 
     async def publish_event(self, event: Event):
         """Publish an event to the queue."""
-        event = redact_event(event)
+        event = redact_event(self.stamp(event))
         internal_logger.debug(f"Publishing event: {event.model_dump()}")
         await self.event_queue.put(event)
         # The put never suspends, and a runner calls its keywords inside the loop: the subscribers get the event now.

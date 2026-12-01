@@ -10,7 +10,10 @@ import tempfile
 import shutil
 import sys
 import logging
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 from typing import Callable, Dict, List, NoReturn, Optional, Any
 import pytest
 from optics_framework.common.session_manager import Session
@@ -56,7 +59,7 @@ from optics_framework.common.runner.step_params import bind_params, step_argumen
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, utils
-from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
+from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, plan_node, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
@@ -134,7 +137,8 @@ _STOPS = (KeyboardInterrupt, SystemExit)
 
 def queue_event_sync(event: Event, event_manager) -> None:
     """Queue an event synchronously for pytest."""
-    event = redact_event(event)
+    stamped = event_manager.stamp(event) if hasattr(event_manager, "stamp") else event
+    event = redact_event(stamped)
     internal_logger.debug(f"Queueing event (sync): {event.model_dump()}")
     for _, subscriber in event_manager.subscribers.items():
         try:
@@ -158,6 +162,61 @@ def _plan_report(session_id: str, test_cases: Optional[TestCaseNode]) -> None:
     handler = get_junit_handler_registry().get_handler(session_id)
     if handler is not None:
         handler.plan_run(session_id, run_plan(test_cases))
+
+
+def _plan_split_nodes(session_id: str, nodes: List[TestCaseNode]) -> None:
+    handler = get_junit_handler_registry().get_handler(session_id)
+    if handler is not None:
+        handler.plan_run(session_id, [plan_node(node) for node in nodes])
+
+
+def _append_split_nodes(session_id: str, nodes: List[TestCaseNode]) -> None:
+    handler = get_junit_handler_registry().get_handler(session_id)
+    if handler is not None and hasattr(handler, "append_plan"):
+        handler.append_plan(session_id, [plan_node(node) for node in nodes])
+
+
+SPLIT_URL_ENV = "OPTICS_SPLIT_URL"
+SPLIT_TOKEN_ENV = "OPTICS_SPLIT_TOKEN"  # nosec B105 - env var name, not a secret
+
+
+class SplitQueueClient:
+    """Claims one regular test case at a time from the parent split queue server."""
+
+    def __init__(self, url: str, token: str, device: Optional[str]) -> None:
+        self.url = url.rstrip("/")
+        self.token = token
+        self.device = device or ""
+
+    @classmethod
+    def from_env(cls, device: Optional[str]) -> Optional["SplitQueueClient"]:
+        url = os.environ.get(SPLIT_URL_ENV, "").strip()
+        token = os.environ.get(SPLIT_TOKEN_ENV, "").strip()
+        if not url or not token:
+            return None
+        if urlsplit(url).scheme not in ("http", "https"):
+            return None
+        return cls(url, token, device)
+
+    def claim(self) -> Optional[str]:
+        """Claim the next test case name, or None when the queue is drained or unreachable."""
+        body = json.dumps({"device": self.device}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.url}/claim",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:  # nosec B310 - scheme verified above against local server
+                payload = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            internal_logger.debug("Split queue claim stopped: %s", e)
+            return None
+        return payload.get("test_case")
 
 
 class SetupGuard:
@@ -228,6 +287,7 @@ class TestRunner(Runner):
     ) -> None:
         self.session = session
         self.session_id = session.session_id
+        self.device: Optional[str] = getattr(session, "device", None)
         self.test_cases = self.session.test_cases
         self.modules = self.session.modules
         self.elements = self.session.elements if self.session.elements is not None else ElementData()
@@ -1142,6 +1202,10 @@ class TestRunner(Runner):
         return await self._process_test_case(test_case, dry_run=True)
 
     async def run_all(self) -> None:
+        split_client = SplitQueueClient.from_env(self.device)
+        if split_client is not None:
+            await self._run_split_all(split_client)
+            return
         self._start_run()
         current = self.test_cases
         captured = False
@@ -1165,6 +1229,117 @@ class TestRunner(Runner):
             if not captured:
                 await self._capture_end_of_run_artifacts()
         finally:
+            test_context.popup_run.reset(popup_binding)
+            self._write_failed_steps_elements()
+            for line in self.popup_run.summary_lines():
+                execution_logger.info(line)
+        self.result_printer.stop_live()
+
+    def _partition_split_cases(
+        self,
+    ) -> tuple[Optional[TestCaseNode], Dict[str, List[TestCaseNode]], Optional[TestCaseNode]]:
+        suite_setup: Optional[TestCaseNode] = None
+        suite_teardown: Optional[TestCaseNode] = None
+        units: Dict[str, List[TestCaseNode]] = {}
+        pending_setup: Optional[TestCaseNode] = None
+        last_test: Optional[str] = None
+        node = self.test_cases
+        while node:
+            if node.kind is CaseKind.SUITE_SETUP:
+                suite_setup = node
+            elif node.kind is CaseKind.SUITE_TEARDOWN:
+                suite_teardown = node
+            elif node.kind is CaseKind.SETUP:
+                pending_setup = node
+            elif node.kind is CaseKind.TEST:
+                unit = [pending_setup, node] if pending_setup is not None else [node]
+                pending_setup = None
+                last_test = node.name
+                units[last_test] = unit
+            elif node.kind is CaseKind.TEARDOWN and last_test is not None:
+                units[last_test].append(node)
+            node = node.next
+        return suite_setup, units, suite_teardown
+
+    async def _run_unit_nodes(
+        self, unit: List[TestCaseNode], guard: SetupGuard, claimed: set[str]
+    ) -> bool:
+        """Execute one claimed test unit; returns True when this worker should stop claiming."""
+        dead_or_stopped = False
+        for node in unit:
+            claimed.add(node.name)
+            skip = guard.reason(node.kind)
+            if skip is not None:
+                await self._skip_test_case(node, skip)
+                continue
+            result = await self.execute_test_case(node.name)
+            guard.record(node.kind, result.status == "PASS", self._last_failure_reason)
+            if self.popup_run.stop:
+                guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
+                dead_or_stopped = True
+            if self._last_failure_status is EventStatus.ERROR:
+                dead_or_stopped = True
+        return dead_or_stopped
+
+    def _prune_unclaimed_state(
+        self,
+        suite_setup: Optional[TestCaseNode],
+        suite_teardown: Optional[TestCaseNode],
+        claimed: set[str],
+    ) -> None:
+        kept = set(claimed)
+        if suite_setup is not None:
+            kept.add(suite_setup.name)
+        if suite_teardown is not None:
+            kept.add(suite_teardown.name)
+        kept.add(ON_SCREEN_ERROR_CASE)
+        for name in list(self.result_printer.test_state):
+            if name not in kept:
+                self.result_printer.test_state.pop(name, None)
+
+    async def _run_split_suite_setup(
+        self, suite_setup: Optional[TestCaseNode], guard: SetupGuard
+    ) -> tuple[bool, bool]:
+        if suite_setup is None:
+            return False, False
+        result = await self.execute_test_case(suite_setup.name)
+        guard.record(suite_setup.kind, result.status == "PASS", self._last_failure_reason)
+        dead = self._last_failure_status is EventStatus.ERROR or bool(self.popup_run.stop)
+        if self.popup_run.stop:
+            guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
+        return True, dead
+
+    async def _run_split_all(self, client: SplitQueueClient) -> None:
+        suite_setup, units, suite_teardown = self._partition_split_cases()
+        _plan_split_nodes(
+            self.session_id,
+            [n for n in (suite_setup, suite_teardown) if n is not None],
+        )
+        self.result_printer.start_run(len(self.result_printer.test_state))
+        self.result_printer.start_live()
+        guard = SetupGuard()
+        claimed: set[str] = set()
+        popup_binding = test_context.popup_run.set(self.popup_run)
+        try:
+            ran_any, dead = await self._run_split_suite_setup(suite_setup, guard)
+            can_claim = guard.reason(CaseKind.TEST) is None and not dead
+            while can_claim:
+                test_name = await asyncio.to_thread(client.claim)
+                if test_name is None:
+                    break
+                unit = units.get(test_name)
+                if not unit:
+                    continue
+                ran_any = True
+                _append_split_nodes(self.session_id, unit)
+                if await self._run_unit_nodes(unit, guard, claimed):
+                    can_claim = False
+            if ran_any:
+                await self._capture_end_of_run_artifacts()
+            if suite_teardown is not None and ran_any:
+                await self.execute_test_case(suite_teardown.name)
+        finally:
+            self._prune_unclaimed_state(suite_setup, suite_teardown, claimed)
             test_context.popup_run.reset(popup_binding)
             self._write_failed_steps_elements()
             for line in self.popup_run.summary_lines():
@@ -1207,6 +1382,7 @@ class PytestRunner(Runner):
         event_manager,
     ):
         self.session = session
+        self.device: Optional[str] = getattr(session, "device", None)
         self.test_cases = self.session.test_cases if self.session and hasattr(self.session, "test_cases") else None
         self.modules = self.session.modules if self.session and hasattr(self.session, "modules") else {}
         self.elements = (

@@ -74,6 +74,10 @@ class EventStreamPrinter(EventSubscriber):
         self._last_reason: str | None = None
 
     async def on_event(self, event: Event) -> None:
+        self.write_event(event)
+
+    def write_event(self, event: Event) -> None:
+        """Format and flush ``event`` synchronously when its type is printable."""
         if event.entity_type not in _LABELS or _popup_fields(event).get("verdict") == "none":
             return
         if event.entity_type == EntityType.EXECUTION:
@@ -89,12 +93,14 @@ class EventStreamPrinter(EventSubscriber):
 
     def format_plain(self, event: Event) -> str:
         clock = datetime.fromtimestamp(event.timestamp).strftime("%H:%M:%S")
+        device = event.extra.get("device")
+        prefix = f"[{device}] " if device else ""
         indent = "  " * _DEPTH[event.entity_type]
         healed = event.status is EventStatus.PASS and event.extra.get("healed") == "true"
         status = _HEALED if healed else event.status.value
         popup = _popup_fields(event)
         subject = (popup.get("rule") or "no rule") if event.entity_type == EntityType.POPUP else event.name
-        line = f'{clock} {status:<{_STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"'
+        line = f'{clock} {prefix}{status:<{_STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"'
         if event.entity_type == EntityType.POPUP:
             line += f" {popup.get('verdict')}"
         if event.elapsed is not None and event.status is not EventStatus.RUNNING:

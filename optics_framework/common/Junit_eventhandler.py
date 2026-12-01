@@ -25,7 +25,9 @@ class JUnitHandlerRegistry:
         self._handlers: Dict[str, "JUnitEventHandler"] = {}
         self._lock = threading.Lock()
 
-    def setup_junit_for_session(self, session_id: str, config: Config) -> None:
+    def setup_junit_for_session(
+        self, session_id: str, config: Config, device: str | None = None
+    ) -> None:
         """Setup JUnit logging for a specific session."""
         with self._lock:
             # Cleanup existing handler for this session if it exists
@@ -36,7 +38,9 @@ class JUnitHandlerRegistry:
             # Create session-specific output path
             junit_path = self._get_session_junit_path(session_id, config)
             json_log_path = self._get_json_log_path(config)
-            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config))
+            handler = JUnitEventHandler(
+                junit_path, json_output_path=json_log_path, suite_name=_suite_name(config), device=device
+            )
 
             # Subscribe to session-specific EventManager
             event_manager = get_event_manager(session_id)
@@ -99,9 +103,9 @@ class JUnitHandlerRegistry:
 _junit_handler_registry = JUnitHandlerRegistry()
 on_shutdown(_junit_handler_registry.close_all)
 
-def setup_junit(session_id: str, config: Config) -> None:
+def setup_junit(session_id: str, config: Config, device: str | None = None) -> None:
     """Setup JUnit logging for a specific session."""
-    _junit_handler_registry.setup_junit_for_session(session_id, config)
+    _junit_handler_registry.setup_junit_for_session(session_id, config, device=device)
 
 def cleanup_junit(session_id: str) -> None:
     """Cleanup JUnit handler for a specific session."""
@@ -190,10 +194,17 @@ def _add_heal(element: ET.Element, event: Event) -> None:
 
 
 class JUnitEventHandler(EventSubscriber):
-    def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None):
+    def __init__(
+        self,
+        output_path: Path,
+        json_output_path: Optional[Path] = None,
+        suite_name: str | None = None,
+        device: str | None = None,
+    ):
         self.output_path = output_path
         self.json_output_path = json_output_path
         self.suite_name = suite_name
+        self.device = device
         self.testsuites = ET.Element("testsuites")
         self.session_suites: Dict[str, ET.Element] = {}
         self.testcase_cases: Dict[str, ET.Element] = {}
@@ -220,6 +231,13 @@ class JUnitEventHandler(EventSubscriber):
         if start_error:
             self.start_errors[session_id] = (start_error, start_code)
 
+    def append_plan(self, session_id: str, extra: List[PlannedCase]) -> None:
+        """Append dynamically claimed test cases before any trailing suite teardown."""
+        plan = self.run_plans.setdefault(session_id, [])
+        tail = [c for c in plan if c.kind == CaseKind.SUITE_TEARDOWN.value]
+        head = [c for c in plan if c.kind != CaseKind.SUITE_TEARDOWN.value]
+        self.run_plans[session_id] = [*head, *extra, *tail]
+
     async def on_event(self, event: Event) -> None:
         internal_logger.debug(
             f"JUnitEventHandler received event: {event.model_dump()}")
@@ -244,16 +262,24 @@ class JUnitEventHandler(EventSubscriber):
     def _session_suite(self, session_id: str) -> ET.Element:
         session_suite = self.session_suites.get(session_id)
         if session_suite is None:
-            session_suite = ET.SubElement(
-                self.testsuites, "testsuite",
-                name=self._classname(session_id), id=session_id,
-                tests="0", failures="0", errors="0", skipped="0", time="0"
-            )
+            attrs = {
+                "name": self._classname(session_id),
+                "id": session_id,
+                "tests": "0",
+                "failures": "0",
+                "errors": "0",
+                "skipped": "0",
+                "time": "0",
+            }
+            if self.device:
+                attrs["device"] = self.device
+            session_suite = ET.SubElement(self.testsuites, "testsuite", **attrs)
             self.session_suites[session_id] = session_suite
         return session_suite
 
     def _classname(self, session_id: str) -> str:
-        return self.suite_name or f"session_{session_id}"
+        base = self.suite_name or f"session_{session_id}"
+        return f"{base} [{self.device}]" if self.device else base
 
     def _handle_test_case_event(self, event: Event, session_suite: ET.Element, session_id: str) -> None:
         event_time = getattr(event, 'timestamp', time.time())
@@ -437,6 +463,7 @@ class JUnitEventHandler(EventSubscriber):
         self._handle_test_case_event(unfinished, suite, session_id)
 
     def _add_never_started(self, session_id: str, plan: List[PlannedCase]) -> None:
+        self._session_suite(session_id)
         started = self.started_names.get(session_id, set())
         for case in plan:
             if case.name not in started:
@@ -463,22 +490,27 @@ class JUnitEventHandler(EventSubscriber):
         suite.set("tests", str(int(suite.get("tests", "0")) + 1))
 
 
+def plan_node(case: TestCaseNode) -> PlannedCase:
+    """Build a ``PlannedCase`` for a single ``TestCaseNode``."""
+    modules = []
+    module = case.modules_head
+    while module:
+        keywords = []
+        keyword = module.keywords_head
+        while keyword:
+            keywords.append(keyword.name)
+            keyword = keyword.next
+        modules.append((module.name, keywords))
+        module = module.next
+    return PlannedCase(case.name, case.kind.value, modules)
+
+
 def run_plan(test_cases: Optional[TestCaseNode]) -> List[PlannedCase]:
     """The test cases of an execution queue, each with its modules and their keywords, in run order."""
     plan = []
     case = test_cases
     while case:
-        modules = []
-        module = case.modules_head
-        while module:
-            keywords = []
-            keyword = module.keywords_head
-            while keyword:
-                keywords.append(keyword.name)
-                keyword = keyword.next
-            modules.append((module.name, keywords))
-            module = module.next
-        plan.append(PlannedCase(case.name, case.kind.value, modules))
+        plan.append(plan_node(case))
         case = case.next
     return plan
 
