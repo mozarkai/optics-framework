@@ -113,6 +113,17 @@ class TestResolveParams:
     def test_unknown_method_keeps_name_value_as_kwarg(self):
         assert _resolve("pytest", ["mode=fast"], {}, "custom_widget_tap") == ["mode='fast'"]
 
+    def test_swipe_and_assert_named_args_bind_to_facade_params(self):
+        resolved_swipe = _resolve(
+            "pytest", ["${btn}", "right", "50", "aoi_x=10", "index=1"], {"btn": "Submit"}, "swipe_from_element"
+        )
+        assert resolved_swipe == ["ELEMENTS['btn']", "'right'", "'50'", "aoi_x='10'", "index='1'"]
+
+        resolved_assert = _resolve(
+            "pytest", ["${btn}", "timeout_str=5", "fail=false"], {"btn": "Submit"}, "assert_presence"
+        )
+        assert resolved_assert == ["ELEMENTS['btn']", "timeout='5'", "fail='false'"]
+
 
 def _generated_output(folder: Path, framework: str) -> str:
     ext = "py" if framework == "pytest" else "robot"
