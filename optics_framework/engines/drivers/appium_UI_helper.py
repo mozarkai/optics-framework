@@ -98,7 +98,7 @@ def _inline_text(node) -> str:
 def _inline_wrapper(node) -> bool:
     """A label split across inline children (<span>Watch </span><span>now!</span>) is its parent's words; one child
     alone already carries the whole label."""
-    return len(node) > 1 and all(child.tag in DOM_INLINE_TAGS for child in node)
+    return bool(node.get("bounds")) and len(node) > 1 and all(child.tag in DOM_INLINE_TAGS for child in node)
 
 
 def dom_words(node) -> str:
