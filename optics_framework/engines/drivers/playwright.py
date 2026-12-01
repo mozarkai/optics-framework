@@ -754,15 +754,24 @@ class Playwright(DriverInterface):
                                     const nested = hit.shadowRoot?.elementFromPoint(x, y);
                                     hit = nested === hit ? null : nested;
                                 }
-                                if (hit) return {point: [(x - offsetLeft) * scale, (y - offsetTop) * scale]};
+                                if (hit) {
+                                    if (window !== window.top) {
+                                        return {framePoint: [(x - rect.left) / rect.width, (y - rect.top) / rect.height]};
+                                    }
+                                    return {point: [(x - offsetLeft) * scale, (y - offsetTop) * scale]};
+                                }
                             }
                         }
                         return {reason: "No tested point can receive a tap. Check for an overlay or pointer-events styling."};
                     }""", timeout=self._left_ms(deadline))
-                    if "point" in result:
+                    point = result.get("point")
+                    reason = result.get("reason")
+                    if "framePoint" in result:
+                        point = await self._webkit_frame_tap_point(locator, result["framePoint"], deadline)
+                        reason = "The frame target could not be mapped into the visible viewport."
+                    if point is not None:
                         reason = None
-                        return await self._press_at(*result["point"])
-                    reason = result["reason"]
+                        return await self._press_at(*point)
                 else:
                     reason = "The element is disabled."
                 await asyncio.sleep(min(0.05, max(0, deadline - time.monotonic())))
@@ -773,6 +782,20 @@ class Playwright(DriverInterface):
             # The run report only shows the first line of browser errors.
             raise PlaywrightTimeoutError(f"{summary} (Last observed state: {reason}){newline}{details}") from error
         raise PlaywrightTimeoutError(f"WebKit tap timed out after {timeout_ms:g}ms. {reason or 'No touch point was found.'}")
+
+    async def _webkit_frame_tap_point(self, locator, frame_point, deadline):
+        # Playwright's bounding box is relative to the main frame, even for an element inside an iframe.
+        box = await locator.bounding_box(timeout=self._left_ms(deadline))
+        if box is None:
+            return None
+        x = box["x"] + frame_point[0] * box["width"]
+        y = box["y"] + frame_point[1] * box["height"]
+        return await self.page.evaluate("""([x, y]) => {
+            const {offsetLeft, offsetTop, width, height, scale} = visualViewport;
+            const dx = x - offsetLeft, dy = y - offsetTop;
+            if (dx < 0 || dy < 0 || dx >= width || dy >= height) return null;
+            return [dx * scale, dy * scale];
+        }""", [x, y])
 
     async def _press_at(self, x, y):
         # A phone gets touch events; mobile WebKit ignores mouse clicks entirely.

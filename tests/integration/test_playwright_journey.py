@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+from html import escape
 from xml.etree import ElementTree
 
 import pytest
@@ -490,6 +491,30 @@ def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):
         "Assert Presence,Bought,3",
     ], config=_browser_config("webkit", "iPhone 15"))
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
+@pytest.mark.parametrize("covered", [False, True], ids=["uncovered", "exposed-edge"])
+def test_zoomed_iphone_taps_a_button_in_an_offset_frame(tmp_path, covered):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    overlay = '<div style="position:absolute;inset:0 10% 0 0"></div>' if covered else ""
+    frame = f"""<div style="position:relative;width:200px">
+        <button style="width:100%" ontouchend="this.textContent='Tapped'">Tap me</button>{overlay}
+        </div>"""
+    page = tmp_path / "frame.html"
+    page.write_text(f"""<!doctype html>
+        <iframe style="position: absolute; left: 300px; top: 250px; width: 400px"
+            srcdoc="{escape(frame, quote=True)}"></iframe>
+        """, encoding="utf-8")
+    driver = Playwright({"capabilities": {"browser": "webkit", "device": "iPhone 15", "headless": True}})
+    try:
+        driver.launch_app(page.as_uri())
+        button = driver.page.frame_locator("iframe").get_by_role("button")
+        driver.press_element(button)
+        assert driver.get_text_element(button) == "Tapped"
+    finally:
+        driver.terminate()
 
 
 def test_serve_keeps_a_keyword_value_and_never_returns_its_environment():
