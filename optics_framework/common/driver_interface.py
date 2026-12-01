@@ -354,6 +354,18 @@ class DriverInterface(ABC):
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
 
+    def start_audio_capture(self) -> None:
+        """Start recording what the device plays, ending a recording in progress."""
+        self._unsupported("start_audio_capture")
+
+    def audio_captured(self) -> bytes:
+        """What the device played since ``start_audio_capture``, as a WAV file; the recording goes on."""
+        self._unsupported("audio_captured")
+
+    def stop_audio_capture(self) -> None:
+        """End the recording that ``start_audio_capture`` started, if any."""
+        self._unsupported("stop_audio_capture")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 

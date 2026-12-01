@@ -1,6 +1,8 @@
 """Fakes for what the runner and the keywords reach outside the process: a session, an event manager, a phone and a model."""
+import io
 import json
 import os
+import wave
 from dataclasses import dataclass
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
@@ -14,10 +16,13 @@ from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
 from optics_framework.common.image_interface import ImageInterface
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.speech_interface import SpeechInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common.text_interface import TextInterface
+from optics_framework.engines.drivers.android_audio import NOT_LISTENING
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
 from optics_framework.helper.execute import build_linked_list
 
@@ -107,11 +112,25 @@ class Phone:
     A scroll down brings the ``below`` nodes into view, once ``far`` scrolls have passed. Once ``gone``, the session has ended and every lookup fails.
     The first ``drawing`` screenshots show nothing, as a screen that is still loading."""
 
-    def __init__(self, app, *layers, below=(), drawing=0, far=0):
+    def __init__(self, app, *layers, below=(), drawing=0, far=0, says=()):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
+        self.says, self.listening, self.played = list(says), False, 0
+
+    def recording(self):
+        """What the phone played since listening began, one more of ``says`` each time it is read, as one frame each."""
+        if not self.listening:
+            raise OpticsError(Code.E0306, message=NOT_LISTENING)
+        self.played = min(self.played + 1, len(self.says))
+        out = io.BytesIO()
+        with wave.open(out, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(b"\0\0" * self.played)
+        return out.getvalue()
 
     def scroll(self, direction):
         self.swipes.append(direction)
@@ -213,6 +232,15 @@ class PhoneDriver(DriverInterface):
     def read_alert(self):
         return None
 
+    def start_audio_capture(self):
+        self.phone.listening, self.phone.played = True, 0
+
+    def audio_captured(self):
+        return self.phone.recording()
+
+    def stop_audio_capture(self):
+        self.phone.listening = False
+
 
 PhoneDriver.__abstractmethods__ = frozenset()
 
@@ -308,6 +336,17 @@ class PhoneImages(ImageInterface):
         return (any(hits) if rule == "any" else all(hits)), input_data
 
 
+class PhoneSpeech(SpeechInterface):
+    """A speech-to-text engine that hears, in a recording of ``phone``, what it said in that many frames."""
+
+    def __init__(self, phone):
+        self.phone = phone
+
+    def transcribe(self, wav):
+        with wave.open(io.BytesIO(wav), "rb") as recording:
+            return " ".join(self.phone.says[:recording.getnframes()])
+
+
 class ScriptedModel(LLMInterface):
     """A self-heal model that sends ``replies`` in turn (raising one that is an exception), then gives up, and keeps
     each prompt it was sent."""
@@ -325,8 +364,9 @@ class PhoneBuilder:
     """The builder a session gives the API classes, over ``phone``'s driver and element source. An ``llm`` that is an
     exception is what building the LLM raises."""
 
-    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False):
+    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, speech=False):
         driver = PhoneDriver(phone)
+        self._speech = InstanceFallback([PhoneSpeech(phone)]) if speech else None
         self.session_config, self.event_sdk, self.session = config, None, None
         self._driver, self._source = InstanceFallback([driver]), InstanceFallback([(PhoneCamera if camera else PhoneSource)(phone, driver)])
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
@@ -348,6 +388,9 @@ class PhoneBuilder:
     def get_llm(self):
         return given(self._llm)
 
+    def get_speech_to_text(self):
+        return self._speech
+
     def build(self, cls):
         return cls(self)
 
@@ -361,10 +404,10 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, speech=False):
     """The keywords of a session on ``phone``, built by build_keywords as every entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera), modules=ModuleData(modules=modules or {}),
+    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera, speech), modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     return build_keywords(session)
 

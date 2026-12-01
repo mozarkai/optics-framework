@@ -1,3 +1,4 @@
+import re
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
@@ -15,6 +16,19 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 # E0601: a popup rule names a module this session does not have, so the screen was never checked.
 _POPUP_ENDS = (*POPUP_STOPS, Code.E0601)
 _GONE_POLL_S = 0.5
+_SPOKEN_MATCHES = ("contains", "exact")
+_SPOKEN_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+
+
+def _spoken_words(text: str) -> list[str]:
+    """The words of ``text`` without case or punctuation, as speech-to-text engines write them differently."""
+    return _SPOKEN_WORD.findall(text.casefold())
+
+
+def _says(heard: list[str], want: list[str], rule: str) -> bool:
+    if rule == "exact":
+        return heard == want
+    return any(heard[i:i + len(want)] == want for i in range(len(heard) - len(want) + 1))
 
 
 def _one_line_ending(text: str) -> str:
@@ -40,8 +54,10 @@ class Verifier:
     _TEXT_POLL_INTERVAL_S = 0.5
     # The assertion loop gives each strategy whole seconds, so a shorter lookup would check nothing.
     _TEXT_MIN_LOOKUP_S = 1.0
+    _SPEECH_POLL_INTERVAL_S = 1.0
 
     def __init__(self, builder: OpticsBuilder):
+        self._builder = builder
         self.driver: InstanceFallback = builder.get_driver()
         self.element_source: InstanceFallback = builder.get_element_source()
         self.image_detection: Optional[InstanceFallback] = builder.get_image_detection()
@@ -234,6 +250,95 @@ class Verifier:
             raise_if_session_dead(e)
             internal_logger.debug(f"Reading the text of '{element}' failed: {e}")
             return None, result, None
+
+    def start_listening(self, event_name: Optional[str] = None) -> None:
+        """
+        Starts recording what the device plays, for the spoken-text keywords that follow.
+
+        Start it before the step that makes the device speak, as nothing played earlier is heard.
+        Starting again throws away what was heard so far.
+
+        :param event_name: The name of the event associated with the step, if any.
+        """
+        self.driver.start_audio_capture()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def stop_listening(self, event_name: Optional[str] = None) -> None:
+        """
+        Stops recording what the device plays.
+
+        :param event_name: The name of the event associated with the step, if any.
+        """
+        self.driver.stop_audio_capture()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def assert_spoken_text(
+        self, expected: str, timeout: str = "10", match: str = "contains", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Waits until the device has said ``expected`` since Start Listening, failing the step if it never does.
+
+        Case and punctuation are ignored. On a failure, the recording and what was heard are saved
+        in the execution output, so a person can listen to it.
+
+        :param expected: The words to expect, such as ``Payment done``.
+        :param timeout: The time to wait for the words in seconds.
+        :param match: ``contains`` passes when the words are said among others; ``exact`` when they are all that was said.
+        :param event_name: The name of the event associated with the check, if any.
+        """
+        rule = str(match).strip().lower()
+        if rule not in _SPOKEN_MATCHES:
+            raise OpticsError(Code.E0403, message=f"match must be one of {', '.join(_SPOKEN_MATCHES)}, got '{match}'.")
+        want = _spoken_words(str(expected))
+        if not want:
+            raise OpticsError(Code.E0403, message="Assert Spoken Text needs the words to expect.")
+        deadline = time.monotonic() + float(timeout)
+        heard, wav = "", b""
+        while True:
+            latest = self.driver.audio_captured()
+            if len(latest) > len(wav):
+                wav, heard = latest, self._transcribe(latest)
+                if _says(_spoken_words(heard), want, rule):
+                    break
+            if time.monotonic() >= deadline:
+                raise self._spoken_failure(str(expected).strip(), heard, wav)
+            time.sleep(self._SPEECH_POLL_INTERVAL_S)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def get_spoken_text(self, event_name: Optional[str] = None) -> str:
+        """
+        Returns what the device has said since Start Listening.
+
+        :param event_name: The name of the event associated with the step, if any.
+        :return: The words heard, or an empty string when the device said nothing.
+        """
+        wav = self.driver.audio_captured()
+        heard = self._transcribe(wav)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        return heard
+
+    def _transcribe(self, wav: bytes) -> str:
+        if not utils.has_samples(wav):
+            return ""
+        speech = self._builder.get_speech_to_text()
+        if speech is None:
+            raise OpticsError(
+                Code.E0501,
+                message="Checking what the device says needs a speech_to_text engine. Enable one, such as deepgram, in config.yaml.",
+            )
+        return str(speech.transcribe(wav) or "").strip()
+
+    def _spoken_failure(self, expected: str, heard: str, wav: bytes) -> OpticsError:
+        said = f"said '{heard}'" if heard else "said nothing"
+        message = f"The device {said} but expected '{expected}'."
+        saved = utils.save_capture_audio(wav, heard, f"{utils.capture_time_stamp()}-spoken_text", self.capture_output_dir)
+        if saved:
+            message += f" Listen to it in {saved}."
+        return OpticsError(Code.E0401, message=message)
 
     def _resolve_param(self, param: str) -> str:
         """Resolve a `${variable}` reference from session elements, returning its first value."""

@@ -203,7 +203,7 @@ class SaveResult:
 
 _CONFIG_KEYS = frozenset({
     "driver_sources", "element_sources", "elements_sources",
-    "text_detection", "image_detection", "llm_models", "nl_agent",
+    "text_detection", "image_detection", "llm_models", "speech_to_text", "nl_agent",
     "log_level", "json_log", "file_log",
 })
 

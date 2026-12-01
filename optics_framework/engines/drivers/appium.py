@@ -66,6 +66,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_RC_NAMED,
 )
 from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.engines.drivers.android_audio import NOT_LISTENING, ScrcpyAudio
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 
 _MAX_ERROR_OUTPUT_LINES = 20
@@ -376,6 +377,7 @@ class Appium(DriverInterface):
         self._tv: tuple[str, TvWebApp] | None = None
         self._ios_web_context: str | None = None
         self._attached_tabs: list[str] = []
+        self._audio: ScrcpyAudio | None = None
 
     def _require_driver(self) -> WebDriver:
         """Helper to ensure self.driver is initialized, else raise error."""
@@ -934,6 +936,7 @@ class Appium(DriverInterface):
 
     def terminate(self, event_name: Optional[str] = None) -> None:
         """End the Appium session if active."""
+        self.stop_audio_capture()
         if self.driver:
 
             current_session_id = self.driver.session_id
@@ -945,6 +948,23 @@ class Appium(DriverInterface):
             self.driver.quit()
             self.driver = None
             self.event_sdk.send_all_events()
+
+    @supported_on(ANDROID)
+    def start_audio_capture(self) -> None:
+        self.stop_audio_capture()
+        self._audio = ScrcpyAudio(self._get_android_device_serial())
+        self._audio.start()
+
+    @supported_on(ANDROID)
+    def audio_captured(self) -> bytes:
+        if self._audio is None:
+            raise OpticsError(Code.E0306, message=NOT_LISTENING)
+        return self._audio.captured()
+
+    def stop_audio_capture(self) -> None:
+        audio, self._audio = self._audio, None
+        if audio is not None:
+            audio.stop()
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:

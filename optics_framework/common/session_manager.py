@@ -155,6 +155,7 @@ class Session:
         enabled_text_configs = _get_enabled_config_list(self.config, "text_detection")
         enabled_image_configs = _get_enabled_config_list(self.config, "image_detection")
         enabled_llm_configs = _get_enabled_config_list(self.config, "llm_models")
+        enabled_speech_configs = _get_enabled_config_list(self.config, "speech_to_text")
 
         self.event_sdk = EventSDK(self.config_handler)
         self.optics = OpticsBuilder(self)
@@ -165,6 +166,7 @@ class Session:
             enabled_image_configs, self.config.project_path or "", self._template_resolver
         )
         self.optics.add_llm(enabled_llm_configs)
+        self.optics.add_speech_to_text(enabled_speech_configs)
         _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
         self.driver = self.optics.get_driver() if enabled_driver_configs else None

@@ -9,6 +9,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.speech_interface import SpeechInterface
 
 
 class DeviceFactory(GenericFactory[DriverInterface]):
@@ -110,6 +111,15 @@ class TextFactory(GenericFactory[TextInterface]):
     @classmethod
     def get_driver(cls, name: List[dict]) -> InstanceFallback[TextInterface]:
         instances = [cls.create_instance_dynamic(config_dict, TextInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
+        return InstanceFallback(instances)
+
+
+class SpeechFactory(GenericFactory[SpeechInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.speech_models"
+
+    @classmethod
+    def get_driver(cls, name: List[dict]) -> InstanceFallback[SpeechInterface]:
+        instances = [cls.create_instance_dynamic(config_dict, SpeechInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
         return InstanceFallback(instances)
 
 

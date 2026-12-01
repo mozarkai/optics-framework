@@ -230,6 +230,7 @@ class Config(BaseModel):
     text_detection: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     image_detection: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     llm_models: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
+    speech_to_text: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     file_log: bool = False
     json_log: bool = False
     save_captures: bool = True
@@ -292,6 +293,10 @@ class Config(BaseModel):
                 {"gemini": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"openai": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"anthropic": DependencyConfig(enabled=False, url=None, capabilities={})},
+            ]
+        if not self.speech_to_text:
+            self.speech_to_text = [
+                {"deepgram": DependencyConfig(enabled=False, url=None, capabilities={})},
             ]
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -359,7 +364,8 @@ class ConfigHandler:
         "elements_sources",
         "text_detection",
         "image_detection",
-        "llm_models"
+        "llm_models",
+        "speech_to_text",
     ]
 
     def __init__(self, config: Config):

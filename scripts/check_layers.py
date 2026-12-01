@@ -34,7 +34,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("agent kernel", (
         "common.agent_core", "common.screen_snapshot", "common.nl_agent", "common.step_curation",
-        "common.llm_interface", "engines.llm_models.",
+        "common.llm_interface", "engines.llm_models.", "common.speech_interface", "engines.speech_models.",
     )),
     ("session assembly", ("common.session_manager", "common.optics_builder", "common.factories", "common.base_factory")),
     ("recovery", ("common.fallback", "common.popup_guard", "common.ai_self_heal")),

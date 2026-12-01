@@ -1237,6 +1237,36 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Start Listening")
+    def start_listening(self, event_name: Optional[str] = None) -> None:
+        """Start recording what the device plays, for the spoken-text keywords that follow."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        self.verifier.start_listening(event_name=event_name)
+
+    @keyword("Stop Listening")
+    def stop_listening(self, event_name: Optional[str] = None) -> None:
+        """Stop recording what the device plays."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        self.verifier.stop_listening(event_name=event_name)
+
+    @keyword("Assert Spoken Text")
+    def assert_spoken_text(
+        self, expected: str, timeout: str = "10", match: str = "contains", event_name: Optional[str] = None
+    ) -> None:
+        """Fail unless the device says the expected words, since Start Listening, within the timeout."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        self.verifier.assert_spoken_text(expected=expected, timeout=timeout, match=match, event_name=event_name)
+
+    @keyword("Get Spoken Text")
+    def get_spoken_text(self, event_name: Optional[str] = None) -> str:
+        """Return what the device has said since Start Listening."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        return self.verifier.get_spoken_text(event_name=event_name)
+
     @keyword("Get Interactive Elements")
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
         """

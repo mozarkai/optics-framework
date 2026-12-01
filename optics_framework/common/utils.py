@@ -1,5 +1,6 @@
 from datetime import datetime
 import hashlib
+import io
 from fuzzywuzzy import fuzz
 import re
 import os
@@ -8,6 +9,7 @@ import json
 import base64
 import time
 import types
+import wave
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
@@ -681,6 +683,34 @@ def save_capture_text(text: str, name: str, output_dir: Optional[str]) -> Option
     try:
         with open(os.path.join(output_dir, filename), "w", encoding="utf-8") as f:
             f.write(text)
+    except OSError as e:
+        internal_logger.debug(f"Could not write {filename}: {e}")
+        return None
+    return filename
+
+
+def has_samples(wav: bytes) -> bool:
+    """Whether the WAV file ``wav`` holds at least one sample."""
+    if not wav:
+        return False
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as recording:
+            return recording.getnframes() > 0
+    except (wave.Error, EOFError):
+        return False
+
+
+def save_capture_audio(wav: bytes, transcript: str, name: str, output_dir: Optional[str]) -> Optional[str]:
+    """Write ``wav`` as ``<name>.wav`` and what was heard in it as ``<name>.txt`` in ``output_dir``, and return the
+    recording's file name; None when captures are off, there is nothing to keep or the write fails."""
+    if output_dir is None or not has_samples(wav):
+        return None
+    filename = f"{name}.wav"
+    try:
+        with open(os.path.join(output_dir, filename), "wb") as f:
+            f.write(wav)
+        with open(os.path.join(output_dir, f"{name}.txt"), "w", encoding="utf-8") as f:
+            f.write(transcript)
     except OSError as e:
         internal_logger.debug(f"Could not write {filename}: {e}")
         return None

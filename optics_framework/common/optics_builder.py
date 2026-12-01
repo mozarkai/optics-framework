@@ -6,6 +6,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.speech_interface import SpeechInterface
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.factories import (
     DeviceFactory,
@@ -13,6 +14,7 @@ from optics_framework.common.factories import (
     ImageFactory,
     TextFactory,
     LLMFactory,
+    SpeechFactory,
 )
 
 T = TypeVar("T")  # Generic type for the build method
@@ -26,6 +28,7 @@ class OpticsConfig(BaseModel):
     image_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
     text_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
     llm_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
+    speech_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
 
 
 class OpticsBuilder:
@@ -110,6 +113,12 @@ class OpticsBuilder:
         self.config.llm_config = self.normalise_config(config)
         return self
 
+    def add_speech_to_text(
+        self, config: str | List[str | Dict]
+    ) -> "OpticsBuilder":
+        self.config.speech_config = self.normalise_config(config)
+        return self
+
     # Instantiation methods
     def instantiate_driver(self) -> InstanceFallback[DriverInterface]:
         if not self.config.driver_config:
@@ -171,6 +180,14 @@ class OpticsBuilder:
         self._instances["llm"] = llm
         return llm
 
+    def instantiate_speech_to_text(self) -> Optional[InstanceFallback[SpeechInterface]]:
+        if not self.config.speech_config:
+            return None
+        normalized_config = self.normalise_config(self.config.speech_config)
+        speech: InstanceFallback[SpeechInterface] = SpeechFactory.get_driver(normalized_config)
+        self._instances["speech_to_text"] = speech
+        return speech
+
     # Retrieval methods
     def get_driver(self) -> InstanceFallback[DriverInterface]:
         if "driver" not in self._instances:
@@ -196,6 +213,11 @@ class OpticsBuilder:
         if "llm" not in self._instances:
             self.instantiate_llm()
         return self._instances.get("llm", None)
+
+    def get_speech_to_text(self) -> Optional[InstanceFallback[SpeechInterface]]:
+        if "speech_to_text" not in self._instances:
+            self.instantiate_speech_to_text()
+        return self._instances.get("speech_to_text", None)
 
     def build(self, cls: Type[T]) -> T:
         """
