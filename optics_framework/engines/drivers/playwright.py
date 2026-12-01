@@ -760,6 +760,26 @@ class Playwright(DriverInterface):
             (box["x"] + box["width"] / 2 - left) * zoom, (box["y"] + box["height"] / 2 - top) * zoom
         )
 
+    async def _scroll_zoomed_target(self, locator, align: str | None, timeout_ms: float) -> None:
+        if align is None:
+            await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+        else:
+            await locator.evaluate(_SCROLL_BLOCK_JS, align, timeout=timeout_ms)
+
+    async def _probe_zoomed_webkit(self, locator, deadline: float, align: str | None, prev_rect: list | None):
+        """Run one scroll and hit-test pass on zoomed WebKit."""
+        await self._scroll_zoomed_target(locator, align, self._left_ms(deadline))
+        if not await locator.is_enabled(timeout=self._left_ms(deadline)):
+            return None, None, "The element is disabled.", False
+        result = await locator.evaluate(_HIT_TEST_JS, timeout=self._left_ms(deadline))
+        point = result.get("point")
+        rect = result.get("rect")
+        if point is None:
+            return None, None, result.get("reason"), bool(result.get("covered"))
+        if rect is not None and prev_rect != rect:
+            return None, rect, "The element is still moving.", False
+        return point, rect, None, False
+
     async def _tap_on_zoomed_webkit(self, locator, timeout_ms):
         # WebKit's trial tap hit-tests the wrong point at this zoom. Hit-test in layout pixels, wait for the box to
         # settle, and try other scroll alignments when a sticky bar covers it, before sending a screen tap.
@@ -770,32 +790,17 @@ class Playwright(DriverInterface):
         prev_rect = None
         try:
             while time.monotonic() < deadline:
-                align = aligns[align_idx]
-                if align is None:
-                    await locator.scroll_into_view_if_needed(timeout=self._left_ms(deadline))
-                else:
-                    await locator.evaluate(_SCROLL_BLOCK_JS, align, timeout=self._left_ms(deadline))
-                if await locator.is_enabled(timeout=self._left_ms(deadline)):
-                    result = await locator.evaluate(_HIT_TEST_JS, timeout=self._left_ms(deadline))
-                    point = result.get("point")
-                    reason = result.get("reason")
-                    rect = result.get("rect")
-                    if point is not None:
-                        if rect is not None and prev_rect != rect:
-                            prev_rect = rect
-                            reason = "The element is still moving."
-                        else:
-                            reason = None
-                            return await self._press_at(*point)
-                    else:
-                        prev_rect = None
-                        if result.get("covered"):
-                            align_idx = (align_idx + 1) % len(aligns)
-                else:
-                    prev_rect = None
-                    reason = "The element is disabled."
+                point, prev_rect, reason, advance = await self._probe_zoomed_webkit(
+                    locator, deadline, aligns[align_idx], prev_rect
+                )
+                if point is not None:
+                    return await self._press_at(*point)
+                if advance:
+                    align_idx = (align_idx + 1) % len(aligns)
                 await asyncio.sleep(min(0.05, max(0, deadline - time.monotonic())))
         except PlaywrightTimeoutError as error:
+            if reason is None and "stable" in str(error).lower():
+                reason = "The element is still moving."
             if reason is None:
                 raise
             summary, newline, details = str(error).partition("\n")
