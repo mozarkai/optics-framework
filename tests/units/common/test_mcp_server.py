@@ -110,6 +110,26 @@ def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
 ], ids=["no token set", "no credential", "wrong token", "right token"])
 def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    headers = {"Accept": "application/json, text/event-stream"} | ({"Authorization": authorization} if authorization else {})
+    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                  "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+    with _served_http_app(monkeypatch) as client:
+        assert client.post("/mcp", json=initialize, headers=headers).status_code == status
+
+
+@pytest.mark.parametrize(("origin", "allowed"), [
+    ("https://tester.example", "https://tester.example"),
+    ("https://evil.example", None),
+], ids=["listed_origin_is_allowed", "other_origin_is_not"])
+def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, origin, allowed):
+    monkeypatch.setenv(http_guard.ENV_CORS_ORIGINS, "https://tester.example")
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
+    preflight = {"Origin": origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization"}
+    with _served_http_app(monkeypatch) as client:
+        assert client.options("/mcp", headers=preflight).headers.get("access-control-allow-origin") == allowed
+
+
+def _served_http_app(monkeypatch):
     served = []
 
     async def serve(self, sockets=None):
@@ -117,11 +137,7 @@ def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authoriza
     # Only the socket loop is stubbed: the app is the one fastmcp built for uvicorn from run_mcp_server's arguments.
     monkeypatch.setattr(uvicorn.Server, "serve", serve)
     mcp_server.run_mcp_server("http")
-    headers = {"Accept": "application/json, text/event-stream"} | ({"Authorization": authorization} if authorization else {})
-    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                  "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
-    with TestClient(served[0], base_url="http://127.0.0.1:8090") as client:
-        assert client.post("/mcp", json=initialize, headers=headers).status_code == status
+    return TestClient(served[0], base_url="http://127.0.0.1:8090")
 
 
 def test_the_app_argument_names_the_app_of_a_desktop_session():
