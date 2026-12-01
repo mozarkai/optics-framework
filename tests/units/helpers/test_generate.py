@@ -137,3 +137,24 @@ class TestGenerateTestFile:
         copied = csv_project / "generated" / "Tests" / "input_templates" / "logo.png"
         assert copied.exists()
         assert copied.read_bytes() == b"fake-png"
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_runtime_variables_saved_by_earlier_steps(self, tmp_path, framework):
+        _write(tmp_path, "test_cases.csv", "test_case,test_step\nRuntime Flow,Calc Module\n")
+        _write(
+            tmp_path,
+            "modules.csv",
+            "module_name,module_step,param_1,param_2\n"
+            "Calc Module,Evaluate,${total},1+2\n"
+            "Calc Module,Press Element,${total},\n",
+        )
+        _write(tmp_path, "elements.csv", "Element_Name,Element_ID\n")
+        _write(tmp_path, "config.yaml", CONFIG_YAML)
+        generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework)
+        if framework == "pytest":
+            assert "optics.evaluate('${total}', '1+2')" in code
+            assert "optics.press_element(optics.get_element_value('total'))" in code
+        else:
+            assert "Evaluate    \\${total}    1+2" in code
+            assert "Get Element Value    total" in code

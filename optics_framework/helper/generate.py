@@ -12,7 +12,7 @@ import logging
 import pandas as pd
 import json
 
-from optics_framework.common import safe_fs
+from optics_framework.common import safe_fs, utils
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
@@ -35,6 +35,17 @@ def _sdk_parameters(method_name: str) -> Optional[frozenset]:
         return frozenset(inspect.signature(method).parameters) - {"self"}
     except (TypeError, ValueError):
         return None
+
+
+@lru_cache(maxsize=None)
+def _raw_param_indices(method_name: str) -> frozenset[int]:
+    """Positional parameter indices that accept raw ``${var}`` names (e.g. Evaluate target)."""
+    try:
+        from optics_framework.api.flow_control import FlowControl
+    except ImportError:
+        return frozenset()
+    method = getattr(FlowControl, method_name, None)
+    return frozenset(utils.raw_param_indices(method)) if method is not None else frozenset()
 
 
 def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tuple[str, str]]:
@@ -74,11 +85,12 @@ _ROBOT_CONTROL_WORDS = frozenset(
 
 @dataclass(frozen=True)
 class _Arg:
-    """One step argument: an element name, a named argument or a positional literal."""
+    """One step argument: an element name, a runtime variable, a named argument, or a positional literal."""
 
     value: str
     name: str | None = None
     element: bool = False
+    runtime: bool = False
     looks_named: bool = False
 
 
@@ -177,6 +189,7 @@ class TestFrameworkGenerator(ABC):
         self, params: list[str], elements: Mapping[str, Any], method_name: str
     ) -> list[_Arg]:
         accepted = _sdk_parameters(method_name)
+        raw_indices = _raw_param_indices(method_name)
         kwargs = [_keyword_argument(param, accepted) for param in params]
         # Named arguments can only follow the positional ones, so only a trailing run
         # counts: in `Enter Text text=Email hello`, `text=Email` is the element.
@@ -185,17 +198,17 @@ class TestFrameworkGenerator(ABC):
             first_named -= 1
         return [
             _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
-            else _positional(param, elements, looks_named=bool(kwarg) and accepted is not None)
+            else _positional(param, elements, looks_named=bool(kwarg) and accepted is not None, raw=i in raw_indices)
             for i, (param, kwarg) in enumerate(zip(params, kwargs))
         ]
 
 
-def _positional(param: str, elements: Mapping[str, Any], looks_named: bool) -> _Arg:
-    if param.startswith("${") and param.endswith("}"):
+def _positional(param: str, elements: Mapping[str, Any], looks_named: bool, raw: bool = False) -> _Arg:
+    if not raw and param.startswith("${") and param.endswith("}"):
         var_name = param[2:-1]
-        if var_name not in elements:
-            raise ValueError(f"Element '{var_name}' not found in elements.")
-        return _Arg(var_name, element=True)
+        if var_name in elements:
+            return _Arg(var_name, element=True)
+        return _Arg(var_name, runtime=True)
     return _Arg(param, looks_named=looks_named)
 
 
@@ -302,6 +315,8 @@ class PytestGenerator(TestFrameworkGenerator):
     def _render(arg: _Arg) -> str:
         if arg.element:
             return f"ELEMENTS[{_python_literal(arg.value)}]"
+        if arg.runtime:
+            return f"optics.get_element_value({_python_literal(arg.value)})"
         if arg.name:
             return f"{arg.name}={_python_literal(arg.value)}"
         return _python_literal(arg.value)
@@ -411,8 +426,19 @@ class RobotGenerator(TestFrameworkGenerator):
             lines.append("")
         return "\n".join(lines)
 
-    def _resolve_params(self, params: list[str], keys: dict[str, str], method_name: str) -> list[str]:
-        return [self._render(arg, keys) for arg in self._arguments(params, keys, method_name)]
+    def _resolve_params(self, params: list[str], keys: dict[str, str], method_name: str) -> tuple[list[str], list[str]]:
+        prelude: list[str] = []
+        rendered: list[str] = []
+        runtime_idx = 0
+        for arg in self._arguments(params, keys, method_name):
+            if arg.runtime:
+                runtime_idx += 1
+                var_ref = f"${{_runtime_{runtime_idx}}}"
+                prelude.append(f"    {var_ref}=    Get Element Value    {_robot_cell(arg.value)}")
+                rendered.append(var_ref)
+            else:
+                rendered.append(self._render(arg, keys))
+        return prelude, rendered
 
     @staticmethod
     def _render(arg: _Arg, keys: dict[str, str]) -> str:
@@ -440,8 +466,9 @@ class RobotGenerator(TestFrameworkGenerator):
         for module_name, steps in modules.items():
             lines.append(_robot_cell(str(module_name)))
             for keyword, params in steps:
-                cells = [_robot_cell(" ".join(keyword.split()))]
-                cells.extend(self._resolve_params(params, keys, self._method_name(keyword)))
+                prelude, resolved = self._resolve_params(params, keys, self._method_name(keyword))
+                lines.extend(prelude)
+                cells = [_robot_cell(" ".join(keyword.split())), *resolved]
                 lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
