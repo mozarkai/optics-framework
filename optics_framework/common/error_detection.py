@@ -126,3 +126,10 @@ def detect_errors_in_text(
                 entry["test_case"] = test_case
             matched.append(entry)
     return matched
+
+
+def text_for_detection(page_source: str, source: object) -> str:
+    """Prefer rendered browser text and fall back to the source's markup."""
+    read_rendered = getattr(source, "get_rendered_page_text", None)
+    rendered = read_rendered() if read_rendered is not None else None
+    return extract_visible_text(page_source) if rendered is None else " ".join(rendered.split())

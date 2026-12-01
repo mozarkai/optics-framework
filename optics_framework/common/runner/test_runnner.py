@@ -55,13 +55,14 @@ from optics_framework.common.events import (
 from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import fallback, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
     describe_detected_error,
-    extract_visible_text,
+    text_for_detection,
     detect_errors_in_text,
 )
 
@@ -725,8 +726,8 @@ class TestRunner(Runner):
             strategy_manager = self._strategy_manager()
             if config.capture_dir is not None:
                 self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
-            page_source, timestamp = self._save_end_of_run_pagesource(strategy_manager, config.capture_dir)
-            await self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path)
+            page_source, timestamp, source = self._save_end_of_run_pagesource(strategy_manager, config.capture_dir)
+            await self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path, source)
         except Exception as e:
             internal_logger.warning("End-of-run artifact capture failed: %s", e)
 
@@ -763,30 +764,30 @@ class TestRunner(Runner):
 
     def _save_end_of_run_pagesource(
         self, strategy_manager: StrategyManager, output_dir: str | None
-    ) -> tuple[Optional[str], Optional[str]]:
+    ) -> tuple[Optional[str], Optional[str], Optional[ElementSourceInterface]]:
         """The final page source for error detection, saved masked only when captures are on."""
         if not strategy_manager.pagesource_strategies:
-            return None, None
+            return None, None, None
         try:
-            page_source, timestamp = strategy_manager.capture_pagesource()
+            (page_source, timestamp), source = strategy_manager.capture_pagesource_from()
             if output_dir is None:
-                return page_source, timestamp
+                return page_source, timestamp, source
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
             save(mask_secrets(page_source), timestamp, output_dir)
             internal_logger.debug("End-of-run page source saved.")
-            return page_source, timestamp
+            return page_source, timestamp, source
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
-            return None, None
+            return None, None, None
 
     async def _run_end_of_run_detection(
-        self, page_source: Optional[str], timestamp: Optional[str], output_dir: str
+        self, page_source: Optional[str], timestamp: Optional[str], output_dir: str, source: Optional[ElementSourceInterface]
     ) -> None:
         try:
             error_defs = getattr(self.session, "error_definitions", None)
             if not (error_defs and error_defs.get_all() and page_source):
                 return
-            searchable = extract_visible_text(page_source)
+            searchable = text_for_detection(page_source, source)
             matched = detect_errors_in_text(searchable, error_defs.get_all(), context_label="end_of_run")
             if not matched:
                 internal_logger.debug("No user-defined errors detected in end-of-run page source.")

@@ -58,6 +58,10 @@ class PlaywrightFindElement(ElementSourceInterface):
         timestamp = utils.get_timestamp()
         return str(html), str(timestamp)
 
+    def get_rendered_page_text(self) -> str:
+        page = self._require_page()
+        return self.driver.run(page.evaluate("document.body?.innerText ?? ''"))
+
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
         """
         Not supported (use Playwright native locators instead)

@@ -1070,6 +1070,10 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.root = self.tree
         return html, str(timestamp)
 
+    def get_rendered_page_text(self) -> str:
+        page = self._require_page()
+        return self.driver.run(page.evaluate("document.body?.innerText ?? ''"))
+
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """
         Cross-platform element extraction for web pages.

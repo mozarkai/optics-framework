@@ -44,6 +44,9 @@ class SeleniumFindElement(ElementSourceInterface):
         timestamp = utils.get_timestamp()
         return str(page_source), str(timestamp)
 
+    def get_rendered_page_text(self) -> str:
+        return self.driver.require_webdriver().execute_script("return document.body?.innerText ?? '';")
+
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None):
         msg = "Getting interactive elements is not yet supported using Selenium Find Element."
         internal_logger.exception(msg)

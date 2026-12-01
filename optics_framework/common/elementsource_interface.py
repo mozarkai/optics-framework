@@ -151,6 +151,10 @@ class ElementSourceInterface(ABC):
             f"{self.__class__.__name__} does not support get_page_source"
         )
 
+    def get_rendered_page_text(self) -> Optional[str]:
+        """Return browser-rendered text, or None when this source only provides page markup."""
+        return None
+
     def assert_elements_visible(self, elements: Any, timeout: int = 30, rule: str = 'any') -> Any:
         """
         Assert that elements are currently rendered/visible on screen -- distinct from

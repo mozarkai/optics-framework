@@ -136,6 +136,33 @@ def test_a_missing_css_element_fails_the_run(tmp_path):
     assert run_project(project, use_printer=False) is False
 
 
+@pytest.mark.parametrize("show_error", [False, True], ids=["hidden-errors-only", "visible-error"])
+def test_final_screen_error_detection_ignores_hidden_web_text(tmp_path, show_error):
+    page = tmp_path / "errors.html"
+    banner = "<p>Account locked</p>" if show_error else "<p hidden>Account locked</p>"
+    page.write_text(
+        "<!doctype html><title>Service offline</title><style>.unseen { display: none; }</style>"
+        "<h1>Dashboard ready</h1><div class='unseen'><p>Session expired</p></div>" + banner,
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [
+        f"Launch App,{page.as_uri()}",
+        "Assert Presence,Dashboard ready,2",
+    ])
+    (tmp_path / "test_data/error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\n"
+        "TITLE,Service offline,Page title,high\n"
+        "HIDDEN,Session expired,Hidden dialog,high\n"
+        "LOCKED,Account locked,Account dialog,high\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is (not show_error)
+    report = ElementTree.parse(tmp_path / "execution_output/junit_output.xml")
+    detections = report.findall(".//testcase[@name='on-screen-error-detection']/failure")
+    assert [failure.get("code") for failure in detections] == (["LOCKED"] if show_error else [])
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 

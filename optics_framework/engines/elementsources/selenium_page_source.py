@@ -70,6 +70,9 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         internal_logger.debug('Page source fetched at: %s', time_stamp)
         return str(page_source), str(time_stamp)
 
+    def get_rendered_page_text(self) -> str:
+        return self._require_webdriver().execute_script("return document.body?.innerText ?? '';")
+
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """The page's elements as Optics screen elements; see ``PlaywrightPageSource.get_interactive_elements``."""
         self.get_page_source()

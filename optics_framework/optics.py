@@ -539,7 +539,7 @@ class Optics:
         """
         from optics_framework.common.strategies import StrategyManager
         from optics_framework.common.error_detection import (
-            extract_visible_text,
+            text_for_detection,
             detect_errors_in_text,
         )
 
@@ -555,8 +555,8 @@ class Optics:
                 session.optics.get_text_detection(),
                 session.optics.get_image_detection(),
             )
-            page_source, _ts = sm.capture_pagesource()
-            searchable = extract_visible_text(page_source)
+            (page_source, _ts), source = sm.capture_pagesource_from()
+            searchable = text_for_detection(page_source, source)
             return detect_errors_in_text(
                 searchable,
                 error_defs.get_all(),
