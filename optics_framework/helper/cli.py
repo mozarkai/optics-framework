@@ -30,6 +30,7 @@ try:
     from optics_framework.helper.serve import run_uvicorn_server
     from optics_framework.helper.autocompletion import update_shell_rc
     from optics_framework.helper.config_manager import configure as configure_project
+    from optics_framework.helper.console import replace_unencodable_output
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper.doctor import run_doctor
     from optics_framework.helper.quickstart import run_quickstart
@@ -601,6 +602,7 @@ def main():
     This function sets up the argument parser, registers all commands, parses the
     command-line arguments, and dispatches the appropriate command function.
     """
+    replace_unencodable_output()
     parser = argparse.ArgumentParser(prog="optics", description="Optics Framework CLI")
 
     # Handle the --version argument directly on the main parser

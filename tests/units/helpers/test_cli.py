@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -7,6 +9,7 @@ import pytest
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.helper import abort, cli
 from optics_framework.helper.environment import EnvKind, Environment
+from tests.conftest import set_home
 
 
 def _run(argv):
@@ -23,6 +26,41 @@ class TestExitCodeMapping:
             with pytest.raises(SystemExit) as exc:
                 _run(["doctor"])
         assert exc.value.code == 1
+
+
+def _cp1252_stdout(monkeypatch):
+    """Swap in the stdout a piped or redirected Windows process gets; returns a reader of what it was sent.
+
+    Called from the test body: pytest puts its own capture back on sys.stdout between setup and call."""
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+
+    def read() -> str:
+        stream.flush()
+        return stream.buffer.getvalue().decode("cp1252")
+    return read
+
+
+class TestStdoutThatCannotEncode:
+    def test_the_first_bare_run_prints_its_welcome(self, monkeypatch, tmp_path):
+        set_home(monkeypatch, tmp_path)
+        monkeypatch.delenv("OPTICS_HOME", raising=False)
+        printed = _cp1252_stdout(monkeypatch)
+
+        _run([])
+
+        shown = printed()
+        assert "First time here?" in shown
+        assert "? First time here?" not in shown
+
+    def test_init_creates_a_project_whose_name_stdout_cannot_encode(self, monkeypatch, tmp_path):
+        name = "परीक्षण"
+        printed = _cp1252_stdout(monkeypatch)
+
+        _run(["init", name, "--path", str(tmp_path), "--template", "browser"])
+
+        assert (tmp_path / name / "config.yaml").is_file()
+        assert "Project ready at:" in printed()
 
 
 class TestSetupInstallErrors:
