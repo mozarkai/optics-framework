@@ -697,6 +697,8 @@ def test_a_drag_from_a_screen_point_keeps_the_page_where_the_point_was_read():
                 driver.drag(milk, hidden, 200)
             refused.append(caught.value.code)
         unmoved = driver.execute_script("() => [window.scrollY, document.getElementById('order').textContent]")
+        driver.drag(milk, "#bin", 200)
+        binned = driver.execute_script("() => document.getElementById('held').textContent")
         driver.drag(milk, "li:nth-child(3)", 200)
         moved = driver.execute_script("() => document.getElementById('order').textContent")
     finally:
@@ -704,4 +706,5 @@ def test_a_drag_from_a_screen_point_keeps_the_page_where_the_point_was_read():
 
     assert refused == [Code.E0401, Code.E0401]
     assert unmoved == [0, "Order: Milk, Eggs, Bread"]
+    assert binned == "Dropped in bin"
     assert moved == "Order: Eggs, Bread, Milk"

@@ -40,7 +40,16 @@ _FUNCTION_BODY_JS = "args => (function () {{\n{}\n}}).apply(null, args)"
 _FUNCTION_SOURCE_RE = re.compile(r"^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)")
 _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
-_HIT_AT_JS = "(el, [x, y]) => { const hit = document.elementFromPoint(x, y); return !!hit && el.contains(hit); }"
+# Each root clips and covers in turn: the document's hit is a shadow host, whose own root says which of its nodes is hit.
+_HIT_AT_JS = """(el, [x, y]) => {
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && !el.contains(hit)) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+    }
+    return !!hit && el.contains(hit);
+}"""
 _LABEL_CONTROL_JS ="el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
 # The only field in the nearest container that holds one; none when that container holds several.
