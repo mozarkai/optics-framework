@@ -184,7 +184,7 @@ class KeywordExecutor(Executor):
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
-                    result = await asyncio.to_thread(method, *deserialized_params, **self.keyword_only)
+                    result = await session.run_in_thread(method, *deserialized_params, **self.keyword_only)
                     heal_info = pop_heal(runner.keyword_map)
             except Exception as e:
                 await event_manager.publish_event(Event(

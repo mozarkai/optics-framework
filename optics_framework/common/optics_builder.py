@@ -177,6 +177,13 @@ class OpticsBuilder:
             self.instantiate_driver()
         return self._instances["driver"]
 
+    def migration_driver(self) -> DriverInterface | None:
+        """Select one driver because the snapshot carries a single backend session ID."""
+        drivers = self.get_driver().instances if self.config.driver_config else []
+        if len(drivers) == 1 and drivers[0].supports_session_migration:
+            return drivers[0]
+        return None
+
     def get_element_source(self) -> InstanceFallback[ElementSourceInterface]:
         if "element_source" not in self._instances:
             self.instantiate_element_source()

@@ -13,18 +13,26 @@ import warnings
 import hashlib
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
-from fastapi import FastAPI, HTTPException, Query, Body
+from urllib.parse import urlsplit
+from fastapi import FastAPI, HTTPException, Query, Body, Depends
+from fastapi.responses import JSONResponse
 from fastapi import status
+from starlette.types import ASGIApp, Receive, Scope, Send
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
-from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
+from optics_framework.common.session_manager import (
+    MAX_TRANSFER_TEMPLATE_BYTES, TRANSFER_CONFIG_FIELDS, TRANSFER_SOURCE_FIELDS,
+    SessionHandoffConflict, SessionManager, Session,
+)
+from optics_framework.common.models import ApiData, ElementData, ModuleData, SessionState, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
-from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards
+from optics_framework.common.logging_config import (
+    internal_logger, mask_secret_values, reconfigure_logging, redact_secret_values, use_secrets,
+)
+from optics_framework.common.http_guard import add_http_guards, api_token
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -54,9 +62,6 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
 
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
-
-# Store last workspace hash per session for change detection
-workspace_hashes: Dict[str, str] = {}
 
 # --- API / HTTP messages ---
 SESSION_NOT_FOUND = "Session not found"
@@ -120,6 +125,37 @@ PARAM_FILTER_CONFIG = "filter_config"
 DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
+def _handoff_conflict(exc: SessionHandoffConflict) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(SessionHandoffConflict)
+async def _handle_handoff_conflict(_request, exc: SessionHandoffConflict) -> JSONResponse:
+    return _handoff_conflict(exc)
+
+
+class SessionRequests:
+    """Keep a session reserved after SSE headers are sent, until the stream ends."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "").removeprefix(scope.get("root_path", "")).rstrip("/")
+        session_id, _, resource = path.removeprefix("/v1/sessions/").partition("/")
+        if scope["type"] != "http" or not path.startswith("/v1/sessions/") or resource in {
+            "", "export", "migrate",
+        }:
+            await self.app(scope, receive, send)
+            return
+        try:
+            with session_manager.request(session_id):
+                await self.app(scope, receive, send)
+        except SessionHandoffConflict as exc:
+            await _handoff_conflict(exc)(scope, receive, send)
+
+
+app.add_middleware(SessionRequests)
 add_http_guards(app)
 
 
@@ -760,6 +796,146 @@ def _safe_template_filename(name: str) -> str:
     return stem
 
 
+def _require_handoff_token() -> None:
+    if not api_token():
+        raise HTTPException(status_code=403, detail="Session handoff requires OPTICS_API_TOKEN.")
+
+
+_HANDOFF_AUTH = [Depends(_require_handoff_token)]
+_HANDOFF_RESPONSES = {
+    401: {"description": "Invalid bearer token"},
+    403: {"description": "Server token is required"},
+    409: {"description": "Session cannot be moved or attached"},
+    422: {"description": "Invalid session snapshot"},
+}
+
+
+def _has_api_cookies(apis: ApiData | None) -> bool:
+    if apis is None:
+        return False
+    return any(
+        header.lower() in {"cookie", "set-cookie"}
+        for collection in apis.collections.values()
+        for headers in (collection.global_headers, *(api.request.headers for api in collection.apis.values()))
+        for header in headers
+    )
+
+
+def _validate_transfer(state: SessionState) -> Config:
+    """Apply the same server-side read rules as HTTP start to an imported recipe."""
+    if set(state.config) - TRANSFER_CONFIG_FIELDS:
+        raise SessionHandoffConflict("The session configuration contains machine-local settings.")
+    data = state.model_dump(mode="json", exclude={"inline_templates"})
+    if state.elements.secrets or _has_api_cookies(state.apis) or redact_secret_values(data) != data or mask_secret_values(data) != data:
+        raise SessionHandoffConflict("The session contains secrets that cannot be transferred.")
+    config = Config(**state.config, remote_caller=True, save_captures=False, log_level=LOG_LEVEL_DEBUG)
+    drivers = [name for item in config.driver_sources for name, source in item.items() if source.enabled]
+    if drivers != [SOURCE_APPIUM]:
+        raise SessionHandoffConflict("Live handoff requires one remote Appium driver.")
+    for field in TRANSFER_SOURCE_FIELDS:
+        for item in getattr(config, field):
+            # The runtime factory reads the first key. Require one key so it uses the validated source.
+            if len(item) != 1:
+                raise ValueError("Each session source must have exactly one name.")
+            name, source = next(iter(item.items()))
+            _validate_transfer_source(name, source, field)
+    return config
+
+
+def _validate_transfer_source(name: str, source: DependencyConfig, field: str) -> None:
+    if not source.enabled:
+        return
+    _refuse_server_side_reads(name, source.url, source.capabilities)
+    if name in {"camera_screenshot", "usb_screenshot"} or {"profile", "storage_state", "headers"} & source.capabilities.keys():
+        raise SessionHandoffConflict("This session uses machine-local state or credentials.")
+    if field == "llm_models" and (source.url or source.capabilities.keys() - {"model"}):
+        raise SessionHandoffConflict("The session uses a non-portable LLM configuration.")
+    if source.url or name == SOURCE_APPIUM:
+        url = urlsplit(source.url or "")
+        if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password or url.query or url.fragment:
+            raise SessionHandoffConflict("Session handoff requires explicit HTTP endpoints without URL credentials or parameters.")
+
+
+def _transfer_exception(exc: Exception) -> HTTPException:
+    if isinstance(exc, OpticsError):
+        return HTTPException(status_code=exc.status_code, detail=exc.to_payload(include_status=True))
+    return HTTPException(status_code=422, detail="Invalid session snapshot.")
+
+
+def _export_session(session_id: str, *, detach: bool = False) -> SessionState:
+    with session_manager.handoff(session_id):
+        previous = session_manager.store.get(session_id)
+        if previous is not None:
+            if previous.snapshot is None:
+                raise SessionHandoffConflict("This session moved and its source snapshot has expired.")
+            return previous.snapshot
+        session = session_manager.get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+        try:
+            state = session.snapshot()
+            _validate_transfer(state)
+            return session_manager.detach(session, state) if detach else state
+        except (ValidationError, ValueError, OpticsError) as exc:
+            raise _transfer_exception(exc) from exc
+
+
+@app.post(
+    "/v1/sessions/{session_id}/export", dependencies=_HANDOFF_AUTH,
+    responses={**_HANDOFF_RESPONSES, 404: {"description": SESSION_NOT_FOUND}},
+)
+def export_session(session_id: str) -> SessionState:
+    """Inspect session data without detaching the live driver."""
+    return _export_session(session_id)
+
+
+@app.post(
+    "/v1/sessions/{session_id}/migrate", dependencies=_HANDOFF_AUTH,
+    responses={**_HANDOFF_RESPONSES, 404: {"description": SESSION_NOT_FOUND}},
+)
+def migrate_session(session_id: str) -> SessionState:
+    """Detach an idle session and return its transferable snapshot."""
+    return _export_session(session_id, detach=True)
+
+
+def _transfer_templates(images: dict[str, str]) -> dict[str, bytes]:
+    encoded_limit = 4 * ((MAX_TRANSFER_TEMPLATE_BYTES + 2) // 3) + 4 * len(images)
+    if sum(map(len, images.values())) > encoded_limit:
+        raise ValueError("Session templates exceed the transfer limit.")
+    templates = {}
+    remaining = MAX_TRANSFER_TEMPLATE_BYTES
+    for name, image in images.items():
+        _safe_template_filename(name)
+        raw = _decode_template_base64(image)
+        remaining -= len(raw)
+        if remaining < 0:
+            raise ValueError("Session templates exceed the transfer limit.")
+        templates[name] = raw
+    return templates
+
+
+@app.post("/v1/sessions/import", dependencies=_HANDOFF_AUTH, responses=_HANDOFF_RESPONSES)
+def import_session(body: Annotated[dict[str, Any], Body(...)]) -> SessionResponse:
+    """Restore an explicitly detached session on this server."""
+    try:
+        state = SessionState.model_validate(body)
+        if state.transfer_id is None or state.generation == 0:
+            raise SessionHandoffConflict("Only a detached session can be imported.")
+        config = _validate_transfer(state)
+        templates = _transfer_templates(state.inline_templates)
+    except (ValidationError, ValueError, OpticsError) as exc:
+        raise _transfer_exception(exc) from exc
+    sid = str(state.session_id)
+    with session_manager.handoff(sid):
+        try:
+            session_manager.restore(state, config, templates)
+        except ModuleNotFoundError as exc:
+            raise SessionHandoffConflict("The destination is missing a configured engine.") from exc
+        except OpticsError as exc:
+            raise SessionHandoffConflict("The destination could not restore the runtime or attach to the driver.") from exc
+    return SessionResponse(session_id=sid, driver_id=state.driver_id)
+
+
 def _build_named_param_context(
     method: Callable[..., Any], params: Dict[str, str | List[str]]
 ) -> _NamedParamsContext:
@@ -924,7 +1100,7 @@ async def _setup_request_template_overrides(
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
         path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-        await asyncio.to_thread(_write_bytes_to_path, path, raw)
+        await session.run_in_thread(_write_bytes_to_path, path, raw)
         session.request_template_overrides[name] = path
     return [temp_dir]
 
@@ -1044,7 +1220,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-    await asyncio.to_thread(_write_bytes_to_path, path, raw)
+    await session.run_in_thread(_write_bytes_to_path, path, raw)
     session.inline_templates[body.name] = path
     return {"name": body.name, "status": STATUS_OK}
 
@@ -1145,7 +1321,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     if update is None:
         raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
     try:
-        await asyncio.to_thread(update, body.settings)
+        await session.run_in_thread(update, body.settings)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
@@ -1363,10 +1539,10 @@ def _empty_workspace_data(include_source: bool) -> Dict[str, Any]:
     return data
 
 
-async def _capture_source_safe(verifier: Verifier) -> str:
+async def _capture_source_safe(session: Session, verifier: Verifier) -> str:
     """Capture pagesource, returning empty string on failure."""
     try:
-        source = await asyncio.to_thread(verifier.capture_pagesource)
+        source = await session.run_in_thread(verifier.capture_pagesource)
         return source or ""
     except Exception as e:
         internal_logger.warning(f"Failed to capture pagesource: {e}")
@@ -1388,8 +1564,8 @@ async def _gather_workspace_data(
         # Capture one frame and derive both the returned image and the element bounds
         # from it, so bounds are scaled to the exact screenshot pixel space the client
         # renders (see Verifier._collect_interactive_elements).
-        screenshot_np = await asyncio.to_thread(verifier._safe_capture_screenshot_np)
-        elements = await asyncio.to_thread(
+        screenshot_np = await session.run_in_thread(verifier._safe_capture_screenshot_np)
+        elements = await session.run_in_thread(
             verifier._collect_interactive_elements, filter_config, screenshot_np
         )
         screenshot = (
@@ -1404,7 +1580,7 @@ async def _gather_workspace_data(
         }
 
         if include_source:
-            workspace_data[KEY_SOURCE] = await _capture_source_safe(verifier)
+            workspace_data[KEY_SOURCE] = await _capture_source_safe(session, verifier)
 
         return workspace_data
     except Exception as e:
@@ -1439,6 +1615,7 @@ async def workspace_generator(
     """
     HEARTBEAT_INTERVAL = 15.0  # seconds
     last_heartbeat = asyncio.get_event_loop().time()
+    first_frame = True
 
     while True:
         try:
@@ -1452,11 +1629,12 @@ async def workspace_generator(
 
             # Compute hash for change detection
             current_hash = _compute_workspace_hash(workspace_data)
-            last_hash = workspace_hashes.get(session.session_id)
+            last_hash = session.workspace_hash
 
             # Only emit if data changed
-            if last_hash is None or current_hash != last_hash:
-                workspace_hashes[session.session_id] = current_hash
+            if first_frame or current_hash != last_hash:
+                first_frame = False
+                session.workspace_hash = current_hash
                 internal_logger.debug(f"Workspace data changed for session {session.session_id}, emitting update")
                 yield {KEY_DATA: json.dumps(workspace_data)}
                 last_heartbeat = asyncio.get_event_loop().time()
@@ -1563,6 +1741,5 @@ async def delete_session(session_id: str):
     except Exception as e:
         internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
     session_manager.terminate_session(session_id)
-    workspace_hashes.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()

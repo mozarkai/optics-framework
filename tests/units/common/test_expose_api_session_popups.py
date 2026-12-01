@@ -6,8 +6,11 @@ import pytest
 from fastapi import HTTPException
 
 from optics_framework.common import expose_api
+from optics_framework.common.config_handler import Config
 from optics_framework.common.expose_api import AppiumSettingsUpdate, PopupRulesUpdate, SessionConfig, SessionModulesUpdate
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.models import ElementData
+from optics_framework.common.session_manager import SessionManager
 from tests.units.popup_helpers import rule_dict
 
 
@@ -70,17 +73,28 @@ def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(monkeypatch
     assert session.config.popup_rules is keep
 
 
-def test_appium_settings_reach_the_drivers_session(monkeypatch):
+@pytest.fixture
+def settings_session(monkeypatch):
+    manager = SessionManager()
+    sid = manager.create_session(Config(), None, None, None, None)
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    yield manager.get_session(sid)
+    manager.terminate_all()
+
+
+def test_appium_settings_reach_the_drivers_session(settings_session):
     seen = []
-    _running(monkeypatch, SimpleNamespace(driver=SimpleNamespace(active_instance=SimpleNamespace(update_appium_settings=seen.append))))
-    result = asyncio.run(expose_api.update_appium_settings("s1", AppiumSettingsUpdate(settings={"autoClickAlertSelector": "x"})))
+    settings_session.driver = InstanceFallback([SimpleNamespace(update_appium_settings=seen.append)])
+    result = asyncio.run(expose_api.update_appium_settings(
+        settings_session.session_id, AppiumSettingsUpdate(settings={"autoClickAlertSelector": "x"})
+    ))
     assert seen == [{"autoClickAlertSelector": "x"}]
     assert result == {"settings": ["autoClickAlertSelector"]}
 
 
-def test_a_driver_that_cannot_change_settings_is_refused_and_a_device_refusal_is_reported(monkeypatch):
-    _running(monkeypatch, SimpleNamespace(driver=SimpleNamespace(active_instance=SimpleNamespace())))
-    call = expose_api.update_appium_settings("s1", AppiumSettingsUpdate(settings={"a": 1}))
+def test_a_driver_that_cannot_change_settings_is_refused_and_a_device_refusal_is_reported(settings_session):
+    settings_session.driver = InstanceFallback([SimpleNamespace()])
+    call = expose_api.update_appium_settings(settings_session.session_id, AppiumSettingsUpdate(settings={"a": 1}))
     with pytest.raises(HTTPException) as refused:
         asyncio.run(call)
     assert refused.value.status_code == 400
@@ -88,8 +102,8 @@ def test_a_driver_that_cannot_change_settings_is_refused_and_a_device_refusal_is
     def refuse(settings):
         raise RuntimeError("no such setting")
 
-    _running(monkeypatch, SimpleNamespace(driver=SimpleNamespace(active_instance=SimpleNamespace(update_appium_settings=refuse))))
-    call = expose_api.update_appium_settings("s1", AppiumSettingsUpdate(settings={"a": 1}))
+    settings_session.driver = InstanceFallback([SimpleNamespace(update_appium_settings=refuse)])
+    call = expose_api.update_appium_settings(settings_session.session_id, AppiumSettingsUpdate(settings={"a": 1}))
     with pytest.raises(HTTPException) as failed:
         asyncio.run(call)
     assert failed.value.status_code == 500

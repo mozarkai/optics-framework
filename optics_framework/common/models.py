@@ -2,7 +2,7 @@ from uuid import uuid4
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, UUID4, ValidationError, model_validator
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
 
@@ -308,6 +308,24 @@ class ApiData(BaseModel):
 
     def get_collection(self, collection_name: str) -> Optional[ApiCollection]:
         return self.collections.get(collection_name)
+
+
+class SessionState(BaseModel):
+    """Portable session data. Driver clients, queues and local file paths stay in Session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1] = 1
+    session_id: UUID4
+    driver_id: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
+    transfer_id: Optional[UUID4] = None
+    generation: int = Field(default=0, ge=0)
+    config: Dict[str, Any]
+    modules: Optional[ModuleData] = None
+    elements: ElementData
+    apis: Optional[ApiData] = None
+    inline_templates: Dict[str, str] = Field(default_factory=dict)
+    workspace_hash: Optional[str] = None
 
 
 class TemplateData(BaseModel):

@@ -802,7 +802,29 @@ class Appium(DriverInterface):
         except Exception as e:
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
-    def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
+    supports_session_migration = True
+
+    def attach_existing_session(self, driver_id: str) -> None:
+        if self.driver is not None:
+            raise OpticsError(Code.E0104, message="A live transfer must attach through a fresh Appium client.")
+        self.attach_to_session(driver_id, strict=True)
+
+    def detach(self) -> None:
+        """Release the local connection without sending a quit command."""
+        if self.driver is not None:
+            # Use the destination's probe while the source can still keep the session.
+            try:
+                self.driver.get_window_size()
+            except Exception as exc:
+                raise OpticsError(Code.E0102, message="Cannot verify this session for handoff.", cause=exc) from exc
+            self.driver.command_executor.close()
+            self.driver = None
+        self.ui_helper = None
+
+    def attach_to_session(
+        self, session_id: str, executor_url: Optional[str] = None,
+        event_name: Optional[str] = None, *, strict: bool = False,
+    ) -> WebDriver:
         """
         Attach this driver instance to an existing Appium session.
 
@@ -813,6 +835,7 @@ class Appium(DriverInterface):
             session_id: The target Appium session id to attach to.
             executor_url: Appium server URL. Defaults to configured `self.appium_server_url`.
             event_name: Optional event name to record when attaching.
+            strict: Require a successful session probe before accepting the attached client.
 
         Returns:
             A WebDriver instance bound to the existing session.
@@ -847,6 +870,7 @@ class Appium(DriverInterface):
 
             def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
                 if command == Appium.COMMAND_NEW_SESSION:
+                    # Give the client constructor the existing ID without creating a remote session.
                     return {
                         Appium.RESPONSE_VALUE: {
                             Appium.CAP_SESSION_ID: self._target_session_id,
@@ -855,6 +879,7 @@ class Appium(DriverInterface):
                     }
                 return super().execute(command, params)
 
+        attached_driver = None
         try:
             options = self._get_options_for_attach()
             attached_driver = SessionAttachmentWebDriver(
@@ -864,6 +889,8 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
+            if strict:
+                attached_driver.get_window_size()
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver
@@ -873,6 +900,11 @@ class Appium(DriverInterface):
             internal_logger.info(f"Attached to existing Appium session with session_id: {session_id}")
             return attached_driver
         except Exception as e:
+            if strict and attached_driver is not None:
+                try:
+                    attached_driver.command_executor.close()
+                except Exception as cleanup_error:
+                    internal_logger.debug("Could not close failed Appium attachment: %s", plain(cleanup_error))
             internal_logger.debug(f"Failed to attach to existing Appium session {session_id}: {e}")
             self.driver = None
             raise OpticsError(

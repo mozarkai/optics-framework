@@ -30,6 +30,15 @@ class DriverInterface(ABC):
     for interacting with applications.
     """
 
+    # Drivers opt in only when they can release the client and keep the backend session alive.
+    supports_session_migration = False
+
+    def attach_existing_session(self, driver_id: str) -> None:
+        self._unsupported("attach_existing_session")
+
+    def detach(self) -> None:
+        self._unsupported("detach")
+
     @abstractmethod
     def launch_app(
         self,

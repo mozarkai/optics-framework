@@ -159,6 +159,9 @@ class AppiumServer:
             def quit(self):
                 server.received("quit")
 
+            def close(self):
+                server.received("close_connection")
+
         return Remote
 
 

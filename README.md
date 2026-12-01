@@ -223,6 +223,29 @@ The same keywords work from each of these:
 | HTTP API | `optics serve` ([OpenAPI](https://optics-framework.org/openapi.json)) |
 | MCP server | `optics mcp`, or `optics mcp install` for Claude Code |
 
+### Move an idle HTTP session
+
+Start both `optics serve` processes with `OPTICS_API_TOKEN` configured. Send each
+server its bearer token. Both servers must have the configured engine extras
+installed and be able to reach the same Appium endpoint. The session must use
+a single Appium driver.
+
+1. Close any event or workspace streams and wait for active requests to finish.
+2. On the source, call `POST /v1/sessions/{id}/migrate`. Save the JSON response.
+   If Appium cannot answer the window-size check that the destination uses to
+   verify the session, the move returns `409 Conflict` and the source stays active.
+3. Send that JSON to `POST /v1/sessions/import` on the destination. Continue
+   sending actions there with the same session ID.
+
+`POST /v1/sessions/{id}/export` lets you inspect the data before detaching.
+Import requires the snapshot returned by migrate. If import fails, you can retry
+with that snapshot while Appium still holds the session. Only import it on one
+server at a time. The source keeps the latest eight snapshots for retries.
+Known secrets and machine-local dependencies block handoff,
+and uploaded templates may total up to 16 MiB. Event history and reports are
+local to each process. This is an explicit transfer between servers, with
+automatic worker routing and MCP sessions outside its scope.
+
 <details>
 <summary><b>Python example</b></summary>
 
