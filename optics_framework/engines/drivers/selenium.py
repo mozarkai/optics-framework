@@ -28,6 +28,7 @@ class SeleniumDriver(DriverInterface):
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None):
         self.driver: Optional[webdriver.Remote] = None
+        self._known_handles: list[str] = []
         if event_sdk is None:
             internal_logger.error("No EventSDK instance provided to Selenium driver.")
             raise ValueError("Selenium driver requires an EventSDK instance.")
@@ -75,6 +76,7 @@ class SeleniumDriver(DriverInterface):
                 command_executor=self.selenium_server_url,
                 options=options
             )
+            self._known_handles = list(self.driver.window_handles)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -126,22 +128,36 @@ class SeleniumDriver(DriverInterface):
     def require_webdriver(self) -> webdriver.Remote:
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
+        self._follow_windows(self.driver)
         return self.driver
+
+    def _follow_windows(self, driver: webdriver.Remote) -> None:
+        """Keep the active handle on a newly opened tab, or on a remaining tab when the active one closes."""
+        handles = list(driver.window_handles)
+        if not handles:
+            self._known_handles = []
+            return
+        new_handles = [handle for handle in handles if handle not in self._known_handles]
+        if new_handles:
+            driver.switch_to.window(new_handles[-1])
+            self._known_handles = handles
+            return
+        if self._current_handle_on(driver) not in handles:
+            driver.switch_to.window(handles[-1])
+        self._known_handles = handles
 
     def terminate(self, event_name: str | None = None) -> None:
         """End the current Selenium session."""
         if self.driver is not None:
             try:
                 self.driver.quit()
-                internal_logger.debug("Selenium session ended")
                 if event_name:
-                    internal_logger.debug(
-                        f"Ending Selenium session with event: {event_name}")
                     self.event_sdk.capture_event(event_name)
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
                 self.driver = None
+                self._known_handles = []
                 self.event_sdk.send_all_events()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
@@ -207,24 +223,32 @@ class SeleniumDriver(DriverInterface):
         return [title for _, title in self._titled_windows()]
 
     def switch_window(self, title: str) -> None:
-        self.require_webdriver().switch_to.window(self._handle_titled(title))
+        driver = self.require_webdriver()
+        driver.switch_to.window(self._handle_titled(title))
+        self._known_handles = list(driver.window_handles)
 
     def close_window(self, title: str | None = None) -> None:
         driver = self.require_webdriver()
-        current = self._current_handle()
+        current = self._current_handle_on(driver)
         closing = self._handle_titled(title) if title else current
         if closing is None:
             raise OpticsError(Code.E0201, "The window in use is already closed")
         driver.switch_to.window(closing)
         driver.close()
-        if remaining := driver.window_handles:
-            driver.switch_to.window(current if current in remaining else remaining[-1])
+        remaining = list(driver.window_handles)
+        if remaining:
+            driver.switch_to.window(current if current in remaining and current != closing else remaining[-1])
+        self._known_handles = remaining
 
-    def _current_handle(self) -> str | None:
+    @staticmethod
+    def _current_handle_on(driver: webdriver.Remote) -> str | None:
         try:
-            return self.require_webdriver().current_window_handle
+            return driver.current_window_handle
         except NoSuchWindowException:
             return None
+
+    def _current_handle(self) -> str | None:
+        return self._current_handle_on(self.require_webdriver())
 
     def _titled_windows(self) -> list[tuple[str, str]]:
         """Each window handle with its title, the one in use first; reading a title switches to its window and back."""
@@ -282,10 +306,12 @@ class SeleniumDriver(DriverInterface):
                 event_name: Optional name of the event for logging
             """
         try:
+            driver = self.require_webdriver()
             timestamp = None
             for _ in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
                 element.click()
+            self._follow_windows(driver)
             internal_logger.debug(
                 f"Pressed element {repeat} times with event: {event_name}")
             if event_name and timestamp is not None:
@@ -302,12 +328,14 @@ class SeleniumDriver(DriverInterface):
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
         try:
+            driver = self.require_webdriver()
             script = f"""
             var element = document.elementFromPoint({coor_x}, {coor_y});
             if (element) element.click();
             """
             timestamp = self.event_sdk.get_current_time_for_events()
-            self.driver.execute_script(script)
+            driver.execute_script(script)
+            self._follow_windows(driver)
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
@@ -485,7 +513,9 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
         try:
-            result = self.driver.execute_script(script, *args)
+            driver = self.require_webdriver()
+            result = driver.execute_script(script, *args)
+            self._follow_windows(driver)
             internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
             internal_logger.debug(f"Script execution result: {result}")
             return result

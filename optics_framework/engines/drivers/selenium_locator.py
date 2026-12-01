@@ -3,7 +3,7 @@
 import time
 from typing import Any
 
-from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
+from selenium.common.exceptions import InvalidSelectorException, NoSuchWindowException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
 
 from optics_framework.common import utils
@@ -15,10 +15,10 @@ _POLL_INTERVAL_S = 0.25
 
 def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
-    webdriver = driver.require_webdriver()
     queries = _queries(element, _strict_element_match(driver))
     deadline = time.monotonic() + timeout_s
     while True:
+        webdriver = driver.require_webdriver()
         for query in queries:
             matches = _matches(webdriver, query, visible)
             if len(matches) > index:
@@ -57,7 +57,7 @@ def _matches(webdriver: Any, query: tuple[str, str], visible: bool) -> list[Any]
         if visible and matches:
             flags = webdriver.execute_script(_ON_SCREEN_FLAGS, matches)
             matches = [match for match, shown in zip(matches, flags) if shown]
-    except (InvalidSelectorException, StaleElementReferenceException):
+    except (InvalidSelectorException, NoSuchWindowException, StaleElementReferenceException):
         return []
     return matches
 

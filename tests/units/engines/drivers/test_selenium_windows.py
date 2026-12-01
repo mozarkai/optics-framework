@@ -1,0 +1,108 @@
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("selenium")
+
+from selenium.common.exceptions import NoSuchWindowException  # noqa: E402
+
+from optics_framework.engines.drivers import selenium_locator  # noqa: E402
+from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
+
+pytestmark = pytest.mark.white_box
+
+
+class _FakeSwitchTo:
+    def __init__(self, webdriver):
+        self._webdriver = webdriver
+
+    def window(self, handle: str) -> None:
+        if handle not in self._webdriver.window_handles:
+            raise NoSuchWindowException(handle)
+        self._webdriver._current = handle
+
+
+class _FakeWebDriver:
+    def __init__(self, tabs: dict[str, tuple[str, dict[str, object]]]):
+        self._tabs = tabs
+        self._current = next(iter(tabs))
+        self.switch_to = _FakeSwitchTo(self)
+
+    @property
+    def window_handles(self) -> list[str]:
+        return list(self._tabs)
+
+    @property
+    def current_window_handle(self) -> str:
+        if self._current not in self._tabs:
+            raise NoSuchWindowException(self._current)
+        return self._current
+
+    @property
+    def title(self) -> str:
+        return self._tabs[self.current_window_handle][0]
+
+    def find_elements(self, by: str, value: str) -> list[object]:
+        _, elements = self._tabs[self.current_window_handle]
+        match = elements.get(value)
+        return [match] if match is not None else []
+
+
+def _selenium_driver(tabs: dict[str, tuple[str, dict[str, object]]]) -> tuple[SeleniumDriver, _FakeWebDriver]:
+    fake_wd = _FakeWebDriver(tabs)
+    event_sdk = SimpleNamespace(
+        get_current_time_for_events=lambda: "0",
+        capture_event_with_time_input=lambda *args: None,
+        capture_event=lambda *args: None,
+        send_all_events=lambda: None,
+    )
+    driver = SeleniumDriver(
+        config={"capabilities": {"browserName": "chrome", "browserURL": "https://example.com"}},
+        event_sdk=event_sdk,
+    )
+    driver.driver = fake_wd
+    driver._known_handles = list(fake_wd.window_handles)
+    return driver, fake_wd
+
+
+def test_selenium_follows_new_tab_opened_by_press():
+    checkout_btn = object()
+    tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {})}
+    driver, fake_wd = _selenium_driver(tabs)
+
+    class _Link:
+        def click(self) -> None:
+            tabs["tab-2"] = ("Checkout", {"#pay": checkout_btn})
+
+    driver.press_element(_Link())
+
+    assert fake_wd.current_window_handle == "tab-2"
+    assert selenium_locator.find(driver, "css=#pay") is checkout_btn
+
+
+def test_selenium_respects_explicit_switch_window():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {
+        "tab-1": ("Home", {}),
+        "tab-2": ("Checkout", {}),
+    }
+    driver, fake_wd = _selenium_driver(tabs)
+    fake_wd.switch_to.window("tab-2")
+
+    driver.switch_window("Home")
+    driver.require_webdriver()
+
+    assert fake_wd.current_window_handle == "tab-1"
+
+
+def test_selenium_recovers_when_active_tab_closes():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {
+        "tab-1": ("Home", {}),
+        "tab-2": ("Popup", {}),
+    }
+    driver, fake_wd = _selenium_driver(tabs)
+    fake_wd.switch_to.window("tab-2")
+    del tabs["tab-2"]
+
+    driver.require_webdriver()
+
+    assert fake_wd.current_window_handle == "tab-1"
