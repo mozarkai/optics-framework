@@ -31,7 +31,6 @@ from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
     ADVICE,
     COORDINATE_TAPS,
-    ELEMENT_SLOTS,
     KEYWORD_CLASSES,
     NON_VERIFYING_KEYWORDS,
     RESOURCE_KEYWORDS,
@@ -43,6 +42,7 @@ from optics_framework.common.agent_core import (
     Value,
     as_fail,
     cut,
+    element_params,
     error_hint,
     error_kind,
     error_parts,
@@ -428,7 +428,7 @@ def _with_hints(fail: Fail, action: Action) -> Fail:
     fn, example = _keyword_functions().get(action.keyword), _TOOLS[action.verb][1]
     if fn is not None:
         required = ", ".join(
-            f'"{p.name}": "{"e7" if p.name in ELEMENT_SLOTS else f"<{p.name}>"}"'
+            f'"{p.name}": "{"e7" if p.name in element_params(action.keyword) else f"<{p.name}>"}"'
             for p in visible_params(fn) if p.default is inspect.Parameter.empty
         )
         example = f'run_keyword(keyword="{action.keyword}", params={{{required}}})'
@@ -958,7 +958,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         request_params = _stringify_params(kwargs)
         try:
             async with slot.lock:
-                request_params = slot.session.expand_refs(request_params)
+                request_params = slot.session.expand_refs(slug, request_params)
                 slot.last_used = time.monotonic()
                 request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
                 try:
