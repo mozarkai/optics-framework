@@ -1,4 +1,6 @@
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -17,6 +19,31 @@ def _write(tmp_path, name, content):
     path = tmp_path / name
     path.write_text(content, encoding="utf-8")
     return str(path)
+
+
+def _with_schema(json_schema: str) -> str:
+    """One API collection whose only API checks the response against ``json_schema``, a YAML flow mapping."""
+    return (
+        "    c1:\n      name: C1\n      base_url: http://x\n      apis:\n        a1:\n          name: A1\n"
+        "          endpoint: /a\n          request:\n            method: GET\n          expected_result:\n"
+        f"            json_schema: {json_schema}\n"
+    )
+
+
+class _SchemaHost(BaseHTTPRequestHandler):
+    """Serves a valid schema at any path and counts the requests for one."""
+
+    def do_GET(self):
+        self.server.requests += 1
+        body = b'{"type": "object"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/schema+json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
 
 
 class TestCSVDataReader:
@@ -96,16 +123,28 @@ class TestYAMLDataReader:
 
     @pytest.mark.parametrize("collection, reason", [
         ("    col1:\n      missing: required\n", "col1.name"),
-        ("    c1:\n      name: C1\n      base_url: http://x\n      apis:\n        a1:\n          name: A1\n"
-         "          endpoint: /a\n          request:\n            method: GET\n          expected_result:\n"
-         "            json_schema:\n              properties:\n                id: {type: integr}\n",
-         "not a valid JSON Schema at $.properties.id.type"),
+        (_with_schema("{properties: {id: {type: integr}}}"), "not a valid JSON Schema at $.properties.id.type"),
+        (_with_schema('{properties: {user: {$ref: "#/$defs/Missing"}}}'), "$ref #/$defs/Missing is not in the schema"),
     ])
     def test_read_api_data_invalid_structure_raises(self, tmp_path, collection, reason):
         path = _write(tmp_path, "api.yaml", "api:\n  collections:\n" + collection)
         with pytest.raises(ValueError, match="Invalid API data structure") as caught:
             self.reader.read_api_data(path)
         assert reason in str(caught.value)
+
+    def test_read_api_data_never_downloads_a_schema(self, tmp_path):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _SchemaHost)
+        server.requests = 0
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/user.json"
+        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n" + _with_schema(f'{{$ref: "{url}"}}'))
+        try:
+            with pytest.raises(ValueError, match="Invalid API data structure") as caught:
+                self.reader.read_api_data(path)
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert (f"$ref {url} is not in the schema" in str(caught.value), server.requests) == (True, 0)
 
     def test_read_api_data_merges_into_existing(self, tmp_path):
         first = _write(

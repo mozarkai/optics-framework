@@ -28,8 +28,9 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
-# jsonschema quotes the failing value in full, so a long array or text would flood the console and the report.
-MAX_SCHEMA_REASON_CHARS = 300
+# A schema failure quotes the failing value and the keys above it, all chosen by the server, so a long one
+# would flood the console and the report.
+MAX_SCHEMA_FAILURE_CHARS = 300
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -103,6 +104,14 @@ def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
     """The first param names a variable the keyword sets, so a dry run can count it as defined."""
     func._defines_variable = True  # pylint: disable=protected-access  # type: ignore[attr-defined]
     return func
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters at its middle, keeping both ends: the explanation of a failure is at its end."""
+    if len(text) <= limit:
+        return text
+    head = (limit - 1) * 2 // 3
+    return text[:head] + "…" + text[len(text) - (limit - 1 - head):]
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -1257,11 +1266,10 @@ class FlowControl:
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
         response_data = self._parse_response_json(response)
-        if response_data is None:
-            return
-
         if api_def.expected_result.json_schema is not None:
             self._check_json_schema(api_def.name, response_data, api_def.expected_result.json_schema)
+        if response_data is None:
+            return
 
         self._log_extraction_attempt(api_def.expected_result.extract)
 
@@ -1276,22 +1284,12 @@ class FlowControl:
     def _check_json_schema(self, api_name: str, data: Any, schema: dict[str, Any]) -> None:
         """Fail on the error of ``data`` that best explains why it breaks ``schema``."""
         from jsonschema.exceptions import best_match
-        from referencing.exceptions import Unresolvable
-        try:
-            error = best_match(json_schema_validator(schema).iter_errors(data))
-        except Unresolvable as e:
-            raise OpticsError(
-                Code.E0503,
-                message=f"The json_schema of API '{api_name}' refers to {e.ref}, which is not in the schema. "
-                "Optics does not download schemas: put the definition under $defs.",
-                cause=e,
-            )
+        error = best_match(json_schema_validator(schema).iter_errors(data))
         if error is None:
             return
-        reason = error.message
-        if len(reason) > MAX_SCHEMA_REASON_CHARS:
-            reason = reason[: MAX_SCHEMA_REASON_CHARS - 1] + "…"
-        raise AssertionError(f"API '{api_name}' response does not match json_schema at {error.json_path}: {reason}")
+        where = _clip_middle(error.json_path, MAX_SCHEMA_FAILURE_CHARS // 3)
+        reason = _clip_middle(error.message, MAX_SCHEMA_FAILURE_CHARS - len(where))
+        raise AssertionError(f"API '{api_name}' response does not match json_schema at {where}: {reason}")
 
     def _parse_response_json(self, response: requests.Response):
         """Parses response as JSON, returns None if parsing fails."""

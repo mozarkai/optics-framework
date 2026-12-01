@@ -138,15 +138,19 @@ class TestInvokeApi:
         ({"user": {"userId": 7}}, None, [7]),
         ({"user": {"userId": "7"}}, "at $.user.userId: '7' is not of type 'integer'", None),
         ({"user": {}}, "at $.user: 'userId' is a required property", None),
+        (None, "at $: None is not of type 'object'", None),
     ])
     def test_a_response_that_breaks_json_schema_fails_before_extract(
         self, flow_control, monkeypatch, fake_response, body, failure, stored,
     ):
+        response = fake_response(json_data=body)
+        response.json = lambda: body  # the fake reads json_data=None as a body that is not JSON; here it is JSON null
         _api(flow_control, monkeypatch, fake_response,
              extract={"uid": "user.userId"},
-             json_schema={"type": "object", "required": ["user"], "properties": {
-                 "user": {"type": "object", "required": ["userId"], "properties": {"userId": {"type": "integer"}}}}},
-             resp=fake_response(json_data=body))
+             json_schema={"type": "object", "required": ["user"], "properties": {"user": {"$ref": "#/$defs/User"}},
+                          "$defs": {"User": {"type": "object", "required": ["userId"],
+                                             "properties": {"userId": {"type": "integer"}}}}},
+             resp=response)
         try:
             flow_control.invoke_api("testcol.bar")
             raised = None
@@ -154,24 +158,19 @@ class TestInvokeApi:
             raised = str(e).removeprefix("API 'bar' response does not match json_schema ")
         assert (raised, flow_control.session.elements.get_element("uid")) == (failure, stored)
 
-    def test_a_schema_failure_does_not_repeat_a_long_value(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
-             json_schema={"properties": {"note": {"maxLength": 10}}},
-             resp=fake_response(json_data={"note": "x" * 5000}))
+    @pytest.mark.parametrize("json_schema, body, long_text, explanation", [
+        ({"properties": {"note": {"maxLength": 10}}}, {"note": "x" * 5000}, "x" * 5000, "is too long"),
+        ({"additionalProperties": {"type": "integer"}}, {"k" * 5000: "7"}, "k" * 5000, "'7' is not of type 'integer'"),
+    ])
+    def test_a_schema_failure_keeps_its_reason_but_not_a_long_value_or_key(
+        self, flow_control, monkeypatch, fake_response, json_schema, body, long_text, explanation,
+    ):
+        _api(flow_control, monkeypatch, fake_response, json_schema=json_schema, resp=fake_response(json_data=body))
         with pytest.raises(AssertionError) as caught:
             flow_control.invoke_api("testcol.bar")
-        assert "x" * 5000 not in str(caught.value)
-        assert str(caught.value).startswith("API 'bar' response does not match json_schema at $.note: 'xxx")
-
-    def test_a_schema_that_points_outside_itself_is_a_definition_error(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
-             json_schema={"$ref": "https://example.invalid/user.json"},
-             resp=fake_response(json_data={"user": {}}))
-        with pytest.raises(OpticsError) as caught:
-            flow_control.invoke_api("testcol.bar")
-        assert (caught.value.code, caught.value.message) == (Code.E0503, (
-            "The json_schema of API 'bar' refers to https://example.invalid/user.json, which is not in the schema. "
-            "Optics does not download schemas: put the definition under $defs."))
+        message = str(caught.value)
+        assert (message.startswith("API 'bar' response does not match json_schema at $."),
+                long_text in message, message.endswith(explanation)) == (True, False, True)
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
         _api(flow_control, monkeypatch, fake_response,

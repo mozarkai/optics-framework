@@ -264,10 +264,32 @@ class RequestDefinition(BaseModel):
 
 
 def json_schema_validator(schema: Dict[str, Any]) -> Any:
-    """A validator for ``schema``, of the draft its ``$schema`` names, else of Draft 2020-12."""
+    """A validator for ``schema``, of the draft its ``$schema`` names, else of Draft 2020-12.
+
+    Its registry holds only the drafts' own meta-schemas, so a ``$ref`` is never downloaded.
+    """
     # Imported here so that only a project with a json_schema pays for loading jsonschema.
     from jsonschema.validators import Draft202012Validator, validator_for
-    return validator_for(schema, default=Draft202012Validator)(schema)
+    from referencing import Registry
+    return validator_for(schema, default=Draft202012Validator)(schema, registry=Registry())
+
+
+def _first_unresolvable_ref(resource: Any, resolver: Any) -> Optional[str]:
+    """The first ``$ref`` or ``$dynamicRef`` in ``resource`` or below it that ``resolver`` cannot find."""
+    from referencing.exceptions import Unresolvable
+    if isinstance(resource.contents, dict):
+        for keyword in ("$ref", "$dynamicRef"):
+            ref = resource.contents.get(keyword)
+            if isinstance(ref, str):
+                try:
+                    resolver.lookup(ref)
+                except Unresolvable:
+                    return ref
+    for subresource in resource.subresources():
+        ref = _first_unresolvable_ref(subresource, resolver.in_subresource(subresource))
+        if ref is not None:
+            return ref
+    return None
 
 
 class ExpectedResultDefinition(BaseModel):
@@ -282,10 +304,20 @@ class ExpectedResultDefinition(BaseModel):
         if schema is None:
             return None
         from jsonschema.exceptions import SchemaError
+        from jsonschema_specifications import REGISTRY
+        from referencing import Resource
+        from referencing.jsonschema import DRAFT202012
         try:
             json_schema_validator(schema).check_schema(schema)
         except SchemaError as e:
             raise ValueError(f"not a valid JSON Schema at {e.json_path}: {e.message}") from e
+        # A $ref is followed only when the response reaches it, so one under an absent property would never fail.
+        root = Resource.from_contents(schema, default_specification=DRAFT202012)
+        ref = _first_unresolvable_ref(root, REGISTRY.resolver_with_root(root))
+        if ref is not None:
+            raise ValueError(
+                f"$ref {ref} is not in the schema. Optics does not download schemas: put the definition under $defs."
+            )
         return schema
 
 
