@@ -1202,17 +1202,6 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
 
         return original_element, element
 
-    def _strict_element_match(self) -> bool:
-        """Whether project config requests exact-only matching (Config.strict_element_match).
-
-        Governs both locate and presence/assert checks so the two stay uniform -- see
-        assert_elements. Defaults False (fuzzy) when the config chain is unavailable.
-        """
-        try:
-            return bool(self.driver.event_sdk.config_handler.config.strict_element_match)
-        except AttributeError:
-            return False
-
     def locate(self, element: str, index: Optional[int] = None) -> Any:
         """Locate without waiting; PlaywrightFindElement is the source that waits."""
         self._require_page()
@@ -1221,7 +1210,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         from optics_framework.engines.drivers import playwright_locator  # here, so AppiumWeb can import this module without playwright
         try:
             return playwright_locator.find(
-                self.driver, element, index=int(index or 0), exact=self._strict_element_match()
+                self.driver, element, index=int(index or 0), exact=utils.strict_element_match(self.driver)
             )
         except Exception as e:
             internal_logger.error(
@@ -1239,7 +1228,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     def _check_single_element_presence(self, element: str) -> bool:
         from optics_framework.engines.drivers import playwright_locator
         try:
-            return playwright_locator.is_present(self.driver, element, exact=self._strict_element_match())
+            return playwright_locator.is_present(self.driver, element, exact=utils.strict_element_match(self.driver))
         except Exception as e:
             internal_logger.debug(
                 "[PlaywrightPageSource] Error checking '%s': %s",

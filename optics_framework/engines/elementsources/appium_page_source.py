@@ -79,20 +79,9 @@ class AppiumPageSource(ElementSourceInterface):
         internal_logger.error(APPIUM_NOT_INITIALISED_MSG)
         raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
 
-    def _strict_element_match(self) -> bool:
-        """Whether project config requests exact-only matching (Config.strict_element_match).
-
-        Governs both locate and presence/assert checks so the two stay uniform -- see
-        assert_elements. Defaults False (fuzzy) when the config chain is unavailable.
-        """
-        try:
-            return bool(self.driver.event_sdk.config_handler.config.strict_element_match)
-        except AttributeError:
-            return False
-
     def _locate_by_text(self, driver: WebDriver, element: str, _element_type: str, index: Optional[int] = None) -> Any:
         locator = utils.without_prefix(element, "text=")
-        strict = self._strict_element_match()
+        strict = utils.strict_element_match(self.driver)
         if index is not None:
             xpath = self.find_xpath_from_text_index(locator, index, strict=strict)
         else:
@@ -111,7 +100,7 @@ class AppiumPageSource(ElementSourceInterface):
 
     def _locate_by_xpath(self, driver: WebDriver, element: str, _element_type: str) -> Any:
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
-            xpath, _ = self.driver.ui_helper.find_xpath(element, strict=self._strict_element_match())
+            xpath, _ = self.driver.ui_helper.find_xpath(element, strict=utils.strict_element_match(self.driver))
             if not xpath:
                 raise ElementNotFound(element)
             try:
@@ -197,7 +186,7 @@ class AppiumPageSource(ElementSourceInterface):
     def locate_using_index(self, element, index, strategy=None) -> Optional[Any]:
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
             locators = self.driver.ui_helper.get_locator_and_strategy_using_index(
-                element, index, strategy, strict=self._strict_element_match()
+                element, index, strategy, strict=utils.strict_element_match(self.driver)
             )
             if locators:
                 strategy = locators['strategy']
@@ -247,7 +236,7 @@ class AppiumPageSource(ElementSourceInterface):
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         self.get_page_source()
-        strict = self._strict_element_match()
+        strict = utils.strict_element_match(self.driver)
         return [self._in_page_source(element, strict) for element in elements]
 
     def _in_page_source(self, element: str, strict: bool) -> bool:

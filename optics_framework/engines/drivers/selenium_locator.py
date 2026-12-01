@@ -16,7 +16,7 @@ _POLL_INTERVAL_S = 0.25
 def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
     webdriver = driver.require_webdriver()
-    queries = _queries(element, _strict_element_match(driver))
+    queries = _queries(element, utils.strict_element_match(driver))
     deadline = time.monotonic() + timeout_s
     while True:
         for query in queries:
@@ -31,7 +31,7 @@ def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, ti
 def count(driver: Any, element: str) -> int:
     """How many nodes the first query of ``element`` that matches anything finds."""
     webdriver = driver.require_webdriver()
-    return next((len(m) for q in _queries(element, _strict_element_match(driver)) if (m := _matches(webdriver, q, False))), 0)
+    return next((len(m) for q in _queries(element, utils.strict_element_match(driver)) if (m := _matches(webdriver, q, False))), 0)
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
@@ -60,13 +60,6 @@ def _matches(webdriver: Any, query: tuple[str, str], visible: bool) -> list[Any]
     except (InvalidSelectorException, StaleElementReferenceException):
         return []
     return matches
-
-
-def _strict_element_match(driver: Any) -> bool:
-    try:
-        return bool(driver.event_sdk.config_handler.config.strict_element_match)
-    except AttributeError:
-        return False
 
 
 def _queries(element: str, strict: bool) -> list[tuple[str, str]]:

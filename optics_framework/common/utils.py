@@ -1575,3 +1575,14 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     if char in "])":
         return max(depth - 1, 0), quote
     return depth, quote
+
+
+def strict_element_match(driver: Any) -> bool:
+    """Whether project config requests exact-only matching (Config.strict_element_match).
+
+    Defaults to False when the driver or its config chain is unavailable.
+    """
+    try:
+        return bool(driver.event_sdk.config_handler.config.strict_element_match)
+    except AttributeError:
+        return False

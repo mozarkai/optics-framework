@@ -76,12 +76,6 @@ class PlaywrightFindElement(ElementSourceInterface):
     # Element location
     # --------------------------------------------------
 
-    def _strict_element_match(self) -> bool:
-        try:
-            return bool(self.driver.event_sdk.config_handler.config.strict_element_match)
-        except AttributeError:
-            return False
-
     def _element_timeout_s(self) -> float:
         timeout = getattr(self.driver, "element_timeout_s", None)
         return timeout() if callable(timeout) else 0.0
@@ -96,7 +90,7 @@ class PlaywrightFindElement(ElementSourceInterface):
                 self.driver,
                 element,
                 index=int(index or 0),
-                exact=self._strict_element_match(),
+                exact=utils.strict_element_match(self.driver),
                 timeout_s=self._element_timeout_s(),
                 warn_if_ambiguous=True,
             )
@@ -106,7 +100,7 @@ class PlaywrightFindElement(ElementSourceInterface):
 
     def count(self, element: str) -> Optional[int]:
         self._require_page()
-        return playwright_locator.count(self.driver, element, exact=self._strict_element_match())
+        return playwright_locator.count(self.driver, element, exact=utils.strict_element_match(self.driver))
 
     def get_element_bboxes(
         self, elements: List[str]
@@ -116,7 +110,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         self._require_page()
         for element in elements:
             try:
-                handle = playwright_locator.find(self.driver, element, exact=self._strict_element_match())
+                handle = playwright_locator.find(self.driver, element, exact=utils.strict_element_match(self.driver))
             except Exception:
                 result.append(None)
                 continue
@@ -164,7 +158,7 @@ class PlaywrightFindElement(ElementSourceInterface):
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         self._require_page()
         check = playwright_locator.is_visible if visible else playwright_locator.is_present
-        exact = self._strict_element_match()
+        exact = utils.strict_element_match(self.driver)
         return [check(self.driver, element, exact=exact) for element in elements]
 
     def _poll_until(self, elements, timeout, rule, check):
@@ -173,7 +167,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         if isinstance(elements, str):
             elements = [elements]
         self._require_page()
-        exact = self._strict_element_match()
+        exact = utils.strict_element_match(self.driver)
         deadline = time.monotonic() + float(timeout)
         while True:
             try:
