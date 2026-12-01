@@ -17,6 +17,28 @@ XPATH_MAYBE_UNIQUE_ATTRIBUTES = ["label", "text", "value"]
 # An input's text/value is what was typed into it, so its locator names it by its hint instead.
 XPATH_INPUT_MAYBE_UNIQUE_ATTRIBUTES = ["label", "hint", "placeholderValue"]
 
+# What names a TV page node that has no text of its own.
+DOM_LABEL_ATTRIBUTES = ("aria-label", "placeholder", "title", "alt")
+# A TV page is a DOM (tv_page_source); its own words are its text nodes, which no phone hierarchy has.
+DOM_ROOT = "html"
+DOM_TEXT = "dom-text"
+DOM_STRATEGIES = (*DOM_LABEL_ATTRIBUTES, DOM_TEXT)
+_XPATH_SPACE = re.compile(r"[ \t\r\n]+")
+# What a TV page node affords, read from its HTML.
+DOM_TAP_TAGS = frozenset({"a", "button", "select", "summary", "option"})
+DOM_TAP_ROLES = frozenset({"button", "link", "tab", "menuitem", "option", "gridcell", "treeitem"})
+DOM_TAP_INPUT_TYPES = frozenset({"button", "submit", "reset", "image"})
+DOM_TOGGLE_ROLES = frozenset({"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"})
+DOM_TOGGLE_INPUT_TYPES = frozenset({"checkbox", "radio"})
+DOM_EDITABLE_VALUES = frozenset({"", "true", "plaintext-only"})
+DOM_IMAGE_TAG = "img"
+# Tags that read as part of the text around them; any other child breaks it, as a nested list does.
+DOM_INLINE_TAGS = frozenset({
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "label", "mark", "q", "s",
+    "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
+})
+_SIGNED_BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+
 # The only attributes get_xpath ever probes, so the only ones worth indexing.
 XPATH_INDEXED_ATTRIBUTES = (*XPATH_UNIQUE_ATTRIBUTES, *XPATH_MAYBE_UNIQUE_ATTRIBUTES, "hint", "placeholderValue")
 _OBFUSCATED_ID_RE = re.compile(r"\d+_resource_name_obfuscated")
@@ -55,6 +77,56 @@ def _is_desktop_node(node) -> bool:
 
 def _obfuscated_id(rid: str) -> bool:
     return bool(_OBFUSCATED_ID_RE.fullmatch(rid.rsplit(":id/", 1)[-1]))
+
+
+def _is_dom_node(node) -> bool:
+    return node.getroottree().getroot().tag == DOM_ROOT
+
+
+def dom_strategies(root) -> tuple[str, ...]:
+    """The strategies a TV page adds after the native ones; a phone's hierarchy has none."""
+    return DOM_STRATEGIES if root is not None and root.tag == DOM_ROOT else ()
+
+
+def _inline_text(node) -> str:
+    parts = [node.text or ""]
+    for child in node:
+        parts += [_inline_text(child) if child.tag in DOM_INLINE_TAGS else " ", child.tail or ""]
+    return "".join(parts)
+
+
+def _inline_wrapper(node) -> bool:
+    """A label split across inline children (<span>Watch </span><span>now!</span>) is its parent's words; one child
+    alone already carries the whole label."""
+    return bool(node.get("bounds")) and len(node) > 1 and all(child.tag in DOM_INLINE_TAGS for child in node)
+
+
+def dom_words(node) -> str:
+    """A TV page node's words when it holds text of its own, read in place with any span inside it."""
+    own = (node.text or "") + "".join(child.tail or "" for child in node)
+    if not own.strip() and not _inline_wrapper(node):
+        return ""
+    return _XPATH_SPACE.sub(" ", _inline_text(node)).strip()
+
+
+def _root_of(tree):
+    return tree.getroot() if hasattr(tree, "getroot") else tree
+
+
+def strategy_values(tree, strategy: str) -> list:
+    """Every (node, value) ``strategy`` can match, in document order. A TV page offers only what is on screen: a
+    hidden node keeps its attributes for XPath to count, not to be found by."""
+    if strategy == DOM_TEXT:
+        return [(node, words) for node in tree.xpath("//*") if (words := dom_words(node))]
+    nodes = tree.xpath(f"//*[@{strategy}]")
+    if _root_of(tree).tag == DOM_ROOT:
+        nodes = [node for node in nodes if node.get("bounds")]
+    return [(node, node.attrib[strategy].strip()) for node in nodes]
+
+
+def _suffix_match(strategy: str, value: str, element: str) -> bool:
+    """An Android id matches by its name alone (pkg:id/name); a TV page's words and labels match whole."""
+    return strategy not in DOM_STRATEGIES and "/" in value and value.rsplit("/", 1)[-1] == element
 
 
 class XPathUniquenessIndex(XPathIndex):
@@ -107,7 +179,7 @@ class UIHelper:
         Fetch the current UI tree (page source) from the Appium driver.
         """
         time_stamp = utils.get_timestamp()
-        page_source = self.driver.driver.page_source
+        page_source = self.driver.page_source()
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
         self.root = self.tree.getroot()
         internal_logger.debug(f"Page source fetched at: {time_stamp}")
@@ -120,7 +192,7 @@ class UIHelper:
         Update instance's root and tree attributes when there's a change in page UI.
         """
         time_stamp = utils.get_timestamp()
-        page_source = self.driver.driver.page_source
+        page_source = self.driver.page_source()
         new_hash = utils.compute_hash(page_source)
 
         if self.prev_hash == new_hash:
@@ -457,13 +529,11 @@ class UIHelper:
         return attributes
 
     def _find_exact_or_suffix_match(
-        self, element: str, strategies: List[Tuple[str, str, str]], time_stamp: str
+        self, element: str, strategies: List[str], time_stamp: str
     ) -> Optional[Dict]:
         """First pass: return match dict for exact or suffix match, or None."""
-        for strategy_name, xpath_query, attrib in strategies:
-            elements = self.tree.xpath(xpath_query)
-            for elem in elements:
-                value = elem.attrib.get(attrib, "").strip()
+        for strategy_name in strategies:
+            for elem, value in strategy_values(self.tree, strategy_name):
                 if not value:
                     continue
                 if value == element:
@@ -475,7 +545,7 @@ class UIHelper:
                         "attributes": elem.attrib,
                         "timestamp": time_stamp,
                     }
-                if "/" in value and value.rsplit("/", 1)[-1] == element:
+                if _suffix_match(strategy_name, value, element):
                     internal_logger.debug("Exact suffix match found.")
                     internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
@@ -494,14 +564,7 @@ class UIHelper:
         """
         _, time_stamp = self.get_page_source()
 
-        strategies = [
-            ("text", "//*[@text]", "text"),
-            ("resource-id", "//*[@resource-id]", "resource-id"),
-            ("content-desc", "//*[@content-desc]", "content-desc"),
-            ("name", "//*[@name]", "name"),
-            ("value", "//*[@value]", "value"),
-            ("label", "//*[@label]", "label"),
-        ]
+        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", *dom_strategies(self.root)]
 
         exact = self._find_exact_or_suffix_match(element, strategies, time_stamp)
         if exact is not None:
@@ -524,9 +587,8 @@ class UIHelper:
         """Second pass: collect fuzzy candidates and return the best-scoring one, if any."""
         best_candidate = None
         best_score = 0
-        for strategy_name, xpath_query, attrib in strategies:
-            for elem in self.tree.xpath(xpath_query):
-                value = elem.attrib.get(attrib, "").strip()
+        for strategy_name in strategies:
+            for elem, value in strategy_values(self.tree, strategy_name):
                 if not value:
                     continue
                 score = self._fuzzy_ratio(value, element)
@@ -557,13 +619,15 @@ class UIHelper:
             self.get_page_source()
             if strategy == "xpath":
                 return locator
-            if strategy not in _LOCATOR_ATTRIBUTES:
+            if strategy not in (*_LOCATOR_ATTRIBUTES, *dom_strategies(self.root)):
                 internal_logger.debug(f"Unsupported strategy: {strategy}")
                 return None
-            elements = self.tree.xpath(f"//*[@{strategy}=$value]", value=locator)
+            elements = self._nodes_with(strategy, locator)
             if not elements:
                 internal_logger.debug(f"No element found for '{locator}' in the UI tree.")
                 return None
+            if self._on_dom():
+                return self.tree.getpath(elements[0])
             final_xpath, _ = self.find_xpath(_element_xpath(elements[0]))
             return final_xpath
         except Exception as e:
@@ -597,6 +661,7 @@ class UIHelper:
             "name",
             "value",
             "label",
+            *dom_strategies(self.root),
         ]  # Supported attributes
         all_elements = []
 
@@ -609,9 +674,7 @@ class UIHelper:
             )
 
         for strategy in strategies:
-            elements = tree.xpath(f"//*[@{strategy}]")
-            for elem in elements:
-                attr_value = elem.attrib.get(strategy, "").strip()
+            for elem, attr_value in strategy_values(tree, strategy):
                 bounds = elem.attrib.get("bounds", "")  # Parse bounds if available
                 position = self.parse_bounds(bounds)
                 all_elements.append(
@@ -637,7 +700,7 @@ class UIHelper:
 
         strategy = desired_match["strategy"]
         locator = desired_match["value"]
-        same_value = [tree.getpath(n) for n in tree.xpath(f"//*[@{strategy}=$value]", value=locator)]
+        same_value = [tree.getpath(n) for n in self._nodes_with(strategy, locator)]
         node_path = tree.getpath(desired_match["node"])
         occurrence = same_value.index(node_path) + 1 if node_path in same_value else 1
 
@@ -658,7 +721,7 @@ class UIHelper:
                 "position": elem["position"],
                 "node": elem["node"],
             }
-            if val == element or ("/" in val and val.rsplit("/", 1)[-1] == element):
+            if val == element or _suffix_match(elem["strategy"], val, element):
                 exact_matches.append(match)
             elif not strict and utils.compare_text(val, element):
                 fuzzy_matches.append(match)
@@ -677,7 +740,7 @@ class UIHelper:
             dict: A dictionary with coordinates {x1, y1, x2, y2}.
         """
         try:
-            numbers = re.findall(r"\d+", bounds)  # Extract all numbers from the string
+            numbers = re.findall(r"-?\d+", bounds)  # A TV node partly off screen has a negative edge
             if len(numbers) == 4:
                 x1, y1, x2, y2 = map(int, numbers)
                 return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
@@ -795,10 +858,30 @@ class UIHelper:
     # Compact interactive-element extraction (get_interactive_elements(compact=True)).
     @staticmethod
     def _class_of(node: etree.Element) -> str:
+        # A TV node's class attribute is CSS, not a widget class.
+        if _is_dom_node(node):
+            return node.tag
         return node.attrib.get("class") or node.tag or ""
+
+    @staticmethod
+    def _dom_actions(node: etree.Element) -> List[str]:
+        """Interactions a TV page node affords, read from its tag, type and role."""
+        role = node.get("role", "")
+        input_type = node.get("type", "text").lower() if node.tag == "input" else ""
+        if input_type in DOM_TOGGLE_INPUT_TYPES or role in DOM_TOGGLE_ROLES:
+            return ["toggle"]
+        typed = node.tag == "input" and input_type not in DOM_TAP_INPUT_TYPES and input_type != "hidden"
+        if typed or node.tag == "textarea" or node.get("contenteditable") in DOM_EDITABLE_VALUES:
+            return ["input"]
+        # A TV app's tiles are divs a remote focuses, which carry a tabindex.
+        if node.tag in DOM_TAP_TAGS or input_type in DOM_TAP_INPUT_TYPES or role in DOM_TAP_ROLES or "tabindex" in node.attrib:
+            return ["tap"]
+        return []
 
     def _element_actions(self, node: etree.Element) -> List[str]:
         """Interactions a node affords: tap/long/toggle/input/scroll (empty => none)."""
+        if _is_dom_node(node):
+            return self._dom_actions(node)
         attrs, cls = node.attrib, self._class_of(node)
         actions: List[str] = []
         if attrs.get("clickable") == "true" or any(f in cls for f in TAP_CLASS_FRAGMENTS):
@@ -819,11 +902,13 @@ class UIHelper:
             return False
         return bool(self._extract_bounds(node)) and bool(self._element_actions(node))
 
-    @staticmethod
-    def _own_label(node: etree.Element, described: bool = True) -> str:
+    @classmethod
+    def _own_label(cls, node: etree.Element, described: bool = True) -> str:
         # label before name on iOS, where `label` is the human text and `name` an accessibility id; on a desktop
         # `label` is the description ("Double tap to open chat"), so `name` comes first.
         # A desktop field shows its value; its name ("Text Editor") is the caption the row keeps as its hint.
+        if _is_dom_node(node):
+            return cls._dom_words(node)[0]
         if _is_desktop_node(node):
             names: tuple[str, ...] = ("name", "label") if described else ("name",)
         else:
@@ -877,7 +962,7 @@ class UIHelper:
             extra["resource-id"] = rid
         elif node.attrib.get("id"):
             extra["id"] = node.attrib["id"]
-        if node.attrib.get("password") == "true":
+        if self._is_password(node):
             extra["password"] = True
         if "input" in actions:
             hint = next((v for a in FIELD_NAME_ATTRS if (v := (node.attrib.get(a) or "").strip())), "")
@@ -887,12 +972,24 @@ class UIHelper:
         if area:
             extra["area"] = area
         entry = {"text": label, "bounds": bounds, "act": actions, "extra": extra}
-        # Android says checked="true"; an iOS switch holds 1 or 0 in its value.
-        ticked = node.attrib.get("checked") or {"1": "true", "0": "false"}.get(node.attrib.get("value") or "")
+        ticked = self._ticked(node)
         # A menu item says only when it is ticked: most are not tickable, and each would read as unchecked.
         if "toggle" in actions and (ticked == "true" or (ticked == "false" and "menu" not in extra["class"].lower())):
             entry["checked"] = ticked == "true"
         return entry
+
+    @staticmethod
+    def _ticked(node: etree.Element) -> Optional[str]:
+        """Android says checked="true"; an iOS switch holds 1 or 0 in its value; a TV page's value is what a form submits."""
+        if _is_dom_node(node):
+            return node.get("checked") or node.get("aria-checked")
+        return node.attrib.get("checked") or {"1": "true", "0": "false"}.get(node.attrib.get("value") or "")
+
+    @staticmethod
+    def _is_password(node: etree.Element) -> bool:
+        if _is_dom_node(node):
+            return node.get("type", "").lower() == "password"
+        return node.attrib.get("password") == "true"
 
     def _area_of(self, node: etree.Element) -> str:
         """The name of the nearest named group around ``node``, which tells rows with the same label apart."""
@@ -982,9 +1079,10 @@ class UIHelper:
             if not self._should_include_element(node, filter_config):
                 continue
 
-            text, used_key = self._extract_display_text(node.attrib)
+            text, used_key = self._dom_words(node) if _is_dom_node(node) else ("", None)
             if not text:
-                # If no text-like attribute, use tag name
+                text, used_key = self._extract_display_text(node.attrib)
+            if not text:
                 text, used_key = node.tag, None
 
             xpath = self.get_xpath(node, index)
@@ -995,6 +1093,18 @@ class UIHelper:
             )
 
         return results
+
+    @staticmethod
+    def _dom_words(node: etree.Element) -> Tuple[str, Optional[str]]:
+        """A TV page node's words, else the attribute that names it."""
+        words = dom_words(node)
+        if words:
+            return words, None
+        for attr in DOM_LABEL_ATTRIBUTES:
+            value = (node.get(attr) or "").strip()
+            if value:
+                return value, attr
+        return "", None
 
     def _extract_bounds(self, node: etree.Element) -> Optional[Dict[str, int]]:
         """
@@ -1008,7 +1118,7 @@ class UIHelper:
         # Android style
         bounds_str = attrs.get("bounds", "")
         if bounds_str:
-            match = re.findall(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds_str)
+            match = _SIGNED_BOUNDS_RE.findall(bounds_str)
             if match:
                 x1, y1, x2, y2 = map(int, match[0])
                 return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
@@ -1217,7 +1327,20 @@ class UIHelper:
         return candidate
 
     def nth_view_locator(self, strategy: str, locator: str, occurrence: int) -> str:
+        if self._on_dom():
+            return self.tree.getpath(self._nodes_with(strategy, locator)[occurrence - 1])
         return f"(//*[@{strategy}={utils.xpath_literal(locator)}])[{occurrence}]"
+
+    def _nodes_with(self, strategy: str, locator: str) -> list:
+        """The nodes ``strategy`` finds for ``locator``. A TV page's are told apart by position: the app still counts
+        the nodes the snapshot leaves out (the head, an svg, a hidden menu), so an nth match or a shared name there
+        can be another node."""
+        if self._on_dom():
+            return [node for node, value in strategy_values(self.tree, strategy) if value == locator]
+        return self.tree.xpath(f"//*[@{strategy}=$value]", value=locator)
+
+    def _on_dom(self) -> bool:
+        return self.root is not None and self.root.tag == DOM_ROOT
 
     def _build_attribute_condition(self, attr: str, val: str) -> str:
         """
@@ -1309,12 +1432,16 @@ class UIHelper:
 
     def _is_input(self, node: etree.Element) -> bool:
         """A field the user types into, shared by the compact list and the filters: an editable flag decides, else an input class."""
+        if _is_dom_node(node):
+            return "input" in self._dom_actions(node)
         editable = node.attrib.get("editable")
         if editable is not None:
             return editable == "true"
         return any(f in self._class_of(node) for f in INPUT_CLASS_FRAGMENTS)
 
     def _is_image(self, node: etree.Element) -> bool:
+        if _is_dom_node(node):
+            return node.tag == DOM_IMAGE_TAG
         return self._has_tag(node, "Image", "image")
 
     def _is_text(self, node: etree.Element) -> bool:
@@ -1325,12 +1452,16 @@ class UIHelper:
         # Exclude inputs
         if self._is_input(node):
             return False
+        if _is_dom_node(node):
+            return bool(dom_words(node)) and not self._dom_actions(node)
         return "StaticText" in tag or tag == "static_text" or ("TextView" in tag and "EditText" not in tag)
 
     def _is_probably_interactive(self, node: etree.Element) -> bool:
         """
         Check if element is probably interactive (clickable, enabled, etc.).
         """
+        if _is_dom_node(node):
+            return bool(self._dom_actions(node))
         attrs = node.attrib or {}
         tag = node.tag or ""
 
