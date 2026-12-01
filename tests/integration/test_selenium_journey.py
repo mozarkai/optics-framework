@@ -199,3 +199,75 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def _popup_project(tmp_path, server_url, rule, steps):
+    project = _project(tmp_path, server_url, [f"Launch Other App,{(FIXTURE / 'consent.html').as_uri()}", *steps])
+    (tmp_path / "popup_rules.json").write_text(json.dumps([rule]), encoding="utf-8")
+    return project
+
+
+def _report(tmp_path):
+    return (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("detect", [
+    {"text_contains": ["we use cookies"]},
+    {"resource_id": "consent-title"},
+    {"xpath": "//div[@aria-modal='true']//h2/text()"},
+], ids=["text", "id", "xpath"])
+def test_a_popup_over_the_page_is_dismissed_by_its_own_button_before_the_press(tmp_path, server_url, detect):
+    rule = {
+        "name": "Cookies", "check": "before_every_step", "detect": detect,
+        "action": {"type": "tap", "target": "Accept"},
+    }
+    project = _popup_project(tmp_path, server_url, rule, [
+        "Press Element,css=#pay",
+        "Assert Presence,Paid,2",
+        "Press Element,css=#pay",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("button", ["css=#accept", "css=#close"], ids=["text-button", "icon-button"])
+def test_a_failed_lookup_dismisses_the_popup_and_looks_again(tmp_path, server_url, button):
+    rule = {
+        "name": "Cookies", "detect": {"resource_id": "consent-title"},
+        "action": {"type": "tap", "target": button},
+    }
+    project = _popup_project(tmp_path, server_url, rule, ["Assert Presence,Email receipt,2"])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_popup_without_a_rule_is_named_in_the_report(tmp_path, server_url):
+    rule = {"name": "Updates", "detect": {"text_contains": ["New version"]}, "action": {"type": "back"}}
+    project = _popup_project(tmp_path, server_url, rule, ["Assert Presence,css=#not-on-the-page,2"])
+
+    assert run_project(project, use_printer=False) is False
+    assert "A popup with no rule is on screen" in _report(tmp_path)
+    assert "Cookie preferences" in _report(tmp_path)
+
+
+@pytest.mark.parametrize("hidden", [
+    {"text_contains": ["Cookie preferences", "Session expired", "Draft saved"]},
+    {"resource_id": "consent-title"},
+    {"xpath": "//*[@role='dialog' or @role='alertdialog']"},
+], ids=["text", "id", "xpath"])
+def test_hidden_popups_neither_match_a_rule_nor_count_as_unknown(tmp_path, server_url, hidden):
+    project = _popup_project(tmp_path, server_url, {
+        "name": "Hidden", "check": "before_every_step", "detect": hidden, "action": {"type": "none"}, "then": "stop_run",
+    }, ["Assert Presence,css=#not-on-the-page,2"])
+    page = (FIXTURE / "consent.html").read_text(encoding="utf-8").replace('<div id="consent">', '<div id="consent" class="closed">')
+    closed = tmp_path / "closed.html"
+    closed.write_text(page, encoding="utf-8")
+    modules = tmp_path / "modules" / "modules.csv"
+    modules.write_text(
+        modules.read_text(encoding="utf-8").replace((FIXTURE / "consent.html").as_uri(), closed.as_uri()), encoding="utf-8"
+    )
+
+    assert run_project(project, use_printer=False) is False
+    assert "A popup with no rule is on screen" not in _report(tmp_path)
+    assert "Popup 'Hidden'" not in _report(tmp_path)
+    assert "css=#not-on-the-page" in _report(tmp_path)

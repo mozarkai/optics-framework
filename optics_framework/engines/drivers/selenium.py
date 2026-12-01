@@ -11,7 +11,10 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.engines.drivers import selenium_locator
+from optics_framework.engines.drivers.selenium_popup import CLICK_POINT_JS, SNAPSHOT_JS, WebPopupScreen
 
 
 class SeleniumDriver(DriverInterface):
@@ -20,6 +23,7 @@ class SeleniumDriver(DriverInterface):
     ACTION_NOT_SUPPORTED = "Action not supported in Selenium."
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
+    _MAX_POPUP_TARGETS = 20
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
 
     @staticmethod
@@ -492,3 +496,27 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to execute script: {e}")
             raise
+
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        if not source or self.driver is None:
+            return BlankScreen()
+        try:
+            snapshot = self.driver.execute_script(SNAPSHOT_JS)
+        except WebDriverException as e:
+            if self.is_dead_session_error(e):
+                raise
+            internal_logger.debug("Popup guard: the page could not be read: %s", plain(e))
+            return BlankScreen()
+        return WebPopupScreen(source, snapshot, self._popup_point) if snapshot else BlankScreen()
+
+    def _popup_point(self, target: str) -> Optional[tuple[int, int]]:
+        """Where to press ``target``: its first match on top, so a namesake behind the popup is passed over."""
+        webdriver_ = self.require_webdriver()
+        for index in range(self._MAX_POPUP_TARGETS):
+            element = selenium_locator.find(self, target, index, visible=True)
+            if element is None:
+                return None
+            point = webdriver_.execute_script(CLICK_POINT_JS, element)
+            if point:
+                return point[0], point[1]
+        return None

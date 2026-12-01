@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Checkout</title>
+  <style>
+    #consent { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); }
+    #consent .card { background: white; margin: 25vh auto; padding: 1em; width: 20em; }
+    #consent.closed { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Checkout</h1>
+  <button onclick="result.textContent = 'Pressed the page behind'">Accept</button>
+  <button id="pay" onclick="result.textContent = 'Paid'">Pay</button>
+  <p id="result"></p>
+
+  <div style="display: none" role="dialog"><h2>Session expired</h2></div>
+  <div style="opacity: 0; position: fixed; bottom: 0; pointer-events: none" role="alertdialog"><h2>Draft saved</h2></div>
+
+  <div role="dialog" aria-modal="true" aria-labelledby="consent-title">
+    <div id="consent">
+    <div class="card">
+      <h2 id="consent-title">Cookie preferences</h2>
+      <p>We use <b>cookies</b> on this site.</p>
+      <button id="accept">Accept</button>
+      <button id="close" aria-label="Close"><svg width="40" height="40"><rect width="40" height="40"/></svg></button>
+    </div>
+    </div>
+  </div>
+
+  <script>
+    const dismiss = () => {
+      document.querySelector('#consent').classList.add('closed');
+      const receipt = document.createElement('button');
+      receipt.textContent = 'Email receipt';
+      document.body.append(receipt);
+    };
+    document.querySelector('#accept').onclick = dismiss;
+    document.querySelector('#close').onclick = dismiss;
+  </script>
+</body>
+</html>
