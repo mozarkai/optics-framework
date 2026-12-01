@@ -203,7 +203,10 @@ class FlowControl:
             positional, named = step_arguments(method, combo, elements)
             bind_params(keyword, method, positional, named)
             execution_logger.info(f"Executing {keyword} with params: {positional} {named or ''}".rstrip())
-            return utils.call_and_store(elements, method, positional, named, store_as)[0]
+            value = utils.call_and_store(elements, method, positional, named, store_as)[0]
+            if store_as:
+                self._sync_session_state()
+            return value
 
         return fallback.run(step_candidates(method, params, elements), attempt, f"keyword '{keyword}'")
 
@@ -306,6 +309,7 @@ class FlowControl:
                 internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
                 runner_elements.remove_element(var_name)
                 runner_elements.add_element(var_name, value)
+            self._sync_session_state()
             internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
             result = self.execute_module(target)
             results.append(result)
@@ -561,6 +565,7 @@ class FlowControl:
                 register_secret(runner_elements.secrets, elem_name, direct_env_value)
                 runner_elements.remove_element(elem_name)
                 runner_elements.add_element(elem_name, direct_env_value)
+                self._sync_session_state()
             else:
                 internal_logger.warning("[READ_DATA] Cannot store value: session.elements is not an ElementData instance.")
             return [direct_env_value]
@@ -783,6 +788,7 @@ class FlowControl:
             internal_logger.debug(f"[READ_DATA] Storing value under element '{elem_name}': {store_value}")
             runner_elements.remove_element(elem_name)
             runner_elements.add_element(elem_name, store_value)
+            self._sync_session_state()
         else:
             internal_logger.warning("[READ_DATA] Cannot store value: session.elements is not an ElementData instance.")
             if isinstance(data_str, list):
@@ -914,6 +920,7 @@ class FlowControl:
         result = self._compute_expression(param2)
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
+        self._sync_session_state()
         return result
 
     def _extract_variable_name(self, param1: str) -> str:
@@ -1030,6 +1037,7 @@ class FlowControl:
 
         # Store in session.elements
         self._get_or_create_session_elements().store(var_name, result)
+        self._sync_session_state()
         return result
 
     def invoke_api(self, api_identifier: str) -> dict[str, Any]:
@@ -1303,6 +1311,7 @@ class FlowControl:
             runner_elements = self._get_or_create_session_elements()
             runner_elements.remove_element(element_name)
             runner_elements.add_element(element_name, value)
+            self._sync_session_state()
             internal_logger.debug(
                 f"Extracted '{element_name}' = '{value}' from response."
             )
@@ -1310,6 +1319,11 @@ class FlowControl:
             internal_logger.warning(
                 f"Could not extract '{element_name}' using path '{path}'."
             )
+
+    def _sync_session_state(self) -> None:
+        sync = getattr(self.session, "sync_state", None)
+        if sync is not None:
+            sync()
 
     def _get_or_create_session_elements(self) -> ElementData:
         """Gets session elements or creates if not properly initialized.
@@ -1323,6 +1337,7 @@ class FlowControl:
         if not isinstance(runner_elements, ElementData):
             runner_elements = ElementData()
             self.session.elements = runner_elements
+            self._sync_session_state()
         return runner_elements
 
     def _evaluate_jsonpath_assertions(

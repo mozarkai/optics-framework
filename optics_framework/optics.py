@@ -383,6 +383,12 @@ class Optics:
             if not isinstance(config[key], list):
                 raise ValueError(f"Configuration key '{key}' must be a list")
 
+    def _sync_session_state(self) -> None:
+        if self.session_id:
+            sync = getattr(self.session_manager, "sync_state", None)
+            if sync is not None:
+                sync(self.session_id)
+
     @keyword("Add Element")
     def add_element(self, name: str, value: Any) -> None:
         """Add or update an element in the current session."""
@@ -391,6 +397,7 @@ class Optics:
         session = self.session_manager.sessions[self.session_id]
         if hasattr(session, "elements") and session.elements:
             session.elements.add_element(name, value)
+            self._sync_session_state()
         else:
             raise ValueError("Session does not have an elements store.")
 
@@ -428,6 +435,7 @@ class Optics:
         else:
             raise ValueError("api_data must be a file path or a dictionary")
         session.apis = ApiData(**api_data_content)
+        self._sync_session_state()
 
     @keyword("Add Testcase")
     def add_testcase(self, testcase: Any) -> None:
@@ -437,6 +445,7 @@ class Optics:
         session = self.session_manager.sessions[self.session_id]
         if hasattr(session, "test_cases"):
             session.test_cases = testcase
+            self._sync_session_state()
         else:
             raise ValueError("Session does not have a test_cases store.")
 
@@ -448,6 +457,7 @@ class Optics:
         session = self.session_manager.sessions[self.session_id]
         if hasattr(session, "modules") and session.modules:
             session.modules.modules[module_name] = module_def
+            self._sync_session_state()
         else:
             raise ValueError("Session does not have a modules store.")
 
@@ -492,6 +502,7 @@ class Optics:
                 description=meta.get("description", ""),
                 severity=meta.get("severity", ""),
             )
+        self._sync_session_state()
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
@@ -500,6 +511,7 @@ class Optics:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
         config = self.session_manager.sessions[self.session_id].config
         config.popup_rules = merge_popup_rules(config.popup_rules, parse_popup_rules(rules, "add_popup_rules"))
+        self._sync_session_state()
 
     @keyword("Get Popup Events")
     def get_popup_events(self) -> List[Dict[str, Any]]:
@@ -579,11 +591,13 @@ class Optics:
         """Launch the application."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.launch_app(
+        result = self.app_management.launch_app(
             app_identifier=cast(Optional[str], app_identifier),
             app_activity=cast(Optional[str], app_activity),
             event_name=cast(Optional[str], event_name),
         )
+        self._sync_session_state()
+        return result
 
     @keyword("Launch Other App")
     @fallback_params
@@ -602,6 +616,7 @@ class Optics:
         self.app_management.start_appium_session(
             event_name=cast(Optional[str], event_name)
         )
+        self._sync_session_state()
 
     @keyword("Get Driver Session Id")
     @fallback_params

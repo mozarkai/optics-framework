@@ -382,6 +382,14 @@ class ExecutionEngine:
         if session is None:
             raise RuntimeError("session must not be None after _validate_execution_params")
 
+        begin_busy = getattr(session, "begin_busy", None)
+        if begin_busy is not None:
+            begin_busy()
+        self.session_manager.store.renew_lease(
+            params.session_id,
+            self.session_manager.instance_id,
+            self.session_manager.lease_ttl,
+        )
         event_manager.start()
         output = resolve_output_mode(params.output)
         use_printer = output is OutputMode.TREE
@@ -413,6 +421,12 @@ class ExecutionEngine:
                     raise
                 raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
             finally:
+                end_busy = getattr(session, "end_busy", None)
+                if end_busy is not None:
+                    end_busy()
+                sync_state = getattr(self.session_manager, "sync_state", None)
+                if sync_state is not None:
+                    sync_state(params.session_id)
                 if hasattr(runner, "result_printer") and runner.result_printer:
                     internal_logger.debug("Stopping result printer live display")
                 await self._drain_events_and_shutdown(event_manager)
