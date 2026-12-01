@@ -354,6 +354,14 @@ class DriverInterface(ABC):
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
 
+    def wait_for_network_response(self, url_pattern: str, method: Optional[str], timeout_s: float) -> dict[str, Any]:
+        """Wait for a network response matching ``url_pattern`` and optional ``method`` and return its details."""
+        self._unsupported("wait_for_network_response")
+
+    def clear_network_responses(self) -> None:
+        """Clear any buffered network responses captured by the driver."""
+        self._unsupported("clear_network_responses")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 

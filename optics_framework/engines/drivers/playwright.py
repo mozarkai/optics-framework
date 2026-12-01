@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ from playwright.async_api import (
     Dialog,
     Download,
     Page,
+    Response,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
@@ -165,6 +167,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._responses: collections.deque[Response] = collections.deque(maxlen=200)
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -312,9 +315,13 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        page.on("response", self._on_response)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
+
+    def _on_response(self, response: Response) -> None:
+        self._responses.append(response)
 
     async def _on_dialog(self, dialog: Dialog):
         accept, text = self._dialog_answer
@@ -628,6 +635,77 @@ class Playwright(DriverInterface):
         await found.save_as(target)
         self._downloads.remove(found)
         return str(target)
+
+    def clear_network_responses(self) -> None:
+        self._responses.clear()
+
+    def wait_for_network_response(self, url_pattern: str, method: Optional[str], timeout_s: float) -> dict[str, Any]:
+        if self.page is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        compiled_regex: re.Pattern[str] | None = None
+        if url_pattern.startswith("regex:"):
+            raw_pattern = url_pattern[len("regex:"):]
+            try:
+                compiled_regex = re.compile(raw_pattern)
+            except re.error as e:
+                raise OpticsError(Code.E0403, message=f"Invalid url_pattern regex '{raw_pattern}': {e}") from e
+        wanted_method = method.strip().upper() if method else None
+        return self.run(
+            self._wait_for_network_response_async(url_pattern, compiled_regex, wanted_method, timeout_s),
+            timeout_s=self._call_budget_s(timeout_s),
+        )
+
+    @staticmethod
+    def _matches_response(
+        response: Response,
+        url_pattern: str,
+        compiled_regex: re.Pattern[str] | None,
+        wanted_method: Optional[str],
+    ) -> bool:
+        if wanted_method and response.request.method.upper() != wanted_method:
+            return False
+        if compiled_regex is not None:
+            return compiled_regex.search(response.url) is not None
+        return url_pattern in response.url
+
+    async def _wait_for_network_response_async(
+        self,
+        url_pattern: str,
+        compiled_regex: re.Pattern[str] | None,
+        wanted_method: Optional[str],
+        timeout_s: float,
+    ) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        found: Response | None = None
+        while True:
+            found = next(
+                (r for r in self._responses if self._matches_response(r, url_pattern, compiled_regex, wanted_method)),
+                None,
+            )
+            if found is not None:
+                break
+            if loop.time() >= deadline:
+                seen = ", ".join(r.url for r in list(self._responses)[-10:]) or "none"
+                method_desc = f"{wanted_method} " if wanted_method else ""
+                raise OpticsError(
+                    Code.E0401,
+                    message=f"No {method_desc}network response matching '{url_pattern}' arrived within {timeout_s:g}s; recent responses: {seen}",
+                )
+            await asyncio.sleep(self.SETTLE_POLL_S)
+        self._responses.remove(found)
+        try:
+            body_text = await found.text()
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] Could not read response body for %s: %s", found.url, e)
+            body_text = ""
+        return {
+            "url": found.url,
+            "status": found.status,
+            "method": found.request.method,
+            "headers": dict(found.headers),
+            "body": body_text,
+        }
 
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:
@@ -975,6 +1053,7 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._responses.clear()
         try:
             if browser is not None:
                 await browser.close()
