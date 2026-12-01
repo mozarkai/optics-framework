@@ -959,6 +959,16 @@ class StrategyManager:
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
 
+        yield from self._locate_using_strategies(
+            element, effective_element, text_only, element_type, use_aoi,
+            aoi_x, aoi_y, aoi_width, aoi_height, index,
+        )
+
+    def _locate_using_strategies(
+        self, element: str, effective_element: str, text_only: bool, element_type: str,
+        use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
+    ) -> Generator[LocateResult, None, None]:
+        """Run the configured locator ladder and preserve the most useful failure."""
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
@@ -968,15 +978,10 @@ class StrategyManager:
                 locate_result = self._try_strategy_locate(
                     strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
                 )
-            except Exception as e:
-                raise_if_session_dead(e)
-                # Provider/configuration failures are not evidence that a visual target is absent.
-                if isinstance(strategy, VisualGroundingStrategy):
-                    raise
-                # A missing OCR engine explains nothing when a native lookup also ran.
-                if text_only or not _is_unconfigured_ocr(strategy):
-                    last_error = e
-                blind = e if _is_blind(e) else blind
+            except Exception as error:
+                last_error, blind = self._remember_locate_error(
+                    strategy, error, text_only, last_error, blind
+                )
                 continue
             if locate_result:
                 yielded = True
@@ -984,6 +989,24 @@ class StrategyManager:
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    @staticmethod
+    def _remember_locate_error(
+        strategy: LocatorStrategy,
+        error: Exception,
+        text_only: bool,
+        last_error: Exception | None,
+        blind: Exception | None,
+    ) -> tuple[Exception | None, Exception | None]:
+        """Keep provider errors fatal and retain the source failure that best explains a miss."""
+        raise_if_session_dead(error)
+        if isinstance(strategy, VisualGroundingStrategy):
+            raise error
+        if text_only or not _is_unconfigured_ocr(strategy):
+            last_error = error
+        if _is_blind(error):
+            blind = error
+        return last_error, blind
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
@@ -1021,21 +1044,25 @@ class StrategyManager:
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
         return self._assert(elements, element_type, timeout, rule, method_name="assert_elements_visible")
 
+    def _validate_visual_assertions(self, elements: list[str]) -> None:
+        """Reject malformed visual descriptions and missing providers before polling."""
+        if any(visual_grounding.description_from_locator(element) is None for element in elements):
+            raise OpticsError(
+                Code.E0205,
+                message="A visual locator needs a description of at most 240 characters, e.g. visual:the blue Pay button.",
+            )
+        if self.locator_factory.llm_provider is None:
+            raise NoLocatorSource(
+                Code.E0201,
+                message="No multimodal visual-grounding provider is configured.",
+                hint="Enable a multimodal llm_models entry; only visual: locators send screenshots to it.",
+            )
+
     def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
         self.require_screen()
         if element_type == "Visual":
-            if any(visual_grounding.description_from_locator(element) is None for element in elements):
-                raise OpticsError(
-                    Code.E0205,
-                    message="A visual locator needs a description of at most 240 characters, e.g. visual:the blue Pay button.",
-                )
-            if self.locator_factory.llm_provider is None:
-                raise NoLocatorSource(
-                    Code.E0201,
-                    message="No multimodal visual-grounding provider is configured.",
-                    hint="Enable a multimodal llm_models entry; only visual: locators send screenshots to it.",
-                )
+            self._validate_visual_assertions(elements)
         rule = checked_rule(rule)
         execution_logger.info(
             f"Asserting ({method_name}) elements: {elements} with rule: {rule} and timeout: {timeout}s")
