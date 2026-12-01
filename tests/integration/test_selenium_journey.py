@@ -199,3 +199,17 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("label, shown", [
+    ("Fixed banner", True),
+    ("Escaped menu", True),
+    ("Clipped menu", False),
+    ("Clipped by transform", False),
+])
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url, label, shown):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
+        f"Assert Visibility,{label},2",
+    ])
+    assert run_project(project, use_printer=False) is shown

@@ -633,3 +633,17 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("label, shown", [
+    ("Fixed banner", True),
+    ("Escaped menu", True),
+    ("Clipped menu", False),
+    ("Clipped by transform", False),
+])
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, label, shown):
+    project = _project(tmp_path, [
+        f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
+        f"Assert Visibility,{label},2",
+    ])
+    assert run_project(project, use_printer=False) is shown
