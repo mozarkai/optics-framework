@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import pathlib
@@ -147,6 +148,8 @@ class Playwright(DriverInterface):
     # WebKit rejects "clipboard-write" (the whole context fails), and lets a page write without it.
     _CLIPBOARD_PERMISSIONS = {"chromium": ["clipboard-read", "clipboard-write"], "webkit": ["clipboard-read"]}
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
+    _CLIPBOARD_CLEAR_URL = "https://clipboard.optics.invalid/"
+    _CLIPBOARD_CLEAR_TIMEOUT_S = 5
     _CLIPBOARD_JS = """async ([write, text]) => {
         if (!window.isSecureContext) return {error: "insecure"};
         try {
@@ -1073,15 +1076,19 @@ class Playwright(DriverInterface):
             raise OpticsError(Code.E0105, f"The clipboard is not supported in {browser}; use chromium or webkit.")
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        await self._grant_clipboard(permissions)
-        reply = await self.page.evaluate(self._CLIPBOARD_JS, [write, text])
+        action = "set" if write else "read"
+        try:
+            await self._grant_clipboard(permissions)
+            reply = await self.page.evaluate(self._CLIPBOARD_JS, [write, text])
+        except PlaywrightError as e:
+            raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {plain(e)}", cause=e) from e
         error = reply.get("error")
         if error == "insecure":
             raise OpticsError(
                 Code.E0401, f"The clipboard needs a secure page (https or localhost); {self.page.url} is not one."
             )
         if error:
-            raise OpticsError(Code.E0401, f"Could not {'set' if write else 'read'} the clipboard: {error}")
+            raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {error}")
         return reply.get("text", "")
 
     async def _grant_clipboard(self, permissions: list[str]) -> None:
@@ -1094,13 +1101,25 @@ class Playwright(DriverInterface):
         self._clipboard_origins.add(origin)
 
     async def _clear_clipboard(self) -> None:
-        """A headed browser shares the computer's clipboard, so what a test copied, a secret too, must not outlive it."""
-        if not (self._clipboard_origins and self.page):
+        """A headed browser shares the computer's clipboard, so what a clipboard keyword set or read, a secret too,
+        must not outlive the session. A page's own copy is left as any browser leaves it."""
+        if not (self._clipboard_origins and self._context):
             return
+        # The session's page may be insecure or gone; this page is secure, served here and never fetched.
+        page = None
         try:
-            await self.page.evaluate(self._CLIPBOARD_JS, [True, ""])
+            page = await self._context.new_page()
+            await page.route(self._CLIPBOARD_CLEAR_URL, lambda route: route.fulfill(body="", content_type="text/html"))
+            await page.goto(self._CLIPBOARD_CLEAR_URL)
+            error = (await page.evaluate(self._CLIPBOARD_JS, [True, ""])).get("error")
         except PlaywrightError as e:
-            internal_logger.warning("[Playwright] Could not empty the clipboard: %s", e)
+            error = plain(e)
+        finally:
+            if page is not None:
+                with contextlib.suppress(PlaywrightError):
+                    await page.close()
+        if error:
+            internal_logger.warning("[Playwright] Could not empty the clipboard: %s", error)
 
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
@@ -1149,8 +1168,14 @@ class Playwright(DriverInterface):
 
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
-        await self._clear_clipboard()
-        await self._cleanup_resources()
+        # Half the call's budget at most, so closing the browser always has time left.
+        budget_s = min(self._CLIPBOARD_CLEAR_TIMEOUT_S, self._action_timeout_s() / 2)
+        try:
+            await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
+        except TimeoutError:
+            internal_logger.warning("[Playwright] Could not empty the clipboard in %gs", budget_s)
+        finally:
+            await self._cleanup_resources()
         if self.event_sdk:
             self.event_sdk.send_all_events()
         internal_logger.info("[Playwright] Session terminated successfully")
