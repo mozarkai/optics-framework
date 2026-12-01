@@ -3,6 +3,7 @@ from lxml import etree
 
 pytest.importorskip("playwright")
 
+from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.playwright import Playwright
 from optics_framework.engines.elementsources import playwright_page_source as pw
@@ -55,6 +56,7 @@ class Frame:
 
     def __init__(self, page):
         self.parent_frame, self.url = page, "about:blank"
+        self.read = False
 
     async def frame_element(self):
         return self
@@ -63,19 +65,22 @@ class Frame:
         return {"x": 10, "y": 20, "width": 100, "height": 50}
 
     async def evaluate(self, script, arg=None):
-        return [0, 0, 100, 50] if "getBoundingClientRect" in script else [0, 0, "/html/body/iframe"]
+        return [0, 0, 100, 50] if script == utils.SHOWN_PART_JS else [0, 0, "/html/body/iframe"]
 
     async def dispose(self):
         pass
 
     async def content(self):
+        self.read = True
         raise RuntimeError("frame navigated mid-read")
 
 
 def test_a_frame_that_cannot_be_read_is_left_out_and_the_page_rows_stay():
     src, page = _source('<html><body><button id="go">Go</button></body></html>', _uniform_rects)
-    page.frames.append(Frame(page))
+    frame = Frame(page)
+    page.frames.append(frame)
     assert [el["text"] for el in src.get_interactive_elements()] == ["Go"]
+    assert frame.read
 
 
 class TestOutputShapeAndFiltering:
