@@ -85,6 +85,7 @@ class HealContext:
     value: str | None = None     # the text the failed keyword types; only ever typed, never shown to the model
     element: str = ""            # the resolved locator the normal ladder failed to find
     element_name: str = ""
+    origin_element: str | None = None  # fixed drag source when healing a missing destination element
     resolved_vars: Dict[str, str] = field(default_factory=dict)
     recent_steps: List[Tuple[str, List[str]]] = field(default_factory=list)
     failed_strategies: List[str] = field(default_factory=list)
@@ -92,6 +93,8 @@ class HealContext:
     def intent(self) -> str:
         """The failed keyword as the model sees it."""
         typed = [VALUE_PLACEHOLDER] if self.value is not None else []
+        if self.origin_element is not None:
+            return " ".join([self.intent_keyword, self.origin_element, self.element, *map(str, self.intent_params), *typed])
         return " ".join([self.intent_keyword, *map(str, self.intent_params), *typed])
 
     def types_value(self, action: "HealAction") -> bool:
@@ -274,12 +277,20 @@ def takes_target(keyword: str, catalog: list[HealKeywordSpec]) -> bool:
     return any(spec.name == keyword and spec.signature.split()[1:2] == ["<element>"] for spec in catalog)
 
 
+def _origin_matches(action: HealAction, ctx: HealContext) -> bool:
+    return ctx.origin_element is None or (
+        bool(action.params) and screen_snapshot.fold(action.params[0]) == screen_snapshot.fold(ctx.origin_element)
+    )
+
+
 def complete_on_target(
     action: HealAction, ctx: HealContext, refs: screen_snapshot.RefTable, catalog: list[HealKeywordSpec],
 ) -> HealAction:
     """The failed keyword run again on the row its locator names is the goal, not navigation, whatever ``completed``
     says; a keyword that types completes only with its value."""
     again = action.keyword == ctx.intent_keyword and action.keyword not in TYPED_VALUE_PARAMS
+    if again and not _origin_matches(action, ctx):
+        return replace(action, completed=False)
     if action.completed or not (again and action.target and takes_target(action.keyword, catalog)):
         return action
     row = refs.resolve(action.target)
@@ -402,6 +413,8 @@ class AISelfHealHandler:
     def _bound(
         self, action: HealAction, ctx: HealContext, refs: screen_snapshot.RefTable, catalog: List[HealKeywordSpec],
     ) -> HealAction:
+        if ctx.origin_element is not None and action.keyword == ctx.intent_keyword:
+            return self._bind_destination(action, ctx, refs)
         action = self._bind_target(action, refs, catalog)
         if ctx.types_value(action):
             return self._bind_value(action)
@@ -476,7 +489,39 @@ class AISelfHealHandler:
             return None
 
     @staticmethod
-    def _bind_target(action: HealAction, refs: screen_snapshot.RefTable, catalog: list[HealKeywordSpec]) -> HealAction:
+    def _resolve_ref(target: str, refs: screen_snapshot.RefTable) -> tuple[str, str, str, bool]:
+        row = refs.resolve(target)
+        if row is None:
+            return target, target, "", False
+        found = screen_snapshot.ladder(row, refs.latest)
+        if found.index:
+            raise screen_snapshot.TargetError(f"{row.ref} shares its text with another row; pick a row with its own text.", kind="no_locator")
+        return found.act[0], found.replay, row.label, True
+
+    @classmethod
+    def _bind_destination(cls, action: HealAction, ctx: HealContext, refs: screen_snapshot.RefTable) -> HealAction:
+        """Put the destination ``target`` in param slot 1 while preserving ``ctx.origin_element`` in slot 0."""
+        origin = ctx.origin_element or ""
+        params = list(action.params)
+        target = action.target.strip()
+        if not target and params and screen_snapshot.REF_RE.match(params[0].strip()):
+            target = params.pop(0).strip()
+        elif not target and len(params) >= 2 and screen_snapshot.fold(params[0]) == screen_snapshot.fold(origin) and screen_snapshot.REF_RE.match(params[1].strip()):
+            target = params.pop(1).strip()
+        if target:
+            act_loc, replay_loc, label, _ = cls._resolve_ref(target, refs)
+            if params and screen_snapshot.fold(params[0]) == screen_snapshot.fold(origin):
+                params = params[1:]
+            repeats = {screen_snapshot.fold(text) for text in (target, label)} - {""}
+            if params and screen_snapshot.fold(params[0]) in repeats:
+                params = params[1:]
+            return action.bound(target, [origin, act_loc, *params], [origin, replay_loc, *params])
+        if not _origin_matches(action, ctx):
+            raise screen_snapshot.TargetError(f"{action.keyword} must keep '{origin}' as the drag source", kind="wrong_origin")
+        return action
+
+    @classmethod
+    def _bind_target(cls, action: HealAction, refs: screen_snapshot.RefTable, catalog: list[HealKeywordSpec]) -> HealAction:
         """Put the element ``target`` names into the keyword's element param; raises TargetError for a ref not on screen."""
         params = list(action.params)
         target = action.target.strip()
@@ -484,16 +529,13 @@ class AISelfHealHandler:
             target = params[0].strip()
         if not target or not takes_target(action.keyword, catalog):
             return action
-        row = refs.resolve(target)
-        repeats = {screen_snapshot.fold(text) for text in (target, row.label if row else "")} - {""}
+        act_loc, replay_loc, label, resolved = cls._resolve_ref(target, refs)
+        repeats = {screen_snapshot.fold(text) for text in (target, label)} - {""}
         if params and screen_snapshot.fold(params[0]) in repeats:
             params = params[1:]
-        if row is None:
+        if not resolved:
             return action.bound(target, [target, *params], action.record_params)
-        found = screen_snapshot.ladder(row, refs.latest)
-        if found.index:
-            raise screen_snapshot.TargetError(f"{row.ref} shares its text with another row; pick a row with its own text.", kind="no_locator")
-        return action.bound(target, [found.act[0], *params], [found.replay, *params])
+        return action.bound(target, [act_loc, *params], [replay_loc, *params])
 
     @staticmethod
     def _bind_value(action: HealAction) -> HealAction:
@@ -567,9 +609,15 @@ class AISelfHealHandler:
         self, ctx: HealContext, page_source: Optional[str],
         catalog: List[HealKeywordSpec], heal_log: List[str], snap: screen_snapshot.Snapshot,
     ) -> str:
+        target_label = (
+            f"TARGET ELEMENT (drag destination, not found by normal locators; "
+            f"keep drag source '{ctx.origin_element}' as the first parameter)"
+            if ctx.origin_element is not None
+            else "TARGET ELEMENT (not found by normal locators)"
+        )
         lines = [
             f"FAILED KEYWORD: {ctx.intent()}",
-            f"TARGET ELEMENT (not found by normal locators): {ctx.element}",
+            f"{target_label}: {ctx.element}",
         ]
         if ctx.element_name:
             lines.append(f"TARGET ELEMENT NAME (from the test suite): {ctx.element_name}")

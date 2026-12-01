@@ -144,6 +144,32 @@ class TestLongPressElement:
         action.long_press_element("Hold Me", duration_ms="500")
         assert phone.long_presses == [(120, 211, 500)]
 
+    def test_offscreen_playwright_locator_scrolls_into_view_before_bounding_box(self, keywords, monkeypatch):
+        phone, action = keywords(Node("Hold Me", (30, 70)))
+        source = action.element_source.instances[0]
+        driver = action.driver.instances[0]
+        calls: list[str] = []
+
+        class _PlaywrightLocator:
+            def __init__(self) -> None:
+                self.scrolled = False
+
+            def scroll_into_view_if_needed(self):
+                calls.append("scroll")
+                self.scrolled = True
+                return "scrolled"
+
+            def bounding_box(self):
+                calls.append("box")
+                return {"x": 100, "y": 200 if self.scrolled else 1500, "width": 40, "height": 20}
+
+        monkeypatch.setattr(driver, "run", lambda value: value, raising=False)
+        monkeypatch.setattr(source, "locate", lambda _el, index=0: _PlaywrightLocator())
+
+        action.long_press_element("Hold Me", duration_ms="500")
+        assert calls == ["scroll", "box"]
+        assert phone.long_presses == [(120, 210, 500)]
+
 
 class TestDragFromElement:
     def test_drag_records_start_end_and_event(self, keywords):
@@ -322,3 +348,77 @@ def test_gesture_keywords_can_be_recovered_by_ai_self_heal(tmp_path, fake_time, 
     action = phone_keywords(phone, tmp_path, llm=ScriptedModel(reply)).action_keyword
     call(action)
     assert check(phone)
+
+
+def test_drag_destination_recovery_keeps_source_as_origin_and_omits_false_breadcrumb(tmp_path, fake_time):
+    from tests.units.fakes import ScriptedModel
+
+    phone = Phone([Node("From", (10, 20)), Node("Drop here", (80, 90))])
+    model = ScriptedModel(
+        {"action": "keyword", "keyword": "drag_from_element", "params": ["From", "Drop here", "600"], "completed": True, "reason": "drop"},
+    )
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+    action.drag_from_element("From", "Drop target", duration_ms="600")
+
+    assert phone.drags == [(10, 20, 80, 90, 600)]
+    prompt = model.prompts[0]
+    assert "drag destination" in prompt
+    assert "keep drag source 'From'" in prompt
+    assert "RECENT SUCCESSFUL STEPS" not in prompt
+
+
+def test_drag_destination_ref_binding_places_ref_in_destination_slot_and_completes():
+    import shlex
+
+    from optics_framework.common.ai_self_heal import AISelfHealHandler, HealContext, HealKeywordSpec, KeywordExecResult
+    from tests.units.fakes import ScriptedModel
+
+    executed: list[str] = []
+    handler = AISelfHealHandler(
+        ScriptedModel({"action": "keyword", "keyword": "drag_from_element", "target": "e2", "params": ["600"], "completed": False, "reason": "drop"}),
+        lambda line: (executed.append(line), KeywordExecResult(ok=True))[1],
+        lambda: [HealKeywordSpec("drag_from_element", "drag_from_element <element> <to_element> [duration_ms]")],
+    )
+    rows = [
+        {"text": "From", "xpath": "//*[@text='From']", "extra": {"class": "Button"}, "bounds": {"x1": 0, "y1": 0, "x2": 20, "y2": 20}},
+        {"text": "Drop target", "xpath": "//*[@text='Drop target']", "extra": {"class": "Button"}, "bounds": {"x1": 50, "y1": 50, "x2": 90, "y2": 90}},
+    ]
+    ctx = HealContext(
+        intent_keyword="drag_from_element",
+        intent_params=["600"],
+        element="Drop target",
+        origin_element="From",
+    )
+    result = handler.heal(ctx, lambda: b"png", lambda: "", snapshot_provider=lambda: rows)
+    assert result.ok
+    assert [shlex.split(line) for line in executed] == [["drag_from_element", "From", "//*[@text='Drop target']", "600"]]
+
+
+def test_drag_destination_recovery_refuses_reversed_origin(tmp_path, fake_time):
+    from tests.units.fakes import ScriptedModel
+
+    phone = Phone([Node("From", (10, 20)), Node("Drop here", (80, 90))])
+    model = ScriptedModel(
+        {"action": "keyword", "keyword": "drag_from_element", "params": ["Drop here", "From", "600"], "completed": True, "reason": "reversed"},
+        {"action": "give_up", "reason": "cannot"},
+    )
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+
+    with pytest.raises(OpticsError) as exc:
+        action.drag_from_element("From", "Drop target", duration_ms="600")
+    assert exc.value.code == Code.E0201
+    assert phone.drags == []
+
+
+def test_drag_breadcrumb_records_only_after_drag_completes(tmp_path, fake_time):
+    from tests.units.fakes import ScriptedModel
+
+    phone = Phone([Node("From", (10, 20)), Node("To", (80, 90))])
+    model = ScriptedModel({"action": "give_up", "reason": "missing"})
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+
+    action.drag_from_element("From", "To", duration_ms="600")
+    with pytest.raises(OpticsError):
+        action.press_element("Missing")
+
+    assert model.prompts[0].count("drag_from_element ['From', 'To', '600']") == 1

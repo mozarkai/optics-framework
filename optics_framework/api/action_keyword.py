@@ -349,7 +349,8 @@ class ActionKeyword:
         self._recent_steps.append((func_name, [str(element), *map(str, args), *typed]))
 
     def _ai_self_heal(
-        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None
+        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None,
+        origin_element: str | None = None,
     ) -> bool:
         """Last-resort AI recovery after every locate strategy failed. Returns True if healed.
 
@@ -372,6 +373,7 @@ class ActionKeyword:
             value=value,
             element=str(element),
             element_name=test_context.element_names.get({}).get(str(element), ""),
+            origin_element=origin_element,
             recent_steps=list(self._recent_steps),
             failed_strategies=sorted(
                 {type(s).__name__ for s in self.strategy_manager.locator_strategies}
@@ -527,6 +529,8 @@ class ActionKeyword:
         allow_covered: bool = False,
         value: str | None = None,
         popup_guarded: bool = True,
+        record_step: bool = True,
+        origin_element: str | None = None,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -556,7 +560,9 @@ class ActionKeyword:
             with one_capture_per_source():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    results, act, element, func_name, intent_args, screenshot_np,
+                    allow_covered=allow_covered, value=value, record_step=record_step,
+                    origin_element=origin_element,
                 )
 
         if not popup_guarded:
@@ -648,6 +654,8 @@ class ActionKeyword:
         screenshot_np: Any,
         allow_covered: bool = False,
         value: str | None = None,
+        record_step: bool = True,
+        origin_element: str | None = None,
     ) -> Any:
         """Run ``act`` on each locate result until one succeeds; heal/wrap on failure."""
         last_exception: Optional[Exception] = None
@@ -676,30 +684,37 @@ class ActionKeyword:
                 last_exception = error
                 unsupported = unsupported and _unsupported(error)
                 continue
-            keyword_outcome.acted(result.strategy)
-            # Success: record as a breadcrumb for any later AI self-heal (capture-then-return;
-            # appending after a bare `return` would be unreachable).
-            self._record_successful_step(func_name, element, intent_args, value)
+            self._on_act_success(result.strategy, func_name, element, intent_args, value, record_step)
             return ret
         if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
             raise locate_error
         if result_count == 0:
             self._popup_before_self_heal()
-            if self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
+            if self._ai_self_heal(element, func_name, intent_args, screenshot_np, value, origin_element):
                 return None
             raise _not_located(element, locate_error)
-        heal = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value)
+        heal = partial(
+            self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, origin_element
+        )
         return self._after_failed_acts(last_exception, unsupported, element, func_name, heal)
 
+    def _on_act_success(
+        self, strategy: Any, func_name: str, element: Any, intent_args: tuple, value: str | None, record_step: bool
+    ) -> None:
+        keyword_outcome.acted(strategy)
+        if record_step:
+            self._record_successful_step(func_name, element, intent_args, value)
+
     def _heal_after_popup_check(
-        self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None
+        self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
+        origin_element: str | None = None,
     ) -> bool:
         seed = screenshot_np
         if self._popup_before_self_heal(retry=not act_ran):
             seed = self._fresh_screenshot()
             if seed is None:
                 return False
-        return self._ai_self_heal(element, func_name, intent_args, seed, value)
+        return self._ai_self_heal(element, func_name, intent_args, seed, value, origin_element)
 
     @staticmethod
     def _after_failed_acts(
@@ -848,25 +863,39 @@ class ActionKeyword:
             return parent
         return None
 
+    def _needs_post_scroll_reread(self, located: Any) -> bool:
+        return self._selenium_parent(located) is not None or (
+            hasattr(located, "bounding_box") and hasattr(self.driver, "run")
+        )
+
+    @staticmethod
+    def _selenium_center(parent: Any, located: Any, scroll: bool) -> Optional[tuple[int, int]]:
+        scroll_js = "arguments[0].scrollIntoView({block: 'nearest', inline: 'nearest'});" if scroll else ""
+        rect = parent.execute_script(
+            f"{scroll_js}"
+            "const r = arguments[0].getBoundingClientRect();"
+            "return {x: r.left + r.width / 2, y: r.top + r.height / 2};",
+            located,
+        )
+        if isinstance(rect, dict) and "x" in rect and "y" in rect:
+            return int(round(rect["x"])), int(round(rect["y"]))
+        return None
+
     def _to_center(self, located: Any, *, scroll: bool = True) -> tuple[int, int]:
         """Return the (x, y) viewport centre of a located element, whatever form it takes."""
         if isinstance(located, tuple):
             return int(located[0]), int(located[1])
         parent = self._selenium_parent(located)
         if parent is not None:
-            scroll_js = "arguments[0].scrollIntoView({block: 'nearest', inline: 'nearest'});" if scroll else ""
-            rect = parent.execute_script(
-                f"{scroll_js}"
-                "const r = arguments[0].getBoundingClientRect();"
-                "return {x: r.left + r.width / 2, y: r.top + r.height / 2};",
-                located,
-            )
-            if isinstance(rect, dict) and "x" in rect and "y" in rect:
-                return int(round(rect["x"])), int(round(rect["y"]))
+            center = self._selenium_center(parent, located, scroll)
+            if center is not None:
+                return center
         if hasattr(located, "location") and hasattr(located, "size"):
             loc, size = located.location, located.size
             return loc["x"] + size["width"] // 2, loc["y"] + size["height"] // 2
         if hasattr(located, "bounding_box") and hasattr(self.driver, "run"):
+            if scroll and hasattr(located, "scroll_into_view_if_needed"):
+                self.driver.run(located.scroll_into_view_if_needed())
             box = self.driver.run(located.bounding_box())
             if box is None:
                 raise OpticsError(Code.E0201, message="Element has no bounding box on screen")
@@ -925,7 +954,8 @@ class ActionKeyword:
 
             start = self._locate_and_act(
                 element, "drag_from_element", capture_start, (to_element, duration_ms),
-                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), popup_guarded=False,
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+                popup_guarded=False, record_step=False,
             )
             if start is None:
                 return
@@ -939,19 +969,21 @@ class ActionKeyword:
                         message=f"Drag destination '{to_element}' was located on a different driver than '{element}'",
                     )
                 ex, ey = self._to_center(located)
-                # Scrolling the destination into view on Selenium can shift the source's viewport position.
+                # Scrolling the destination into view on a web driver can shift the source's viewport position.
                 start_x, start_y = (
                     self._to_center(start_located, scroll=False)
-                    if self._selenium_parent(start_located) is not None
+                    if self._needs_post_scroll_reread(start_located)
                     else (sx, sy)
                 )
                 internal_logger.info(f"Dragging from ({start_x}, {start_y}) to ({ex}, {ey})")
                 with self.driver.routed_to(start_driver):
                     self.driver.drag_coordinates(start_x, start_y, ex, ey, dur, event_name=event_name)
+                self._record_successful_step("drag_from_element", element, (to_element, duration_ms))
 
             self._locate_and_act(
-                to_element, "drag_from_element", act, (element, duration_ms),
-                index=to_index, popup_guarded=False,
+                to_element, "drag_from_element", act, (duration_ms,),
+                index=to_index, popup_guarded=False, record_step=False,
+                origin_element=str(element),
             )
 
         self._popup_step("drag_from_element", element, attempt)
