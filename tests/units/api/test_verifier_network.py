@@ -35,6 +35,12 @@ TYPED = {
     }),
 }
 
+# Booleans beside the numbers and lists that Python equality alone would confuse with them.
+BOOL_NUM = {
+    **RECORD,
+    "body": json.dumps({"one": 1, "zero": 0, "yes": True, "no": False, "flags": [True, 0], "nums": [1, 0]}),
+}
+
 # Text that reads like an expression; a body value equal to it must match only as text.
 ADVERSARIAL = [
     'he said "hi"', "back\\slash", "line\nbreak", "brackets ])}", "$ == $",
@@ -223,6 +229,32 @@ class TestExpectedTypeFidelity:
         assert check.assert_network_response("orders", json_path="word", expected="pen") is True
         expect_failure(lambda: check.assert_network_response("orders", json_path="word", expected="Pen"),
                        Code.E0401, value_failure("word", "Pen"))
+
+    def test_a_boolean_expected_never_matches_a_number(self, network):
+        _, check = network(record=BOOL_NUM)
+
+        expect_failure(lambda: check.assert_network_response("orders", json_path="one", expected="true"),
+                       Code.E0401, value_failure("one", "true"))
+        expect_failure(lambda: check.assert_network_response("orders", json_path="zero", expected="false"),
+                       Code.E0401, value_failure("zero", "false"))
+
+    def test_a_number_expected_never_matches_a_boolean(self, network):
+        _, check = network(record=BOOL_NUM)
+
+        expect_failure(lambda: check.assert_network_response("orders", json_path="yes", expected="1"),
+                       Code.E0401, value_failure("yes", "1"))
+        expect_failure(lambda: check.assert_network_response("orders", json_path="no", expected="0"),
+                       Code.E0401, value_failure("no", "0"))
+        assert check.assert_network_response("orders", json_path="yes", expected="true") is True
+        assert check.assert_network_response("orders", json_path="one", expected="1") is True
+
+    def test_the_type_rule_applies_inside_a_list(self, network):
+        _, check = network(record=BOOL_NUM)
+
+        expect_failure(lambda: check.assert_network_response("orders", json_path="flags", expected="[1,0]"),
+                       Code.E0401, value_failure("flags", "[1,0]"))
+        assert check.assert_network_response("orders", json_path="nums", expected="[1,0]") is True
+        assert check.assert_network_response("orders", json_path="flags", expected="[true,0]") is True
 
 
 class TestExpectedTextSafety:

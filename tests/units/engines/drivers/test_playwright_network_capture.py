@@ -1,6 +1,7 @@
 """Playwright network capture: the listener lifecycle, the bounded buffer, header redaction,
 and the retrieval and waiting that read it back."""
 import asyncio
+import threading
 
 import pytest
 
@@ -34,6 +35,21 @@ class FakeResponse:
         self.reads += 1
         if self._raises:
             raise self._raises
+        return self._body
+
+
+class BlockingResponse(FakeResponse):
+    """A response whose body read blocks until released, so a capture change can land mid-read."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def text(self):
+        self.reads += 1
+        self.started.set()
+        await self.release.wait()
         return self._body
 
 
@@ -166,6 +182,89 @@ def test_starting_capture_again_discards_the_older_responses():
     capture(driver, FakeResponse("https://api.test/new"))
 
     assert [r["url"] for r in driver._network_responses] == ["https://api.test/new"]
+
+
+def test_a_body_read_across_a_capture_restart_does_not_leak_into_the_new_capture():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/late", "xhr", body='{"late":true}')
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        # A new capture begins while the handler is still awaiting the body of the old one.
+        driver.start_network_capture()
+        response.release.set()
+        await handler
+
+    asyncio.run(scenario())
+
+    assert list(driver._network_responses) == []
+
+
+def test_a_body_read_across_a_stop_is_not_recorded():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/late")
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        driver.stop_network_capture()
+        response.release.set()
+        await handler
+
+    asyncio.run(scenario())
+
+    assert list(driver._network_responses) == []
+
+
+def test_a_body_read_within_one_capture_is_still_recorded():
+    driver = capturing_driver()
+    response = BlockingResponse("https://api.test/kept", "xhr", body='{"kept":true}')
+
+    async def scenario():
+        handler = asyncio.ensure_future(driver._on_response(response))
+        await response.started.wait()
+        response.release.set()
+        await handler
+
+    asyncio.run(scenario())
+
+    assert [r["url"] for r in driver._network_responses] == ["https://api.test/kept"]
+
+
+def test_a_snapshot_is_an_independent_copy_of_the_buffer():
+    driver = capturing_driver()
+    capture(driver, FakeResponse("https://api.test/one"))
+
+    snapshot = driver._snapshot_responses()
+    driver.start_network_capture()
+
+    assert [r["url"] for r in snapshot] == ["https://api.test/one"]
+    assert list(driver._network_responses) == []
+
+
+def test_reading_while_another_thread_changes_the_capture_does_not_raise():
+    driver = capturing_driver()
+    capture(driver, *[FakeResponse(f"https://api.test/{i}") for i in range(50)])
+
+    stop = threading.Event()
+
+    def churn():
+        while not stop.is_set():
+            driver.start_network_capture()
+            driver.stop_network_capture()
+
+    worker = threading.Thread(target=churn)
+    worker.start()
+    try:
+        # Without a shared lock a clear mid-iteration would raise "deque mutated during iteration".
+        for _ in range(1000):
+            driver.network_responses("api.test")
+    finally:
+        stop.set()
+        worker.join()
+
+    assert driver._capturing is False
 
 
 def test_closing_a_watched_page_removes_it_from_the_watched_pages():
@@ -311,7 +410,8 @@ def test_a_wait_that_times_out_raises_e0401():
         driver.wait_for_network_response("never-seen", 0.2)
 
     assert caught.value.code == Code.E0401
-    assert "never-seen" in caught.value.message
+    assert "0.2s" in caught.value.message
+    assert "never-seen" not in caught.value.message
 
 
 def test_the_timeout_error_names_observed_hosts_without_credentials():
@@ -322,8 +422,25 @@ def test_the_timeout_error_names_observed_hosts_without_credentials():
         driver.wait_for_network_response("never-seen", 0.2)
 
     message = caught.value.message
-    assert "https://api.test" in message
-    assert "secret" not in message and "token" not in message and "abc" not in message
+    # The hosts the error names are compared by equality, not by a URL substring test, so the check
+    # cannot be mistaken for a URL sanitization that a host like "https://api.test.evil" would pass.
+    assert message.partition("URLs seen: ")[2] == "https://api.test"
+    assert "secret" not in message
+    assert "token" not in message
+    assert "abc" not in message
+
+
+def test_the_timeout_error_does_not_expose_a_secret_in_the_supplied_pattern():
+    driver = capturing_driver()
+    capture(driver, FakeResponse("https://api.test/x"))
+
+    with pytest.raises(OpticsError) as caught:
+        driver.wait_for_network_response("https://api.test/gone?token=abc123", 0.2)
+
+    message = caught.value.message
+    assert "abc123" not in message
+    assert "gone" not in message
+    assert "0.2s" in message
 
 
 def test_an_empty_pattern_is_rejected():

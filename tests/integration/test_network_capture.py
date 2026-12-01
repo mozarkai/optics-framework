@@ -96,8 +96,10 @@ def test_filters_responses_by_url(browser_session):
     orders = browser_session.get_network_responses("/net/orders")
     notes = browser_session.get_network_responses("/net/notes")
 
-    assert len(orders) == 1 and "/net/orders" in orders[0]["url"]
-    assert len(notes) == 1 and "/net/notes" in notes[0]["url"]
+    assert len(orders) == 1
+    assert "/net/orders" in orders[0]["url"]
+    assert len(notes) == 1
+    assert "/net/notes" in notes[0]["url"]
     # The match is a case-insensitive substring, as the keyword documents.
     assert len(browser_session.get_network_responses("/NET/ORDERS")) == 1
     # A pattern that matches nothing yields no records.
@@ -162,8 +164,9 @@ def test_wait_resolves_for_a_request_made_after_the_wait_starts(browser_session)
 
 def test_wait_times_out_when_no_response_matches(browser_session):
     browser_session.start_network_capture()
+    pattern = f"/net/absent-{uuid4().hex}"
     with pytest.raises(OpticsError) as failure:
-        browser_session.wait_for_network_response(f"/net/absent-{uuid4().hex}", timeout="1")
+        browser_session.wait_for_network_response(pattern, timeout="1")
     assert failure.value.code == Code.E0401
 
 
@@ -211,12 +214,14 @@ def test_quit_closes_the_browser_and_clears_capture_state(mock_api_server):
     driver = optics.session_manager.get_session(optics.session_id).driver.active_instance
     browser = driver._browser
 
-    optics.start_network_capture()
-    optics.press_element("#load-orders")
-    optics.wait_for_network_response("/net/orders", timeout="10")
-    assert driver._network_responses  # a response was recorded while capturing
-
-    optics.quit()
+    try:
+        optics.start_network_capture()
+        optics.press_element("#load-orders")
+        optics.wait_for_network_response("/net/orders", timeout="10")
+        assert driver._network_responses  # a response was recorded while capturing
+    finally:
+        # The browser must close even when a capture or wait above fails, or the session leaks.
+        optics.quit()
 
     assert not browser.is_connected()
     assert driver._capturing is False

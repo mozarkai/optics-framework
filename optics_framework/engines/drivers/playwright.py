@@ -6,6 +6,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -176,6 +177,10 @@ class Playwright(DriverInterface):
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
         self._capturing = False
+        self._capture_generation = 0
+        # The capture state and the buffer are read on the Playwright loop and written from the
+        # caller's thread, so every access is taken under this lock; it is never held across an await.
+        self._network_lock = threading.Lock()
         self._network_responses: deque[dict] = deque(maxlen=self.NETWORK_BUFFER_SIZE)
         self._watched_pages: list[Page] = []
 
@@ -360,17 +365,24 @@ class Playwright(DriverInterface):
         """Record an XHR, fetch or eventsource response; a failure here never reaches the page or stops the capture."""
         try:
             request = response.request
-            if not self._capturing or request.resource_type not in self._NETWORK_RESOURCE_TYPES:
-                return
+            with self._network_lock:
+                if not self._capturing or request.resource_type not in self._NETWORK_RESOURCE_TYPES:
+                    return
+                # Remember which capture this response belongs to, so a body read across a stop,
+                # restart or cleanup cannot land in a later capture.
+                generation = self._capture_generation
             headers = self._safe_headers(response)
             # An event source streams, so its body is never awaited; only a text body is read.
             body = None
             if request.resource_type != "eventsource" and self._is_text_body(headers):
                 body = await self._response_body_text(response)
-            self._network_responses.append({
+            record = {
                 "url": response.url, "method": request.method, "status": response.status,
                 "resource_type": request.resource_type, "headers": headers, "body": body,
-            })
+            }
+            with self._network_lock:
+                if self._capturing and self._capture_generation == generation:
+                    self._network_responses.append(record)
         except Exception as e:
             internal_logger.debug("[Playwright] A network response could not be recorded: %s", e)
 
@@ -690,12 +702,16 @@ class Playwright(DriverInterface):
 
     def start_network_capture(self) -> None:
         """Start recording the page's XHR, fetch and eventsource responses, discarding earlier ones."""
-        self._network_responses.clear()
-        self._capturing = True
+        with self._network_lock:
+            self._capture_generation += 1
+            self._network_responses.clear()
+            self._capturing = True
 
     def stop_network_capture(self) -> None:
         """Stop recording network responses, keeping the ones already recorded."""
-        self._capturing = False
+        with self._network_lock:
+            self._capture_generation += 1
+            self._capturing = False
 
     def network_responses(self, url_pattern: Optional[str] = None) -> list[dict]:
         """The recorded responses, oldest first, whose URL holds ``url_pattern`` (case-insensitive).
@@ -703,7 +719,7 @@ class Playwright(DriverInterface):
         An absent or empty pattern returns every record. Each returned record is independent
         of the buffer, so a caller cannot alter what later reads or waits see.
         """
-        return [self._copy_record(record) for record in self._network_responses if self._matches_url(record, url_pattern)]
+        return [self._copy_record(record) for record in self._snapshot_responses() if self._matches_url(record, url_pattern)]
 
     def wait_for_network_response(self, url_pattern: str, timeout_s: float) -> dict:
         """Wait up to ``timeout_s`` for a response whose URL holds ``url_pattern`` and return its record."""
@@ -718,12 +734,17 @@ class Playwright(DriverInterface):
         deadline = loop.time() + timeout_s
         while (found := self._find_matching_response(url_pattern)) is None:
             if loop.time() >= deadline:
-                raise self._no_matching_response_error(url_pattern, timeout_s)
+                raise self._no_matching_response_error(timeout_s)
             await asyncio.sleep(self.SETTLE_POLL_S)
         return self._copy_record(found)
 
     def _find_matching_response(self, url_pattern: Optional[str]) -> dict | None:
-        return next((record for record in self._network_responses if self._matches_url(record, url_pattern)), None)
+        return next((record for record in self._snapshot_responses() if self._matches_url(record, url_pattern)), None)
+
+    def _snapshot_responses(self) -> list[dict]:
+        """A point-in-time copy of the buffer, taken under the lock so a concurrent clear or append cannot break a read."""
+        with self._network_lock:
+            return list(self._network_responses)
 
     @staticmethod
     def _matches_url(record: dict, url_pattern: Optional[str]) -> bool:
@@ -742,10 +763,13 @@ class Playwright(DriverInterface):
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not math.isfinite(timeout_s) or timeout_s <= 0:
             raise OpticsError(Code.E0403, message=f"The network-response timeout must be a positive number of seconds, got {timeout_s!r}")
 
-    def _no_matching_response_error(self, url_pattern: str, timeout_s: float) -> OpticsError:
-        """The error a timed-out wait raises: the hosts seen, cut to scheme and host so no credential leaks."""
-        seen = ", ".join(utils.redact_url(record["url"]) for record in self._network_responses) or "none"
-        return OpticsError(Code.E0401, message=f"No network response matching '{url_pattern}' came within {timeout_s:g}s; URLs seen: {seen}")
+    def _no_matching_response_error(self, timeout_s: float) -> OpticsError:
+        """The error a timed-out wait raises: the hosts seen, cut to scheme and host so no credential leaks.
+
+        The supplied pattern is left out too, since it can hold a credential, a private path or a query.
+        """
+        seen = ", ".join(utils.redact_url(record["url"]) for record in self._snapshot_responses()) or "none"
+        return OpticsError(Code.E0401, message=f"No network response matching the requested URL pattern came within {timeout_s:g}s; URLs seen: {seen}")
 
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:
@@ -1094,8 +1118,10 @@ class Playwright(DriverInterface):
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
         # Capture stops before the browser closes, so a response in flight is not recorded into a dead session.
-        self._capturing = False
-        self._network_responses.clear()
+        with self._network_lock:
+            self._capture_generation += 1
+            self._capturing = False
+            self._network_responses.clear()
         self._watched_pages = []
         try:
             if browser is not None:

@@ -7,7 +7,7 @@ from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found, plain
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import expression, utils
+from optics_framework.common import utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -30,41 +30,52 @@ def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
 
 
-def _json_literal(value: Any) -> Optional[str]:
-    """A Python literal for a JSON value the evaluator can hold, or None when it cannot.
+def _comparable(value: Any) -> bool:
+    """Whether a parsed JSON value is compared by value rather than as text.
 
-    The evaluator builds numbers, text, booleans, ``None`` and lists; it refuses objects, so a
-    value that is an object, or holds one, is left for a text comparison instead. A number too
-    long to write out has no literal either.
+    Objects, a list that holds one, and a number too long to write out are compared as text instead.
     """
     if value is None or isinstance(value, (bool, int, str)):
         try:
-            return repr(value)
+            repr(value)
         except (ValueError, RecursionError):
-            return None
+            return False
+        return True
     if isinstance(value, float):
-        return repr(value) if math.isfinite(value) else None
+        return math.isfinite(value)
     if isinstance(value, list):
-        parts = [_json_literal(item) for item in value]
-        return None if any(part is None for part in parts) else f"[{', '.join(parts)}]"
-    return None
+        return all(_comparable(item) for item in value)
+    return False
 
 
-def _matches_expected(expected: str) -> str:
-    """A ``check_condition`` expression that holds when a JSONPath match equals ``expected``.
+def _typed_equal(expected: Any, actual: Any) -> bool:
+    """Whether two JSON values are equal without letting their types blur together.
+
+    ``True``/``False`` and ``None`` match only a boolean and null, so the boolean ``True`` never
+    equals the number ``1`` (nor a string), and lists compare item by item under the same rule.
+    """
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return isinstance(expected, bool) and isinstance(actual, bool) and expected == actual
+    if expected is None or actual is None:
+        return expected is None and actual is None
+    if isinstance(expected, list) and isinstance(actual, list):
+        return len(expected) == len(actual) and all(_typed_equal(e, a) for e, a in zip(expected, actual))
+    return not isinstance(expected, list) and not isinstance(actual, list) and expected == actual
+
+
+def _matches_expected(expected: str, actual: Any) -> bool:
+    """Whether a JSONPath match ``actual`` equals the expected text ``expected``.
 
     The expected text is read as JSON when it reads as one and compared to the match as that JSON
     value, so ``42`` holds for the number 42 but not for the string "42" -- write ``"42"``, quoted,
     for the string. ``true``/``false``/``null`` likewise hold only for the boolean and null. Text
-    that is not valid JSON, and JSON the evaluator cannot hold (an object), is compared as text.
+    that is not valid JSON, and JSON this comparison cannot hold (an object), is compared as text.
     """
-    text = f"str($) == {json.dumps(expected)}"
     try:
         value = json.loads(expected)
     except (TypeError, ValueError):
-        return text
-    literal = _json_literal(value)
-    return text if literal is None else f"$ == {literal}"
+        return str(actual) == expected
+    return _typed_equal(value, actual) if _comparable(value) else str(actual) == expected
 
 
 class Verifier:
@@ -327,60 +338,95 @@ class Verifier:
         :param event_name: The name of the event associated with the assertion, if any.
         :return: True when every given check passes; otherwise the step fails.
         """
-        pattern = str(url_pattern or "").strip()
-        if not pattern:
-            raise OpticsError(Code.E0403, message="assert_network_response needs a URL pattern; an empty one would match every response")
+        pattern = self._network_pattern(url_pattern)
         if (json_path is None) != (expected is None):
             raise OpticsError(Code.E0403, message="assert_network_response needs 'json_path' and 'expected' together")
         if status is None and json_path is None:
             raise OpticsError(Code.E0403, message="assert_network_response needs a 'status' or a 'json_path' to assert")
+        seconds = self._network_timeout(timeout)
+        want_status = self._expected_status(status)
+        compiled = self._compiled_json_path(json_path)
+        record = self._matching_network_record(pattern, seconds)
+        shown = self._shown_url(record)
+        if want_status is not None and record.get("status") != want_status:
+            raise OpticsError(Code.E0401, message=f"The response from '{shown}' returned status {record.get('status')!r}, expected {want_status}.")
+        if compiled is not None:
+            self._assert_json_value(record, compiled, json_path, expected, shown)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        return True
+
+    @staticmethod
+    def _network_pattern(url_pattern: Optional[str]) -> str:
+        """The URL pattern to match, refused when empty because an empty one would match every response."""
+        pattern = str(url_pattern or "").strip()
+        if not pattern:
+            raise OpticsError(Code.E0403, message="assert_network_response needs a URL pattern; an empty one would match every response")
+        return pattern
+
+    @staticmethod
+    def _network_timeout(timeout: Any) -> float:
+        """The wait in seconds, refused unless it is a positive finite number."""
         try:
             seconds = float(timeout)
         except (TypeError, ValueError):
             seconds = 0.0
         if not math.isfinite(seconds) or seconds <= 0:
             raise OpticsError(Code.E0403, message=f"The network-response timeout must be a positive number of seconds, got {timeout!r}")
-        want_status = None
-        if status is not None:
-            try:
-                want_status = int(str(status).strip())
-            except (TypeError, ValueError):
-                raise OpticsError(Code.E0403, message=f"The expected HTTP status must be a whole number, got {status!r}")
-        compiled = None
-        if json_path is not None:
-            expression_path = json_path if json_path.lstrip().startswith("$") else f"$.{json_path}"
-            try:
-                compiled = jsonpath_parse(expression_path)
-            except Exception as e:  # noqa: BLE001 - a bad path is a definition error, not a crash
-                raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{json_path}': {plain(e)}", cause=e) from e
+        return seconds
 
+    @staticmethod
+    def _expected_status(status: Optional[str]) -> Optional[int]:
+        """The expected HTTP status as a whole number, or None when none was asked for."""
+        if status is None:
+            return None
+        try:
+            return int(str(status).strip())
+        except (TypeError, ValueError):
+            raise OpticsError(Code.E0403, message=f"The expected HTTP status must be a whole number, got {status!r}")
+
+    @staticmethod
+    def _compiled_json_path(json_path: Optional[str]):
+        """The compiled JSONPath, or None when none was asked for; a bare ``a.b`` is read as ``$.a.b``."""
+        if json_path is None:
+            return None
+        expression_path = json_path if json_path.lstrip().startswith("$") else f"$.{json_path}"
+        try:
+            return jsonpath_parse(expression_path)
+        except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
+            raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{json_path}': {plain(e)}", cause=e) from e
+
+    def _matching_network_record(self, pattern: str, seconds: float) -> dict:
+        """The record the driver waited for, refused when it is not a readable record."""
         record = self.driver.wait_for_network_response(pattern, seconds)
         if not isinstance(record, dict):
             raise OpticsError(Code.E0401, message=f"The network response matching '{pattern}' is not a readable record.")
+        return record
+
+    @staticmethod
+    def _shown_url(record: dict) -> str:
+        """The record's URL cut to scheme and host, or ``<unknown url>`` when it is absent."""
         url = record.get("url")
-        shown = utils.redact_url(url) if isinstance(url, str) and url else "<unknown url>"
-        if want_status is not None and record.get("status") != want_status:
-            raise OpticsError(Code.E0401, message=f"The response from '{shown}' returned status {record.get('status')!r}, expected {want_status}.")
-        if json_path is not None:
-            try:
-                data = json.loads(record.get("body"))
-            except (TypeError, ValueError) as e:
-                raise OpticsError(
-                    Code.E0403,
-                    message=f"The response from '{shown}' is not valid JSON, so '{json_path}' cannot be read: {plain(e)}",
-                    cause=e,
-                ) from e
-            matches = compiled.find(data)
-            if not matches:
-                raise OpticsError(Code.E0401, message=f"JSONPath '{json_path}' found no match in the response from '{shown}'.")
-            if not expression.check_condition(_matches_expected(str(expected)), matches[0].value):
-                raise OpticsError(
-                    Code.E0401,
-                    message=mask_secrets(f"JSONPath '{json_path}' in the response from '{shown}' is not '{expected}'."),
-                )
-        if event_name:
-            self.event_sdk.capture_event(event_name)
-        return True
+        return utils.redact_url(url) if isinstance(url, str) and url else "<unknown url>"
+
+    def _assert_json_value(self, record: dict, compiled, json_path: str, expected: Optional[str], shown: str) -> None:
+        """Assert that ``expected`` holds at ``json_path`` in the record's JSON body."""
+        try:
+            data = json.loads(record.get("body"))
+        except (TypeError, ValueError) as e:
+            raise OpticsError(
+                Code.E0403,
+                message=f"The response from '{shown}' is not valid JSON, so '{json_path}' cannot be read: {plain(e)}",
+                cause=e,
+            ) from e
+        matches = compiled.find(data)
+        if not matches:
+            raise OpticsError(Code.E0401, message=f"JSONPath '{json_path}' found no match in the response from '{shown}'.")
+        if not _matches_expected(str(expected), matches[0].value):
+            raise OpticsError(
+                Code.E0401,
+                message=mask_secrets(f"JSONPath '{json_path}' in the response from '{shown}' is not '{expected}'."),
+            )
 
     @utils.stores_result
     def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
