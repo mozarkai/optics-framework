@@ -14,7 +14,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pydantic import BaseModel
 
-from optics_framework.helper.environment import detect, plan_install
+from optics_framework.helper.environment import ENGINE_SPECS, detect, normalize_engine_key, plan_install
 
 
 DISTRIBUTION_NAME = "optics-framework"
@@ -65,46 +65,24 @@ class InstallRequest(BaseModel):
 # ACTION_DRIVERS keeps the "driver" label deliberately: these implement
 # DriverInterface and are configured under `driver_sources`. The OCR and LLM
 # groups are engines, not drivers, and are named accordingly.
-ACTION_DRIVERS = EngineCategory(
-    name="Action Driver",
-    engines={
-        "Appium": EngineBackend(name="Appium", extra="appium", packages=["appium-python-client"]),
-        "BLE": EngineBackend(name="BLE", extra="ble", packages=["airhand"], aliases=["bluetooth"]),
-        "Selenium": EngineBackend(name="Selenium", extra="selenium", packages=["selenium"]),
-        "Playwright": EngineBackend(name="Playwright", extra="playwright", packages=["playwright"]),
+def _category_engines(category: str) -> Dict[str, EngineBackend]:
+    return {
+        spec.name: EngineBackend(
+            name=spec.name,
+            extra=spec.extra,
+            packages=list(spec.packages),
+            aliases=list(spec.aliases),
+            platforms=list(spec.platforms),
+        )
+        for spec in ENGINE_SPECS
+        if spec.category == category
     }
-)
 
-TEXT_ENGINES = EngineCategory(
-    name="OCR Engine",
-    engines={
-        "Apple Vision": EngineBackend(
-            name="Apple Vision", extra="apple-vision", packages=["pyobjc-framework-vision"], aliases=["apple_vision"],
-            platforms=["darwin"],
-        ),
-        "RapidOCR": EngineBackend(name="RapidOCR", extra="rapidocr", packages=["rapidocr", "onnxruntime"]),
-        "EasyOCR": EngineBackend(name="EasyOCR", extra="easyocr", packages=["easyocr"]),
-        "Pytesseract": EngineBackend(name="Pytesseract", extra="pytesseract", packages=["pytesseract", "pillow"]),
-        "Google Vision": EngineBackend(
-            name="Google Vision", extra="google-vision", packages=["google-cloud-vision", "google-auth"],
-            aliases=["google_vision", "googlevision"],
-        ),
-    }
-)
 
-LLM_ENGINES = EngineCategory(
-    name="LLM Engine",
-    engines={
-        "Gemini": EngineBackend(name="Gemini", extra="gemini", packages=["google-genai"]),
-        "OpenAI": EngineBackend(name="OpenAI", extra="openai", packages=["openai"]),
-        "Anthropic": EngineBackend(name="Anthropic", extra="anthropic", packages=["anthropic"]),
-    }
-)
-
-SERVERS = EngineCategory(
-    name="Server",
-    engines={"MCP server": EngineBackend(name="MCP server", extra="mcp", packages=["fastmcp"])},
-)
+ACTION_DRIVERS = EngineCategory(name="Action Driver", engines=_category_engines("action"))
+TEXT_ENGINES = EngineCategory(name="OCR Engine", engines=_category_engines("text"))
+LLM_ENGINES = EngineCategory(name="LLM Engine", engines=_category_engines("llm"))
+SERVERS = EngineCategory(name="Server", engines=_category_engines("server"))
 
 # Keyed by the checkbox-id prefix of the TUI.
 _CATEGORIES: Dict[str, EngineCategory] = {
@@ -128,7 +106,7 @@ _BUNDLES: Dict[str, List[EngineBackend]] = {
 
 
 def _norm(token: str) -> str:
-    return token.strip().lower().replace(" ", "_").replace("-", "_")
+    return normalize_engine_key(token)
 
 
 # First char that starts a PEP 508 version specifier ( ==, >=, ~=, !=, <, > ).

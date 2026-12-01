@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
 
 from optics_framework.common.runner.data_reader import YAMLDataReader
+from optics_framework.helper import environment as env_module
 from optics_framework.helper.generate import (
     PytestGenerator,
     RobotGenerator,
@@ -137,3 +139,21 @@ class TestGenerateTestFile:
         copied = csv_project / "generated" / "Tests" / "input_templates" / "logo.png"
         assert copied.exists()
         assert copied.read_bytes() == b"fake-png"
+
+    def test_warns_when_enabled_engine_package_is_missing(self, csv_project, monkeypatch, capsys):
+        (csv_project / "config.yaml").write_text(
+            CONFIG_YAML + "text_detection:\n  - easyocr:\n      enabled: true\n",
+            encoding="utf-8",
+        )
+
+        def missing_easyocr(package):
+            if package == "easyocr":
+                raise PackageNotFoundError(package)
+            return "1.0.0"
+
+        monkeypatch.setattr(env_module, "version", missing_easyocr)
+        generate_test_file(str(csv_project), framework="pytest")
+        err = capsys.readouterr().err
+        assert "Warning: Engine 'easyocr' is enabled in config.yaml, but package 'easyocr' is not installed." in err
+        assert "optics setup --install easyocr" in err
+        assert _generated_output(csv_project, "pytest")

@@ -177,6 +177,23 @@ class TestValidateProject:
         rows = doctor.validate_project(folder)
         assert any(r.status == "fail" for r in rows)
 
+    def test_missing_enabled_engine_warns_and_is_not_marked_runnable(self, tmp_path, monkeypatch):
+        raw = DESKTOP_CONFIG.format(app="app: Demo") + "text_detection:\n  - easyocr:\n      enabled: true\n"
+        folder = _write_config(tmp_path, raw=raw)
+
+        def missing_easyocr(package):
+            if package == "easyocr":
+                raise PackageNotFoundError(package)
+            return "1.0.0"
+
+        monkeypatch.setattr(doctor, "version", missing_easyocr)
+        rows = doctor.validate_project(folder)
+        easyocr_row = next(r for r in rows if r.name == "config: easyocr")
+        assert easyocr_row.status == "warn"
+        assert "Engine 'easyocr' is enabled in config.yaml" in easyocr_row.detail
+        assert "optics setup --install easyocr" in easyocr_row.hint
+        assert not any(r.name == "config: project" for r in rows)
+
 
 @pytest.mark.usefixtures("machine")
 class TestRunDoctor:
@@ -195,3 +212,18 @@ class TestRunDoctor:
         closing = out.split("Before your first real run:")[1]
         assert "Install Android platform-tools" in closing
         assert XA11Y_INSTALL not in closing
+
+    def test_missing_enabled_ocr_engine_warns_without_failing_check(self, tmp_path, monkeypatch):
+        folder = _write_config(tmp_path, answers={**ANDROID_ANSWERS, "ocr": True, "ocr_engine": "easyocr"})
+
+        def missing_easyocr(package):
+            if package == "easyocr":
+                raise PackageNotFoundError(package)
+            return "1.0.0"
+
+        monkeypatch.setattr(doctor, "version", missing_easyocr)
+        code, out = _render(monkeypatch, doctor.run_doctor, folder, check=True)
+        assert code == 0
+        assert "Engine 'easyocr' is enabled in config.yaml" in out
+        assert "look runnable" not in out
+        assert "optics setup --install easyocr" in out.split("Before your first real run:")[1]

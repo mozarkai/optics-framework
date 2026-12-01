@@ -38,8 +38,13 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.helper.console import can_encode, safe_console
-from optics_framework.helper.environment import describe as describe_environment
-from optics_framework.helper.environment import detect as detect_environment
+from optics_framework.helper.environment import (
+    ENGINE_CONFIG_SECTIONS,
+    describe as describe_environment,
+    detect as detect_environment,
+    enabled_missing_engines,
+    format_missing_engine_message,
+)
 from optics_framework.helper import updates
 from optics_framework.helper.setup import ALL_ENGINES, DISTRIBUTION_NAME, EngineBackend
 
@@ -430,6 +435,14 @@ def validate_project(folder: str) -> list[Check]:
         rows.append(_source_row(driver, sources))
         rows.append(_settings_row(driver, cfg, folder))
 
+    for missing in enabled_missing_engines(data, version_fn=version):
+        rows.append(Check(
+            f"config: {missing.source_key}",
+            "warn",
+            format_missing_engine_message(missing),
+            f"optics setup --install {missing.extra}",
+        ))
+
     if all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
@@ -698,27 +711,32 @@ def _engine_row_names_by_driver() -> dict[str, str]:
     return {engine.extra: engine.name for engine in ALL_ENGINES.values()}
 
 
-def _enabled_driver_names(folder: str) -> set[str]:
-    """Names of the drivers the project's config enables (empty when there is
-    no readable config — e.g. a bare `optics doctor` with no folder)."""
+def _enabled_engine_names(folder: str) -> tuple[set[str], set[str]]:
+    """Return ``(drivers, all_enabled_engines)`` enabled in ``<folder>/config.yaml``."""
     data, _ = _load_project_yaml(folder)
     if data is None:
-        return set()
-    return set(_enabled_entries(data.get("driver_sources")))
+        return set(), set()
+    drivers = set(_enabled_entries(data.get("driver_sources")))
+    engines = set(drivers)
+    for section in ENGINE_CONFIG_SECTIONS:
+        engines.update(_enabled_entries(data.get(section)))
+    return drivers, engines
 
 
-def _mandatory_hints(rows: list[Check], drivers: set[str], target: str = "android") -> list[str]:
-    """Hints of warnings on an ENABLED driver's must-have pieces.
+def _mandatory_hints(
+    rows: list[Check],
+    drivers: set[str],
+    target: str = "android",
+    engines: set[str] | None = None,
+) -> list[str]:
+    """Hints of warnings on an ENABLED driver's or engine's must-have pieces.
 
     A warning for something the user never enabled (say, Playwright's browser
     while they drive Appium) is an optional extra; a warning for their own
-    driver's server/device/browser blocks the first real run and gets called
-    out in the closing message. Order follows the rows, deduplicated. An
-    enabled driver's missing Python client blocks just as hard — the server can
-    be up and the device attached, and the run still fails on instantiation.
-    An attached adb device is a must-have only when the project drives Android,
-    and the xa11y driver only when it drives a desktop."""
-    required = _required_rows(drivers, target)
+    driver's server/device/browser or any enabled engine's missing Python
+    package blocks the first real run and gets called out in the closing
+    message. Order follows the rows, deduplicated."""
+    required = _required_rows(drivers, target, engines if engines is not None else drivers)
     hints: list[str] = []
     for row in rows:
         if row.name in required and row.status == "warn" and row.hint and row.hint not in hints:
@@ -726,9 +744,10 @@ def _mandatory_hints(rows: list[Check], drivers: set[str], target: str = "androi
     return hints
 
 
-def _required_rows(drivers: set[str], target: str) -> set[str]:
+def _required_rows(drivers: set[str], target: str, engines: set[str] | None = None) -> set[str]:
     engine_rows = _engine_row_names_by_driver()
-    required = {engine_rows[driver] for driver in drivers if driver in engine_rows}
+    active_engines = engines if engines is not None else drivers
+    required = {engine_rows[name] for name in active_engines if name in engine_rows}
     required.update(name for driver, names in _DRIVER_ROW_NAMES.items() if driver in drivers for name in names)
     if "appium" in drivers:
         required.update((_APPIUM_SERVER, *_target_rows().get(target, ())))
@@ -906,9 +925,9 @@ def diagnose(folder: str | None = None) -> Diagnosis:
                                            "No config.yaml found here",
                                            _NO_CONFIG_HINT)]))
     rows = [row for _, section_rows in sections for row in section_rows]
-    drivers = _enabled_driver_names(folder) if folder else set()
+    drivers, engines = _enabled_engine_names(folder) if folder else (set(), set())
     # Hints read the raw row names, so a secret that matches a name cannot hide a blocking warning.
-    blocking = [_literal(hint) for hint in _mandatory_hints(rows, drivers, target)]
+    blocking = [_literal(hint) for hint in _mandatory_hints(rows, drivers, target, engines)]
     sections = [(title, [_literal_check(row) for row in section_rows]) for title, section_rows in sections]
     return Diagnosis(sections, blocking, any(row.status == "fail" for row in rows))
 

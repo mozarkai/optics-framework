@@ -17,9 +17,11 @@ import sys
 import sysconfig
 from dataclasses import dataclass
 from enum import StrEnum
+from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from pathlib import Path
 from subprocess import list2cmdline  # nosec B404
+from typing import Any, Callable
 
 _PEP668_FALLBACK = (
     "This interpreter is managed by your operating system or Python installer, "
@@ -348,3 +350,134 @@ def describe(env: Environment) -> tuple[str, str, str] | None:
     if plan.command is not None:
         return None
     return "warn", f"{env.kind} — {plan.note}", plan.manual or ""
+
+
+@dataclass(frozen=True)
+class EngineSpec:
+    """Stdlib-only install descriptor for an optional engine backend."""
+
+    name: str
+    extra: str
+    packages: tuple[str, ...]
+    category: str
+    aliases: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ()
+
+    def runs_here(self) -> bool:
+        return not self.platforms or sys.platform in self.platforms
+
+
+ENGINE_SPECS: tuple[EngineSpec, ...] = (
+    EngineSpec("Appium", "appium", ("appium-python-client",), "action"),
+    EngineSpec("BLE", "ble", ("airhand",), "action", aliases=("bluetooth",)),
+    EngineSpec("Selenium", "selenium", ("selenium",), "action"),
+    EngineSpec("Playwright", "playwright", ("playwright",), "action"),
+    EngineSpec(
+        "Apple Vision", "apple-vision", ("pyobjc-framework-vision",), "text",
+        aliases=("apple_vision",), platforms=("darwin",),
+    ),
+    EngineSpec("RapidOCR", "rapidocr", ("rapidocr", "onnxruntime"), "text"),
+    EngineSpec("EasyOCR", "easyocr", ("easyocr",), "text"),
+    EngineSpec("Pytesseract", "pytesseract", ("pytesseract", "pillow"), "text"),
+    EngineSpec(
+        "Google Vision", "google-vision", ("google-cloud-vision", "google-auth"), "text",
+        aliases=("google_vision", "googlevision"),
+    ),
+    EngineSpec("Gemini", "gemini", ("google-genai",), "llm"),
+    EngineSpec("OpenAI", "openai", ("openai",), "llm"),
+    EngineSpec("Anthropic", "anthropic", ("anthropic",), "llm"),
+    EngineSpec("MCP server", "mcp", ("fastmcp",), "server"),
+)
+
+ENGINE_CONFIG_SECTIONS = ("driver_sources", "text_detection", "image_detection", "llm_models")
+
+
+@dataclass(frozen=True)
+class MissingEngine:
+    """An enabled config.yaml engine whose Python package(s) are not installed."""
+
+    source_key: str
+    name: str
+    extra: str
+    packages: tuple[str, ...]
+
+
+def normalize_engine_key(token: str) -> str:
+    return token.strip().lower().replace(" ", "_").replace("-", "_")
+
+
+def _engine_spec_index() -> dict[str, EngineSpec]:
+    index: dict[str, EngineSpec] = {}
+    for spec in ENGINE_SPECS:
+        for token in (spec.name, spec.extra, *spec.aliases):
+            index[normalize_engine_key(token)] = spec
+    return index
+
+
+def _is_entry_enabled(cfg: Any) -> bool:
+    raw = cfg.get("enabled") if isinstance(cfg, dict) else getattr(cfg, "enabled", False)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"true", "1", "yes", "on"}
+    return False
+
+
+def _enabled_section_keys(config: Any, section: str) -> list[str]:
+    entries = config.get(section) if isinstance(config, dict) else getattr(config, section, None)
+    keys: list[str] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        for key, cfg in entry.items():
+            if (isinstance(cfg, dict) or hasattr(cfg, "enabled")) and _is_entry_enabled(cfg):
+                keys.append(str(key))
+    return keys
+
+
+def _missing_packages(spec: EngineSpec, version_fn: Callable[[str], str]) -> tuple[str, ...]:
+    missing: list[str] = []
+    for pkg in spec.packages:
+        try:
+            version_fn(pkg)
+        except PackageNotFoundError:
+            missing.append(pkg)
+    return tuple(missing)
+
+
+def enabled_missing_engines(
+    config: Any,
+    version_fn: Callable[[str], str] = version,
+) -> list[MissingEngine]:
+    """Return enabled config engines whose required Python package(s) are missing."""
+    if config is None:
+        return []
+    index = _engine_spec_index()
+    seen: set[str] = set()
+    missing: list[MissingEngine] = []
+    for section in ENGINE_CONFIG_SECTIONS:
+        for source_key in _enabled_section_keys(config, section):
+            spec = index.get(normalize_engine_key(source_key))
+            if spec is None or not spec.runs_here() or spec.extra in seen:
+                continue
+            pkgs = _missing_packages(spec, version_fn)
+            if pkgs:
+                seen.add(spec.extra)
+                missing.append(MissingEngine(source_key, spec.name, spec.extra, pkgs))
+    return missing
+
+
+def format_missing_engine_message(missing: MissingEngine) -> str:
+    """Consistent user-facing message for an enabled engine missing its Python package."""
+    pkg_label = (
+        f"package '{missing.packages[0]}'"
+        if len(missing.packages) == 1
+        else f"packages {', '.join(missing.packages)}"
+    )
+    return (
+        f"Engine '{missing.source_key}' is enabled in config.yaml, "
+        f"but {pkg_label} is not installed. "
+        f"Install with: optics setup --install {missing.extra}"
+    )

@@ -9,6 +9,7 @@ from functools import lru_cache
 from collections.abc import Mapping
 from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
+import sys
 import pandas as pd
 import json
 
@@ -16,6 +17,7 @@ from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
+from optics_framework.helper.environment import enabled_missing_engines, format_missing_engine_message
 from optics_framework.helper.execute import merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
@@ -694,6 +696,8 @@ def generate_test_file(
 
     # Config is always single YAML file
     config = load_project_yaml(all_files["config"][0]) or {}
+    for missing_engine in enabled_missing_engines(config):
+        print(f"Warning: {format_missing_engine_message(missing_engine)}", file=sys.stderr)
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]

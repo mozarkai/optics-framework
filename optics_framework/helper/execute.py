@@ -43,6 +43,7 @@ from optics_framework.common.models import (
 )
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
+from optics_framework.helper.environment import enabled_missing_engines, format_missing_engine_message
 
 
 def _reader_accepts_module_names(reader) -> bool:
@@ -902,6 +903,13 @@ class BaseRunner:
                 f"No driver enabled in {config_path}.",
                 f"Run `optics configure {self.folder_path}`, then re-run.",
             ], Code.E0104.value)
+        missing_engines = enabled_missing_engines(self.config)
+        if missing_engines:
+            abort_with_panel([
+                *(format_missing_engine_message(missing) for missing in missing_engines),
+                "",
+                f"Check the setup with:  optics doctor {self.folder_path}",
+            ], Code.E0601.value)
         self.manager: SessionManager = SessionManager()
         try:
             self.session_id: str = self.manager.create_session(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,6 +9,7 @@ import pytest
 import yaml
 
 from optics_framework.common.config_handler import Config, DependencyConfig
+from optics_framework.helper import environment as env_module
 from optics_framework.helper import execute as execute_module
 
 
@@ -90,6 +92,34 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
         assert "Cannot start: E0501" in shown
         for text in expected:
             assert text in shown
+
+
+class TestMissingEnabledEngineFailsFast:
+
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_missing_enabled_engine_aborts_before_session(self, tmp_path, monkeypatch, capsys, entry):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _APPIUM_CONFIG + "text_detection:\n  - easyocr:\n      enabled: true\n")
+
+        def missing_easyocr(package):
+            if package == "easyocr":
+                raise PackageNotFoundError(package)
+            return "1.0.0"
+
+        monkeypatch.setattr(env_module, "version", missing_easyocr)
+        monkeypatch.setattr(
+            execute_module.SessionManager,
+            "create_session",
+            lambda *args, **kwargs: pytest.fail("create_session should not be called when an enabled engine package is missing"),
+        )
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0601" in shown
+        assert "Engine 'easyocr' is enabled in config.yaml, but package 'easyocr' is not installed." in shown
+        assert "optics setup --install easyocr" in shown
 
 
 def _config_for(driver: str, **dep_kwargs) -> Config:
