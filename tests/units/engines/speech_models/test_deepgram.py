@@ -92,6 +92,7 @@ def test_silence_is_an_empty_transcript(server):
     pytest.param((200, {"metadata": {}}), "Deepgram sent a reply without a transcript.", id="no transcript"),
     pytest.param((200, {"results": {"channels": [{"alternatives": [None]}]}}), "Deepgram sent a reply without a transcript.",
                  id="an empty alternative"),
+    pytest.param((200, transcript(None)), "Deepgram sent a reply without a transcript.", id="a null transcript"),
 ])
 def test_a_failed_request_names_deepgram(server, reply, message):
     Deepgram.reply = reply

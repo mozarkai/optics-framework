@@ -55,7 +55,12 @@ class DeepgramSpeech(SpeechInterface):
             )
             response.raise_for_status()
             alternatives = response.json()["results"]["channels"][0]["alternatives"]
-            return str(alternatives[0]["transcript"]) if alternatives else ""
+            if not alternatives:
+                return ""
+            transcript = alternatives[0]["transcript"]
+            if not isinstance(transcript, str):
+                raise TypeError(f"the transcript is {type(transcript).__name__}, not text")
+            return transcript
         except requests.RequestException as e:
             raise OpticsError(Code.E0801, message="Deepgram could not transcribe the recording.", cause=e) from e
         except (KeyError, IndexError, TypeError, ValueError) as e:
