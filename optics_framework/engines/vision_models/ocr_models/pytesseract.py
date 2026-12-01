@@ -21,6 +21,7 @@ class PytesseractHelper(TextInterface):
 
         :raises RuntimeError: If Pytesseract fails to initialize.
         """
+        self.config = config
         self.pytesseract_config = "--oem 3 --psm 6"
 
     def detect_text(self, image):
