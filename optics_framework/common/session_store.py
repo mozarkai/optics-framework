@@ -24,6 +24,7 @@ ENV_INSTANCE_ID = "OPTICS_INSTANCE_ID"
 DEFAULT_LEASE_TTL_S = 300.0
 
 _SQLITE_PREFIX = "sqlite:///"
+_SQLITE_MEMORY_DB = ":memory:"
 _SQLITE_MEMORY_URIS = frozenset({"sqlite://:memory:", "sqlite:///:memory:"})
 _STORE_HINT = "Use 'memory', 'sqlite://:memory:', or 'sqlite:///<path>'."
 _CREATE_TABLE_SQL = """
@@ -213,9 +214,9 @@ class SQLiteSessionStore(SessionStore):
         self._lock = threading.RLock()
         self._clock = clock
         raw = str(db_path)
-        self._is_memory = raw == ":memory:"
+        self._is_memory = raw == _SQLITE_MEMORY_DB
         if self._is_memory:
-            dsn = ":memory:"
+            dsn = _SQLITE_MEMORY_DB
             is_new = False
             resolved: Optional[Path] = None
         else:
@@ -387,7 +388,7 @@ def is_shared_store_configured(spec: Optional[str] = None) -> bool:
 
 def _sqlite_path_from_uri(uri: str) -> str:
     if uri in _SQLITE_MEMORY_URIS:
-        return ":memory:"
+        return _SQLITE_MEMORY_DB
     if not uri.startswith(_SQLITE_PREFIX):
         raise OpticsError(Code.E0501, message=f"Unsupported session store '{uri}'.", hint=_STORE_HINT)
     tail = unquote(uri[len(_SQLITE_PREFIX):])

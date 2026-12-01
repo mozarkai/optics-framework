@@ -756,7 +756,7 @@ class SessionManager(SessionHandler):
 
     def terminate_all(self) -> None:
         """Terminates every local session; one session failing to close does not spare the rest."""
-        for session_id in list(self._local_runtimes):
+        for session_id in self._local_runtimes.copy():
             try:
                 self.terminate_session(session_id)
             except Exception as e:
@@ -765,7 +765,7 @@ class SessionManager(SessionHandler):
     def shutdown(self) -> None:
         """Graceful process shutdown: detach idle migratable sessions on persistent stores; terminate others."""
         if self.store.is_persistent:
-            for session_id in list(self._local_runtimes):
+            for session_id in self._local_runtimes.copy():
                 self._detach_or_terminate_on_shutdown(session_id)
         else:
             self.terminate_all()

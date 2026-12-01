@@ -16,7 +16,7 @@ import pytest
 from selenium.common.exceptions import InvalidSessionIdException
 
 from optics_framework.common import expose_api
-from optics_framework.common.config_handler import Config, ConfigHandler
+from optics_framework.common.config_handler import Config, ConfigHandler, env_names, expand_env
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.models import DriverBinding, SessionState, SessionStatus
@@ -834,3 +834,29 @@ def test_serve_multi_worker_guard_and_sqlite_store_uri_and_concurrency(
     finally:
         conn_a.close()
         conn_b.close()
+
+
+def test_linear_env_scanner_handles_valid_and_adversarial_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOST_VAR", "grid.local")
+    monkeypatch.delenv("PORT_VAR", raising=False)
+    monkeypatch.delenv("UNSET_VAR", raising=False)
+    monkeypatch.setenv("B_VAR", "beta")
+
+    sample = "https://$HOST_VAR:${PORT_VAR:-8080}/$$literal/${UNSET_VAR:-}"
+    assert env_names(sample) == ["HOST_VAR", "PORT_VAR", "UNSET_VAR"]
+    assert expand_env(sample) == "https://grid.local:8080/$literal/"
+
+    assert env_names("${A_VAR:-$B_VAR}") == ["A_VAR"]
+    monkeypatch.delenv("A_VAR", raising=False)
+    assert expand_env("${A_VAR:-$B_VAR}") == "$B_VAR"
+    assert env_names("${A_VAR:-unclosed$B_VAR") == ["B_VAR"]
+    assert expand_env("${A_VAR:-unclosed$B_VAR") == "${A_VAR:-unclosedbeta"
+
+    polynomial_input = "${{A:-" + "${{A:-|" * 5000
+    assert env_names(polynomial_input) == []
+    assert expand_env(polynomial_input) == polynomial_input
+
+    monkeypatch.delenv("MISSING_REQUIRED_ENV", raising=False)
+    with pytest.raises(OpticsError) as env_exc:
+        expand_env("$MISSING_REQUIRED_ENV")
+    assert env_exc.value.code == Code.E0501

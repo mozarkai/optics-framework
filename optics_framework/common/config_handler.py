@@ -1,6 +1,5 @@
 import json
 import os
-import re
 from collections.abc import Mapping
 from typing import Any, Dict, List, Literal, Optional
 
@@ -12,7 +11,6 @@ from optics_framework.common.logging_config import initialize_handlers, is_secre
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
 
-_ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
@@ -24,12 +22,12 @@ MAX_YAML_NODES = 1_000_000
 
 def expand_env(value: str) -> str:
     """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
-    return _ENV_REFERENCE.sub(_env_value, value)
+    return _expand_env_linear(value)
 
 
 def env_names(value: str) -> list[str]:
     """The NAMEs of the environment references in ``value``."""
-    return [braced or bare for braced, _default, bare in _ENV_REFERENCE.findall(value) if braced or bare]
+    return [name for _start, _end, name, _default in _iter_env_tokens(value) if name]
 
 
 class ProjectYamlError(OpticsError, yaml.YAMLError):
@@ -174,16 +172,12 @@ def _checked(value: Any) -> Any:
     return value
 
 
-def _env_value(reference: re.Match[str]) -> str:
-    if reference.group(0) == "$$":
-        return "$"
-    braced, default, bare = reference.groups()
-    name = braced or bare
+def _env_value(raw: str, name: str, default: Optional[str]) -> str:
     value = os.environ.get(name) or default
     if value is None:
         raise OpticsError(
             Code.E0501,
-            message=f"The config uses {reference.group(0)}, but the {name} environment variable is not set or is empty.",
+            message=f"The config uses {raw}, but the {name} environment variable is not set or is empty.",
         )
     register_config_secret(name, value)
     return value
@@ -426,3 +420,83 @@ class ConfigHandler:
         if key in self.DEPENDENCY_KEYS:
             return self._enabled_configs.get(key, default if default is not None else [])
         return getattr(self.config, key, default)
+
+
+def _is_env_ident_start(ch: str) -> bool:
+    return ch == "_" or ("A" <= ch <= "Z") or ("a" <= ch <= "z")
+
+
+def _read_env_ident(value: str, start: int) -> int:
+    end = len(value)
+    if start >= end or not _is_env_ident_start(value[start]):
+        return start
+    idx = start + 1
+    while idx < end and (value[idx] == "_" or value[idx].isalnum()):
+        idx += 1
+    return idx
+
+
+def _match_braced_env(
+    value: str, start: int, no_brace: bool
+) -> tuple[Optional[tuple[int, int, str, Optional[str]]], bool]:
+    ident_end = _read_env_ident(value, start + 2)
+    if ident_end == start + 2:
+        return None, no_brace
+    name = value[start + 2 : ident_end]
+    if ident_end < len(value) and value[ident_end] == "}":
+        return (start, ident_end + 1, name, None), no_brace
+    if no_brace or not value.startswith(":-", ident_end):
+        return None, no_brace
+    close_idx = value.find("}", ident_end + 2)
+    if close_idx == -1:
+        return None, True
+    return (start, close_idx + 1, name, value[ident_end + 2 : close_idx]), False
+
+
+def _match_env_at(
+    value: str, pos: int, no_brace: bool
+) -> tuple[Optional[tuple[int, int, str, Optional[str]]], bool]:
+    if pos + 1 >= len(value):
+        return None, no_brace
+    nxt = value[pos + 1]
+    if nxt == "$":
+        return (pos, pos + 2, "", None), no_brace
+    if nxt == "{":
+        return _match_braced_env(value, pos, no_brace)
+    ident_end = _read_env_ident(value, pos + 1)
+    if ident_end > pos + 1:
+        return (pos, ident_end, value[pos + 1 : ident_end], None), no_brace
+    return None, no_brace
+
+
+def _iter_env_tokens(value: str):
+    """Yield (start, end, name, default) for ``$$``, ``$NAME``, ``${NAME}``, and ``${NAME:-default}`` in O(n)."""
+    pos = 0
+    no_brace = False
+    while True:
+        dollar = value.find("$", pos)
+        if dollar == -1:
+            return
+        match, no_brace = _match_env_at(value, dollar, no_brace)
+        if match is None:
+            pos = dollar + 1
+            continue
+        yield match
+        pos = match[1]
+
+
+def _expand_env_linear(value: str) -> str:
+    if "$" not in value:
+        return value
+    parts: list[str] = []
+    last = 0
+    for start, end, name, default in _iter_env_tokens(value):
+        if start > last:
+            parts.append(value[last:start])
+        parts.append("$" if not name else _env_value(value[start:end], name, default))
+        last = end
+    if last == 0:
+        return value
+    if last < len(value):
+        parts.append(value[last:])
+    return "".join(parts)

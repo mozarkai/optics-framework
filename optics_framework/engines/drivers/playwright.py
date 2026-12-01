@@ -976,11 +976,12 @@ class Playwright(DriverInterface):
         return remote is not None and remote.protocol == "cdp" and remote.context == "existing"
 
     def get_reattach_params(self) -> dict[str, Any]:
-        if not self.can_migrate_session():
-            self._unsupported("get_reattach_params")
         remote = self._remote()
-        if remote is None:
-            self._unsupported("get_reattach_params")
+        if not self.can_migrate_session() or remote is None:
+            raise OpticsError(
+                Code.E0105,
+                message=f"'get_reattach_params' is not supported by the {type(self).__name__} driver.",
+            )
         caps: dict[str, Any] = {
             "browser": self._setting("browser", "chromium"),
             "protocol": remote.protocol,
