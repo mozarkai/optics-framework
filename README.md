@@ -187,6 +187,14 @@ Each run writes to `my_test_project/execution_output/`:
 | macOS, Linux and Windows apps (Windows is experimental) | `appium` with appium-xa11y-driver |
 | Production devices that block debugging and screenshots | `ble`: a Bluetooth dongle taps and types, and `camera_screenshot` reads the screen |
 
+BLE sessions with OCR can also dismiss known popups through `popup_rules`. Match any of
+`detect.text_contains`, require every label in `detect.buttons`, and tap the text in
+`action.target`. Each dismissal check captures a new screen; failed OCR reads cannot
+confirm dismissal. BLE has no app/package identity, so `detect.app_id`, `resource_id`
+and XPath rules do not match. Unknown-popup detection recognizes only separated top
+banners with a Dismiss, Close, Not now or Maybe later control; use a named rule for
+sheets and other overlays.
+
 `config.yaml` sets the driver and how to find elements. Each section is a list in order of priority, and each entry has an `enabled` flag. Enable a second driver and it becomes a fallback.
 
 ```yaml
