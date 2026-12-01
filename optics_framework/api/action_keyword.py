@@ -9,7 +9,7 @@ from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
-    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
+    NoLocatorSource, StrategyManager, boxed_frame, cannot_match, changing_screen, drop_held_frames, one_capture_per_source,
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -668,7 +668,7 @@ class ActionKeyword:
             # appending after a bare `return` would be unreachable).
             self._record_successful_step(func_name, element, intent_args, value)
             return ret
-        if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
+        if locate_error is not None and (locate_error.code in (Code.E0305, Code.E0106) or isinstance(locate_error, NoLocatorSource)):
             raise locate_error
         if result_count == 0:
             self._popup_before_self_heal()
@@ -1249,7 +1249,7 @@ class ActionKeyword:
                 if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
-                if e.code != Code.E0201 or isinstance(e, NoLocatorSource):
+                if e.code != Code.E0201 or cannot_match(e):
                     raise
             if time.monotonic() >= deadline:
                 raise OpticsError(Code.E0201, message=f"{element_label(element)} did not appear after {moving} for {timeout}s.")

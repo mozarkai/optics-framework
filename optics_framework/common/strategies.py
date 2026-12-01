@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import utils
+from optics_framework.common import native_locators, utils
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
@@ -389,7 +389,7 @@ def _is_blind(error: Exception) -> bool:
 
 
 class NoLocatorSource(OpticsError):
-    """No configured strategy can look for the elements: a setup problem that waiting or scrolling cannot fix."""
+    """A lookup no wait or scroll can answer: no configured strategy runs it, or the device refused its query."""
 
 
 def _quoted(elements: list) -> str:
@@ -746,6 +746,7 @@ class StrategyFactory:
         self.image_detection = image_detection
         self.strategy_manager = strategy_manager
         self._registry = [
+            (NativeLookupStrategy, "Native", {"strategy_manager": self.strategy_manager}, 1),
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),
@@ -948,6 +949,7 @@ class StrategyManager:
         element_type = utils.determine_element_type(element)
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
+        _require_native_lookup(self.locator_strategies, element, element_type)
 
         yielded = False
         last_error: Exception | None = None
@@ -1326,3 +1328,42 @@ def boxed_frame(
 def _kept_error(kept: Exception | None, new: Exception) -> Exception:
     """The error to report when no source reads: a blind camera's, else the latest."""
     return kept if kept is not None and _is_blind(kept) else new
+
+
+class NativeLookupStrategy(XPathStrategy):
+    """A platform's own lookup (``predicate=...``), run by a source that names it in ``NATIVE_LOOKUPS``."""
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type == "Native" and bool(getattr(element_source, "NATIVE_LOOKUPS", None)) and \
+            LocatorStrategy._is_method_implemented(element_source, "locate")
+
+    def can_assert(self, element: str) -> bool:
+        name, _ = native_locators.split(element) or ("", "")
+        return name in getattr(self.element_source, "NATIVE_LOOKUPS", {}) and self.element_source.can_locate(element)
+
+
+def _require_native_lookup(strategies: list[LocatorStrategy], element: str, element_type: str) -> None:
+    """Refuse a platform lookup no source in the session runs, so an element's value for another platform is tried."""
+    if element_type != "Native" or any(
+        s.supports("Native", s.element_source) and s.can_assert(element) for s in strategies
+    ):
+        return
+    name, _ = native_locators.split(element) or (element, "")
+    raise NoLocatorSource(
+        Code.E0201,
+        message=f"No element source in this session runs '{name}=' lookups.",
+        hint="A platform's own lookup runs only on that platform. Give the element one value per platform "
+             "in elements.csv, so the next value is tried.",
+    )
+
+
+def cannot_match(error: BaseException | None) -> bool:
+    """Whether ``error`` or one of its causes is a ``NoLocatorSource``: waiting or scrolling cannot answer it."""
+    seen: list[BaseException] = []
+    while error is not None and all(error is not s for s in seen):
+        if isinstance(error, NoLocatorSource):
+            return True
+        seen.append(error)
+        error = error.__cause__
+    return False

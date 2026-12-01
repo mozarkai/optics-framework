@@ -688,7 +688,7 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
         if row is not None:
             unknown = "input" not in row.act
         else:
-            unknown = not key or utils.determine_element_type(raw) in ("XPath", "CSS")
+            unknown = not key or utils.determine_element_type(raw) in ("XPath", "CSS", "Native")
         # A value typed into no known input goes into the focused field, so any secret field on the screen counts.
         if unknown and any(_holds_secret(r) for r in snap.all_rows):
             return True
