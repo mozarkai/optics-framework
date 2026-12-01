@@ -700,21 +700,23 @@ def has_samples(wav: bytes) -> bool:
         return False
 
 
-def save_capture_audio(wav: bytes, transcript: str, name: str, output_dir: Optional[str]) -> Optional[str]:
-    """Write ``wav`` as ``<name>.wav`` and what was heard in it as ``<name>.txt`` in ``output_dir``, and return the
-    recording's file name; None when captures are off, there is nothing to keep or the write fails."""
+def save_capture_audio(wav: bytes, transcript: str, name: str, output_dir: Optional[str]) -> Optional[Tuple[str, str]]:
+    """Write ``wav`` as ``<name>.wav`` and what was heard in it as ``<name>.txt`` in ``output_dir``, and return both
+    files' full paths, so a report names files that open; None when captures are off, there is nothing to keep or the
+    write fails."""
     if output_dir is None or not has_samples(wav):
         return None
-    filename = f"{name}.wav"
+    recording = os.path.abspath(os.path.join(output_dir, f"{name}.wav"))
+    transcript_path = os.path.abspath(os.path.join(output_dir, f"{name}.txt"))
     try:
-        with open(os.path.join(output_dir, filename), "wb") as f:
+        with open(recording, "wb") as f:
             f.write(wav)
-        with open(os.path.join(output_dir, f"{name}.txt"), "w", encoding="utf-8") as f:
+        with open(transcript_path, "w", encoding="utf-8") as f:
             f.write(transcript)
     except OSError as e:
-        internal_logger.debug(f"Could not write {filename}: {e}")
+        internal_logger.debug(f"Could not write {recording}: {e}")
         return None
-    return filename
+    return recording, transcript_path
 
 
 def annotate(screenshot, bboxes):

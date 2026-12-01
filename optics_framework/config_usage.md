@@ -222,10 +222,10 @@ A suite starts recording the device with `Start Listening` before the step that 
 - Stop Listening
 ```
 
-On Android (11 or later) the Appium driver records what the device plays with [scrcpy](https://github.com/Genymobile/scrcpy) 2.0 or later, which must be on the `PATH` of the test machine. No microphone is used, so nothing around the device is recorded. A failed check saves the recording as `<time>-spoken_text.wav`, and what was heard as a `.txt` beside it, in the execution output.
+On Android (11 or later) the Appium driver records what the device plays with [scrcpy](https://github.com/Genymobile/scrcpy) 2.3 or later, which must be on the `PATH` of the test machine. No microphone is used, so nothing around the device is recorded. A failed check saves the recording as `<time>-spoken_text.wav`, and what was heard as a `.txt` beside it, in the execution output.
 
 ### deepgram
-- What it does: Sends the recording to Deepgram's pre-recorded transcription API. The key is read from `capabilities.api_key`, else from the variable `api_key_env` names (default `DEEPGRAM_API_KEY`). Set `url` to a self-hosted Deepgram server to keep the audio on your own network; it needs no key.
+- What it does: Sends the recording to Deepgram's pre-recorded transcription API. The key is read from `capabilities.api_key`, else from the variable `api_key_env` names (default `DEEPGRAM_API_KEY`). Set `url` to a self-hosted Deepgram server to keep the audio on your own network; it needs no key. A key sent to an `http://` url crosses the network unencrypted, so use `https://` when the server takes a key. In `optics serve` and `optics mcp` sessions the key comes only from the server's `DEEPGRAM_API_KEY`, and the caller cannot set `url`, `api_key` or `api_key_env`.
 ```bash
 speech_to_text:
   - deepgram:

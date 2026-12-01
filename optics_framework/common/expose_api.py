@@ -88,6 +88,9 @@ KEY_DRIVER_SOURCES = "driver_sources"
 KEY_ELEMENTS_SOURCES = "elements_sources"
 KEY_TEXT_DETECTION = "text_detection"
 KEY_IMAGE_DETECTION = "image_detection"
+KEY_SPEECH_TO_TEXT = "speech_to_text"
+# A caller who chose where the key goes, or which server variable holds it, could send the server's key anywhere.
+_SPEECH_CALLER_REFUSED = ("api_key", "api_key_env")
 KEY_API = "api"
 KEY_ENABLED = "enabled"
 KEY_URL = "url"
@@ -340,6 +343,22 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
     refuse_local_capabilities(name, capabilities)
 
 
+def _refuse_caller_speech_settings(entry: Dict[str, DependencyConfig]) -> Dict[str, DependencyConfig]:
+    """A speech engine of a remote session sends the audio and the server's own key only where the server's settings say."""
+    if server_reads_allowed:
+        return entry
+    for name, dependency in entry.items():
+        refused = [key for key in _SPEECH_CALLER_REFUSED if key in dependency.capabilities]
+        if dependency.url:
+            refused.insert(0, "url")
+        if refused:
+            raise OpticsError(
+                Code.E0501,
+                f"{name}: a remote session cannot set {', '.join(refused)}; the server's environment holds the key",
+            )
+    return entry
+
+
 def _loggable(sources: dict[str, list[dict[str, DependencyConfig]]]) -> dict:
     """Session sources for the log, with urls cut to scheme and host, header values, storage_state and secret-named values masked."""
     def redacted(dependency: DependencyConfig) -> dict:
@@ -379,6 +398,7 @@ class SessionConfig(BaseModel):
     elements_sources: List[str | Dict[str, Any]] = []
     text_detection: List[str | Dict[str, Any]] = []
     image_detection: List[str | Dict[str, Any]] = []
+    speech_to_text: List[str | Dict[str, Any]] = []  # key from the server's environment only
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
@@ -420,11 +440,13 @@ class SessionConfig(BaseModel):
         elements = [self._normalize_item(i) for i in (self.elements_sources or [])]
         text = [self._normalize_item(i) for i in (self.text_detection or [])]
         image = [self._normalize_item(i) for i in (self.image_detection or [])]
+        speech = [_refuse_caller_speech_settings(self._normalize_item(i)) for i in (self.speech_to_text or [])]
         return {
             KEY_DRIVER_SOURCES: driver,
             KEY_ELEMENTS_SOURCES: elements,
             KEY_TEXT_DETECTION: text,
             KEY_IMAGE_DETECTION: image,
+            KEY_SPEECH_TO_TEXT: speech,
         }
 
 
@@ -597,6 +619,7 @@ async def create_session(config: SessionConfig):
         elements_sources = normalized.get(KEY_ELEMENTS_SOURCES, [])
         text_detection = normalized.get(KEY_TEXT_DETECTION, [])
         image_detection = normalized.get(KEY_IMAGE_DETECTION, [])
+        speech_to_text = normalized.get(KEY_SPEECH_TO_TEXT, [])
         ai_self_heal, llm_models = _resolve_self_heal_settings(config)
 
         if config.project_path and not server_reads_allowed:
@@ -608,6 +631,7 @@ async def create_session(config: SessionConfig):
             text_detection=text_detection,
             image_detection=image_detection,
             llm_models=llm_models,
+            speech_to_text=speech_to_text,
             ai_self_heal=ai_self_heal,
             project_path=config.project_path,
             log_level=LOG_LEVEL_DEBUG,

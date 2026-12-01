@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import shutil
 import struct
 import subprocess  # nosec B404 - runs scrcpy with arguments this module builds
@@ -17,6 +18,35 @@ _STOP_TIMEOUT_S = 5.0
 _RIFF_HEADER = 12
 _CHUNK_HEADER = 8
 NOT_LISTENING = "The device is not being listened to. Add a Start Listening step before this one."
+# Raw WAV recording came in scrcpy 2.3, and --no-window in 2.5; before 2.5, --no-video opens no window anyway.
+_MIN_VERSION = (2, 3)
+_NO_WINDOW_FROM = (2, 5)
+_VERSION = re.compile(r"scrcpy\s+v?(\d+)\.(\d+)")
+_NEEDS_SCRCPY = (
+    f"Listening to an Android device needs scrcpy {_MIN_VERSION[0]}.{_MIN_VERSION[1]} or later on the test machine: "
+    "https://github.com/Genymobile/scrcpy"
+)
+
+
+def recording_options(version_output: str) -> list[str]:
+    """The scrcpy options that record only the device's audio as WAV, for the scrcpy whose ``--version`` printed
+    ``version_output``; a version that cannot be read is taken as a current one."""
+    found = _VERSION.search(version_output)
+    version = (int(found[1]), int(found[2])) if found else None
+    if version is not None and version < _MIN_VERSION:
+        raise OpticsError(Code.E0501, message=f"scrcpy {version[0]}.{version[1]} cannot record WAV. {_NEEDS_SCRCPY}")
+    window = ["--no-window"] if version is None or version >= _NO_WINDOW_FROM else []
+    return ["--no-video", *window, "--no-control", "--no-audio-playback", "--audio-codec=raw", "--record-format=wav"]
+
+
+def _version_of(program: str) -> str:
+    try:
+        return subprocess.run(  # nosec B603 - the program is found on PATH and the argument is fixed
+            [program, "--version"], capture_output=True, text=True, timeout=_STOP_TIMEOUT_S, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        internal_logger.debug(f"Could not read the scrcpy version: {e}")
+        return ""
 
 
 def pcm_as_wav(recording: bytes) -> bytes:
@@ -74,14 +104,11 @@ class ScrcpyAudio:
         if program is None:
             raise OpticsError(
                 Code.E0501,
-                message=f"'{self.executable}' was not found. Listening to an Android device needs scrcpy 2.0 or later "
-                "on the test machine: https://github.com/Genymobile/scrcpy",
+                message=f"'{self.executable}' was not found. {_NEEDS_SCRCPY}",
             )
+        options = recording_options(_version_of(program))
         self._folder = tempfile.mkdtemp(prefix="optics_audio_")
-        command = [
-            program, "--no-video", "--no-window", "--no-control", "--no-audio-playback",
-            "--audio-codec=raw", "--record-format=wav", f"--record={self._path}",
-        ]
+        command = [program, *options, f"--record={self._path}"]
         if self.serial:
             command.append(f"--serial={self.serial}")
         internal_logger.debug(f"Listening to the device: {' '.join(command)}")

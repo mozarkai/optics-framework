@@ -25,9 +25,18 @@ def failure_of(check):
     pytest.param("Payment done", "contains", id="among other words"),
     pytest.param("payment DONE!", "contains", id="ignoring case and punctuation"),
     pytest.param("Processing. Payment done, thank you.", "exact", id="all that was said"),
+    pytest.param("thank you", "contains", id="at the end"),
 ])
 def test_passes_once_the_device_says_the_words(listening, expected, match):
     listening("Processing.", "Payment done, thank you.").assert_spoken_text(expected, timeout="10", match=match)
+
+
+@pytest.mark.parametrize("said, expected", [
+    pytest.param("Don’t hang up.", "don't hang up", id="a curly apostrophe heard"),
+    pytest.param("Don't hang up.", "Don’t hang up", id="a curly apostrophe expected"),
+])
+def test_an_apostrophe_is_the_same_in_either_form(listening, said, expected):
+    listening(said).assert_spoken_text(expected, timeout="10", match="exact")
 
 
 @pytest.mark.parametrize("says, expected, match, heard", [
@@ -40,7 +49,9 @@ def test_fails_with_what_the_device_said_and_keeps_the_recording(listening, tmp_
 
     [recording] = tmp_path.glob("*-spoken_text.wav")
     assert (failure.code, failure.message) == (
-        Code.E0401, f"The device {heard} but expected '{expected}'. Listen to it in {recording.name}.",
+        Code.E0401,
+        f"The device {heard} but expected '{expected}'. "
+        f"Listen to it in {recording}; what was heard is in {recording.with_suffix('.txt')}.",
     )
     assert recording.read_bytes()[:4] == b"RIFF"
     assert recording.with_suffix(".txt").read_text(encoding="utf-8") == " ".join(says)

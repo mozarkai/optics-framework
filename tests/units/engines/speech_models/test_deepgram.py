@@ -90,6 +90,8 @@ def test_silence_is_an_empty_transcript(server):
 @pytest.mark.parametrize("reply, message", [
     pytest.param((401, {"err_msg": "Invalid credentials."}), "Deepgram could not transcribe the recording.", id="refused"),
     pytest.param((200, {"metadata": {}}), "Deepgram sent a reply without a transcript.", id="no transcript"),
+    pytest.param((200, {"results": {"channels": [{"alternatives": [None]}]}}), "Deepgram sent a reply without a transcript.",
+                 id="an empty alternative"),
 ])
 def test_a_failed_request_names_deepgram(server, reply, message):
     Deepgram.reply = reply

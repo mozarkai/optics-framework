@@ -936,7 +936,7 @@ class Appium(DriverInterface):
 
     def terminate(self, event_name: Optional[str] = None) -> None:
         """End the Appium session if active."""
-        self.stop_audio_capture()
+        self._release_audio()
         if self.driver:
 
             current_session_id = self.driver.session_id
@@ -951,7 +951,7 @@ class Appium(DriverInterface):
 
     @supported_on(ANDROID)
     def start_audio_capture(self) -> None:
-        self.stop_audio_capture()
+        self._release_audio()
         self._audio = ScrcpyAudio(self._get_android_device_serial())
         self._audio.start()
 
@@ -961,7 +961,11 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0306, message=NOT_LISTENING)
         return self._audio.captured()
 
+    @supported_on(ANDROID)
     def stop_audio_capture(self) -> None:
+        self._release_audio()
+
+    def _release_audio(self) -> None:
         audio, self._audio = self._audio, None
         if audio is not None:
             audio.stop()

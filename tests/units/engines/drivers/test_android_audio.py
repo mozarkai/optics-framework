@@ -5,7 +5,10 @@ import wave
 
 import pytest
 
-from optics_framework.engines.drivers.android_audio import pcm_as_wav
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.engines.drivers.android_audio import pcm_as_wav, recording_options
+
+AUDIO_ONLY = ["--no-control", "--no-audio-playback", "--audio-codec=raw", "--record-format=wav"]
 
 RATE, CHANNELS = 48000, 2
 FRAME = 4
@@ -42,3 +45,22 @@ def test_keeps_every_whole_sample_written_so_far(cut):
 ])
 def test_a_recording_without_samples_is_empty(data):
     assert pcm_as_wav(data) == b""
+
+
+@pytest.mark.parametrize("version_output, window", [
+    pytest.param("scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>\n", ["--no-window"], id="5.0: no window"),
+    pytest.param("scrcpy 2.5 <https://github.com/Genymobile/scrcpy>\n", ["--no-window"], id="2.5: the first with --no-window"),
+    pytest.param("scrcpy 2.4 <https://github.com/Genymobile/scrcpy>\n", [], id="2.4: --no-window is unknown"),
+    pytest.param("", ["--no-window"], id="a version that cannot be read is taken as current"),
+])
+def test_records_audio_only_with_the_options_the_installed_scrcpy_knows(version_output, window):
+    assert recording_options(version_output) == ["--no-video", *window, *AUDIO_ONLY]
+
+
+@pytest.mark.parametrize("version_output", ["scrcpy 2.2 <https://github.com/Genymobile/scrcpy>", "scrcpy 1.25"])
+def test_a_scrcpy_that_cannot_record_wav_asks_for_a_newer_one(version_output):
+    with pytest.raises(OpticsError) as failure:
+        recording_options(version_output)
+
+    assert failure.value.code == Code.E0501
+    assert "needs scrcpy 2.3 or later" in failure.value.message

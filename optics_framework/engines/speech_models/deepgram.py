@@ -1,5 +1,5 @@
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -33,6 +33,11 @@ class DeepgramSpeech(SpeechInterface):
                 message="The 'deepgram' speech engine found no API key: set capabilities.api_key or "
                 f"{caps.get('api_key_env', _DEFAULT_API_KEY_ENV)}, or a url for a self-hosted server.",
             )
+        if self.key and urlsplit(self.base_url).scheme == "http":
+            internal_logger.warning(
+                "The 'deepgram' speech engine sends its API key unencrypted to %s; use an https:// url to keep it private.",
+                self.base_url,
+            )
         self.timeout_s = request_timeout_s(caps)
         self.params = {"model": caps.get("model", _DEFAULT_MODEL), "smart_format": "true"}
         if caps.get("language"):
@@ -50,8 +55,8 @@ class DeepgramSpeech(SpeechInterface):
             )
             response.raise_for_status()
             alternatives = response.json()["results"]["channels"][0]["alternatives"]
+            return str(alternatives[0]["transcript"]) if alternatives else ""
         except requests.RequestException as e:
             raise OpticsError(Code.E0801, message="Deepgram could not transcribe the recording.", cause=e) from e
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise OpticsError(Code.E0801, message="Deepgram sent a reply without a transcript.", cause=e) from e
-        return str(alternatives[0].get("transcript", "")) if alternatives else ""

@@ -18,11 +18,12 @@ _POPUP_ENDS = (*POPUP_STOPS, Code.E0601)
 _GONE_POLL_S = 0.5
 _SPOKEN_MATCHES = ("contains", "exact")
 _SPOKEN_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "＇": "'"})
 
 
 def _spoken_words(text: str) -> list[str]:
     """The words of ``text`` without case or punctuation, as speech-to-text engines write them differently."""
-    return _SPOKEN_WORD.findall(text.casefold())
+    return _SPOKEN_WORD.findall(text.casefold().translate(_APOSTROPHES))
 
 
 def _says(heard: list[str], want: list[str], rule: str) -> bool:
@@ -337,7 +338,8 @@ class Verifier:
         message = f"The device {said} but expected '{expected}'."
         saved = utils.save_capture_audio(wav, heard, f"{utils.capture_time_stamp()}-spoken_text", self.capture_output_dir)
         if saved:
-            message += f" Listen to it in {saved}."
+            recording, transcript = saved
+            message += f" Listen to it in {recording}; what was heard is in {transcript}."
         return OpticsError(Code.E0401, message=message)
 
     def _resolve_param(self, param: str) -> str:

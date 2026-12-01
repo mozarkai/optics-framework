@@ -144,7 +144,7 @@ _SPECS = (
     (Code.E0305, Category.SCREENSHOT, 503, "The camera does not see the device screen",
      "Point the camera at the device screen, then run again."),
     (Code.E0306, Category.SCREENSHOT, 503, "Could not record what the device plays",
-     "Add a Start Listening step before the check, on an Android 11 or later device with scrcpy 2.0 or later installed."),
+     "Add a Start Listening step before the check, on an Android 11 or later device with scrcpy 2.3 or later installed."),
     (Code.E0401, Category.KEYWORD, 500, "The action failed", None),
     (Code.X0401, Category.KEYWORD, 500, "The action failed", None),
     (Code.E0402, Category.KEYWORD, 404, "Keyword not found",
