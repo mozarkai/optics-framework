@@ -640,6 +640,7 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     ("Escaped menu", True),
     ("Clipped menu", False),
     ("Clipped by transform", False),
+    ("Clipped by content visibility", False),
 ])
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, label, shown):
     project = _project(tmp_path, [

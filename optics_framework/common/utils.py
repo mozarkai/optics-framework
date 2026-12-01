@@ -43,7 +43,7 @@ VISIBLE_FLAGS_JS = """
     const holds = (s, position) => (position === 'absolute' && s.position !== 'static')
         || [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter]
             .some((value) => value && value !== 'none')
-        || /layout|paint|strict|content/.test(s.contain)
+        || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
         || /transform|translate|rotate|scale|perspective|filter/.test(s.willChange);
     let position = style.position;
     for (let node = el.parentElement; node; node = node.parentElement) {

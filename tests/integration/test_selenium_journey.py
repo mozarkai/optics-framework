@@ -206,6 +206,7 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
     ("Escaped menu", True),
     ("Clipped menu", False),
     ("Clipped by transform", False),
+    ("Clipped by content visibility", False),
 ])
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url, label, shown):
     project = _project(tmp_path, server_url, [
