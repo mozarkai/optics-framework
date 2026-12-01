@@ -3,6 +3,7 @@
 Any expression a test author (or a remote caller of `optics serve`) writes lands here, so the only
 acceptable outcomes are a value or an `OpticsError`. Any other exception, a hang or a crash is a finding.
 """
+
 import contextlib
 import sys
 
@@ -18,11 +19,21 @@ with _instrument():
     import pandas as pd
 
     from optics_framework.common.error import OpticsError
-    from optics_framework.common.expression import check_condition, evaluate, filter_rows
+    from optics_framework.common.expression import (
+        check_condition,
+        evaluate,
+        filter_rows,
+    )
 
 _NAMES = {"x": 3, "name": "optics", "items": [1, 2, 3], "flag": True}
 _FUNCTIONS = {"len": len, "str": str, "int": int, "float": float}
-_FRAME = pd.DataFrame({"status": ["active", "idle", "active"], "count": [1, 2, 3], "my col": [0.5, 1.5, 2.5]})
+_FRAME = pd.DataFrame(
+    {
+        "status": ["active", "idle", "active"],
+        "count": [1, 2, 3],
+        "my col": [0.5, 1.5, 2.5],
+    }
+)
 
 
 def fuzz_one(data: bytes) -> None:

@@ -1,4 +1,5 @@
 """Fuzz target for the readers that turn a project's CSV files into test cases, modules and elements."""
+
 import contextlib
 import os
 import sys
@@ -14,7 +15,11 @@ except ImportError:  # the pytest smoke test runs this file without atheris
 
 with _instrument():
     from optics_framework.common.error import OpticsError
-    from optics_framework.common.runner.data_reader import CSVDataReader, csv_rows, parse_module_step
+    from optics_framework.common.runner.data_reader import (
+        CSVDataReader,
+        csv_rows,
+        parse_module_step,
+    )
 
 
 def _read_all(reader, path: str) -> None:

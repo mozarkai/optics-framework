@@ -5,7 +5,9 @@ on:
       - 'optics_framework/**'
       - 'fuzz/**'
       - '.clusterfuzzlite/**'
-permissions: read-all
+permissions:
+  contents: read
+  actions: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
