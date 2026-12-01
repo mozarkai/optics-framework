@@ -110,9 +110,13 @@ def guard(rig, *rules):
 @pytest.mark.parametrize(("rows", "unknown"), [
     (BANNER, True),
     ([text("New message", 30, 60), text("Not now", 300, 100), *BODY], True),
+    ([text("New message", 30, 60), text("Close", 300, 100, width=60), *BODY], True),
     ([text("New message", 30, 60), text("Not", 300, 100, width=35), text("now", 340, 95, width=45, height=25), *BODY], True),
     ([text("New message", 30, 60), text("Not", 100, 100, width=35), text("now", 340, 100, width=45), *BODY], False),
     ([text("Settings", 20, 65), text("Please close account", 20, 100, width=300), *BODY], False),
+    ([text("Settings", 20, 65), text("Close", 20, 100, width=80), text("your account", 105, 100), *BODY], False),
+    ([text("Settings", 20, 65), text("Please", 20, 100, width=65), text("Close", 90, 100, width=70), *BODY], False),
+    ([text("Settings", 20, 60), text("Close", 20, 100, width=75), text("your account", 20, 122), *BODY], False),
     ([text("12:30", 10, 5), text("Settings", 20, 65), *BODY], False),
     ([text("Settings", 20, 65)], False),
     ([text("Settings", 20, 65), text("Wi-Fi", 20, 100), *BODY], False),

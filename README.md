@@ -192,7 +192,7 @@ BLE sessions with OCR can also dismiss known popups through `popup_rules`. Match
 `action.target`. Each dismissal check captures a new screen; failed OCR reads cannot
 confirm dismissal. BLE has no app/package identity, so `detect.app_id`, `resource_id`
 and XPath rules do not match. Unknown-popup detection recognizes only separated top
-banners with a Dismiss, Close, Not now or Maybe later control; use a named rule for
+banners with an isolated Dismiss, Close, Not now or Maybe later control; use a named rule for
 sheets and other overlays.
 
 `config.yaml` sets the driver and how to find elements. Each section is a list in order of priority, and each entry has an `enabled` flag. Enable a second driver and it becomes a fallback.

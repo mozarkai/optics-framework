@@ -10,15 +10,27 @@ _DISMISS = frozenset({"dismiss", "close", "not now", "maybe later"})
 _TEXT_LIMIT = 200
 
 
-def _whole_label(rows: list[tuple], match: TextMatch) -> bool:
+def _has_adjacent_text(rows: list[tuple], label: str, match: TextMatch) -> bool:
+    (left, top), (right, bottom) = match.box
+    for _, text, _ in rows:
+        continuations = find_text(rows, f"{label} {text}", strict=True) + find_text(rows, f"{text} {label}", strict=True)
+        for expanded in continuations:
+            (x1, y1), (x2, y2) = expanded.box
+            if expanded.box != match.box and x1 <= left and y1 <= top and right <= x2 and bottom <= y2:
+                return True
+    return False
+
+
+def _whole_label(rows: list[tuple], label: str, match: TextMatch) -> bool:
     """Only complete detections form a dismiss control; 'close' inside a sentence is not one."""
     (left, top), (right, bottom) = match.box
     boxes = [box for box, _, _ in rows if left <= box[0][0] and top <= box[0][1]
              and box[2][0] <= right and box[2][1] <= bottom]
-    return bool(boxes) and match.box == (
+    extent = (
         (min(box[0][0] for box in boxes), min(box[0][1] for box in boxes)),
         (max(box[2][0] for box in boxes), max(box[2][1] for box in boxes)),
-    )
+    ) if boxes else None
+    return extent == match.box and not _has_adjacent_text(rows, label, match)
 
 
 class OCRPopupScreen(BlankScreen):
@@ -76,7 +88,7 @@ class OCRPopupScreen(BlankScreen):
         body = [row for row in rows if row not in banner]
         if not 2 <= len(banner) <= 4 or not body:
             return []
-        if not any(_whole_label(banner, match) for label in _DISMISS
+        if not any(_whole_label(banner, label, match) for label in _DISMISS
                    for match in find_text(banner, label, strict=True)):
             return []
         bottom = max(row[0][2][1] for row in banner)
