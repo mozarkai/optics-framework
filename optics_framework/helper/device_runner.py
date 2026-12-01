@@ -29,7 +29,7 @@ from rich.text import Text
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError, plain
 from optics_framework.common.events import EntityType, Event, EventStatus
-from optics_framework.common.logging_config import internal_logger, mask_secrets
+from optics_framework.common.logging_config import internal_logger, mask_secrets as redact
 from optics_framework.common.models import CaseKind, TestCaseNode
 from optics_framework.common.runner.event_stream import EventStreamPrinter, OutputMode, output_mode_for
 
@@ -460,7 +460,7 @@ class _MultiDeviceDisplay:
                 str(state.failed),
                 str(state.errors),
                 str(state.skipped),
-                mask_secrets(detail)[:80],
+                redact(detail)[:80],
                 f"{elapsed:.1f}s",
             )
         return table
@@ -468,14 +468,14 @@ class _MultiDeviceDisplay:
     def _emit_failure_note(self, device: str, reason: str) -> None:
         if not reason or self.mode not in (OutputMode.PLAIN, OutputMode.JSONL):
             return
-        line = mask_secrets(f"[{device}] ERROR: {reason}")
+        line = redact(f"[{device}] ERROR: {reason}")
         stream = self._err_stream if self.mode is OutputMode.JSONL else self._out_stream
         self._write_line(stream, line)
 
     def _write_plain_summary(self, unclaimed: list[str]) -> None:
         lines = ["", "Device summary:"]
         for state in self.states:
-            tail = f" - {mask_secrets(state.last_issue)}" if state.last_issue and state.status != "PASS" else ""
+            tail = f" - {redact(state.last_issue)}" if state.last_issue and state.status != "PASS" else ""
             lines.append(
                 f"  {state.device:<16} {state.status:<7} "
                 f"pass={state.passed} fail={state.failed} err={state.errors} skip={state.skipped} "
@@ -489,7 +489,7 @@ class _MultiDeviceDisplay:
     def _print_tree_issues(self, unclaimed: list[str]) -> None:
         for state in self.states:
             if state.status in ("FAIL", "ERROR", "STOPPED") and state.last_issue:
-                self._console.print(f"[red][{state.device}][/red] {mask_secrets(state.last_issue)}")
+                self._console.print(f"[red][{state.device}][/red] {redact(state.last_issue)}")
         if unclaimed:
             self._console.print(f"[red]Unclaimed test cases:[/red] {', '.join(unclaimed)}")
 
@@ -585,7 +585,7 @@ def _synthetic_device_suite(suite_name: str, state: DeviceProgress) -> ET.Elemen
         skipped="0",
         time=f"{state.elapsed:.3f}",
     )
-    reason = mask_secrets(
+    reason = redact(
         state.last_issue
         or _summarize_stderr(state.stderr_lines)
         or f"Device {state.device} exited with code {state.exit_code} without writing a JUnit report."
@@ -663,7 +663,7 @@ def _pump_stderr(proc: subprocess.Popen[str], state: DeviceProgress) -> None:
     if proc.stderr is None:
         return
     for line in proc.stderr:
-        state.stderr_lines.append(mask_secrets(line).rstrip("\r\n"))
+        state.stderr_lines.append(redact(line).rstrip("\r\n"))
         if len(state.stderr_lines) > 200:
             del state.stderr_lines[:100]
 
