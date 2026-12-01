@@ -77,7 +77,11 @@ def _visible_texts(root: Any) -> List[str]:
 
 def _is_visible_lxml(node: Any) -> bool:
     """True when an lxml node (or text/attribute parent) has no hidden, inert, aria-hidden, or closed <dialog> ancestor."""
-    cur = node if isinstance(getattr(node, "tag", None), str) else getattr(node, "getparent", lambda: None)()
+    if isinstance(getattr(node, "tag", None), str):
+        cur = node
+    else:
+        parent = getattr(node, "getparent", lambda: None)()
+        cur = parent.getparent() if parent is not None and getattr(node, "is_tail", False) else parent
     while cur is not None:
         if _is_hidden(cur):
             return False

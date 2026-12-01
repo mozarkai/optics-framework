@@ -157,6 +157,42 @@ class TestMatches:
         assert screen.matches(PopupDetect(xpath="//button[@id='x']")) is None
         assert screen.missed == "xpath"
 
+    @pytest.mark.parametrize(("html", "xpath", "expected"), [
+        pytest.param(
+            '<html><body><div role="dialog"><span hidden>internal</span>Confirm delete</div></body></html>',
+            "//div[@role='dialog']/text()[normalize-space()='Confirm delete']",
+            ["xpath"],
+            id="visible tail text after hidden child",
+        ),
+        pytest.param(
+            '<html><body><div hidden><span inert>internal</span>Confirm delete</div></body></html>',
+            "//div/text()[normalize-space()='Confirm delete']",
+            None,
+            id="tail text inside hidden ancestor",
+        ),
+        pytest.param(
+            '<html><body><div role="dialog"><span hidden>internal</span>Confirm delete</div></body></html>',
+            "//span/text()[normalize-space()='internal']",
+            None,
+            id="text inside hidden child",
+        ),
+        pytest.param(
+            '<html><body><div role="dialog">Confirm delete</div></body></html>',
+            "//div[@role='dialog']/text()",
+            ["xpath"],
+            id="visible element text",
+        ),
+        pytest.param(
+            '<html><body><div role="dialog" data-kind="modal"><span hidden data-kind="secret">x</span></div></body></html>',
+            "//div/@data-kind",
+            ["xpath"],
+            id="visible attribute result",
+        ),
+    ])
+    def test_xpath_text_and_attribute_visibility(self, html, xpath, expected):
+        screen = WebPopupScreen(html)
+        assert screen.matches(PopupDetect(xpath=xpath)) == expected
+
     def test_unreadable_screen_matches_nothing(self):
         assert WebPopupScreen(None).matches(PopupDetect(css="#cookie-banner")) is None
 
