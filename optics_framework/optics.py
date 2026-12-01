@@ -1105,6 +1105,33 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout)
 
+    @keyword("Wait For Network Response")
+    def wait_for_network_response(
+        self,
+        url_pattern: str,
+        method: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        timeout: str = "10",
+        since: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Wait for a captured network response matching ``url_pattern`` and return its details."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.wait_for_network_response(
+            url_pattern=url_pattern,
+            method=method,
+            expected_status=expected_status,
+            timeout=timeout,
+            since=since,
+        )
+
+    @keyword("Clear Network Responses")
+    def clear_network_responses(self) -> None:
+        """Clear all buffered network responses captured by the driver."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.clear_network_responses()
+
     ### Verifier Methods ###
     @keyword("Validate Element")
     @fallback_params
@@ -1197,6 +1224,36 @@ class Optics:
             output=cast(str, output),
             expression=cast(str, expression),
             event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Assert Network Response")
+    def assert_network_response(
+        self,
+        url_pattern: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        contains_text: Optional[str] = None,
+        jsonpath: Optional[str] = None,
+        expected_value: Optional[str] = None,
+        condition: Optional[str] = None,
+        method: Optional[str] = None,
+        timeout: str = "10",
+        since: Optional[str] = None,
+        response: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Assert status, body text, and/or JSONPath on a live or stored network response."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        return self.verifier.assert_network_response(
+            url_pattern=url_pattern,
+            expected_status=expected_status,
+            contains_text=contains_text,
+            jsonpath=jsonpath,
+            expected_value=expected_value,
+            condition=condition,
+            method=method,
+            timeout=timeout,
+            since=since,
+            response=response,
         )
 
     @keyword("Is Element")

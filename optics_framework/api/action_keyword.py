@@ -6,6 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
+from optics_framework.api import _network
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
@@ -868,6 +869,49 @@ class ActionKeyword:
         """
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
+
+    def wait_for_network_response(
+        self,
+        url_pattern: str,
+        method: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        timeout: str = "10",
+        since: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """
+        Wait for a captured network response matching ``url_pattern`` and return its structured details.
+
+        :param url_pattern: URL substring, ``exact:<url>``, or ``regex:<pattern>`` to match.
+        :param method: Optional HTTP method filter (e.g. ``GET``, ``POST``), case-insensitive.
+        :param expected_status: Optional expected HTTP status code (e.g. ``200``).
+        :param timeout: Maximum seconds to wait for a matching response.
+        :param since: Optional Unix timestamp freshness boundary; responses older than this are skipped.
+        :return: Dict with ``url``, ``method``, ``status``, ``headers``, ``content_type``, ``body``,
+            ``body_ok``, ``body_error``, ``body_truncated``, and ``timestamp``.
+        """
+        timeout_s = _network.parse_timeout(timeout)
+        status_int = _network.parse_optional_status(expected_status)
+        since_ts = _network.parse_optional_since(since)
+        record = _network.call_network_driver(
+            self.driver,
+            "wait_for_network_response",
+            lambda: self.driver.wait_for_network_response(
+                url_pattern=url_pattern,
+                timeout_s=timeout_s,
+                method=method,
+                expected_status=status_int,
+                since=since_ts,
+            ),
+        )
+        return _network.serialize_captured_response(record)
+
+    def clear_network_responses(self) -> None:
+        """Clear all buffered network responses captured by the driver."""
+        _network.call_network_driver(
+            self.driver,
+            "clear_network_responses",
+            lambda: self.driver.clear_network_responses(),
+        )
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """

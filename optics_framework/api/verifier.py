@@ -1,6 +1,7 @@
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
+from optics_framework.api import _network
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
 from optics_framework.common import fallback, utils
@@ -256,6 +257,77 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
         return True
+
+    def assert_network_response(
+        self,
+        url_pattern: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        contains_text: Optional[str] = None,
+        jsonpath: Optional[str] = None,
+        expected_value: Optional[str] = None,
+        condition: Optional[str] = None,
+        method: Optional[str] = None,
+        timeout: str = "10",
+        since: Optional[str] = None,
+        response: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """
+        Assert status, text substring, and/or JSONPath on a live or stored network response.
+
+        Provide ``url_pattern`` to wait for a matching browser response, or ``response`` (e.g. from
+        ``Wait For Network Response`` with ``store_as``) to assert on an already-captured response.
+
+        :param url_pattern: URL substring, ``exact:<url>``, or ``regex:<pattern>`` when waiting live.
+        :param expected_status: Optional expected HTTP status code (e.g. ``200``).
+        :param contains_text: Optional substring that must appear in the response body.
+        :param jsonpath: Optional JSONPath expression (e.g. ``$.data.id`` or ``data.id``).
+        :param expected_value: Optional literal expected value for the extracted ``jsonpath`` match.
+        :param condition: Optional expression evaluated via ``expression.check_condition`` (``$`` is the match).
+        :param method: Optional HTTP method filter when waiting live.
+        :param timeout: Maximum seconds to wait when ``url_pattern`` is used.
+        :param since: Optional Unix timestamp freshness boundary when waiting live.
+        :param response: Optional stored JSON response dict (e.g. ``${resp}``) to assert on directly.
+        :return: The validated response dict.
+        """
+        status_int = _network.parse_optional_status(expected_status)
+        if response is not None:
+            payload = _network.parse_stored_response(response)
+            raw_body = payload.get("body") if isinstance(payload.get("body"), str) else None
+            return _network.assert_network_payload(
+                payload,
+                raw_body=raw_body,
+                expected_status=status_int,
+                contains_text=contains_text,
+                jsonpath=jsonpath,
+                expected_value=expected_value,
+                condition=condition,
+            )
+
+        if not url_pattern or not str(url_pattern).strip():
+            raise OpticsError(Code.E0403, message="Provide url_pattern or response for Assert Network Response.")
+        timeout_s = _network.parse_timeout(timeout)
+        since_ts = _network.parse_optional_since(since)
+        record = _network.call_network_driver(
+            self.driver,
+            "wait_for_network_response",
+            lambda: self.driver.wait_for_network_response(
+                url_pattern=url_pattern,
+                timeout_s=timeout_s,
+                method=method,
+                expected_status=status_int,
+                since=since_ts,
+            ),
+        )
+        payload = _network.serialize_captured_response(record)
+        return _network.assert_network_payload(
+            payload,
+            raw_body=record.body,
+            expected_status=status_int,
+            contains_text=contains_text,
+            jsonpath=jsonpath,
+            expected_value=expected_value,
+            condition=condition,
+        )
 
     def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
