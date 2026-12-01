@@ -654,12 +654,16 @@ def _remote_browser(protocol, tmp_path):
     port = _free_port()
     if protocol == "cdp":
         command = [
-            asyncio.run(_chromium_path()), "--headless=new", f"--remote-debugging-port={port}",
+            asyncio.run(_chromium_path()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
             f"--user-data-dir={tmp_path / 'profile'}", "about:blank",
         ]
         url = f"http://127.0.0.1:{port}"
     else:
-        command = [*compute_driver_executable(), "run-server", "--port", str(port), "--host", "127.0.0.1"]
+        driver = [*compute_driver_executable()]
+        usage = subprocess.run([*driver, "run-server", "--help"], capture_output=True, text=True, check=False)
+        if "--host" not in usage.stdout:
+            pytest.skip("This Playwright cannot bind run-server to the loopback address")
+        command = [*driver, "run-server", "--port", str(port), "--host", "127.0.0.1"]
         url = f"ws://127.0.0.1:{port}/"
     server = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(150):

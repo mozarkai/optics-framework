@@ -486,9 +486,10 @@ class Playwright(DriverInterface):
                 await self._open_new_context()
             return
         except PlaywrightError as e:
+            refused = "ECONNREFUSED" in str(e)
             message = remote.mask(str(e))
         # As with WebDriver, a refusal ends a session only once there was one; before that the setup is wrong.
-        if self._reached_remote and "ECONNREFUSED" in message:
+        if self._reached_remote and refused:
             raise OpticsError(Code.E0106, f"{DEAD_SESSION_MESSAGE} {message}")
         raise OpticsError(Code.E0102, message)
 
