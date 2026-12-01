@@ -393,12 +393,14 @@ class FakeTime:
 
 class SoundCard:
     """``sounddevice`` with a microphone, a loopback input and speakers; the loopback plays ``recording`` from the
-    moment a stream starts, at the speed a real input would, then silence."""
+    moment a stream starts, at the speed a real input would, then silence. With ``drops_at``, PortAudio reports an
+    input overflow on the block that holds that second."""
 
     PortAudioError = type("PortAudioError", (Exception,), {})
 
-    def __init__(self, recording=None, rate=48000):
+    def __init__(self, recording=None, rate=48000, drops_at=None):
         self.recording, self.rate = np.zeros(0, np.float32) if recording is None else recording, rate
+        self.drops_at = drops_at
         self.devices = [
             {"index": 0, "name": "MacBook Pro Microphone", "max_input_channels": 1, "default_samplerate": 48000.0},
             {"index": 1, "name": "Loopback Audio", "max_input_channels": 2, "default_samplerate": float(rate)},
@@ -411,14 +413,16 @@ class SoundCard:
 
     def InputStream(self, device, samplerate, blocksize, callback, **_):  # noqa: N802 - sounddevice's name
         recording = self.recording if device == 1 else np.zeros(0, np.float32)
-        stream = PlayingInput(recording, samplerate, blocksize, callback)
+        drop = None if self.drops_at is None else int(self.drops_at * samplerate)
+        stream = PlayingInput(recording, samplerate, blocksize, callback, drop)
         self.streams.append(stream)
         return stream
 
 
 class PlayingInput:
-    def __init__(self, recording, rate, blocksize, callback):
+    def __init__(self, recording, rate, blocksize, callback, drop=None):
         self.recording, self.rate, self.blocksize, self.callback = recording, rate, blocksize, callback
+        self.drop = drop
         self.playing, self.closed = threading.Event(), False
         self._player = threading.Thread(target=self._play, daemon=True)
 
@@ -433,7 +437,8 @@ class PlayingInput:
                 block = np.zeros((self.blocksize, 1), np.float32)
                 said = self.recording[played:played + self.blocksize]
                 block[:len(said), 0] = said
-                self.callback(block, self.blocksize, None, None)
+                overflow = self.drop is not None and played <= self.drop < played + self.blocksize
+                self.callback(block, self.blocksize, None, SimpleNamespace(input_overflow=overflow))
                 played += self.blocksize
             time.sleep(self.blocksize / self.rate)
 

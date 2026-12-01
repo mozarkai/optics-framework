@@ -36,9 +36,9 @@ class Listener:
 
         Each look transcribes everything since the previous check again, so a phrase cut off by one look is read
         whole by the next. A match counts once ``TAIL_S`` of sound follows it, or on the last look, and moves the
-        next check to the end of the matched words. The last look takes the sound at or after the deadline, so a
-        slow transcription never decides a miss on sound taken earlier; a miss moves the next check to the end
-        of what it heard.
+        next check to the end of the matched words. The last look takes its snapshot at or after the deadline,
+        with everything since the previous check, so a slow transcription never decides a miss on a snapshot
+        taken before the deadline; a miss moves the next check to the end of what it heard.
         """
         deadline = time.monotonic() + timeout
         while True:

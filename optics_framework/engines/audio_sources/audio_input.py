@@ -45,6 +45,7 @@ class AudioInput(AudioSourceInterface):
         self._keep = int(KEEP_S * self.rate)
         self._blocks: deque[tuple[int, np.ndarray]] = deque()
         self._total = 0
+        self._drops: deque[int] = deque()
         self._lock = threading.Lock()
         try:
             self._stream = sd.InputStream(
@@ -59,23 +60,28 @@ class AudioInput(AudioSourceInterface):
             self._stream.close()
             raise OpticsError(Code.E0501, message=f"Cannot listen to the input '{self.name}'.", cause=e) from e
 
-    def _hear(self, block: np.ndarray, frames: int, _time: Any, _status: Any) -> None:
+    def _hear(self, block: np.ndarray, frames: int, _time: Any, status: Any) -> None:
         with self._lock:
+            if getattr(status, "input_overflow", False):
+                self._drops.append(self._total)
             self._blocks.append((self._total, block[:frames, 0].copy()))
             self._total += frames
             while self._blocks and self._blocks[0][0] + len(self._blocks[0][1]) <= self._total - self._keep:
                 self._blocks.popleft()
+            while self._drops and self._drops[0] < self._total - self._keep:
+                self._drops.popleft()
 
     def heard(self, since: float) -> Sound:
         first = int(since * self.rate)
         with self._lock:
             blocks = [(start, block) for start, block in self._blocks if start + len(block) > first]
+            drops = list(self._drops)
             total = self._total
         if not blocks:
             return Sound(np.zeros(0, np.float32), self.rate, min(first, total) / self.rate)
         first = max(first, blocks[0][0])
         samples = np.concatenate([block for _, block in blocks])[first - blocks[0][0]:]
-        return Sound(samples, self.rate, first / self.rate)
+        return Sound(samples, self.rate, first / self.rate, sum(drop >= first for drop in drops))
 
     def close(self) -> None:
         try:

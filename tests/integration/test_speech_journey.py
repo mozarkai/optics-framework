@@ -124,10 +124,10 @@ def _whisper_ready():
 ])
 def sound_card(request, tmp_path, monkeypatch):
     if request.param == "tones":
-        card = SoundCard(_tones(48000), 48000)
+        card = SoundCard(_tones(48000), 48000, drops_at=3.5)
         monkeypatch.setattr(whisper_engine, "WhisperModel", ToneWhisper)
     else:
-        card = SoundCard(*_spoken(tmp_path))
+        card = SoundCard(*_spoken(tmp_path), drops_at=3.5)
     monkeypatch.setattr(audio_input, "sd", card)
     return card
 
@@ -175,6 +175,7 @@ def test_each_check_hears_what_was_said_after_the_words_the_last_check_matched(t
     recordings = sorted((tmp_path / "suite" / "execution_output").glob("*-assert_spoken_text.wav"))
     assert len(recordings) == 3
     assert recordings[-1].name in message
+    assert "The input lost sound once while listening, so words may be missing." in message
     with wave.open(str(recordings[-1])) as heard:
         assert heard.getnframes() / heard.getframerate() >= 2.5
     assert [stream.closed for stream in sound_card.streams] == [True]

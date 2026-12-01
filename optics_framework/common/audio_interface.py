@@ -7,11 +7,15 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Sound:
-    """Mono samples in [-1, 1] that begin ``start`` seconds after the source began listening."""
+    """Mono samples in [-1, 1] that begin ``start`` seconds after the source began listening.
+
+    ``dropped`` counts the times the input lost samples inside this sound, so words may be missing from it.
+    """
 
     samples: np.ndarray
     rate: int
     start: float
+    dropped: int = 0
 
     @property
     def end(self) -> float:
@@ -24,7 +28,7 @@ class Sound:
         size = len(self.samples)
         count = round(size * rate / self.rate)
         if not count:
-            return Sound(np.zeros(0, np.float32), rate, self.start)
+            return Sound(np.zeros(0, np.float32), rate, self.start, self.dropped)
         spectrum = np.zeros(count // 2 + 1, complex)
         shared = min(size, count)
         spectrum[: shared // 2 + 1] = np.fft.rfft(self.samples)[: shared // 2 + 1]
@@ -32,7 +36,7 @@ class Sound:
             # The shorter length's Nyquist bin stands for two frequencies in the longer one: join them, or split it.
             spectrum[shared // 2] *= 2.0 if count < size else 0.5
         samples = np.fft.irfft(spectrum, count) * (count / size)
-        return Sound(samples.astype(np.float32), rate, self.start)
+        return Sound(samples.astype(np.float32), rate, self.start, self.dropped)
 
 
 def close_all(sources: Iterable["AudioSourceInterface"]) -> None:

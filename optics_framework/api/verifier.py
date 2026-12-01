@@ -259,6 +259,9 @@ class Verifier:
         if not heard.found:
             said = f"it said '{heard.text.rstrip('.!?')}'" if heard.words else "it said nothing"
             kept = f" The sound is in {recording}." if recording else ""
+            if heard.sound.dropped:
+                times = "once" if heard.sound.dropped == 1 else f"{heard.sound.dropped} times"
+                kept += f" The input lost sound {times} while listening, so words may be missing."
             message = f"The device did not say '{text}' within {timeout} seconds: {said}.{kept}"
             raise OpticsError(Code.E0401, message=mask_secrets(message))
         internal_logger.info(f"Heard '{heard.text}'")
