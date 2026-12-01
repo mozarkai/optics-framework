@@ -1237,6 +1237,13 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Assert Spoken Text")
+    def assert_spoken_text(self, text: str, timeout: str = "10", event_name: Optional[str] = None) -> None:
+        """Fail unless the device says the text within the timeout, after the words the previous check matched."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        self.verifier.assert_spoken_text(text=text, timeout=timeout, event_name=event_name)
+
     @keyword("Get Interactive Elements")
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
         """

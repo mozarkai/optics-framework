@@ -106,6 +106,18 @@ LLM_ENGINES = EngineCategory(
     }
 )
 
+AUDIO_SOURCES = EngineCategory(
+    name="Audio Source",
+    engines={"Audio input": EngineBackend(name="Audio input", extra="audio-input", packages=["sounddevice"])},
+)
+
+SPEECH_ENGINES = EngineCategory(
+    name="Speech Engine",
+    engines={"Faster Whisper": EngineBackend(
+        name="Faster Whisper", extra="faster-whisper", packages=["faster-whisper"], aliases=["whisper"],
+    )},
+)
+
 SERVERS = EngineCategory(
     name="Server",
     engines={"MCP server": EngineBackend(name="MCP server", extra="mcp", packages=["fastmcp"])},
@@ -113,7 +125,8 @@ SERVERS = EngineCategory(
 
 # Keyed by the checkbox-id prefix of the TUI.
 _CATEGORIES: Dict[str, EngineCategory] = {
-    "action": ACTION_DRIVERS, "text": TEXT_ENGINES, "llm": LLM_ENGINES, "server": SERVERS,
+    "action": ACTION_DRIVERS, "text": TEXT_ENGINES, "llm": LLM_ENGINES, "audio": AUDIO_SOURCES,
+    "speech": SPEECH_ENGINES, "server": SERVERS,
 }
 
 ALL_ENGINES: Dict[str, EngineBackend] = {
@@ -128,7 +141,11 @@ _BUNDLES: Dict[str, List[EngineBackend]] = {
     "web": [ACTION_DRIVERS.engines["Selenium"], ACTION_DRIVERS.engines["Playwright"]],
     "vision": list(TEXT_ENGINES.engines.values()),
     "llm": list(LLM_ENGINES.engines.values()),
-    "all": [*ACTION_DRIVERS.engines.values(), *TEXT_ENGINES.engines.values(), *LLM_ENGINES.engines.values()],
+    "speech": [*AUDIO_SOURCES.engines.values(), *SPEECH_ENGINES.engines.values()],
+    "all": [
+        *ACTION_DRIVERS.engines.values(), *TEXT_ENGINES.engines.values(), *LLM_ENGINES.engines.values(),
+        *AUDIO_SOURCES.engines.values(), *SPEECH_ENGINES.engines.values(),
+    ],
 }
 
 

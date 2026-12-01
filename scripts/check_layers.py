@@ -31,6 +31,8 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("locator pipeline", (
         "common.strategies", "common.text_match", "common.elementsource_interface", "common.image_interface",
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",
+        "common.audio_interface", "common.speech_interface", "common.listener",
+        "engines.audio_sources.", "engines.speech_models.",
     )),
     ("agent kernel", (
         "common.agent_core", "common.screen_snapshot", "common.nl_agent", "common.step_curation",

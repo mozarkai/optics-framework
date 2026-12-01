@@ -3,12 +3,14 @@ import pkgutil
 from typing import List
 
 from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.audio_interface import AudioSourceInterface
 from optics_framework.common.base_factory import GenericFactory
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.speech_interface import SpeechInterface
 
 
 class DeviceFactory(GenericFactory[DriverInterface]):
@@ -119,4 +121,22 @@ class LLMFactory(GenericFactory[LLMInterface]):
     @classmethod
     def get_driver(cls, name: List[dict]) -> InstanceFallback[LLMInterface]:
         instances = [cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
+        return InstanceFallback(instances)
+
+
+class AudioSourceFactory(GenericFactory[AudioSourceInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.audio_sources"
+
+    @classmethod
+    def get_driver(cls, name: List[dict]) -> InstanceFallback[AudioSourceInterface]:
+        instances = [cls.create_instance_dynamic(config_dict, AudioSourceInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
+        return InstanceFallback(instances)
+
+
+class SpeechFactory(GenericFactory[SpeechInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.speech_models"
+
+    @classmethod
+    def get_driver(cls, name: List[dict]) -> InstanceFallback[SpeechInterface]:
+        instances = [cls.create_instance_dynamic(config_dict, SpeechInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
         return InstanceFallback(instances)

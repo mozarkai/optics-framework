@@ -59,6 +59,8 @@ _CONFIG_SECTIONS = {
     "elements_sources": [],
     "text_detection": [],
     "image_detection": [],
+    "audio_sources": [],
+    "speech_to_text": [],
     "popup_rules": [],
     "permissions": {},
 }
@@ -373,7 +375,7 @@ class RobotGenerator(TestFrameworkGenerator):
             transformed["text_detection"] = config.get('text_detection', [])
         if config.get('execution_output_path'):
             transformed["execution_output_path"] = config.get('execution_output_path')
-        for key in ("popup_rules", "permissions"):
+        for key in ("audio_sources", "speech_to_text", "popup_rules", "permissions"):
             if config.get(key):
                 transformed[key] = config[key]
         return transformed

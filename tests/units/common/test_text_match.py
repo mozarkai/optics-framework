@@ -1,7 +1,7 @@
-"""find_text: where a text locator appears among OCR detections, the same for every engine."""
+"""find_text and find_spoken: where text appears among OCR detections or spoken words, the same for every engine."""
 import pytest
 
-from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.text_match import TextMatch, find_spoken, find_text
 
 
 def detection(text, left, top, right, bottom):
@@ -88,3 +88,25 @@ def test_find_text(detections, text, strict, found):
 ])
 def test_find_text_does_not_join_separate_controls(text):
     assert find_text(GALAXY_S22, text, strict=True) == []
+
+
+# Whisper's words for "Payment done. Thank you, e-mail sent." with the second each one ended.
+SPOKEN = [(" Payment", 1.2), (" done.", 1.6), (" Thank", 2.1), (" you,", 2.3), (" email", 2.8), (" sent.", 3.1)]
+
+
+@pytest.mark.parametrize(("words", "text", "end"), [
+    pytest.param(SPOKEN, "payment done", 1.6, id="case and punctuation the engine chose"),
+    pytest.param(SPOKEN, "Payment, done!", 1.6, id="punctuation the suite wrote"),
+    pytest.param(SPOKEN, "done thank you", 2.3, id="words across two sentences"),
+    pytest.param(SPOKEN, "e-mail sent", 3.1, id="a word the engine wrote without its hyphen"),
+    pytest.param(SPOKEN, "Pay", None, id="a part of a word"),
+    pytest.param(SPOKEN, "you thank", None, id="words out of order"),
+    pytest.param(SPOKEN, "?!", None, id="text with no word"),
+    pytest.param([], "payment", None, id="nothing said"),
+    pytest.param([("Pay", 0.5), ("Payment", 1.0)], "payment", 1.0, id="the whole word after a shorter one"),
+    pytest.param([("done", 1.0), ("done", 2.0)], "done", 1.0, id="the first time it was said"),
+    pytest.param([("支付", 0.8), ("完成", 1.4)], "支付完成", 1.4, id="a script without spaces"),
+    pytest.param([("₹500", 0.9), ("paid", 1.3)], "500 paid", 1.3, id="a currency symbol"),
+])
+def test_find_spoken(words, text, end):
+    assert find_spoken(words, text) == end

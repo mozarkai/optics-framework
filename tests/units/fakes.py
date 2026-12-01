@@ -1,6 +1,8 @@
-"""Fakes for what the runner and the keywords reach outside the process: a session, an event manager, a phone and a model."""
+"""Fakes for what the runner and the keywords reach outside the process: a session, an event manager, a phone, a model and a sound card."""
 import json
 import os
+import threading
+import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
@@ -387,3 +389,57 @@ class FakeTime:
 
     async def async_sleep(self, seconds):
         self.sleep(seconds)
+
+
+class SoundCard:
+    """``sounddevice`` with a microphone, a loopback input and speakers; the loopback plays ``recording`` from the
+    moment a stream starts, at the speed a real input would, then silence."""
+
+    PortAudioError = type("PortAudioError", (Exception,), {})
+
+    def __init__(self, recording=None, rate=48000):
+        self.recording, self.rate = np.zeros(0, np.float32) if recording is None else recording, rate
+        self.devices = [
+            {"index": 0, "name": "MacBook Pro Microphone", "max_input_channels": 1, "default_samplerate": 48000.0},
+            {"index": 1, "name": "Loopback Audio", "max_input_channels": 2, "default_samplerate": float(rate)},
+            {"index": 2, "name": "MacBook Pro Speakers", "max_input_channels": 0, "default_samplerate": 48000.0},
+        ]
+        self.streams: list[PlayingInput] = []
+
+    def query_devices(self, kind=None):
+        return self.devices[0] if kind == "input" else self.devices
+
+    def InputStream(self, device, samplerate, blocksize, callback, **_):  # noqa: N802 - sounddevice's name
+        recording = self.recording if device == 1 else np.zeros(0, np.float32)
+        stream = PlayingInput(recording, samplerate, blocksize, callback)
+        self.streams.append(stream)
+        return stream
+
+
+class PlayingInput:
+    def __init__(self, recording, rate, blocksize, callback):
+        self.recording, self.rate, self.blocksize, self.callback = recording, rate, blocksize, callback
+        self.playing, self.closed = threading.Event(), False
+        self._player = threading.Thread(target=self._play, daemon=True)
+
+    def start(self):
+        self.playing.set()
+        self._player.start()
+
+    def _play(self):
+        began, played = time.monotonic(), 0
+        while self.playing.is_set():
+            while played + self.blocksize <= (time.monotonic() - began) * self.rate:
+                block = np.zeros((self.blocksize, 1), np.float32)
+                said = self.recording[played:played + self.blocksize]
+                block[:len(said), 0] = said
+                self.callback(block, self.blocksize, None, None)
+                played += self.blocksize
+            time.sleep(self.blocksize / self.rate)
+
+    def stop(self):
+        self.playing.clear()
+        self._player.join()
+
+    def close(self):
+        self.closed = True
