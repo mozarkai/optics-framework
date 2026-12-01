@@ -23,7 +23,7 @@ from optics_framework.common.logging_config import (
     register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
-from optics_framework.common import test_context
+from optics_framework.common import native_locators, test_context
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 TEXT_ONLY_PREFIX = "text_only:"
@@ -342,6 +342,8 @@ def determine_element_type(element):
 
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
+    if native_locators.split(element):
+        return "Native"
     if el.startswith(ID_PREFIX):
         return "XPath"
     if el.endswith((".jpg", ".jpeg", ".png", ".bmp")):
@@ -448,7 +450,7 @@ def xpath_problem(xpath: str) -> Optional[str]:
 
 def resolve_locator(element: str) -> str:
     """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
-    stripped = element.strip()
+    stripped = _without_empty_native_query(element.strip())
     if not stripped.lower().startswith(ID_PREFIX):
         return element
     element_id = stripped[len(ID_PREFIX):].strip()
@@ -1523,7 +1525,7 @@ def bboxes_from_webelements(
     return result
 
 
-_STRUCTURED = ("XPath", "CSS")
+_STRUCTURED = ("XPath", "CSS", "Native")
 
 
 def split_locators(elements: str) -> list[str]:
@@ -1551,11 +1553,15 @@ def _locator_end(text: str, start: int) -> int:
 
 def _structured_end(text: str, start: int) -> tuple[int, bool]:
     """Where an XPath or CSS locator at ``start`` ends, and whether its quotes and brackets all closed."""
-    escapes = determine_element_type(text[start:]) != "XPath"
+    kind = determine_element_type(text[start:])
+    escapes = kind != "XPath"
     depth, quote, i = 0, "", start
     while i < len(text):
         if escapes and text[i] == "\\":
             i += 2
+            continue
+        if kind == "Native" and text.startswith("||", i):
+            i += 2  # a predicate's OR, never two list separators around nothing
             continue
         if text[i] == "|" and depth == 0 and not quote:
             return i, True
@@ -1575,3 +1581,11 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     if char in "])":
         return max(depth - 1, 0), quote
     return depth, quote
+
+
+def _without_empty_native_query(element: str) -> str:
+    """``element``, refused when it names a platform lookup but gives it nothing to look for."""
+    native = native_locators.split(element)
+    if native is not None and not native[1]:
+        raise OpticsError(Code.E0205, message=f"'{element}' names no query; write it as {native[0]}=<query>.")
+    return element

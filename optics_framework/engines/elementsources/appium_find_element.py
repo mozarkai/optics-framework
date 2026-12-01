@@ -4,13 +4,15 @@ from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
 from lxml import etree # type: ignore
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import InvalidSelectorException, NoSuchElementException
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common import native_locators
 from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.engines.drivers.appium_platforms import ANDROID, IOS
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -94,13 +96,15 @@ class AppiumFindElement(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
-        return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
+        return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui()) or self._native_query(element) is not None
 
     def _web_ui(self) -> bool:
         return bool(getattr(self.driver, "is_web_ui", lambda: False)())
 
     def _query(self, element: str, element_type: str) -> tuple[str, str]:
         """How the driver looks ``element`` up; on a TV the app's DOM holds the text."""
+        if element_type == "Native" and (native := self._native_query(element)):
+            return native
         if element_type == "CSS":
             return AppiumBy.CSS_SELECTOR, utils.without_prefix(element, "css=")
         if element_type == "Class":
@@ -127,13 +131,15 @@ class AppiumFindElement(ElementSourceInterface):
             return None
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
-        elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
+        elif self.can_locate(element):
             by, value = self._query(element, element_type)
             position = 0 if index is None else index
             try:
                 found_element = self._find_nth(driver, by, value, position)
             except NoSuchElementException as e:
                 raise ElementNotFound(element, cause=e) from e
+            except InvalidSelectorException as e:
+                raise _RefusedQuery(element, e) from e
             except Exception as e:
                 internal_logger.exception(f"Unexpected error finding element {element}: {e}")
                 raise ElementNotFound(element, cause=e) from e
@@ -287,6 +293,8 @@ class AppiumFindElement(ElementSourceInterface):
                 and located.is_displayed()
                 and self._is_within_screen_bounds(located)
             )
+        except _RefusedQuery:
+            raise
         except (OpticsError, WebDriverException) as e:
             raise_if_session_dead(e)
             return False
@@ -294,6 +302,8 @@ class AppiumFindElement(ElementSourceInterface):
     def _is_located(self, element: str) -> bool:
         try:
             return self.locate(element) is not None
+        except _RefusedQuery:
+            raise
         except (OpticsError, WebDriverException) as e:
             raise_if_session_dead(e)
             return False
@@ -317,4 +327,32 @@ class AppiumFindElement(ElementSourceInterface):
         return self._assert_elements_common(
             elements, timeout, rule, self._is_located_and_displayed,
             error_desc="element visibility assertion", not_found_desc="Elements not visible",
+        )
+
+    #: ``name=<query>`` → the Appium lookup that runs it on each platform. The Android names are written out:
+    #: the client's constants for them are newer than the oldest client pyproject allows, and its UiAutomator one warns.
+    NATIVE_LOOKUPS = {
+        "predicate": {ANDROID: "-android predicate string", IOS: AppiumBy.IOS_PREDICATE},
+        "classchain": {ANDROID: "-android class chain", IOS: AppiumBy.IOS_CLASS_CHAIN},
+        "uiautomator": {ANDROID: "-android uiautomator"},
+    }
+
+    def _native_query(self, element: str) -> tuple[str, str] | None:
+        """The Appium lookup for a ``name=<query>`` locator, or None when this session's platform does not run it."""
+        name, query = native_locators.split(element) or ("", "")
+        if not query or self.driver is None:
+            return None
+        by = self.NATIVE_LOOKUPS.get(name, {}).get(self.driver.native_ui_platform())
+        return (by, query) if by else None
+
+
+class _RefusedQuery(OpticsError):
+    """The device refused a lookup's query, so it never matches: an assertion stops at once instead of waiting."""
+
+    def __init__(self, element: str, error: InvalidSelectorException):
+        super().__init__(
+            Code.E0201,
+            message=f"The device refused '{element}': {plain(error).removeprefix('Message: ')}",
+            hint="Correct the query; the device cannot run it as written.",
+            cause=error,
         )

@@ -20,6 +20,10 @@ class Element:
         return self.node.get("text")
 
     @property
+    def tag_name(self):
+        return self.node.get("class")
+
+    @property
     def rect(self):
         if self.node.get("bounds") is None:
             return {key: int(self.node.get(key)) for key in ("x", "y", "width", "height")}
@@ -36,14 +40,20 @@ class Element:
     def send_keys(self, text):
         self.server.received("send_keys", self.node.get("bounds"), text)
 
+    def click(self):
+        self.server.received("click", self.node.get("bounds"))
+
 
 class AppiumServer:
     """Each command the client sends is logged, then answered from ``answers`` by its name, or by its script's name:
     an exception is raised, a callable is called with the command's arguments, anything else is returned. A script
     that is not a ``mobile:`` command and has no answer of its own runs in the page, answered as ``"page script"``."""
 
-    def __init__(self, answers=None, page="<hierarchy/>", device=None):
+    def __init__(self, answers=None, page="<hierarchy/>", device=None, native=None):
+        """``native`` maps a platform lookup ``(by, query)`` to the XPath of the nodes the device answers with, or to
+        what it does instead: an exception it raises, or a callable it runs. Any other platform lookup finds nothing."""
         self.answers, self.page, self.device = dict(answers or {}), page, dict(device or {})
+        self.native = dict(native or {})
         self.log, self.sessions, self.front = [], 0, None
 
     def received(self, command, *args):
@@ -76,7 +86,14 @@ class AppiumServer:
         return [entry for entry in self.log if entry[0] in names]
 
     def nodes(self, by, value):
-        if by == AppiumBy.CLASS_NAME:
+        if (by, value) in self.native:
+            answer = self.native[(by, value)]
+            if isinstance(answer, BaseException):
+                raise answer
+            value = answer(by, value) if callable(answer) else answer
+        elif by.startswith("-"):
+            return []
+        elif by == AppiumBy.CLASS_NAME:
             value = f"//*[@class='{value}']"
         elif by == AppiumBy.ACCESSIBILITY_ID:
             value = f"//*[@name='{value}']"

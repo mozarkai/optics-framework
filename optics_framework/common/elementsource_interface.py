@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Any, Optional, List, Tuple
 import numpy
+from optics_framework.common import native_locators
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -185,6 +187,15 @@ class ElementSourceInterface(ABC):
         :rtype: list
         """
         pass
+
+    #: The platform lookups this source runs itself, by the prefix a locator names one with
+    #: (``predicate=...``); each value is whatever the source needs to run it. Declaring a
+    #: name here is all a source does to offer a lookup: see ``common/native_locators.py``.
+    NATIVE_LOOKUPS: Mapping[str, Any] = {}
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        native_locators.register(cls.NATIVE_LOOKUPS)
 
 
 class EncodedScreenshotSource(ElementSourceInterface):

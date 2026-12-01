@@ -329,6 +329,7 @@ class Verifier:
         return {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
+            'Native': [el for el in elements_list if types[el] == 'Native'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
         }
 
