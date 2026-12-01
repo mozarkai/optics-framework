@@ -987,6 +987,7 @@ class StrategyManager:
             if locate_result:
                 yielded = True
                 yield locate_result
+                screen_hit = None  # the act on this result failed: a frame from before it must not be used after it
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
@@ -996,11 +997,15 @@ class StrategyManager:
     ) -> tuple[Optional[LocateResult], Optional[ScreenHit]]:
         """The web lookup, with OCR reading the screen in its idle polls; a checked OCR hit ends the lookup early."""
         probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index))
+        found = None
         try:
             with poll_wait.during(probe.wait):
                 found = self._try_strategy_locate(poller, element, element_type, False, None, None, None, None, index)
         finally:
-            probe.close()
+            if found:
+                probe.close()
+            else:
+                probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
         return found, (None if found else probe.hit)
 
     def only_vision_finds(self, element: str) -> bool:
@@ -1365,10 +1370,10 @@ def _ocr_during_polls(strategies: list, element_type: str, element: str) -> tupl
     if element_type != "Text":
         return None, None
     for place, strategy in enumerate(strategies):
-        if isinstance(strategy, TextElementStrategy) and getattr(strategy.element_source, "polls_for_element", False) \
+        if isinstance(strategy, TextElementStrategy) and getattr(strategy.element_source, "polls_for_element", False) is True \
                 and strategy.supports(element_type, strategy.element_source):
-            ocr = next((s for s in strategies[place + 1:] if isinstance(s, TextDetectionStrategy) and s.text_detection is not None
-                        and not _is_unconfigured_ocr(s) and s.supports(element_type, s.element_source) and s.can_assert(element)), None)
+            ocr = next((s for s in strategies[place + 1:] if isinstance(s, TextDetectionStrategy) and _reads_locally(s)
+                        and s.supports(element_type, s.element_source) and s.can_assert(element)), None)
             return (strategy, ocr) if ocr is not None else (None, None)
     return None, None
 
@@ -1378,3 +1383,11 @@ def _from_screen_hit(ocr: "TextDetectionStrategy", element: str, hit: ScreenHit)
     value, annotated_frame = _value_and_frame(ocr.located(hit))
     execution_tracer.log_attempt(ocr, element, "success")
     return LocateResult(value, ocr, annotated_frame=annotated_frame)
+
+
+def _reads_locally(strategy: "TextDetectionStrategy") -> bool:
+    """A configured OCR whose engines all run on this machine: a cloud engine bills (and uploads) every read, so it
+    is never read speculatively."""
+    engines = getattr(strategy.text_detection, "instances", None) or [strategy.text_detection]
+    return strategy.text_detection is not None and not _is_unconfigured_ocr(strategy) \
+        and all(getattr(engine, "runs_locally", True) is True for engine in engines)

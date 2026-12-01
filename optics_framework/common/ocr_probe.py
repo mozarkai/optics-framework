@@ -13,12 +13,15 @@ from typing import Any, Callable, NamedTuple, Optional
 import numpy as np
 
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_liveness import raise_if_session_dead
 
 # A web lookup that answers within this long costs no OCR at all.
 HEAD_START_S = 1.0
 # Speculative reads per lookup, at least READ_GAP_S apart, so a text that never shows costs a bounded amount of CPU.
 MAX_READS = 3
 READ_GAP_S = 1.0
+# When the lookup ends with a read still running, how long to wait for it before the ladder's own OCR reads again.
+FINISH_WAIT_S = 5.0
 # How far the hit's box may change (mean absolute difference, 0-255) and still be the same text.
 BOX_MARGIN_PX = 4
 BOX_TOLERANCE = 12.0
@@ -61,37 +64,61 @@ class OcrProbe:
         self._next_read_at = time.monotonic() + HEAD_START_S
         self._reads = 0
         self._pending: Optional[futures.Future] = None
+        self._started_at = 0.0
+        self._last_read_s = 0.0
         self.hit: Optional[ScreenHit] = None
 
-    def wait(self, pause: float) -> bool:
+    def wait(self, pause: float, left: float) -> bool:
         if self.hit is not None:
             return True
-        if self._pending is None and self._reads < MAX_READS and time.monotonic() >= self._next_read_at:
+        if (self._pending is None and self._reads < MAX_READS and time.monotonic() >= self._next_read_at
+                and left > self._last_read_s):  # a read that cannot finish before the deadline is not started
             self._start_read()
         if self._pending is None:
             time.sleep(pause)
             return False
         done, _ = futures.wait([self._pending], timeout=pause)
-        if not done:
-            return False
-        found, self._pending = self._outcome(self._pending), None
-        if found is not None and region_unchanged(found.frame, self._capture(), found.box):
-            self.hit = found
-            return True
-        return False
+        return bool(done) and self._take_result()
+
+    def finish(self) -> None:
+        """The lookup ended without its element: a read still running is waited for (up to FINISH_WAIT_S) and kept if
+        its box still holds, so the ladder's OCR does not read the same screen again beside it."""
+        if self.hit is None and self._pending is not None:
+            done, _ = futures.wait([self._pending], timeout=FINISH_WAIT_S)
+            if done:
+                self._take_result()
+        self.close()
 
     def close(self) -> None:
-        """The lookup is over: a read not started yet is cancelled; one already running finishes and is dropped."""
+        """A read not started yet is cancelled; one already running finishes on its own and is dropped."""
         if self._pending is not None:
             self._pending.cancel()
             self._pending = None
 
+    def _take_result(self) -> bool:
+        found, self._pending = self._outcome(self._pending), None
+        self._last_read_s = time.monotonic() - self._started_at
+        if found is not None and region_unchanged(found.frame, self._frame(), found.box):
+            self.hit = found
+            return True
+        return False
+
     def _start_read(self) -> None:
         self._reads += 1
-        self._next_read_at = time.monotonic() + READ_GAP_S
-        frame = self._capture()
+        self._started_at = time.monotonic()
+        self._next_read_at = self._started_at + READ_GAP_S
+        frame = self._frame()
         if frame is not None:
             self._pending = _worker.submit(copy_context().run, self._recognise, frame)
+
+    def _frame(self) -> Any:
+        """A new capture, or None when it failed: a failed screenshot must not end the web lookup it rides along."""
+        try:
+            return self._capture()
+        except Exception as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"Capture for a speculative OCR read failed: {e}")
+            return None
 
     @staticmethod
     def _outcome(future: futures.Future) -> Optional[ScreenHit]:
