@@ -1,6 +1,6 @@
 import time
 from typing import Optional
-from optics_framework.common import utils
+from optics_framework.common import run_timing, utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource
@@ -157,7 +157,8 @@ class AppManagement:
         while (found := _pick_window(titles := self.driver.window_titles(), title)) is None:
             if time.monotonic() >= deadline:
                 raise _no_window(title, titles)
-            time.sleep(_WINDOW_POLL_S)
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(_WINDOW_POLL_S)
         self.driver.switch_window(found)
         if event_name:
             self.session.event_sdk.capture_event(event_name)

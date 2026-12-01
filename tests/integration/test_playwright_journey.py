@@ -110,6 +110,10 @@ def test_suite_replays_a_sign_in_journey(tmp_path):
         "Assert Presence,Sign in",
     ])
     assert run_project(project, use_printer=False) is True
+    report = json.loads((tmp_path / "execution_output" / "timing.json").read_text(encoding="utf-8"))
+    assert report["buckets"]["screenshot"]["calls"] == report["driver_commands"]["Page.screenshot"]["calls"]
+    stale_sign_in = next(row for row in report["keywords"] if row["keyword"] == "Press Element")
+    assert stale_sign_in["buckets"]["wait"]["s"] > stale_sign_in["buckets"]["optics"]["s"]
 
 
 def test_a_missing_css_element_fails_the_run(tmp_path):

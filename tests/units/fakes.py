@@ -51,7 +51,14 @@ class RecordingEvents:
 
     def records(self):
         """Each event without its ids and times, which a test cannot know."""
-        return [{k: v for k, v in event.model_dump().items() if k not in UNTIMED} for event in self.events]
+        return [_untimed(event.model_dump()) for event in self.events]
+
+
+def _untimed(record):
+    kept = {k: v for k, v in record.items() if k not in UNTIMED}
+    if "timing" in (record.get("extra") or {}):
+        kept["extra"] = {k: v for k, v in record["extra"].items() if k != "timing"}
+    return kept
 
 
 def given(value):

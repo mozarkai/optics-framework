@@ -1,6 +1,10 @@
 from abc import ABC, abstractmethod
 from typing import Literal, Optional, Tuple, Any
 
+from optics_framework.common import run_timing
+
+_TIMED_METHODS = ("element_exist", "find_element", "assert_elements")
+
 
 class ImageInterface(ABC):
     """
@@ -12,7 +16,16 @@ class ImageInterface(ABC):
 
     Implementers should handle specific input types (e.g., image bytes, file paths)
     and reference data as needed.
+
+    Each call a subclass makes to ``element_exist``, ``find_element`` or
+    ``assert_elements`` counts as image time in the run's timing report.
     """
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        for name in _TIMED_METHODS:
+            if name in cls.__dict__:
+                setattr(cls, name, run_timing.timed_method(run_timing.IMAGE, cls.__dict__[name]))
 
     @abstractmethod
     def element_exist(

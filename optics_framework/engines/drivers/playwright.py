@@ -23,7 +23,7 @@ from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.async_utils import run_async
-from optics_framework.common import utils
+from optics_framework.common import run_timing, utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.drivers.electron_app import ElectronApp
@@ -196,7 +196,9 @@ class Playwright(DriverInterface):
 
     def run(self, coro, timeout_s: float | None = None):
         """Run a Playwright coroutine on the shared loop, bounded by ``timeout_s`` or ``action_timeout_ms``."""
-        return run_async(coro, timeout=self._action_timeout_s() if timeout_s is None else timeout_s)
+        bucket, name = run_timing.playwright_call(coro)
+        with run_timing.timed(bucket, name):
+            return run_async(coro, timeout=self._action_timeout_s() if timeout_s is None else timeout_s)
 
     def _settle_timeout_s(self) -> float:
         return int(self._setting("settle_timeout_ms", self.DEFAULT_SETTLE_TIMEOUT_MS)) / 1000

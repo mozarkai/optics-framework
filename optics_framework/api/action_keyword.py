@@ -6,6 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
+from optics_framework.common import run_timing
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
@@ -574,7 +575,8 @@ class ActionKeyword:
             return False
         if not isinstance(element, str) or not self.strategy_manager.only_vision_finds(element):
             return False
-        time.sleep(LOCATE_POLL_S)
+        with run_timing.timed(run_timing.WAIT):
+            time.sleep(LOCATE_POLL_S)
         drop_held_frames()
         return True
 
@@ -1094,7 +1096,8 @@ class ActionKeyword:
         start_time = time.time()
         while time.time() - start_time < timeout:
             self.driver.swipe(center_x, center_y, "up", swipe_length, event_name=event_name)
-            time.sleep(1)
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(1)
 
             current_hash = self._safe_pagesource_hash()
             remaining = timeout - (time.time() - start_time)
@@ -1254,7 +1257,8 @@ class ActionKeyword:
             if time.monotonic() >= deadline:
                 raise OpticsError(Code.E0201, message=f"{element_label(element)} did not appear after {moving} for {timeout}s.")
             move()
-            time.sleep(UNTIL_SETTLE_S)
+            with run_timing.timed(run_timing.WAIT):
+                time.sleep(UNTIL_SETTLE_S)
 
     def scroll_from_element(self, element: str, direction: str, scroll_length: str, aoi_x: str = "0", aoi_y: str = "0",
                             aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None,
@@ -1469,7 +1473,8 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        with run_timing.timed(run_timing.WAIT):
+            time.sleep(int(duration))
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """
