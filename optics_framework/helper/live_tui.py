@@ -9,6 +9,7 @@ accumulate in a scrollable history pane above that auto-scrolls to the newest en
 import asyncio
 import functools
 import os
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -45,6 +46,7 @@ from optics_framework.helper.live import (
 
 
 _STATUS_HINT = "/help · /quit · Tab complete · Ctrl-K keywords · Ctrl-N AI mode"
+MAX_QUEUED_COMMANDS = 20
 
 # Style class for secondary / muted text, reused across history and overlays.
 _META = "class:meta"
@@ -97,7 +99,15 @@ Keys
   Ctrl-N         Toggle natural-language (AI) mode
   Ctrl-X         Abort a running AI run (stops at the next step)
   Esc            Close any popup or the keyword browser
-  Ctrl-C         Quit
+  Ctrl-C         Clear queued commands; stop an AI run at its next step
+  Ctrl-D         Quit (waits for the current action)
+
+Commands submitted while busy wait in order (up to 20 pending commands).
+A failed action clears pending commands. An active keyword finishes before the
+next command or shutdown; Ctrl-C cannot interrupt a device call already running.
+The device picker pauses the queue; Esc cancels it and clears pending commands.
+A failed /save pauses the queue. Retry /save to resume, or Ctrl-C to discard
+pending commands (the recording is kept).
 
 Press Esc to close this help.
 """
@@ -234,6 +244,11 @@ class LiveTUI:
         self.controller = controller
         self.entries: List[ActionResult] = []
         self._busy = False
+        self._commands: deque[tuple[str, bool]] = deque()
+        self._queue_generation = 0
+        self._exit_when_idle = False
+        self._stopping = False
+        self._queue_pause: Optional[str] = None
         self._quit_armed = False
         # Set to the (test_case, module_name) of the last /save that hit a name
         # conflict; re-running the identical /save then confirms the append.
@@ -352,6 +367,8 @@ class LiveTUI:
             ("class:status.device", device),
             ("class:status.sep", "  ·  "),
             mode,
+            ("class:status", f"  ·  {len(self._commands)} queued"),
+            ("class:status", f"  ·  paused: {self._queue_pause}" if self._queue_pause else ""),
             ("class:status.sep", "  ·  "),
             ("class:status", _STATUS_HINT),
         ]
@@ -380,7 +397,12 @@ class LiveTUI:
         self.overlay_active = True
         self.popup_active = False
 
-    def close_overlays(self) -> None:
+    def close_overlays(self, *, selected: bool = False) -> None:
+        if self._queue_pause == "device":
+            if selected:
+                self._queue_pause = None
+            else:
+                self._clear_commands("device selection cancelled")
         self.overlay_active = False
         self.popup_active = False
         get_app().invalidate()
@@ -570,7 +592,7 @@ class LiveTUI:
         if self.overlay_items and self.overlay_on_select:
             _label, value = self.overlay_items[self.overlay_index]
             callback = self.overlay_on_select
-            self.close_overlays()
+            self.close_overlays(selected=True)
             callback(value)
 
     def _build_key_bindings(self) -> KeyBindings:
@@ -637,6 +659,9 @@ class LiveTUI:
             self.close_overlays()
 
         @kb.add("c-c")
+        def _(event):
+            self._cancel_commands()
+
         @kb.add("c-d")
         def _(event):
             self._request_quit()
@@ -656,17 +681,76 @@ class LiveTUI:
         text = text.strip()
         if not text:
             return
-        if self._busy:
-            self._info("Busy — wait for the current action to finish.")
+        if text.lower() in ("quit", "exit", "/quit", "/exit"):
+            self._request_quit()
             return
+        if self._stopping:
+            return
+        if self._exit_when_idle:
+            self._info("Waiting for the current action before quitting.")
+            return
+        if self._queue_pause == "save" and text.split(maxsplit=1)[0].lower() == "/save":
+            self._handle_command(text)
+            self._drain_commands()
+            get_app().invalidate()
+            return
+        if len(self._commands) >= MAX_QUEUED_COMMANDS:
+            self._info(f"Queue full ({MAX_QUEUED_COMMANDS} commands); command not accepted.", raw=text)
+            return
+        self._commands.append((text, self._nl_mode))
+        self._drain_commands()
+        get_app().invalidate()
+
+    def _drain_commands(self) -> None:
+        while self._commands and not self._busy and not self._exit_when_idle and not self._stopping and not self._queue_pause:
+            text, nl_mode = self._commands.popleft()
+            self._dispatch(text, nl_mode)
+
+    def _dispatch(self, text: str, nl_mode: bool) -> None:
         if text.startswith("/"):
             self._handle_command(text)
-        elif text.lower() in ("quit", "exit"):
-            self._handle_command("/quit")
-        elif self._nl_mode:
+        elif nl_mode:
             self._run_nl_async(text)
         else:
             self._run_keyword_async(text)
+
+    def _clear_commands(self, reason: str) -> None:
+        self._queue_generation += 1
+        if self._queue_pause == "device":
+            self.overlay_active = False
+        self._queue_pause = None
+        self._save_armed = None
+        count = len(self._commands)
+        self._commands.clear()
+        if count:
+            self._info(f"Cleared {count} queued command(s): {reason}.")
+
+    def _cancel_commands(self) -> None:
+        self._clear_commands("cancelled")
+        if self._nl_running:
+            self._abort_nl()
+        elif self._busy:
+            self._info("Current action is still running; waiting for it to finish.")
+        get_app().invalidate()
+
+    def _finish_command(self, failed: bool = False) -> None:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            # Cancelling the await does not stop its executor thread. Never release
+            # the device or dispatch more work while the application is shutting down.
+            self._stopping = True
+            self._nl_abort = True
+            self._clear_commands("session is stopping")
+            return
+        self._busy = False
+        if failed:
+            self._clear_commands("previous action failed or was aborted")
+        if self._exit_when_idle:
+            self._exit_when_idle = False
+            self._request_quit()
+        else:
+            self._drain_commands()
+        get_app().invalidate()
 
     def _run_keyword_async(self, text: str) -> None:
         pending = ActionResult(raw=text, status=ActionStatus.RUNNING)
@@ -688,8 +772,7 @@ class LiveTUI:
                 pending.status = ActionStatus.FAIL
                 pending.message = f"{type(exc).__name__}: {exc}"
             finally:
-                self._busy = False
-                app.invalidate()
+                self._finish_command(pending.status == ActionStatus.FAIL)
 
         app.create_background_task(task())
         app.invalidate()
@@ -784,9 +867,8 @@ class LiveTUI:
                 header.status = ActionStatus.FAIL
                 header.message = f"{type(exc).__name__}: {exc}"
             finally:
-                self._busy = False
                 self._nl_running = False
-                app.invalidate()
+                self._finish_command(header.status == ActionStatus.FAIL)
 
         app.create_background_task(task())
         app.invalidate()
@@ -814,6 +896,7 @@ class LiveTUI:
         tokens = arg.split()
         if len(tokens) != 2:
             self._info("Usage: /save <test_case> <module_name>")
+            self._pause_for_save()
             return
         test_case, module_name = tokens
         allow_append = self._save_armed == (test_case, module_name)
@@ -828,12 +911,15 @@ class LiveTUI:
                 f"{existing} already exist(s). Re-run the same /save to append, "
                 "or run /save with a different name."
             )
+            self._pause_for_save()
             return
         except Exception as exc:  # noqa: BLE001
             self._save_armed = None
             self._info(f"Save failed: {exc}")
+            self._pause_for_save()
             return
         self._save_armed = None
+        self._queue_pause = None
         verb = "Appended" if (result.appended_module or result.appended_test_case) else "Saved"
         self._info(
             f"{verb} {result.step_count} step(s) → module '{result.module_name}' in "
@@ -843,12 +929,17 @@ class LiveTUI:
             count = len(os.listdir(result.artifacts_path))
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
 
+    def _pause_for_save(self) -> None:
+        self._queue_pause = "save"
+        self._info("Queue paused. Retry /save to resume, or Ctrl-C to clear pending commands; the recording is kept.")
+
     def _cmd_device(self, arg: str) -> None:
         if not self.controller.supports_device_switching():
             self._info(
                 f"Device switching is available for Appium sessions only — this session "
                 f"uses {self.controller.driver_type}."
             )
+            self._clear_commands("device switch unavailable")
             return
         if arg:
             self._switch_device(arg)
@@ -856,6 +947,7 @@ class LiveTUI:
         devices = self.controller.list_devices()  # list of (udid, platform)
         if not devices:
             self._info("No connected devices found (adb / idevice_id).")
+            self._clear_commands("no device available")
             return
         active = self.controller.active_target()
         items: List[Tuple[str, str]] = []
@@ -864,17 +956,29 @@ class LiveTUI:
             if active.endswith(udid):
                 label += "  (active)"
             items.append((label, udid))
+        self._queue_pause = "device"
         self.open_overlay("Select device", items, self._switch_device)
         get_app().invalidate()
 
-    def _switch_device(self, serial: str) -> None:
+    def _switch_device(self, serial: str, *, launch: bool = False) -> None:
         self._info(f"Switching to device {serial}…")
-        try:
-            self.controller.switch_device(serial)
-        except Exception as exc:  # noqa: BLE001
-            self._info(f"Device switch failed: {exc}")
-            return
-        self._info(f"Active device is now {serial}")
+        self._busy = True
+        generation = self._queue_generation
+
+        async def task() -> None:
+            failed = False
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self.controller.switch_device, serial)
+                self._info(f"Active device is now {serial}")
+                if launch and not self._exit_when_idle and generation == self._queue_generation:
+                    self._commands.appendleft(("launch_app", False))
+            except Exception as exc:  # noqa: BLE001
+                failed = True
+                self._info(f"Device switch failed: {exc}")
+            finally:
+                self._finish_command(failed)
+
+        get_app().create_background_task(task())
 
     def _cmd_elements(self, _arg: str) -> None:
         names = self.controller.element_names()
@@ -894,9 +998,6 @@ class LiveTUI:
         get_app().invalidate()
 
     def _cmd_screenshot(self, _arg: str) -> None:
-        if self._busy:
-            self._info("Busy — wait for the current action to finish.")
-            return
         self._busy = True
         app = get_app()
         pending = ActionResult(raw="/screenshot", status=ActionStatus.RUNNING)
@@ -912,8 +1013,7 @@ class LiveTUI:
                 pending.status = ActionStatus.FAIL
                 pending.message = f"Screenshot failed: {exc}"
             finally:
-                self._busy = False
-                app.invalidate()
+                self._finish_command(pending.status == ActionStatus.FAIL)
 
         app.create_background_task(task())
         app.invalidate()
@@ -926,6 +1026,13 @@ class LiveTUI:
         self._request_quit()
 
     def _request_quit(self) -> None:
+        self._clear_commands("quitting")
+        if self._busy:
+            self._exit_when_idle = True
+            if self._nl_running:
+                self._abort_nl()
+            self._info("Waiting for the current action before quitting.")
+            return
         if not self.controller.saved and self.controller.recorded and not self._quit_armed:
             self._quit_armed = True
             self._info(
@@ -951,7 +1058,7 @@ class LiveTUI:
 
     async def _auto_init_device(self, serial: str, loop, app) -> None:
         """Switch to a freshly connected device and launch the app (best effort)."""
-        if self._busy:
+        if self._busy or self._exit_when_idle or self._stopping or self._queue_pause:
             self._info(
                 f"New device detected: {serial} — run /device to switch when ready"
             )
@@ -959,12 +1066,7 @@ class LiveTUI:
             return
         self._info(f"New device connected: {serial} — initializing…")
         app.invalidate()
-        try:
-            await loop.run_in_executor(None, self.controller.switch_device, serial)
-            self._info(f"Active device: {serial}")
-            self._run_keyword_async("launch_app")
-        except Exception as exc:  # noqa: BLE001 - reported to the user and never crashes
-            self._info(f"Auto-init for {serial} failed: {exc}")
+        self._switch_device(serial, launch=True)
         app.invalidate()
 
     def _start_device_monitor(self) -> None:
