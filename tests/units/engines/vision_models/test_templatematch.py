@@ -65,6 +65,30 @@ class TestOtherScreenSize:
         assert make_helper(scale_range=[0.45, 1.0])._match_template_fast(frame, template, 0.85, None)
 
 
+class TestPerfectMatch:
+    def test_low_contrast_exact_copy_matches_at_full_confidence(self, rng):
+        # The lower the template's contrast, the further an identical patch
+        # lands below 1.0, so any fixed epsilon would reopen the bug here.
+        template = rng.integers(120, 136, (42, 60, 3), dtype=np.uint8)
+        frame = noise(rng, 220, 280, 3)
+        y, x = 60, 80
+        frame_with(frame, template, [(y, x)])
+
+        found = make_helper()._match_template_fast(frame, template, 1.0, None)
+
+        assert found is not None
+        assert found[1] == (x + 30, y + 21)
+
+    def test_one_changed_pixel_is_not_a_perfect_match(self, rng):
+        template = noise(rng, 16, 24, 3)
+        frame = noise(rng, 120, 150, 3)
+        y, x = 40, 50
+        frame_with(frame, template, [(y, x)])
+        frame[y + 8, x + 12] ^= np.uint8(1)
+
+        assert make_helper()._match_template_fast(frame, template, 1.0, None) is None
+
+
 class TestElementExist:
     def test_offset_applied_to_fast_path_center(self, rng, helper):
         template = noise(rng, 16, 24, 3)
@@ -89,6 +113,24 @@ class TestFindElement:
             return helper
 
         return _make
+
+    def test_exact_copy_found_at_full_confidence(self, templated):
+        # The correlation peak for an identical patch lands just below 1.0; a
+        # raw comparison made the top of the range impossible to satisfy.
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            template = noise(rng, 16, 24, 3)
+            frame = noise(rng, 120, 150, 3)
+            y, x = 40, 50
+            frame_with(frame, template, [(y, x)])
+            name = f"perfect-{seed}.png"
+            helper = templated(name, template)
+
+            found, center, bbox = helper.find_element(frame, name, confidence_level=1.0)
+
+            assert found is True, f"exact copy missed at seed {seed}"
+            assert center == (x + 12, y + 8)
+            assert bbox == ((x, y), (x + 24, y + 16))
 
     def test_index_miss_returns_none_not_sift_false_positive(self, rng, templated):
         template = noise(rng, 16, 24, 3)

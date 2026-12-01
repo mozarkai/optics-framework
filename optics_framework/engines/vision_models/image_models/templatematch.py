@@ -28,6 +28,12 @@ _REFINE_CAP = 64
 _COARSE_SIDE = 24
 _COARSE_SLACK = 0.1
 _COARSE_FIDELITY = 0.8
+# An identical patch correlates at ~1.0 even at full resolution; this floor only
+# keeps look-alikes out of the bounded verification pass, which then demands
+# exact pixels. The deficit grows as contrast falls (a low-contrast copy can sit
+# around 0.994), so it mirrors the coarse pass's slack rather than assuming a
+# near-perfect score.
+_EXACT_PEAK_FLOOR = 1.0 - _COARSE_SLACK
 _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
@@ -134,6 +140,12 @@ def _refine_scale(
     return max(scored)[1] if scored else scale
 
 
+def _pixels_match(frame: np.ndarray, template: np.ndarray, hit: _Hit) -> bool:
+    """True when ``hit`` covers a frame region identical to ``template``."""
+    region = frame[hit.y : hit.y + hit.h, hit.x : hit.x + hit.w]
+    return region.shape == template.shape and np.array_equal(region, template)
+
+
 def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
     """The strongest hit, or the ``index``-th in reading order."""
     if not hits:
@@ -208,18 +220,51 @@ class TemplateMatchingHelper(ImageInterface):
         when it finds nothing does a second pass sweep ``scale_range``. That
         pass runs on contrast-equalised images, which keeps the many trial
         scales from lifting look-alike icons over the bar.
+
+        ``confidence_level >= 1.0`` asks for a pixel-perfect match. Normalised
+        correlation cannot express that: it is computed in float32 and an
+        identical patch lands a little below 1.0 (the deficit grows as the
+        template's contrast falls), so the comparison could never be satisfied.
+        Such calls search at full resolution and verify the candidate pixel for
+        pixel instead, only at the template's own size -- a resized template is
+        not the same image.
         """
         th, tw = template.shape[:2]
         if th == 0 or tw == 0:
             return None
         frame_gray = _gray(frame)
         template_gray = _gray(template)
+        if confidence_level >= 1.0:
+            return self._search_exact(frame_gray, template_gray, index)
         found = self._search(frame_gray, template_gray, confidence_level, index, (1.0,))
         if found is None:
             found = self._search(
                 _equalize(frame_gray), _equalize(template_gray), confidence_level, index, self._scales
             )
         return found
+
+    def _search_exact(
+        self, frame: np.ndarray, template: np.ndarray, index: int | None
+    ) -> _MatchResult | _IndexMiss | None:
+        """Pixel-identical copies of ``template`` at its own size, in reading order."""
+        th, tw = template.shape[:2]
+        if not _fits(template, frame):
+            return None
+        res = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+        peaks = self._distinct_peaks(res, _EXACT_PEAK_FLOOR, tw, th)
+        # Exact copies score highest, so the cap cannot hide one behind a
+        # near-lookalike and lets verification stay bounded on repeated UI.
+        top = sorted(peaks, key=lambda p: -res[p[1], p[0]])[:_REFINE_CAP]
+        hits = []
+        for x, y in top:
+            hit = _Hit(x, y, tw, th, float(res[y, x]))
+            if _pixels_match(frame, template, hit):
+                hits.append(hit)
+        hit = _pick(hits, index)
+        if not isinstance(hit, _Hit):
+            return hit
+        internal_logger.debug("Template matched exactly at (%d, %d).", hit.x, hit.y)
+        return True, (hit.x + tw // 2, hit.y + th // 2), ((hit.x, hit.y), (hit.x + tw, hit.y + th))
 
     def _search(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
@@ -380,7 +425,8 @@ class TemplateMatchingHelper(ImageInterface):
         matches exist but ``index`` selects none of them -- not-found, never a
         SIFT false positive. ``confidence_level`` is a correlation threshold
         here (higher = stricter) but a Lowe ratio factor in ``_sift_match``
-        (higher = more lenient).
+        (higher = more lenient); ``1.0`` asks the fast path for a pixel-perfect
+        same-size match.
         """
         if input_data is None:
             raise ValueError("Input data is None.")
