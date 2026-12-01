@@ -587,6 +587,7 @@ def test_a_journey_reaches_the_fields_and_buttons_inside_an_iframe(tmp_path):
         "Assert Visibility,frame=#terms >> Terms of sale",
         "Scroll,down",
         "Assert Visibility,frame=#terms >> Agree",
+        "Assert Visibility,frame=#terms >> Fine print",
         "Press Element,frame=#terms >> Agree",
         "Assert Presence,agreed",
     ])
@@ -621,14 +622,16 @@ async def test_mcp_lists_an_iframes_elements_on_the_page_and_fills_them():
             # The frame's button is drawn under the page's own, so its row is placed there too.
             assert pays[1]["bounds"][1] > pays[0]["bounds"][3]
             # The terms iframe runs past the bottom of the page: a row is on screen only where the page shows it,
-            # and a visibility check does not count a match below the fold.
-            terms = {el["label"]: el.get("offscreen", False) for el in rows if el["label"] in ("Terms of sale", "Agree")}
-            assert terms == {"Terms of sale": False, "Agree": True}
-            hidden = await client.call_tool(
-                "assert_visibility",
-                {"session_id": session_id, "elements": "frame=#terms >> Agree", "timeout_str": "1", "fail": "False"},
-            )
-            assert hidden.content[0].text.lower() == "false"
+            # and a visibility check does not count a match below the fold. Fine print's own box shows only its lower
+            # part, which lies below the fold, so neither its rect nor the frame's part of the page is enough alone.
+            labels = ("Terms of sale", "Agree", "Fine print")
+            terms = {el["label"]: el.get("offscreen", False) for el in rows if el["label"] in labels}
+            assert terms == {"Terms of sale": False, "Agree": True, "Fine print": True}
+            for element in ("frame=#terms >> Agree", "frame=#terms >> Fine print"):
+                hidden = await client.call_tool(
+                    "assert_visibility", {"session_id": session_id, "elements": element, "timeout_str": "1", "fail": "False"}
+                )
+                assert hidden.content[0].text.lower() == "false"
 
             await client.call_tool("enter_text", {"session_id": session_id, "element": card[1][1], "text": "4242"})
             await client.call_tool("press_element", {"session_id": session_id, "element": pays[1]["loc"]})

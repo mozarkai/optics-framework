@@ -65,10 +65,10 @@ def names_frame(element: str) -> bool:
     return element.strip()[: len(FRAME_PREFIX)].lower() == FRAME_PREFIX
 
 
-def shown_region(iframe: Any, box: dict[str, float], run: Callable) -> utils.Region | None:
-    """Where on the page the ``iframe`` element at ``box`` (its bounding box, in page coordinates) shows, less what
-    its own document clips; ``None`` when none of it does."""
-    part = run(iframe.evaluate(utils.SHOWN_PART_JS))
+def shown_region(element: Any, box: dict[str, float], run: Callable) -> utils.Region | None:
+    """Where on the page the ``element`` at ``box`` (its bounding box, in page coordinates) shows, less what its own
+    document clips; ``None`` when none of it does."""
+    part = run(element.evaluate(utils.SHOWN_PART_JS))
     if part is None:
         return None
     return (box["x"] + part[0], box["y"] + part[1], box["x"] + part[2], box["y"] + part[3])
@@ -176,8 +176,8 @@ def _nth_match(locator: Any, index: int, visible_only: bool, on_screen: bool, ru
 def _on_page(locator: Any, visible: list[int], run: Callable) -> list[int]:
     """Of the matches on their frame's screen, those on the page's.
 
-    A frame's screen is its own viewport, so an element inside an iframe below the fold passes the frame's check;
-    it must also fall inside the part of the page every enclosing iframe shows.
+    A frame's screen is its own viewport, so an element inside an iframe below the fold passes the frame's check; the
+    part of it the frame shows must also fall inside the part of the page every enclosing iframe shows.
     """
     handles = run(locator.element_handles())
     try:
@@ -187,11 +187,15 @@ def _on_page(locator: Any, visible: list[int], run: Callable) -> list[int]:
         if frame is None or frame.parent_frame is None:
             return visible
         region = frame_region(frame, run)
-        boxes = {i: run(handles[i].bounding_box()) for i in visible} if region is not None else {}
+        parts: dict[int, utils.Region | None] = {}
+        if region is not None:
+            for i in visible:
+                box = run(handles[i].bounding_box())
+                parts[i] = None if box is None else shown_region(handles[i], box, run)
     finally:
         for handle in handles:
             run(handle.dispose())
-    return [i for i in visible if boxes.get(i) is not None and utils.intersect(region, utils.region_of(boxes[i])) is not None]
+    return [i for i in visible if utils.intersect(region, parts.get(i)) is not None]
 
 
 def find(

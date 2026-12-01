@@ -1610,6 +1610,11 @@ def region_of(rect: dict[str, float]) -> Region:
     return (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
 
 
+def shifted(region: Region, dx: float, dy: float) -> Region:
+    """``region`` moved by ``(dx, dy)``."""
+    return (region[0] + dx, region[1] + dy, region[2] + dx, region[3] + dy)
+
+
 def intersect(a: Region | None, b: Region | None) -> Region | None:
     """The part two regions share, or ``None`` when there is none."""
     if a is None or b is None:

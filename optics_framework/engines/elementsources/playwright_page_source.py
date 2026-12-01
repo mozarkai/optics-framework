@@ -49,7 +49,8 @@ BOUNDS_JS = r"""
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
-    const shows = (el, rect) => {
+    // The part of the element its document shows, as [left, top, right, bottom], or null.
+    const shown = (el, rect) => {
         let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
         for (let node = el.parentElement; node; node = node.parentElement) {
             if (window.getComputedStyle(node).overflow === 'visible') continue;
@@ -59,7 +60,7 @@ BOUNDS_JS = r"""
         }
         [top, left] = [Math.max(top, view[0]), Math.max(left, view[1])];
         [bottom, right] = [Math.min(bottom, view[2]), Math.min(right, view[3])];
-        return bottom > top && right > left;
+        return bottom > top && right > left ? [left, top, right, bottom] : null;
     };
     // What a form control holds now; a password only says that it is filled.
     const holds = (el) => {
@@ -85,9 +86,10 @@ BOUNDS_JS = r"""
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const style = window.getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none') return null;
+            const part = shown(el, rect);
             return {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
-                offscreen: !shows(el, rect),
+                offscreen: part === null, shown: part,
                 pointer: style.cursor === 'pointer',
                 ...holds(el),
             };
@@ -1219,7 +1221,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return self._placement.frame if self._placement is not None else self._require_page()
 
     def _on_page(self, rects: list[dict[str, Any] | None] | None) -> list[dict[str, Any] | None] | None:
-        """Frame-relative rects moved onto the page; off screen when outside the part of the page the frame shows in."""
+        """Frame-relative rects moved onto the page; off screen when the part of a row its frame shows falls outside the
+        part of the page the frame shows in (the two can show different parts of one row)."""
         placement = self._placement
         if placement is None or rects is None:
             return rects
@@ -1227,7 +1230,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         for rect in rects:
             if isinstance(rect, dict):
                 rect = {**rect, "x": rect["x"] + placement.x, "y": rect["y"] + placement.y}
-                if utils.intersect(placement.clip, utils.region_of(rect)) is None:
+                part = rect.get("shown")
+                if part is not None and utils.intersect(placement.clip, utils.shifted(part, placement.x, placement.y)) is None:
                     rect["offscreen"] = True
             placed.append(rect)
         return placed
