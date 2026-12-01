@@ -12,7 +12,7 @@ from typing import Any
 
 try:
     from opentelemetry import trace
-    from opentelemetry.trace import SpanKind, Status, StatusCode
+    from opentelemetry.trace import Status, StatusCode
 except ImportError:  # an older fastapi does not bring the API along; then no step is traced
     trace = None
 
@@ -33,15 +33,15 @@ def failed(span: Any, kind: str) -> None:
     span.set_status(Status(StatusCode.ERROR))
 
 
-def _span(name: str, attributes: dict[str, Any], **kwargs: Any) -> contextlib.AbstractContextManager[Any]:
-    return contextlib.nullcontext() if _TRACER is None else _traced(_TRACER, name, attributes, kwargs)
+def _span(name: str, attributes: dict[str, Any]) -> contextlib.AbstractContextManager[Any]:
+    return contextlib.nullcontext() if _TRACER is None else _traced(_TRACER, name, attributes)
 
 
 @contextlib.contextmanager
-def _traced(tracer: Any, name: str, attributes: dict[str, Any], kwargs: dict[str, Any]) -> Iterator[Any]:
+def _traced(tracer: Any, name: str, attributes: dict[str, Any]) -> Iterator[Any]:
     # An exception's message can hold a typed value, so only its code is kept.
     with tracer.start_as_current_span(
-        name, attributes=attributes, record_exception=False, set_status_on_exception=False, **kwargs,
+        name, attributes=attributes, record_exception=False, set_status_on_exception=False,
     ) as span:
         try:
             yield span
@@ -56,9 +56,9 @@ def step_span(number: int, verb: str) -> contextlib.AbstractContextManager[Any]:
 
 
 def tool_span(keyword: str) -> contextlib.AbstractContextManager[Any]:
-    """One keyword call of a step, as an execute-tool span."""
+    """One keyword call of a step, as an execute-tool span (kind ``INTERNAL``, the API's default)."""
     attributes = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": keyword}
-    return _span(f"execute_tool {keyword}", attributes, kind=SpanKind.INTERNAL)
+    return _span(f"execute_tool {keyword}", attributes)
 
 
 def end_step(span: Any, step: Any) -> None:

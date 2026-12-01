@@ -1,4 +1,6 @@
 import asyncio
+import importlib.util
+import sys
 
 import pytest
 
@@ -12,8 +14,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
-from optics_framework.common import expose_api
-from optics_framework.common.agent_core import AgentSession, keyword_catalog
+from optics_framework.common import expose_api, step_trace
+from optics_framework.common.agent_core import Action, AgentSession, Fail, keyword_catalog
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper import mcp_server
 
@@ -137,3 +139,35 @@ def test_no_span_holds_a_typed_password_or_any_error_message(screen, spans):
             assert SECRET not in str(dict(span.attributes))
             assert not span.events
             assert span.status.description is None
+
+
+def test_an_unknown_verb_is_refused_inside_a_span_that_does_not_name_it(screen, spans):
+    agent = mcp_server._STATES[SID].session
+    acting = agent.act(Action(SECRET))
+    with pytest.raises(Fail):
+        asyncio.run(acting)
+
+    step = _named(spans, "optics.step unknown")
+    assert step.attributes["optics.step.verb"] == "unknown"
+    assert step.status.status_code is StatusCode.ERROR
+
+
+@pytest.fixture
+def without_opentelemetry(monkeypatch):
+    """A fresh copy of step_trace loaded where the OpenTelemetry API cannot be imported."""
+    monkeypatch.setitem(sys.modules, "opentelemetry", None)
+    monkeypatch.setitem(sys.modules, "opentelemetry.trace", None)
+    spec = importlib.util.find_spec(step_trace.__name__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_keyword_still_runs_without_opentelemetry(without_opentelemetry):
+    ran = []
+    with without_opentelemetry.step_span(1, "tap") as step, without_opentelemetry.tool_span("press_element") as tool:
+        ran.append("press_element")
+        without_opentelemetry.end_tool(tool, "XPath", None)
+    without_opentelemetry.end_step(step, None)
+
+    assert ran == ["press_element"]

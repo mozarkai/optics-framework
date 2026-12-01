@@ -923,7 +923,9 @@ class AgentSession:
 
     async def act(self, action: Action) -> Step:
         """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
-        with step_trace.step_span(len(self.steps) + 1, action.verb) as span:
+        # prepare refuses an unknown verb inside the span; until then the span names it by a fixed label
+        verb = action.verb if action.verb in VERBS else "unknown"
+        with step_trace.step_span(len(self.steps) + 1, verb) as span:
             step = await self._act(action)
             step_trace.end_step(span, step)
             return step
