@@ -110,6 +110,29 @@ def test_a_drag_from_one_ref_onto_another_acts_on_both_rows_and_records_both_as_
     assert [call.params["target"][0] for call in dragged.calls] == ['//list_item[@id="done"]']
     assert recorder.csv()[0].splitlines()[1] == "recorded,Drag Element,${groceries_list_item},${done_list_item}"
 
+
+def test_a_drag_onto_a_row_only_ocr_reads_is_refused_so_it_never_lands_on_another_row_with_that_text(tmp_path):
+    keywords = {"drag_element": phone_keywords(Phone([]), tmp_path).keyword_map["drag_element"]}
+    refs = RefTable()
+    rows = refs.snapshot([_native("Groceries", "list_item", ["tap"], rid="groceries", y=200), *_read("Done", "Done")]).rows
+    groceries, second_done = next(r for r in rows if r.label == "Groceries"), [r for r in rows if r.label == "Done"][1]
+    action = Action("keyword", keyword="drag_element", params={"element": groceries.ref, "target": second_done.ref})
+    with pytest.raises(Fail) as refused:
+        prepare(action, refs, keywords)
+    assert (refused.value.kind, str(refused.value).split()[0]) == ("no_locator", second_done.ref)
+
+
+def test_run_loop_takes_its_target_as_a_module_name_not_as_an_element(tmp_path):
+    keywords = {"run_loop": phone_keywords(Phone([]), tmp_path).keyword_map["run_loop"]}
+    refs = RefTable()
+    row, = refs.snapshot([_native("Groceries", "list_item", ["tap"], rid="groceries")]).rows
+    looped = prepare(Action("keyword", keyword="run_loop", params={"target": row.ref}), refs, keywords)
+    assert [call.params["target"] for call in looped.calls] == [row.ref]
+    secret = Action("keyword", keyword="run_loop", params={"target": "${checkout}"})
+    with pytest.raises(Fail, match="cannot take a"):
+        prepare(secret, refs, keywords)
+
+
 def test_a_label_names_the_open_menu_item_before_list_cells_with_the_same_text():
     refs = RefTable()
     refs.snapshot([_native("Playlist", "table_cell", ["tap"], y=0), _native("Playlist", "table_cell", ["tap"], y=20),
