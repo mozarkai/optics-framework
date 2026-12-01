@@ -165,6 +165,8 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        # Persistent headless Chromium: UA rewrite applied per page (context cannot set it after launch).
+        self._headless_ua_override: str | None = None
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -304,9 +306,10 @@ class Playwright(DriverInterface):
         for page in self._context.pages:
             self._watch(page)
 
-    def _on_page_opened(self, page: Page):
+    async def _on_page_opened(self, page: Page):
         self._watch(page)
         self.page = page
+        await self._apply_headless_ua_override(page)
 
     def _watch(self, page: Page):
         page.on("close", self._on_page_closed)
@@ -355,6 +358,15 @@ class Playwright(DriverInterface):
             "args": ["--disable-blink-features=AutomationControlled"], "ignore_default_args": ["--enable-automation"],
         }
 
+    def _eligible_for_headless_ua_mask(self) -> bool:
+        """CDP / UA rewrite only applies to headless Chromium without a device pack or explicit UA."""
+        return (
+            self._setting("browser", "chromium") == "chromium"
+            and bool(self._setting("headless", False))
+            and not self._setting("device", None)
+            and not self._setting("user_agent", None)
+        )
+
     def _headless_chrome_user_agent(self, browser_user_agent: str) -> str | None:
         """Replace HeadlessChrome in the browser UA when headless Chromium would otherwise advertise it.
 
@@ -362,9 +374,7 @@ class Playwright(DriverInterface):
         navigator / HTTP user agent still says HeadlessChrome. Device packs and an explicit
         ``user_agent`` capability keep their own string.
         """
-        if self._setting("browser", "chromium") != "chromium" or not self._setting("headless", False):
-            return None
-        if self._setting("device", None) or self._setting("user_agent", None):
+        if not self._eligible_for_headless_ua_mask():
             return None
         if "HeadlessChrome" not in browser_user_agent:
             return None
@@ -451,7 +461,8 @@ class Playwright(DriverInterface):
         options = self._context_options()
         if self._setting("storage_state", None):
             options["storage_state"] = self._storage_state()
-        if "user_agent" not in options:
+        # Browser CDP is Chromium-only; skip for Firefox/WebKit/headed so those launches still start.
+        if "user_agent" not in options and self._eligible_for_headless_ua_mask():
             session = await self._browser.new_browser_cdp_session()
             try:
                 version = await session.send("Browser.getVersion")
@@ -463,14 +474,25 @@ class Playwright(DriverInterface):
         self.page = await self._context.new_page()
 
     async def _override_headless_chrome_user_agent(self) -> None:
-        """Rewrite HeadlessChrome → Chrome on an already-open page (persistent contexts)."""
-        if self.page is None or self._context is None:
+        """Discover and store the Chrome UA for a persistent context, then apply it to every open page."""
+        if self.page is None or self._context is None or not self._eligible_for_headless_ua_mask():
             return
         current = await self.page.evaluate("navigator.userAgent")
         if not (ua := self._headless_chrome_user_agent(current)):
             return
-        session = await self._context.new_cdp_session(self.page)
-        await session.send("Emulation.setUserAgentOverride", {"userAgent": ua})
+        self._headless_ua_override = ua
+        for page in list(self._context.pages):
+            await self._apply_headless_ua_override(page)
+
+    async def _apply_headless_ua_override(self, page: Page) -> None:
+        """Apply a stored HeadlessChrome→Chrome rewrite to one page (popups and extra tabs included)."""
+        if not self._headless_ua_override or self._context is None or page is None:
+            return
+        try:
+            session = await self._context.new_cdp_session(page)
+            await session.send("Emulation.setUserAgentOverride", {"userAgent": self._headless_ua_override})
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] Could not rewrite headless user agent on a page: %s", e)
 
     def _storage_state(self) -> dict:
         """The ``storage_state`` setting: a state object, or a file path read from the project folder."""
@@ -547,6 +569,8 @@ class Playwright(DriverInterface):
             # Create a new page (tab) in the existing context
             internal_logger.debug("[Playwright] Creating new tab for %s", app_name)
             self.page = await self._context.new_page()
+            # page event applies the override when _follow_pages is wired; cover the gap if not.
+            await self._apply_headless_ua_override(self.page)
 
             # Navigate to the new URL
             if app_name:
@@ -1022,6 +1046,7 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._headless_ua_override = None
         try:
             if browser is not None:
                 await browser.close()

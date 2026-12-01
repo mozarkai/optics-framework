@@ -184,3 +184,26 @@ def test_open_new_context_rewrites_headless_user_agent():
     asyncio.run(driver._open_new_context())
     assert "HeadlessChrome" not in captured["user_agent"]
     assert "Chrome/149.0.0.0" in captured["user_agent"]
+
+
+def test_firefox_open_new_context_skips_chromium_cdp():
+    import asyncio
+
+    driver = Playwright({"capabilities": {"browser": "firefox", "headless": True}})
+    captured = {}
+
+    class Context:
+        async def new_page(self):
+            return Page()
+
+    class Browser:
+        async def new_browser_cdp_session(self):
+            raise AssertionError("Firefox must not open a Chromium CDP session")
+
+        async def new_context(self, **options):
+            captured.update(options)
+            return Context()
+
+    driver._browser = Browser()
+    asyncio.run(driver._open_new_context())
+    assert "user_agent" not in captured
