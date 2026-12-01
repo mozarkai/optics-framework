@@ -14,7 +14,7 @@
 	"runArgs": [
 		"--add-host=host.docker.internal:host-gateway"
 	],
-	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 default-jre-headless && poetry env use python3.12 && poetry install --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble && poetry run pre-commit install && poetry run pre-commit install --hook-type commit-msg",
+	"postCreateCommand": "git config --global --add safe.directory \"$PWD\" && sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 default-jre-headless && poetry env use python3.12 && poetry install --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble && poetry run pre-commit install && poetry run pre-commit install --hook-type commit-msg",
 	"customizations": {
 		"vscode": {
 			"extensions": [
