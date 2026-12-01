@@ -13,6 +13,7 @@ from optics_framework.common.models import TestCaseNode, ElementData, ApiData, M
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.timing import remove_run_timer
 
 
 def _to_dict_list(configs: list) -> list:
@@ -61,6 +62,7 @@ def _release(session_id: str, session_dir: Optional[str]) -> None:
         except OSError as e:
             internal_logger.warning("Failed to remove session directory %s: %s", session_dir, e)
     get_event_manager_registry().remove_session(session_id)
+    remove_run_timer(session_id)
 
 
 class SessionHandler(ABC):

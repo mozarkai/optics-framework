@@ -3,6 +3,7 @@ import asyncio
 import os
 import json
 import inspect
+import time
 from abc import ABC, abstractmethod
 from typing import Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
@@ -13,12 +14,13 @@ from optics_framework.common.runner.event_stream import (
     EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter, OutputMode, prints_lines, resolve_output_mode,
 )
 from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner, Runner, KeywordRunner, heal_extra, pop_heal
-from optics_framework.common.logging_config import LoggerContext, internal_logger
+from optics_framework.common.logging_config import LoggerContext, execution_logger, internal_logger
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
 from optics_framework.common.utils import _is_list_type
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common.events import EntityType, Event, EventManager, EventStatus, get_event_manager
+from optics_framework.common.timing import RunTimer, bind_run_timer, get_run_timer
 
 NO_TEST_CASES_LOADED = "No test cases loaded"
 EXECUTION_FAILED = "Execution failed"
@@ -159,6 +161,15 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
     ]
 
 
+def _event_timing(start_time: float) -> dict[str, float]:
+    end_time = time.time()
+    return {
+        "start_time": start_time,
+        "end_time": end_time,
+        "elapsed": end_time - start_time,
+    }
+
+
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
@@ -178,6 +189,7 @@ class KeywordExecutor(Executor):
         method = runner.keyword_map.get("_".join(self.keyword.split()).lower())
         result = None
         if method:
+            start_time = time.time()
             try:
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
@@ -190,6 +202,7 @@ class KeywordExecutor(Executor):
                     entity_id=session.session_id,
                     name=self.keyword,
                     status=EventStatus.FAIL,
+                    **_event_timing(start_time),
                     **_failure_fields(e, session.session_id, "Keyword execution failed"),
                 ))
                 if isinstance(e, OpticsError):
@@ -204,6 +217,7 @@ class KeywordExecutor(Executor):
                 name=self.keyword,
                 status=EventStatus.PASS,
                 message="Keyword executed successfully",
+                **_event_timing(start_time),
                 extra=extra,
             ))
             if heal_info:
@@ -271,6 +285,14 @@ def _execution_event(
     """Build a standard execution Event; with ``error``, ``message`` is the context its reason follows."""
     fields = _failure_fields(error, session_id, message) if error else {"message": message, "extra": {"session_id": session_id}}
     return Event(entity_type=EntityType.EXECUTION, entity_id=session_id, name="Execution", status=status, **fields)
+
+
+async def _write_time_report(run_timer: RunTimer, output_path: str) -> None:
+    """Persist ``time_report.json`` off the event loop without masking run results."""
+    try:
+        await asyncio.to_thread(run_timer.write_report, output_path)
+    except OSError as e:
+        internal_logger.warning("Could not write time report to %s: %s", output_path, e)
 
 
 class ExecutionEngine:
@@ -390,7 +412,8 @@ class ExecutionEngine:
             event_manager.subscribe(EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter(output))
         runner_type = "keyword_runner" if params.mode == "keyword" else params.runner_type
 
-        with LoggerContext(params.session_id):
+        run_timer = get_run_timer(params.session_id)
+        with LoggerContext(params.session_id), bind_run_timer(run_timer):
             runner = RunnerFactory.create_runner(
                 session, runner_type, use_printer, event_manager=event_manager
             )
@@ -416,3 +439,8 @@ class ExecutionEngine:
                 if hasattr(runner, "result_printer") and runner.result_printer:
                     internal_logger.debug("Stopping result printer live display")
                 await self._drain_events_and_shutdown(event_manager)
+                if params.mode == "batch":
+                    for line in run_timer.summary_lines():
+                        execution_logger.info(line)
+                    if session.config.execution_output_path:
+                        await _write_time_report(run_timer, session.config.execution_output_path)

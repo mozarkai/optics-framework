@@ -6,6 +6,7 @@ import threading
 import socket
 import subprocess  # nosec B404
 import sys
+import time
 import asyncio
 from typing import Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
@@ -27,6 +28,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
+from optics_framework.common.timing import TimingPhase, get_run_timer
 from optics_framework.common.models import (
     CaseKind,
     TestCaseNode,
@@ -730,6 +732,7 @@ class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
     def __init__(self, args: RunnerArgs):
+        setup_start = time.perf_counter()
         self.folder_path = args.folder_path
         self.runner = args.runner
         self.output = output_mode_for(args.output, args.use_printer)
@@ -775,6 +778,9 @@ class BaseRunner:
 
         self._filter_and_build_execution_queue()
         self._setup_session()
+        timer = get_run_timer(self.session_id)
+        timer.set_wall_start(setup_start)
+        timer.record_phase(TimingPhase.SETUP, time.perf_counter() - setup_start)
 
     def _init_data_readers(self):
         self.csv_reader = CSVDataReader()

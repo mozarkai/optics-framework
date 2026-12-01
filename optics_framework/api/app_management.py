@@ -6,6 +6,7 @@ from optics_framework.common.caller_policy import refuse_local_resource
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.timing import TimingPhase, timed_phase
 
 _WINDOW_POLL_S = 0.25
 
@@ -70,11 +71,12 @@ class AppManagement:
         :param event_name: The event triggering the app launch, if any.
         """
         refuse_local_resource(self._config, app_identifier)
-        return self.driver.launch_app(
-            app_identifier=app_identifier,
-            app_activity=app_activity,
-            event_name=event_name,
-        )
+        with timed_phase(TimingPhase.DRIVER_ACT):
+            return self.driver.launch_app(
+                app_identifier=app_identifier,
+                app_activity=app_activity,
+                event_name=event_name,
+            )
 
     def start_appium_session(self, event_name: Optional[str] = None) -> None:
         """
@@ -107,7 +109,8 @@ class AppManagement:
         and browser; BLE releases held input and closes the serial port. All variants flush pending
         EventSDK events and release the driver reference.
         """
-        self.driver.terminate()
+        with timed_phase(TimingPhase.DRIVER_ACT):
+            self.driver.terminate()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """

@@ -23,6 +23,7 @@ from optics_framework.common.error import Code, ElementNotFound, OpticsError, el
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
+from optics_framework.common.timing import TimingPhase, record_phase, timed_phase
 from .verifier import Verifier
 
 # Class/tag substrings (case-insensitive) that identify a scrollable dropdown-list
@@ -62,8 +63,9 @@ def _maybe_save_aoi_screenshot(
     execution_dir: str,
     func_name: str,
 ) -> None:
-    annotated = utils.annotate_aoi_region(screenshot_np, aoi_x, aoi_y, aoi_width, aoi_height)
-    utils.save_screenshot(annotated, f"{func_name}_with_aoi", output_dir=execution_dir)
+    with timed_phase(TimingPhase.CAPTURE_SAVE):
+        annotated = utils.annotate_aoi_region(screenshot_np, aoi_x, aoi_y, aoi_width, aoi_height)
+        utils.save_screenshot(annotated, f"{func_name}_with_aoi", output_dir=execution_dir)
 
 
 def _locate_element(
@@ -87,28 +89,29 @@ def _save_annotated_for_result(
     annotated = getattr(result, "annotated_frame", None)
     if not execution_dir:
         return
-    if annotated is not None:
+    with timed_phase(TimingPhase.CAPTURE_SAVE):
+        if annotated is not None:
+            utils.save_screenshot(
+                annotated,
+                f"{func_name}_image_detection_result",
+                output_dir=execution_dir,
+                time_stamp=utils.get_timestamp(),
+            )
+            return
+        if result.is_coordinates or screenshot_np is None:
+            return
+        element_source = getattr(result.strategy, "element_source", None)
+        if element_source is None or not hasattr(element_source, "get_bbox_for_element"):
+            return
+        framed = boxed_frame(screenshot_np, element_source, lambda: [element_source.get_bbox_for_element(result.value)])
+        if framed is None:
+            return
         utils.save_screenshot(
-            annotated,
-            f"{func_name}_image_detection_result",
+            framed,
+            f"{func_name}_element_detection_result",
             output_dir=execution_dir,
             time_stamp=utils.get_timestamp(),
         )
-        return
-    if result.is_coordinates or screenshot_np is None:
-        return
-    element_source = getattr(result.strategy, "element_source", None)
-    if element_source is None or not hasattr(element_source, "get_bbox_for_element"):
-        return
-    framed = boxed_frame(screenshot_np, element_source, lambda: [element_source.get_bbox_for_element(result.value)])
-    if framed is None:
-        return
-    utils.save_screenshot(
-        framed,
-        f"{func_name}_element_detection_result",
-        output_dir=execution_dir,
-        time_stamp=utils.get_timestamp(),
-    )
 
 
 def _is_covered(located: Any, allow_covered: bool) -> bool:
@@ -375,7 +378,7 @@ class ActionKeyword:
                 guide=HEAL_GUIDE,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
-        with changing_screen():
+        with timed_phase(TimingPhase.SELF_HEAL), changing_screen():
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
@@ -495,7 +498,8 @@ class ActionKeyword:
         if (self.capture_output_dir is None and self._llm is None) or not self.strategy_manager.sees_screen:
             return None
         try:
-            return self.strategy_manager.capture_screenshot()
+            with timed_phase(TimingPhase.CAPTURE):
+                return self.strategy_manager.capture_screenshot()
         except Exception as e:
             internal_logger.warning(f"Screenshot capture failed, continuing without it: {e}")
             return None
@@ -503,7 +507,8 @@ class ActionKeyword:
     def _save_screenshot_if_available(self, screenshot_np: Any, name: str) -> None:
         """Save a screenshot only if one was successfully captured."""
         if screenshot_np is not None and self.capture_output_dir is not None:
-            utils.save_screenshot(screenshot_np, name, output_dir=self.capture_output_dir)
+            with timed_phase(TimingPhase.CAPTURE_SAVE):
+                utils.save_screenshot(screenshot_np, name, output_dir=self.capture_output_dir)
 
     def _locate_and_act(
         self,
@@ -574,6 +579,7 @@ class ActionKeyword:
         if not isinstance(element, str) or not self.strategy_manager.only_vision_finds(element):
             return False
         time.sleep(LOCATE_POLL_S)
+        record_phase(TimingPhase.WAIT, LOCATE_POLL_S)
         drop_held_frames()
         return True
 
@@ -612,7 +618,7 @@ class ActionKeyword:
         try:
             _refuse_covered(result.value, element, allow_covered)
             # Only the driver behind this result's element source can use its element handle.
-            with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
+            with timed_phase(TimingPhase.DRIVER_ACT), changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
             if e.code in (Code.E0405, Code.E0106):
@@ -1252,6 +1258,7 @@ class ActionKeyword:
                 raise OpticsError(Code.E0201, message=f"{element_label(element)} did not appear after {moving} for {timeout}s.")
             move()
             time.sleep(UNTIL_SETTLE_S)
+            record_phase(TimingPhase.WAIT, UNTIL_SETTLE_S)
 
     def scroll_from_element(self, element: str, direction: str, scroll_length: str, aoi_x: str = "0", aoi_y: str = "0",
                             aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None,
@@ -1398,7 +1405,8 @@ class ActionKeyword:
         """Go back one screen: browser history on the web, the back button on a phone."""
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "go_back")
         internal_logger.info(f"Going back one screen with the {type(self.driver).__name__} driver (event: {event_name})")
-        self.driver.go_back(event_name=event_name)
+        with timed_phase(TimingPhase.DRIVER_ACT):
+            self.driver.go_back(event_name=event_name)
 
 
     def clear_element_text(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
@@ -1465,7 +1473,9 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        seconds = int(duration)
+        time.sleep(seconds)
+        record_phase(TimingPhase.WAIT, float(seconds))
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """

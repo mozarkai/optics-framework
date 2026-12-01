@@ -1,4 +1,7 @@
 import base64
+from collections import OrderedDict
+import os
+import threading
 import numpy as np
 import cv2
 from typing import Optional
@@ -8,6 +11,66 @@ from optics_framework.common.image_decode import decode_image, read_image
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TemplateData
 from optics_framework.common.text_match import find_text
+
+_TEMPLATE_CACHE_MAXSIZE = 128
+_TEMPLATE_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_TEMPLATE_CACHE_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+_TemplateKey = tuple[str, int, int]
+
+
+class _BoundedTemplateCache:
+    """Thread-safe LRU template cache bounded by both entry count and decoded bytes."""
+
+    def __init__(self, max_entries: int, max_bytes: int, max_entry_bytes: int) -> None:
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._max_entry_bytes = max_entry_bytes
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[_TemplateKey, np.ndarray] = OrderedDict()
+        self._total_bytes = 0
+
+    @property
+    def total_bytes(self) -> int:
+        with self._lock:
+            return self._total_bytes
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._total_bytes = 0
+
+    def get_or_load(self, resolved_path: str, mtime_ns: int, size: int) -> np.ndarray:
+        """Return a fresh copy of ``resolved_path``, caching entries within byte limits."""
+        key = (resolved_path, mtime_ns, size)
+        with self._lock:
+            cached = self._entries.get(key)
+            if cached is not None:
+                self._entries.move_to_end(key)
+                return cached.copy()
+
+        decoded = read_image(resolved_path)
+        if decoded.nbytes > self._max_entry_bytes or decoded.nbytes > self._max_bytes:
+            return decoded
+
+        with self._lock:
+            existing = self._entries.get(key)
+            if existing is not None:
+                self._entries.move_to_end(key)
+                return existing.copy()
+            self._entries[key] = decoded
+            self._total_bytes += decoded.nbytes
+            while len(self._entries) > self._max_entries or self._total_bytes > self._max_bytes:
+                _, evicted = self._entries.popitem(last=False)
+                self._total_bytes -= evicted.nbytes
+            return decoded.copy()
+
+
+_template_cache = _BoundedTemplateCache(
+    _TEMPLATE_CACHE_MAXSIZE,
+    _TEMPLATE_CACHE_MAX_BYTES,
+    _TEMPLATE_CACHE_MAX_ENTRY_BYTES,
+)
+
 
 def load_template(element: str, template_data: Optional[TemplateData] = None) -> np.ndarray:
     """
@@ -32,7 +95,9 @@ def load_template(element: str, template_data: Optional[TemplateData] = None) ->
         raise ValueError(f"Template '{element}' not found in template data")
 
     try:
-        return read_image(template_path)
+        resolved_path = os.path.realpath(template_path)
+        stat = os.stat(resolved_path)
+        return _template_cache.get_or_load(resolved_path, stat.st_mtime_ns, stat.st_size)
     except OSError as e:
         raise ValueError(f"Failed to load template from path: {template_path}") from e
 

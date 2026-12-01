@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
+import ast
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+import functools
 import inspect
+import textwrap
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
@@ -12,6 +15,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
+from optics_framework.common.timing import TimingPhase, record_phase, record_strategy, timed_phase
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
@@ -74,10 +78,12 @@ def screen_of(source: ElementSourceInterface) -> Any:
     """``source``'s screen: the frame held for it, else a new capture."""
     held = _held_frames.get()
     if held is None:
-        return source.capture()
+        with timed_phase(TimingPhase.CAPTURE):
+            return source.capture()
     frame = held.get(id(source))
     if frame is None:
-        frame = source.capture()
+        with timed_phase(TimingPhase.CAPTURE):
+            frame = source.capture()
         if frame is not None:
             held[id(source)] = frame
     return frame
@@ -87,6 +93,46 @@ class LocateValueWithFrame(NamedTuple):
     """Result from vision strategies: coordinates (or value) plus optional annotated image."""
     value: Tuple[int, int] | object
     annotated_frame: Optional[Any]
+
+
+def _is_docstring_stmt(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
+
+
+def _raises_not_implemented(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.Raise) or stmt.exc is None:
+        return False
+    exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
+    return isinstance(exc, ast.Name) and exc.id == "NotImplementedError"
+
+
+def _callable_has_implementation(target: Any) -> bool:
+    if inspect.isabstract(target):
+        return False
+    try:
+        source = inspect.getsource(target)
+    except (OSError, TypeError):
+        return True
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        return "raise NotImplementedError" not in source
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return not any(
+                _raises_not_implemented(stmt)
+                for stmt in node.body
+                if not _is_docstring_stmt(stmt)
+            )
+    return True
+
+
+@functools.cache
+def _is_class_method_implemented(source_cls: type, method_name: str) -> bool:
+    """Cached check for whether ``method_name`` on ``source_cls`` is not a NotImplementedError stub."""
+    if not hasattr(source_cls, method_name):
+        return False
+    return _callable_has_implementation(getattr(source_cls, method_name))
 
 
 class LocatorStrategy(ABC):
@@ -140,44 +186,23 @@ class LocatorStrategy(ABC):
         :return: True if implemented, False if abstract or a stub.
         """
         if not hasattr(element_source, method_name):
-            # The method is not implemented at all
             return False
-        method = getattr(element_source, method_name)
-        if inspect.isabstract(method):
-            return False
-        try:
-            source = inspect.getsource(method)
-            # Check if the method is just a stub (entire method body is just raise NotImplementedError)
-            lines = [line.strip() for line in source.split('\n') if line.strip() and not line.strip().startswith('#')]
-            # Filter out docstrings and function definition
-            body_lines = []
-            in_docstring = False
-            for line in lines:
-                if line.startswith('def '):
-                    continue
-                if '"""' in line or "'''" in line:
-                    in_docstring = not in_docstring
-                    continue
-                if not in_docstring and not line.startswith('"""') and not line.startswith("'''"):
-                    body_lines.append(line)
+        instance_dict = getattr(element_source, "__dict__", None)
+        if isinstance(instance_dict, dict) and method_name in instance_dict:
+            return _callable_has_implementation(instance_dict[method_name])
+        return _is_class_method_implemented(type(element_source), method_name)
 
-            # If any body line raises NotImplementedError, it's not implemented
-            if any("raise NotImplementedError" in line for line in body_lines):
-                return False
-            return True
-        except (OSError, TypeError):
-            return True
-
-    def _annotated_screen(self, elements: list[str]) -> np.ndarray | None:
+    def _annotated_screen(self, elements: list[str], frame: np.ndarray | None = None) -> np.ndarray | None:
         """The current screen with ``elements`` boxed, when captures are saved and a screenshot can be taken."""
         strategy_manager = getattr(self, '_strategy_manager', None)
         if strategy_manager is None or not strategy_manager.annotate_assertions:
             return None
-        try:
-            frame = strategy_manager.capture_screenshot()
-        except Exception as e:
-            internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
-            frame = None
+        if frame is None:
+            try:
+                frame = strategy_manager.capture_screenshot()
+            except Exception as e:
+                internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
+                frame = None
         if frame is None:
             return None
         read = getattr(self.element_source, "get_element_bboxes", None)
@@ -792,6 +817,23 @@ class LocateResult:
         self.is_coordinates = isinstance(value, tuple)
 
 
+def _record_strategy_result(
+    strategy: Any,
+    target: str,
+    started: float,
+    hit: bool,
+    *,
+    error: str | None = None,
+    trace: bool = True,
+) -> None:
+    elapsed = time.monotonic() - started
+    record_strategy(strategy.__class__.__name__, hit, elapsed)
+    if trace:
+        execution_tracer.log_attempt(
+            strategy, target, "success" if hit else "fail", duration=elapsed, error=error
+        )
+
+
 class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
@@ -910,11 +952,14 @@ class StrategyManager:
         """Run one strategy; return LocateResult on success, None on skip; raise on failure."""
         if not strategy.supports(element_type, strategy.element_source) or not strategy.can_assert(element):
             return None
+        started = time.monotonic()
         try:
             locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
             aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
-            result = _run_locate(strategy, element, index, aoi)
+            with timed_phase(TimingPhase.LOCATE):
+                result = _run_locate(strategy, element, index, aoi)
             if result is None:
+                _record_strategy_result(strategy, element, started, False, trace=False)
                 return None
             value, annotated_frame = _value_and_frame(result)
             # Strategy can't scope to the AOI itself (accessibility/XPath/web) — enforce
@@ -923,12 +968,12 @@ class StrategyManager:
                 use_aoi and locate_with_aoi is None
                 and not self._within_aoi(strategy, value, aoi_x, aoi_y, aoi_width, aoi_height)
             ):
-                execution_tracer.log_attempt(strategy, element, "fail", error="match outside AOI")
+                _record_strategy_result(strategy, element, started, False, error="match outside AOI")
                 return None
-            execution_tracer.log_attempt(strategy, element, "success")
+            _record_strategy_result(strategy, element, started, True)
             return LocateResult(value, strategy, annotated_frame=annotated_frame)
         except Exception as e:
-            execution_tracer.log_attempt(strategy, element, "fail", error=str(e))
+            _record_strategy_result(strategy, element, started, False, error=str(e))
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
             raise
 
@@ -1038,7 +1083,9 @@ class StrategyManager:
             now = time.monotonic()
             if now >= state.deadline:
                 break
-            time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now))
+            delay = min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now)
+            time.sleep(delay)
+            record_phase(TimingPhase.WAIT, delay)
 
         for strategy in state.strategies:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
@@ -1123,11 +1170,13 @@ class StrategyManager:
     def _check_with(
         self, strategy: LocatorStrategy, pending: list[str], frame: np.ndarray | None, state: _AssertState
     ) -> tuple[bool, str, np.ndarray | None] | None:
+        started = time.monotonic()
         try:
-            hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
+            with timed_phase(TimingPhase.LOCATE):
+                hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
+            _record_strategy_result(strategy, str(state.elements), started, False, error=str(e))
             raise_if_session_dead(e)
-            execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
             state.last_exception = e
             state.strategies.remove(strategy)
             return None
@@ -1135,11 +1184,12 @@ class StrategyManager:
         hit_elements = [element for element, hit in zip(pending, hits) if hit]
         for element in hit_elements:
             state.found[element] = True
-        if not (any if state.rule == "any" else all)(state.found.values()):
+        passed = (any if state.rule == "any" else all)(state.found.values())
+        _record_strategy_result(strategy, str(state.elements), started, bool(hit_elements), trace=passed)
+        if not passed:
             return None
-        execution_tracer.log_attempt(strategy, str(state.elements), "success")
         if annotated_frame is None:
-            annotated_frame = strategy._annotated_screen(hit_elements)
+            annotated_frame = strategy._annotated_screen(hit_elements, frame=state.frame)
         return True, timestamp, annotated_frame
 
     def _can_strategy_assert_elements(self, strategy, element_type: str, method_name: str = "assert_elements") -> bool:
@@ -1157,12 +1207,14 @@ class StrategyManager:
         last_error: Exception | None = None
         blind: Exception | None = None
         for strategy in self.screenshot_strategies:
+            started = time.monotonic()
             try:
-                img = strategy.capture()
-                execution_tracer.log_attempt(strategy, "screenshot", "success")
+                with timed_phase(TimingPhase.CAPTURE):
+                    img = strategy.capture()
+                _record_strategy_result(strategy, "screenshot", started, True)
                 return img
             except Exception as e:
-                execution_tracer.log_attempt(strategy, "screenshot", "fail", error=str(e))
+                _record_strategy_result(strategy, "screenshot", started, False, error=str(e))
                 raise_if_session_dead(e)
                 last_error = e
                 blind = e if _is_blind(e) else blind
@@ -1183,13 +1235,16 @@ class StrategyManager:
         last_error: Exception | None = None
         for strategy in self.screenshot_strategies:
             source = strategy.element_source
+            started = time.monotonic()
             try:
-                data = source.capture_screenshot_bytes()
+                with timed_phase(TimingPhase.CAPTURE):
+                    data = source.capture_screenshot_bytes()
                 if data:
-                    execution_tracer.log_attempt(strategy, "screenshot_bytes", "success")
+                    _record_strategy_result(strategy, "screenshot_bytes", started, True)
                     return data
+                _record_strategy_result(strategy, "screenshot_bytes", started, False, trace=False)
             except Exception as e:
-                execution_tracer.log_attempt(strategy, "screenshot_bytes", "fail", error=str(e))
+                _record_strategy_result(strategy, "screenshot_bytes", started, False, error=str(e))
                 internal_logger.debug(
                     "Screenshot bytes via %s failed: %s", source.__class__.__name__, e)
                 raise_if_session_dead(e)
@@ -1209,7 +1264,8 @@ class StrategyManager:
         last_error: Exception | None = None
         for strategy in self.pagesource_strategies:
             try:
-                return strategy.capture_pagesource(), strategy.element_source
+                with timed_phase(TimingPhase.CAPTURE):
+                    return strategy.capture_pagesource(), strategy.element_source
             except Exception as e:
                 internal_logger.debug(
                     f"Pagesource capture failed with {strategy.__class__.__name__}: {e}")

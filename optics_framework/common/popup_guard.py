@@ -17,6 +17,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupRule
 from optics_framework.common.popup_screen import PopupScreen
+from optics_framework.common.timing import TimingPhase, record_phase, timed_phase
 
 GONE_TIMEOUT = 5.0
 GONE_POLL = 0.5
@@ -191,20 +192,21 @@ class PopupGuard:
         return self._screen
 
     def _inspect(self, rules: List[PopupRule], check: str, may_be_unknown: bool = False) -> Outcome:
-        screen = self._read()
-        being_dismissed = False
-        for rule in rules:
-            matched = screen.matches(rule.detect)
-            if matched is None:
-                internal_logger.debug("Popup guard: rule '%s' did not match the screen (%s)", rule.name, screen.missed)
-            elif rule.name in self._running:
-                being_dismissed = True
-            else:
-                return self._handle(rule, screen, check, matched)
-        if may_be_unknown and not being_dismissed and screen.has_dialog():
-            return self._unknown(screen, check)
-        self._event(check, Verdict.NONE.value, screen=screen)
-        return NO_POPUP
+        with timed_phase(TimingPhase.POPUP_GUARD):
+            screen = self._read()
+            being_dismissed = False
+            for rule in rules:
+                matched = screen.matches(rule.detect)
+                if matched is None:
+                    internal_logger.debug("Popup guard: rule '%s' did not match the screen (%s)", rule.name, screen.missed)
+                elif rule.name in self._running:
+                    being_dismissed = True
+                else:
+                    return self._handle(rule, screen, check, matched)
+            if may_be_unknown and not being_dismissed and screen.has_dialog():
+                return self._unknown(screen, check)
+            self._event(check, Verdict.NONE.value, screen=screen)
+            return NO_POPUP
 
     def _handle(self, rule: PopupRule, screen: PopupScreen, check: str, matched: List[str]) -> Outcome:
         run = self._run()
@@ -318,6 +320,7 @@ class PopupGuard:
             if self._clock() >= deadline:
                 return False
             self._sleep(GONE_POLL)
+            record_phase(TimingPhase.WAIT, GONE_POLL)
 
     @staticmethod
     def _describe(rule: PopupRule) -> str:

@@ -58,6 +58,7 @@ from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
+from optics_framework.common.timing import TimingPhase, active_timer, bind_run_timer, get_run_timer, record_phase, timed_phase
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
     describe_detected_error,
@@ -239,6 +240,7 @@ class TestRunner(Runner):
         self.event_manager = event_manager
         self._clear_failure()
         self.popup_run = PopupRun()
+        self._run_timer = get_run_timer(self.session_id)
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -480,6 +482,10 @@ class TestRunner(Runner):
         capture_handler = LogCaptureBuffer()
         execution_logger.addHandler(capture_handler)
         should_retry = False
+        timer = active_timer() or self._run_timer
+        step_perf_start = time.perf_counter()
+        before_phases = timer.snapshot_phases()
+        keyword_result = None
         try:
             keyword_result = self._find_result(
                 test_case_result.name, module_node, keyword_node.id
@@ -519,9 +525,13 @@ class TestRunner(Runner):
             if result is not None:
                 return result
 
+            wait_started = time.perf_counter()
             await asyncio.sleep(self.config.halt_duration)
+            record_phase(TimingPhase.WAIT, time.perf_counter() - wait_started)
             should_retry = await self._process_commands(keyword_node, module_node)
         finally:
+            step_status = keyword_result.status if keyword_result is not None else "ERROR"
+            timer.record_step(keyword_node.name, step_status, time.perf_counter() - step_perf_start, before_phases)
             execution_logger.removeHandler(capture_handler)
             await self._publish_popup_events(keyword_node, module_node)
 
@@ -746,17 +756,23 @@ class TestRunner(Runner):
             strategy_manager = self._strategy_manager()
             label = f"failure_{test_case}"
             time_stamp = utils.capture_time_stamp()
-            utils.save_screenshot(strategy_manager.capture_screenshot(), label, output_dir, time_stamp)
+            screenshot = strategy_manager.capture_screenshot()
+            save_started = time.perf_counter()
+            utils.save_screenshot(screenshot, label, output_dir, time_stamp)
+            record_phase(TimingPhase.CAPTURE_SAVE, time.perf_counter() - save_started)
             if strategy_manager.pagesource_strategies:
                 page_source, _ = strategy_manager.capture_pagesource()
+                save_started = time.perf_counter()
                 utils.save_page_source_file(mask_secrets(page_source), label, output_dir, time_stamp)
+                record_phase(TimingPhase.CAPTURE_SAVE, time.perf_counter() - save_started)
         except Exception as e:
             internal_logger.warning("Failure capture for '%s' skipped: %s", test_case, e)
 
     def _save_end_of_run_screenshot(self, strategy_manager: StrategyManager, output_dir: str) -> None:
         try:
             screenshot = strategy_manager.capture_screenshot()
-            utils.save_screenshot(screenshot, "end_of_run", output_dir)
+            with timed_phase(TimingPhase.CAPTURE_SAVE):
+                utils.save_screenshot(screenshot, "end_of_run", output_dir)
             internal_logger.debug("End-of-run screenshot saved.")
         except Exception as e:
             internal_logger.warning("End-of-run screenshot skipped: %s", e)
@@ -771,8 +787,10 @@ class TestRunner(Runner):
             page_source, timestamp = strategy_manager.capture_pagesource()
             if output_dir is None:
                 return page_source, timestamp
+            save_started = time.perf_counter()
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
             save(mask_secrets(page_source), timestamp, output_dir)
+            record_phase(TimingPhase.CAPTURE_SAVE, time.perf_counter() - save_started)
             internal_logger.debug("End-of-run page source saved.")
             return page_source, timestamp
         except Exception as e:
@@ -1147,28 +1165,30 @@ class TestRunner(Runner):
         captured = False
         guard = SetupGuard()
         popup_binding = test_context.popup_run.set(self.popup_run)
-        try:
-            while current:
-                # The suite teardown may close the app, so the final screen is read before it.
-                if current.kind is CaseKind.SUITE_TEARDOWN:
+        timer = active_timer() or self._run_timer
+        with bind_run_timer(timer):
+            try:
+                while current:
+                    # The suite teardown may close the app, so the final screen is read before it.
+                    if current.kind is CaseKind.SUITE_TEARDOWN:
+                        await self._capture_end_of_run_artifacts()
+                        captured = True
+                    skip = guard.reason(current.kind)
+                    if skip is not None:
+                        await self._skip_test_case(current, skip)
+                    else:
+                        result = await self.execute_test_case(current.name)
+                        guard.record(current.kind, result.status == "PASS", self._last_failure_reason)
+                        if self.popup_run.stop:
+                            guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
+                    current = current.next
+                if not captured:
                     await self._capture_end_of_run_artifacts()
-                    captured = True
-                skip = guard.reason(current.kind)
-                if skip is not None:
-                    await self._skip_test_case(current, skip)
-                else:
-                    result = await self.execute_test_case(current.name)
-                    guard.record(current.kind, result.status == "PASS", self._last_failure_reason)
-                    if self.popup_run.stop:
-                        guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
-                current = current.next
-            if not captured:
-                await self._capture_end_of_run_artifacts()
-        finally:
-            test_context.popup_run.reset(popup_binding)
-            self._write_failed_steps_elements()
-            for line in self.popup_run.summary_lines():
-                execution_logger.info(line)
+            finally:
+                test_context.popup_run.reset(popup_binding)
+                self._write_failed_steps_elements()
+                for line in self.popup_run.summary_lines():
+                    execution_logger.info(line)
         self.result_printer.stop_live()
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
@@ -1197,6 +1217,13 @@ def _fail(reason: str) -> NoReturn:
     pytest.fail(mask_secrets(reason), pytrace=False)
 
 
+def _keyword_event_timing(start_time: Optional[float]) -> dict[str, Optional[float]]:
+    if start_time is None:
+        return {"start_time": None, "end_time": None, "elapsed": None}
+    end_time = time.time()
+    return {"start_time": start_time, "end_time": end_time, "elapsed": end_time - start_time}
+
+
 class PytestRunner(Runner):
     instance = None
 
@@ -1223,6 +1250,7 @@ class PytestRunner(Runner):
         self._clear_failure()
         self._stop: Optional[BaseException] = None
         self.popup_run = PopupRun()
+        self._run_timer = get_run_timer(self.session.session_id)
         PytestRunner.instance = self
 
     def resolve_param(self, param: str) -> str:
@@ -1250,18 +1278,26 @@ class PytestRunner(Runner):
         if dry_run:
             return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id)
 
-        self._queue_event_running(keyword, keyword_id, module_id)
-        method = self.keyword_map.get(func_name)
-        if not method:
-            self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
-
-        params, store_as = utils.split_store_as(params)
-        param_candidates = self._build_param_candidates_pytest(method, params, keyword_id, keyword, module_id)
+        start_time = time.time()
+        timer = active_timer() or self._run_timer
+        step_perf_start = time.perf_counter()
+        before_phases = timer.snapshot_phases()
+        step_status = "FAIL"
+        self._queue_event_running(keyword, keyword_id, module_id, start_time=start_time)
         try:
-            return self._try_execute_with_fallback_pytest(
-                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as
+            method = self.keyword_map.get(func_name)
+            if not method:
+                self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map), start_time=start_time)
+
+            params, store_as = utils.split_store_as(params)
+            param_candidates = self._build_param_candidates_pytest(method, params, keyword_id, keyword, module_id, start_time=start_time)
+            ok = self._try_execute_with_fallback_pytest(
+                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as, start_time=start_time
             )
+            step_status = "PASS" if ok else "FAIL"
+            return ok
         finally:
+            timer.record_step(keyword, step_status, time.perf_counter() - step_perf_start, before_phases)
             for popup in self.popup_run.drain():
                 queue_event_sync(
                     popup_event(popup, self.session.session_id, keyword, keyword_id, module_id, module=module_name, step_index=step_index),
@@ -1285,7 +1321,7 @@ class PytestRunner(Runner):
         )
         return True
 
-    def _queue_event_running(self, keyword, keyword_id, module_id):
+    def _queue_event_running(self, keyword, keyword_id, module_id, start_time: Optional[float] = None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1293,12 +1329,13 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.RUNNING,
                 parent_id=module_id,
+                start_time=start_time,
                 extra={"session_id": self.session.session_id},
             ),
             self.event_manager
         )
 
-    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None):
+    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, start_time: Optional[float] = None):
         self._note_failure(message, code, hint=hint)
         queue_event_sync(
             Event(
@@ -1309,35 +1346,35 @@ class PytestRunner(Runner):
                 message=message,
                 code=code,
                 parent_id=module_id,
+                **_keyword_event_timing(start_time),
                 extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, message)},
             ),
             self.event_manager
         )
 
-    def _build_param_candidates_pytest(self, method, params, keyword_id, keyword, module_id):
+    def _build_param_candidates_pytest(self, method, params, keyword_id, keyword, module_id, start_time: Optional[float] = None):
         try:
             return step_candidates(method, params, self.elements)
         except OpticsError as error:
             failure = error
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, start_time=start_time)
 
-    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id, store_as=None):
+    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id, store_as=None, start_time: Optional[float] = None):
         def attempt(candidate_args):
             positional, keywords = step_arguments(method, candidate_args, self.elements)
             bind_params(keyword, method, positional, keywords)
             return utils.call_and_store(self.elements, method, positional, keywords, store_as)[1]
-
         try:
             stored = fallback.run(param_candidates, attempt, f"keyword '{keyword}'")
         except Exception as exc:
             failure = exc
         else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored)
+            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored, start_time=start_time)
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, start_time=start_time)
 
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None):
+    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, start_time: Optional[float] = None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1345,14 +1382,15 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.PASS,
                 parent_id=module_id,
+                **_keyword_event_timing(start_time),
                 extra={"session_id": self.session.session_id, **({"stored": json.dumps(stored)} if stored else {})},
             ),
             self.event_manager
         )
 
-    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException):
+    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, start_time: Optional[float] = None):
         explanation = explain(error)
-        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint)
+        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, start_time=start_time)
         _fail(explanation.summary)
 
     def _process_module(

@@ -3,7 +3,6 @@ import json
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
 from typing import List, Dict, NamedTuple, Optional
-import xml.dom.minidom  #nosec B408
 import time
 from datetime import datetime
 import logging
@@ -15,6 +14,7 @@ from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code
 from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
 from optics_framework.common.models import CaseKind, TestCaseNode
+from optics_framework.common.timing import TimingPhase, timed_phase
 
 
 
@@ -386,21 +386,19 @@ class JUnitEventHandler(EventSubscriber):
             internal_logger.error(f"Failed to flush JSON events: {str(e)}")
 
     def flush(self):
-        try:
-            internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
-            self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        with timed_phase(TimingPhase.REPORT_FLUSH):
+            try:
+                internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
+                self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            _mask_tree(self.testsuites)
-            # Convert ElementTree to string
-            rough_string = ET.tostring(self.testsuites, encoding="utf-8")   #nosec B318
-            reparsed = xml.dom.minidom.parseString(rough_string) #nosec B318
-            pretty_xml = reparsed.toprettyxml(indent="  ")
-
-            with open(self.output_path, "w", encoding="utf-8") as f:
-                f.write(pretty_xml)
-        except Exception as e:
-            internal_logger.error(f"Failed to flush Robot-style XML: {str(e)}")
-        self._flush_json()
+                _mask_tree(self.testsuites)
+                ET.indent(self.testsuites, space="  ")
+                ET.ElementTree(self.testsuites).write(
+                    self.output_path, encoding="utf-8", xml_declaration=True
+                )
+            except Exception as e:
+                internal_logger.error(f"Failed to flush Robot-style XML: {str(e)}")
+            self._flush_json()
 
     def close(self):
         self._mark_unfinished()
