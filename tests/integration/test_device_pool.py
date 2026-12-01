@@ -250,7 +250,8 @@ def _processes():
              "{ \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }"],
             capture_output=True, text=True, check=True).stdout
     else:
-        listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="],  # nosec B603 B607
+        # -ww: procps cuts a piped listing at 80 columns, before "spawn_main" in a worker's command line.
+        listing = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,command="],  # nosec B603 B607
                                  capture_output=True, text=True, check=True).stdout
     found = {}
     for line in listing.splitlines():
