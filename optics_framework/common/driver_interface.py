@@ -374,6 +374,14 @@ class DriverInterface(ABC):
             message=f"'{capability}' is not supported by the {type(self).__name__} driver.",
         )
 
+    def pinch(self, x_coor: int, y_coor: int, direction: str, percent: int, event_name: Optional[str] = None) -> None:
+        """Pinch around the point (``x_coor``, ``y_coor``): ``direction`` ``"out"`` spreads the fingers apart (zoom in), ``"in"`` brings them together (zoom out); ``percent`` is the pinch size as a percentage of the screen's smaller side."""
+        self._unsupported("pinch")
+
+    def pinch_element(self, element: Any, direction: str, percent: int, event_name: Optional[str] = None) -> None:
+        """Pinch ``element``: ``direction`` ``"out"`` spreads the fingers apart (zoom in), ``"in"`` brings them together (zoom out); ``percent`` is the pinch size as a percentage of the element's smaller side."""
+        self._unsupported("pinch_element")
+
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         """Hands the driver a reader of the session's screen rows, or None when nothing reads the screen."""
 
