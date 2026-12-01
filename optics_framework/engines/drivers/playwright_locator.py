@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from playwright.async_api import Error as PlaywrightError
 
-from optics_framework.common import utils
+from optics_framework.common import test_context, utils
 from optics_framework.engines.drivers.playwright import Playwright
 
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
@@ -119,7 +119,7 @@ def find(
             if warn_if_ambiguous:
                 utils.warn_if_ambiguous(element, count, index)
             return match
-        if time.monotonic() >= deadline:
+        if test_context.lookup_over(deadline):
             return None
         time.sleep(_POLL_INTERVAL_S)
 
