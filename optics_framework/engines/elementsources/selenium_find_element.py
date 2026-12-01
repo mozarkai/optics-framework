@@ -11,6 +11,7 @@ class SeleniumFindElement(ElementSourceInterface):
     Selenium Find Element Class
     """
 
+    polls_for_text = True
     REQUIRED_DRIVER_TYPE = "selenium"
 
     def __init__(self, driver: Any = None):

@@ -4,6 +4,7 @@ import shlex
 import time
 import json
 import pathlib
+from contextlib import contextmanager
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
@@ -542,14 +543,16 @@ class ActionKeyword:
 
         def attempt() -> Any:
             with one_capture_per_source():
-                results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
-                return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
-                )
+                area = (aoi_x, aoi_y, aoi_width, aoi_height)
+                with self._look(element, func_name, area, lookup_index, is_aoi_used) as (results, screenshot_np):
+                    return self._act_until_success(
+                        results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    )
 
         return self._popup_step(func_name, element, attempt)
 
-    def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool) -> Tuple[Any, Any]:
+    @contextmanager
+    def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool):
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or time runs out."""
         deadline = time.monotonic() + LOCATE_WAIT_S
         while True:
@@ -557,10 +560,18 @@ class ActionKeyword:
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
             results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
             try:
-                return itertools.chain([next(results)], results), screenshot_np
-            except OpticsError as miss:
-                if not self._look_again(miss, element, deadline):
-                    return _missed(miss), screenshot_np
+                try:
+                    first = next(results)
+                except OpticsError as miss:
+                    if self._look_again(miss, element, deadline):
+                        continue
+                    yield _missed(miss), screenshot_np
+                else:
+                    yield itertools.chain((first,), results), screenshot_np
+                return
+            finally:
+                results.close()
+
 
     def _save_look(self, screenshot_np: Any, func_name: str, area: Tuple[float, float, float, float], is_aoi_used: bool) -> None:
         if is_aoi_used and screenshot_np is not None and self.capture_output_dir is not None:

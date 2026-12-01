@@ -6,7 +6,7 @@ from typing import Any
 from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
 
-from optics_framework.common import utils
+from optics_framework.common import utils, web_poll
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
 _ON_SCREEN_FLAGS = f"return ({utils.VISIBLE_FLAGS_JS})(arguments[0], true);"
@@ -25,7 +25,8 @@ def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, ti
                 return matches[index]
         if time.monotonic() >= deadline:
             return None
-        time.sleep(_POLL_INTERVAL_S)
+        if web_poll.another_match(_POLL_INTERVAL_S, deadline):
+            return None
 
 
 def count(driver: Any, element: str) -> int:

@@ -11,6 +11,7 @@ from optics_framework.common.text_match import find_text
 
 FRAMES_REMEMBERED = 4
 _reads_lock = threading.Lock()
+recognition_lock = threading.RLock()
 
 
 def _frame_key(frame: Any) -> bytes | None:
@@ -38,7 +39,11 @@ def _once_per_frame(detect_text):
             while len(reads) > FRAMES_REMEMBERED:
                 reads.popitem(last=False)
         return result
-    return read
+    @wraps(detect_text)
+    def serialized(self, *args, **kwargs):
+        with recognition_lock:
+            return read(self, *args, **kwargs)
+    return serialized
 
 
 class TextInterface(ABC):

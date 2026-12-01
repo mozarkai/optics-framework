@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from playwright.async_api import Error as PlaywrightError
 
-from optics_framework.common import utils
+from optics_framework.common import utils, web_poll
 from optics_framework.engines.drivers.playwright import Playwright
 
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
@@ -119,9 +119,8 @@ def find(
             if warn_if_ambiguous:
                 utils.warn_if_ambiguous(element, count, index)
             return match
-        if time.monotonic() >= deadline:
+        if web_poll.finished(_POLL_INTERVAL_S, deadline):
             return None
-        time.sleep(_POLL_INTERVAL_S)
 
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
