@@ -383,3 +383,7 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float = 10.0) -> dict:
+        """Wait for a network response whose URL matches ``url_pattern`` and return it; only drivers that see a page's own requests do."""
+        self._unsupported("wait_for_network_response")
