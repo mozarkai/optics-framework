@@ -955,7 +955,9 @@ class AgentSession:
     async def act(self, action: Action) -> Step:
         """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
         before = self.refs.latest or await self._read()
-        p = prepare(action, self.refs, self.keywords, self.elements)
+        # A name this run recorded, such as a marked clipboard value, is as valid as a session one.
+        known = None if self.elements is None else {**self.recorder.existing, **self.recorder.elements, **self.elements}
+        p = prepare(action, self.refs, self.keywords, known)
         key = self._guard_loop(p)
         named = None
         if p.tried:

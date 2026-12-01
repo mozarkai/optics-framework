@@ -31,7 +31,9 @@ def press_element(element, repeat="1", offset_x="0", offset_y="0", index="0"):
     return None
 
 
-def test_a_marked_clipboard_secret_is_recorded_as_a_variable():
+# With named elements, an agent's ${name} must name one; the recorded secret counts as one.
+@pytest.mark.parametrize("elements", [None, {}], ids=["no named elements", "named elements"])
+def test_a_marked_clipboard_secret_is_recorded_as_a_variable(elements):
     ran: list[tuple[str, dict]] = []
 
     async def read(png=None):
@@ -42,7 +44,7 @@ def test_a_marked_clipboard_secret_is_recorded_as_a_variable():
         return None, None
 
     async def go():
-        session = AgentSession(read, run, {"set_clipboard_text": set_clipboard_text})
+        session = AgentSession(read, run, {"set_clipboard_text": set_clipboard_text}, elements)
         marked = f"{SENSITIVE_PREFIX}invite-token"
         step = await session.act(
             Action("keyword", keyword="set_clipboard_text", params={"text": marked})
