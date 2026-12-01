@@ -1203,10 +1203,16 @@ def run_until_stopped(coroutine):
         return asyncio.run(coroutine)
 
 
+def ignore_stops() -> None:
+    """Ignore every stop from now on, in the main thread: a run that ends as stopped would only be cut short by one."""
+    if threading.current_thread() is threading.main_thread():
+        for stop in _STOP_SIGNALS:
+            signal.signal(stop, signal.SIG_IGN)
+
+
 def _stop_run(signum: int, _frame) -> NoReturn:
     # A second stop would cut short the cleanup that writes the report and closes the driver.
-    for stop in _STOP_SIGNALS:
-        signal.signal(stop, signal.SIG_IGN)
+    ignore_stops()
     if signum == signal.SIGINT:
         raise KeyboardInterrupt
     raise SystemExit(128 + signum)

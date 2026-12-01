@@ -420,6 +420,25 @@ def test_a_pool_killed_outright_stops_each_device_with_its_own_report(tmp_path, 
     assert (len(devices), left, reports) == (2, [], {device: stopped if device in holding else [] for device in ("PH1", "PH2")})
 
 
+@pytest.mark.parametrize("devices", [2, 4])
+def test_a_pool_stopped_again_and_again_still_writes_its_report(tmp_path, chrome, devices):
+    """Stops that keep coming, as from a CI runner that sends Ctrl-C and then Ctrl-Break or a user who presses Ctrl-C
+    again, do not cut short the report the pool writes once its devices have ended, nor change its exit code."""
+    names = [f"PH{n}" for n in range(1, devices + 1)]
+    modules = SHOP_MODULES + "Hold,Sleep,30\n"
+    folder = _project(tmp_path, _devices(*names), [SHOP[0], ("Hold", "Hold"), SHOP[-1]], modules)
+    run = _execute(folder, "--on", *names, "--output", "plain")
+    _until_running(run, "Hold", devices=devices)
+    stop, code = (signal.SIGBREAK, 149) if sys.platform == "win32" else (signal.SIGTERM, 143)
+    stopped = time.monotonic()
+    while run.poll() is None and time.monotonic() - stopped < 30:
+        _stop_group(run, stop) if sys.platform == "win32" else run.send_signal(stop)
+        time.sleep(0.01)
+    written = (folder / "execution_output" / "report.html").exists()
+    held = sorted((device, status) for device, suite in _suites(folder).items() for name, status, _ in suite if name == "Hold") if written else []
+    assert (run.wait(5), written, held) == (code, True, [(name, "ERROR") for name in names])
+
+
 class _Silent(BaseHTTPRequestHandler):
     """A browser's DevTools endpoint that takes the request and never answers it, as a hung device does."""
 
