@@ -21,7 +21,7 @@ from lxml import etree  # type: ignore[import-untyped]
 SNAPSHOT_JS = r"""
 var SKIP = {HEAD: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, LINK: 1, META: 1, svg: 1};
 var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, ELEMENT = 1, TEXT = 3;
-var ADDED = {bounds: 1, focused: 1};
+var ADDED = {bounds: 1, focused: 1, checked: 1};
 // A TV app marks a remote's cursor with data-focused (as TvWebApp reads it), else the DOM's own focus. With nothing
 // focused the body is the active element, which a remote's cursor never is.
 var flagged = document.querySelectorAll('[data-focused]:not([data-focused="false"])');
@@ -49,7 +49,9 @@ function snap(el, unlaid) {
     else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid));
   }
   var box = r && r.width && r.height ? [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)] : null;
-  return [el.tagName.toLowerCase(), attributes(el), box, !!active && el === active, content];
+  var attrs = attributes(el);
+  if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) attrs.checked = el.checked ? 'true' : 'false';
+  return [el.tagName.toLowerCase(), attrs, box, !!active && el === active, content];
 }
 return JSON.stringify(snap(document.documentElement, false));
 """
