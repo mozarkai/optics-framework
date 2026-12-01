@@ -520,6 +520,85 @@ def test_multidriver_prefers_current_instance_by_identity():
     assert res.body == "second"
 
 
+@pytest.mark.parametrize(
+    "bad_kwargs",
+    [
+        pytest.param({"expected_value": "ok"}, id="expected-value-without-jsonpath"),
+        pytest.param({"condition": "len($) > 0"}, id="condition-without-jsonpath"),
+        pytest.param({"jsonpath": "$[[invalid"}, id="invalid-jsonpath"),
+    ],
+)
+def test_assert_prevalidates_params_before_consuming_live_response(monkeypatch, bad_kwargs):
+    _session, page, driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        driver.run(page.emit_async("response", FakeResponse("https://shop.test/api/preval", status=200, body='{"ok": true}')))
+        with pytest.raises(OpticsError) as caught:
+            keywords.verifier.assert_network_response(url_pattern="/api/preval", timeout="1", **bad_kwargs)
+        assert caught.value.code == Code.E0403
+        # Buffered response must remain unconsumed for a subsequent valid call.
+        valid = keywords.verifier.assert_network_response(url_pattern="/api/preval", expected_status="200", timeout="1")
+        assert valid["status"] == 200
+    finally:
+        cleanup()
+
+
+def test_stored_plaintext_response_supports_envelope_jsonpath(monkeypatch):
+    _session, page, driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        driver.run(
+            page.emit_async(
+                "response",
+                FakeResponse(
+                    "https://shop.test/api/health",
+                    status=200,
+                    method="GET",
+                    body="OK",
+                    headers={"content-type": "text/plain"},
+                ),
+            )
+        )
+        stored = keywords.action_keyword.wait_for_network_response("/api/health", timeout="1", store_as="health")
+        stored_json = json.dumps(stored)
+
+        res_status = keywords.verifier.assert_network_response(
+            response=stored_json, jsonpath="$.status", expected_value="200"
+        )
+        assert res_status["status"] == 200
+
+        res_url = keywords.verifier.assert_network_response(
+            response=stored_json, jsonpath="$.url", expected_value="https://shop.test/api/health"
+        )
+        assert res_url["url"] == "https://shop.test/api/health"
+
+        with pytest.raises(OpticsError) as caught:
+            keywords.verifier.assert_network_response(response=stored_json, jsonpath="$.missing")
+        assert caught.value.code == Code.E0403
+    finally:
+        cleanup()
+
+
+def test_clear_network_responses_refuses_store_as_via_runner(tmp_path, monkeypatch):
+    from optics_framework.common.factories import DeviceFactory
+
+    driver = Playwright({})
+    driver.page = FakePage()
+    monkeypatch.setattr(DeviceFactory, "get_driver", lambda *_args, **_kwargs: InstanceFallback([driver]))
+
+    (tmp_path / "config.yaml").write_text(
+        "driver_sources:\n  - playwright:\n      enabled: true\nelements_sources: []\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_cases").mkdir()
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "test_cases" / "tc.csv").write_text("test_case,test_step\nTC,Bad Clear\n", encoding="utf-8")
+    (tmp_path / "modules" / "mod.csv").write_text(
+        "module_name,module_step,param_1\nBad Clear,Clear Network Responses,store_as=res\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(str(tmp_path), use_printer=False) is False
+
+
 def test_multidriver_no_capable_driver_raises_e0105():
     from optics_framework.api import _network
 
@@ -535,3 +614,76 @@ def test_multidriver_no_capable_driver_raises_e0105():
             lambda: fallback.wait_for_network_response(url_pattern="/ok", timeout_s=1.0),
         )
     assert caught.value.code == Code.E0105
+
+
+@pytest.mark.parametrize(
+    ("bad_condition", "expected_code"),
+    [
+        pytest.param("", Code.E0403, id="empty-condition"),
+        pytest.param("   ", Code.E0403, id="whitespace-condition"),
+        pytest.param("$ >", Code.E0403, id="syntax-error-condition"),
+        pytest.param("unknown_fn($)", Code.E0406, id="disallowed-call-condition"),
+        pytest.param("$.attr", Code.E0406, id="disallowed-attribute-condition"),
+        pytest.param("foo > 1", Code.E0403, id="undefined-identifier-condition"),
+        pytest.param("len == 1", Code.E0403, id="bare-function-name-condition"),
+    ],
+)
+def test_assert_prevalidates_condition_before_driver_call(monkeypatch, bad_condition, expected_code):
+    _session, page, driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        driver.run(page.emit_async("response", FakeResponse("https://shop.test/api/cond", status=200, body='{"items": [1, 2]}')))
+        calls = 0
+        orig_wait = driver.wait_for_network_response
+
+        def spy_wait(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return orig_wait(*args, **kwargs)
+
+        monkeypatch.setattr(driver, "wait_for_network_response", spy_wait)
+
+        with pytest.raises(OpticsError) as caught:
+            keywords.verifier.assert_network_response(
+                url_pattern="/api/cond",
+                jsonpath="$.items",
+                condition=bad_condition,
+                timeout="1",
+            )
+        assert caught.value.code == expected_code
+        assert calls == 0
+
+        # Buffered response must remain unconsumed for a subsequent valid call.
+        valid = keywords.verifier.assert_network_response(
+            url_pattern="/api/cond",
+            jsonpath="$.items",
+            condition="len($) == 2",
+            timeout="1",
+        )
+        assert valid["status"] == 200
+        assert calls == 1
+    finally:
+        cleanup()
+
+
+def test_assert_valid_condition_regression(monkeypatch):
+    _session, page, driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        driver.run(page.emit_async("response", FakeResponse("https://shop.test/api/valid-cond", status=200, body='{"count": "3", "items": [1, 2]}')))
+        stored = keywords.action_keyword.wait_for_network_response("/api/valid-cond", timeout="1")
+        stored_json = json.dumps(stored)
+
+        result = keywords.verifier.assert_network_response(
+            response=stored_json,
+            jsonpath="$.count",
+            condition="int($) >= 3 and float($) == 3.0 and str($) == '3' and bool($)",
+        )
+        assert result["status"] == 200
+
+        result_len = keywords.verifier.assert_network_response(
+            response=stored_json,
+            jsonpath="$.items",
+            condition="len($) == 2 and $[0] == 1",
+        )
+        assert result_len["status"] == 200
+    finally:
+        cleanup()

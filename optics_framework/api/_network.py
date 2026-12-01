@@ -131,6 +131,53 @@ def parse_stored_response(response_json: str) -> dict[str, Any]:
     return parsed
 
 
+_ENVELOPE_KEYS = frozenset({
+    "url",
+    "method",
+    "status",
+    "headers",
+    "content_type",
+    "body",
+    "body_ok",
+    "body_error",
+    "body_truncated",
+    "timestamp",
+})
+
+
+def _normalize_jsonpath(jsonpath: str) -> str:
+    return jsonpath if jsonpath.lstrip().startswith("$") else f"$.{jsonpath}"
+
+
+def _targets_envelope(expr: str, payload: dict[str, Any]) -> bool:
+    if not expr.startswith("$."):
+        return False
+    root_key = expr.split(".", 2)[1].split("[", 1)[0]
+    return root_key in _ENVELOPE_KEYS and root_key in payload
+
+
+def validate_assertion_params(
+    jsonpath: Optional[str],
+    expected_value: Optional[str],
+    condition: Optional[str],
+) -> Any:
+    """Validate assertion parameter combinations and pre-compile JSONPath before waiting."""
+    if (expected_value is not None or condition is not None) and jsonpath is None:
+        raise OpticsError(
+            Code.E0403,
+            message="expected_value and condition require jsonpath to be specified.",
+        )
+    if condition is not None:
+        expression.validate_condition(condition)
+    if jsonpath is None:
+        return None
+    expr = _normalize_jsonpath(jsonpath)
+    try:
+        return jsonpath_parse(expr)
+    except Exception as e:  # noqa: BLE001 - user-supplied JSONPath expression
+        raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{jsonpath}': {plain(e)}", cause=e) from e
+
+
 def assert_network_payload(
     payload: dict[str, Any],
     *,
@@ -140,13 +187,15 @@ def assert_network_payload(
     jsonpath: Optional[str],
     expected_value: Optional[str],
     condition: Optional[str],
+    compiled_jsonpath: Any = None,
+    allow_envelope_query: bool = False,
 ) -> dict[str, Any]:
     """Run status, substring, and JSONPath assertions on a captured or stored response dict."""
-    if (expected_value is not None or condition is not None) and jsonpath is None:
-        raise OpticsError(
-            Code.E0403,
-            message="expected_value and condition require jsonpath to be specified.",
-        )
+    compiled = (
+        compiled_jsonpath
+        if compiled_jsonpath is not None
+        else validate_assertion_params(jsonpath, expected_value, condition)
+    )
 
     safe_url = utils.redact_url(str(payload.get("url", "")))
     if expected_status is not None and payload.get("status") != expected_status:
@@ -158,11 +207,15 @@ def assert_network_payload(
             ),
         )
 
-    needs_body = contains_text is not None or jsonpath is not None
-    if not needs_body:
+    expr = _normalize_jsonpath(jsonpath) if jsonpath is not None else ""
+    envelope_only = allow_envelope_query and contains_text is None and jsonpath is not None and _targets_envelope(expr, payload)
+
+    needs_body = contains_text is not None or (jsonpath is not None and not envelope_only)
+    if not needs_body and not envelope_only:
         return payload
 
-    _require_usable_body(payload, safe_url, jsonpath)
+    if needs_body:
+        _require_usable_body(payload, safe_url, jsonpath)
 
     body_obj = payload.get("body")
     body_text = raw_body if raw_body is not None else (
@@ -176,7 +229,9 @@ def assert_network_payload(
         )
 
     if jsonpath is not None:
-        _assert_jsonpath(payload, safe_url, body_text, jsonpath, expected_value, condition)
+        _assert_jsonpath(
+            payload, safe_url, body_text, jsonpath, compiled, expr, expected_value, condition, allow_envelope_query
+        )
 
     return payload
 
@@ -205,21 +260,17 @@ def _assert_jsonpath(
     safe_url: str,
     body_text: str,
     jsonpath: str,
+    compiled: Any,
+    expr: str,
     expected_value: Optional[str],
     condition: Optional[str],
+    allow_envelope_query: bool,
 ) -> None:
-    expr = jsonpath if jsonpath.lstrip().startswith("$") else f"$.{jsonpath}"
-    try:
-        compiled = jsonpath_parse(expr)
-    except Exception as e:  # noqa: BLE001 - user-supplied JSONPath expression
-        raise OpticsError(Code.E0403, message=f"Invalid JSONPath '{jsonpath}': {plain(e)}", cause=e) from e
-
-    # Allow $.status / $.url / $.body.* when asserting on a stored response dict, or JSON body directly.
-    target_data: Any
     body_obj = payload.get("body")
+    matches: list[Any] = []
     if isinstance(body_obj, (dict, list)):
-        target_data = body_obj
-    else:
+        matches = compiled.find(body_obj)
+    elif not (allow_envelope_query and _targets_envelope(expr, payload)):
         try:
             target_data = json.loads(body_text)
         except (json.JSONDecodeError, TypeError) as e:
@@ -228,9 +279,9 @@ def _assert_jsonpath(
                 message=f"Network response from '{safe_url}' is not valid JSON: {plain(e)}",
                 cause=e,
             ) from e
+        matches = compiled.find(target_data)
 
-    matches = compiled.find(target_data)
-    if not matches and isinstance(body_obj, (dict, list)) and expr.startswith("$.") and expr.split(".", 2)[1].split("[", 1)[0] in payload:
+    if not matches and allow_envelope_query and _targets_envelope(expr, payload):
         matches = compiled.find(payload)
     if not matches:
         raise OpticsError(

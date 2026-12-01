@@ -276,6 +276,19 @@ def check_condition(condition: str, value: Any) -> Any:
     return _Evaluator(condition, {_VALUE: value}, _CONDITION_FUNCTIONS, source).run()
 
 
+def validate_condition(condition: str) -> None:
+    """Validate syntax, allowed AST nodes, and identifiers of a JSONPath condition without evaluating it."""
+    source, _ = _rewrite(condition, {"$": _VALUE})
+    tree = _Evaluator(condition, {}, _CONDITION_FUNCTIONS, source)._parse()
+    call_funcs = {node.func for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node not in call_funcs and node.id != _VALUE:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Error evaluating expression '{condition}': name '{node.id}' is not defined.",
+            )
+
+
 def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     """Outside string literals: each backtick-quoted name becomes an alias (pandas ``query`` style) and each ``swaps`` character its text."""
     if len(text) > MAX_CHARS:

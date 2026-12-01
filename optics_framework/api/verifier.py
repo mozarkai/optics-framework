@@ -290,6 +290,7 @@ class Verifier:
         :return: The validated response dict.
         """
         status_int = _network.parse_optional_status(expected_status)
+        compiled_jsonpath = _network.validate_assertion_params(jsonpath, expected_value, condition)
         if response is not None:
             payload = _network.parse_stored_response(response)
             raw_body = payload.get("body") if isinstance(payload.get("body"), str) else None
@@ -301,6 +302,8 @@ class Verifier:
                 jsonpath=jsonpath,
                 expected_value=expected_value,
                 condition=condition,
+                compiled_jsonpath=compiled_jsonpath,
+                allow_envelope_query=True,
             )
 
         if not url_pattern or not str(url_pattern).strip():
@@ -327,6 +330,8 @@ class Verifier:
             jsonpath=jsonpath,
             expected_value=expected_value,
             condition=condition,
+            compiled_jsonpath=compiled_jsonpath,
+            allow_envelope_query=False,
         )
 
     def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
