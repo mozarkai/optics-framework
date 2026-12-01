@@ -39,6 +39,8 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 `OPTICS_ALLOWED_HOSTS` lists the host names the server answers besides loopback names. Inside a container the server binds `0.0.0.0`, so without it a web page that rebinds its domain to `127.0.0.1` can reach the API.
 
+To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
+
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
 

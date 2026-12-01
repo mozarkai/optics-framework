@@ -1,17 +1,20 @@
-"""HTTP guards for the servers that expose keywords: CORS allowlist, Host check, exposure warning."""
+"""HTTP guards for the servers that expose keywords: CORS allowlist, Host check, bearer token, exposure warning."""
+import hmac
 import ipaddress
 import os
 from typing import Any
 
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
+ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
+OPEN_PATHS = frozenset({"/", "/health"})
 
 
 def _hostname(host: str) -> str:
@@ -69,8 +72,40 @@ class HostGuard:
         return bool(server) and is_loopback(str(server[0]))
 
 
+def api_token() -> str:
+    """Token a request must send as ``Authorization: Bearer``, from ``OPTICS_API_TOKEN``; none by default."""
+    return os.environ.get(ENV_API_TOKEN, "").strip()
+
+
+class TokenGuard:
+    """Refuse a request without the ``OPTICS_API_TOKEN`` bearer token; the health check stays open for probes.
+
+    The token is read on each request, so the guard is always installed and does nothing while the variable is unset.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and self._refuses(scope):
+            response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def _refuses(scope: Any) -> bool:
+        token = api_token()
+        if not token or scope["path"] in OPEN_PATHS:
+            return False
+        scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
+        return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
+
+
 def add_http_guards(app: Any) -> None:
-    """Add the CORS allowlist and the Host check to a Starlette/FastAPI app."""
+    """Add the bearer token, the CORS allowlist and the Host check to a Starlette/FastAPI app."""
+    # Added first, so it runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
+    app.add_middleware(TokenGuard)
     origins = cors_origins()
     if origins:
         app.add_middleware(

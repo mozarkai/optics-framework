@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
-from optics_framework.common import expose_api
+from optics_framework.common import expose_api, http_guard
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fake_appium import AppiumServer
@@ -125,6 +125,24 @@ def test_an_uploaded_template_is_stored_only_under_a_safe_name(client, session, 
     stored = [pathlib.Path(p) for p in session.inline_templates.values()]
     expected = [(pathlib.Path(session._session_dir), raw)] if status == 200 else []
     assert [(p.parent, p.read_bytes()) for p in stored] == expected
+
+
+@pytest.mark.parametrize(("token", "authorization", "path", "status"), [
+    ("", None, "variables", 200),
+    ("s3cret", None, "variables", 401),
+    ("s3cret", "Bearer wrong", "variables", 401),
+    ("s3cret", "Basic s3cret", "variables", 401),
+    ("s3cret", "Bearer s3cret", "variables", 200),
+    ("s3cret", None, "/health", 200),
+], ids=["no token set", "no credential", "wrong token", "wrong scheme", "right token", "health check"])
+def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, client, session, token, authorization, path, status):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    headers = {"Authorization": authorization} if authorization else {}
+    url = path if path.startswith("/") else f"/v1/sessions/{session.session_id}/{path}"
+    resp = client.get(url, headers=headers)
+    assert resp.status_code == status
+    if status == 401:
+        assert resp.headers["WWW-Authenticate"] == "Bearer"
 
 
 def test_a_new_session_has_no_variables(client, session):

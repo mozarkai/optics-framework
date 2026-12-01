@@ -225,6 +225,10 @@
           <div class="section-title">Session Controls</div>
           <form id="session-form">
             <div class="form-group">
+              <label for="api_token">API Token (OPTICS_API_TOKEN, if the server sets one)</label>
+              <input type="password" id="api_token" autocomplete="off">
+            </div>
+            <div class="form-group">
               <label for="driver_list">Driver Sources</label>
               <div id="driver_list"></div>
               <div style="margin-top:0.6em;"><button type="button" onclick="addDriverEntry()">Add driver</button></div>
@@ -345,6 +349,13 @@
     // Use the correct API base URL for all requests
     const API_BASE = 'http://localhost:8000';
 
+    // Adds the token after logRequest has run, so it never reaches the console.
+    function apiFetch(url, options = {}) {
+      const token = document.getElementById('api_token').value.trim();
+      const headers = token ? {...options.headers, Authorization: `Bearer ${token}`} : options.headers;
+      return fetch(url, {...options, headers});
+    }
+
     function startSession() {
       previousSessionId = sessionId;
       // Collect per-source lists from the dynamic editors
@@ -360,7 +371,7 @@
 
       const options = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)};
       logRequest(url, options);
-      fetch(url, options)
+      apiFetch(url, options)
         .then(res => res.json())
         .then(data => {
           logResponse(url, data);
@@ -465,7 +476,7 @@
       const url = `${API_BASE}/v1/sessions/${sessionId}/stop`;
       const options = {method: 'DELETE'};
       logRequest(url, options);
-      fetch(url, options)
+      apiFetch(url, options)
         .then(res => res.json())
         .then(data => {
           logResponse(url, data);
@@ -489,7 +500,7 @@
       };
       logRequest(url, options);
       // Execute keyword first, then after a short delay fetch screenshot and elements concurrently
-      fetch(url, options)
+      apiFetch(url, options)
         .then(res => res.json())
         .then(data => {
           logResponse(url, data);
@@ -518,7 +529,7 @@
       if (!sessionId) {showResponse('No session started'); return;}
       const url = `${API_BASE}/v1/sessions/${sessionId}/screenshot`;
       logRequest(url, {});
-      return fetch(url)
+      return apiFetch(url)
         .then((res) => res.json())
         .then((data) => {
           logResponse(url, data);
@@ -607,7 +618,7 @@
       }
 
       logRequest(url, {});
-      return fetch(url)
+      return apiFetch(url)
         .then((res) => res.json())
         .then((data) => {
           logResponse(url, data);
@@ -624,7 +635,7 @@
       if (!sessionId) {showResponse('No session started'); return;}
       const url = `${API_BASE}/v1/sessions/${sessionId}/source`;
       logRequest(url, {});
-      fetch(url)
+      apiFetch(url)
         .then(res => res.json())
         .then(data => {logResponse(url, data); showResponse(data);})
         .catch(err => {logResponse(url, err); showResponse(err);});
@@ -633,7 +644,7 @@
       if (!sessionId) {showResponse('No session started'); return;}
       const url = `${API_BASE}/v1/sessions/${sessionId}/screen_elements`;
       logRequest(url, {});
-      fetch(url)
+      apiFetch(url)
         .then(res => res.json())
         .then(data => {logResponse(url, data); showResponse(data);})
         .catch(err => {logResponse(url, err); showResponse(err);});
