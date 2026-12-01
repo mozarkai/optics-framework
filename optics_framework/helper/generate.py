@@ -259,7 +259,7 @@ class PytestGenerator(TestFrameworkGenerator):
             ),
         ]
         case_lifecycle = self._lifecycle(names, case_setup, case_teardown)
-        if case_lifecycle:
+        if case_lifecycle and regular_cases:
             code_parts.append(
                 "@pytest.fixture(autouse=True)\n"
                 "def case_lifecycle(optics, request):\n"
@@ -277,6 +277,8 @@ class PytestGenerator(TestFrameworkGenerator):
                     names.test(test_case_name), [names.module(m) for m in module_names]
                 )
             )
+        if not regular_cases and (suite_setup or suite_teardown):
+            code_parts.append(f"def {names.test('Suite lifecycle')}(optics):\n    pass\n")
         return "\n".join(code_parts)
 
     @staticmethod

@@ -137,15 +137,18 @@ def test_a_missing_css_element_fails_the_run(tmp_path):
     assert run_project(project, use_printer=False) is False
 
 
-@pytest.mark.parametrize("passing", [True, False])
-def test_generated_pytest_runs_suite_wrappers_for_a_selected_case(tmp_path, passing):
-    target = "Sign in" if passing else "#missing-in-test"
+@pytest.mark.parametrize("mode", ["pass", "fail", "suite-only"])
+def test_generated_pytest_runs_suite_wrappers_for_a_selected_case(tmp_path, mode):
+    target = "#missing-in-test" if mode == "fail" else "Sign in"
     project = _project(tmp_path, [f"Assert Presence,{target},1"])
     cases = tmp_path / "test_cases/test_cases.csv"
-    cases.write_text(TEST_CASES.replace("Open Store", "Test Startup"), encoding="utf-8")
+    case_rows = TEST_CASES.replace("Open Store", "Test Startup")
+    if mode == "suite-only":
+        case_rows = case_rows.replace("Shop,Journey\n", "")
+    cases.write_text(case_rows, encoding="utf-8")
     modules = tmp_path / "modules/modules.csv"
     contents = modules.read_text(encoding="utf-8").replace("Open Store", "Test Startup")
-    if not passing:
+    if mode == "fail":
         contents = contents.replace(
             "Close Store,Close And Terminate App",
             "Close Store,Assert Presence,#missing-in-teardown,1",
@@ -154,12 +157,13 @@ def test_generated_pytest_runs_suite_wrappers_for_a_selected_case(tmp_path, pass
     generate_test_file(project, output_filename="test_exported.py")
 
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "generated/Tests/test_exported.py", "-k", "shop or test_startup"],
+        [sys.executable, "-m", "pytest", "-q", "generated/Tests/test_exported.py",
+         "-k", "shop or test_startup or suite_lifecycle"],
         cwd=tmp_path, capture_output=True, text=True, timeout=60,
     )
 
-    assert result.returncode == (0 if passing else 1), result.stdout + result.stderr
-    if passing:
+    assert result.returncode == (1 if mode == "fail" else 0), result.stdout + result.stderr
+    if mode != "fail":
         assert "1 passed" in result.stdout
     else:
         assert "1 failed, 1 error" in result.stdout
