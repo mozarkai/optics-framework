@@ -114,6 +114,20 @@ def _icon_project(tmp_path, server_url, steps):
     return _project(tmp_path, server_url, [f"Launch Other App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
 
 
+def test_a_journey_presses_an_icon_by_its_image_and_inside_an_area(tmp_path, server_url):
+    project = _icon_project(tmp_path, server_url, [
+        "Press Element,cart_icon.png",
+        "Assert Presence,1 top icon",
+        "Press Element,cart_icon.png,index=1",
+        "Assert Presence,2 bottom icon",
+        f"Press Element,cart_icon.png,{BOTTOM_RIGHT}",
+        "Assert Presence,3 bottom icon",
+        f"Press Element,Add to cart,index=1,{BOTTOM_RIGHT}",
+        "Assert Presence,4 bottom button",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize("step", [
     pytest.param(f"Press Element,Add to cart,{BOTTOM_RIGHT}", id="a match outside the area"),
     pytest.param("Assert Presence,gift_icon.png,2", id="an image the page does not show"),
