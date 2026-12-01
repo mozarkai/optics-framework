@@ -62,22 +62,19 @@ class ElementSourceFactory(GenericFactory[ElementSourceInterface]):
         driver_instances = driver.instances if hasattr(driver, "instances") else [driver]
         instances = []
         for config_dict in name:
-            es_name = next(iter(config_dict.keys()))
-            implementation = cls._load_element_source_implementation(es_name)
+            es_name, config = cls._parse_config_entry(config_dict)
+            implementation = cls._resolve_implementation(es_name, ElementSourceInterface, cls.DEFAULT_PACKAGE)
             matched_driver = cls._find_matching_driver(implementation, driver_instances)
             extra_kwargs = {"driver": matched_driver} if matched_driver is not None else {}
-            instance = cls.create_instance_dynamic(config_dict, ElementSourceInterface, cls.DEFAULT_PACKAGE, extra_kwargs=extra_kwargs)
+            cache_key = cls._canonical_module_path(es_name, cls.DEFAULT_PACKAGE)
+            instance = cls._instantiate_implementation(cache_key, implementation, config, extra_kwargs=extra_kwargs)
             instances.append(instance)
         return InstanceFallback(instances)
 
     @classmethod
     def _load_element_source_implementation(cls, es_name: str):
         """Load and return the implementation class for the given element source name."""
-        if es_name not in cls._registry.module_paths:
-            cls._load_module(es_name, cls.DEFAULT_PACKAGE)
-        module_path = cls._registry.module_paths[es_name]
-        module = __import__(module_path, fromlist=[''])
-        return cls._locate_implementation(module, ElementSourceInterface)
+        return cls._resolve_implementation(es_name, ElementSourceInterface, cls.DEFAULT_PACKAGE)
 
     @classmethod
     def _find_matching_driver(cls, implementation, driver_instances):
