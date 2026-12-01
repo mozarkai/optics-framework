@@ -1,6 +1,7 @@
 import shutil
 import os
 import tempfile
+import time
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
@@ -118,14 +119,22 @@ class Session:
                  elements: Optional[ElementData],
                  apis: Optional[ApiData],
                  templates: Optional[TemplateData] = None,
-                 error_definitions: Optional[ErrorDefinitions] = None):
+                 error_definitions: Optional[ErrorDefinitions] = None,
+                 owner: Optional[str] = None):
         self.session_id = session_id
+        self.owner: Optional[str] = owner
+        self.created_at: float = time.monotonic()
+        self.last_active_at: float = self.created_at
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
         except BaseException:
             _release(session_id, self._session_dir)
             raise
+
+    def touch(self) -> None:
+        """Record activity on this session to refresh its idle TTL."""
+        self.last_active_at = time.monotonic()
 
     def _open(self, config: Config,
               test_cases: Optional[TestCaseNode],
@@ -184,15 +193,43 @@ class SessionManager(SessionHandler):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner: Optional[str] = None) -> str:
         """Creates a new session with a unique ID."""
         session_id = str(uuid.uuid4())
-        self.sessions[session_id] = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+        self.sessions[session_id] = Session(
+            session_id, config, test_cases, modules, elements, apis, templates, error_definitions, owner=owner
+        )
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
         """Retrieves a session by ID, or None if not found."""
         return self.sessions.get(session_id)
+
+    def list_sessions(self, owner: Optional[str] = None) -> list[Session]:
+        """Return active sessions, optionally filtered to a single owner."""
+        if owner is None:
+            return list(self.sessions.values())
+        return [session for session in self.sessions.values() if session.owner == owner]
+
+    def count_sessions(self, owner: Optional[str] = None) -> int:
+        """Return the number of active sessions, optionally filtered to a single owner."""
+        return len(self.list_sessions(owner=owner))
+
+    def reap_idle_sessions(self, ttl_seconds: float, now: Optional[float] = None) -> list[str]:
+        """Terminate sessions idle for at least ``ttl_seconds`` and return their IDs."""
+        current = time.monotonic() if now is None else now
+        expired = [
+            session_id
+            for session_id, session in self.sessions.items()
+            if (current - session.last_active_at) >= ttl_seconds
+        ]
+        for session_id in expired:
+            try:
+                self.terminate_session(session_id)
+            except Exception as e:
+                internal_logger.warning("Failed to reap idle session %s: %s", session_id, e)
+        return expired
 
     def terminate_session(self, session_id: str) -> None:
         """Terminates a session and cleans up resources."""

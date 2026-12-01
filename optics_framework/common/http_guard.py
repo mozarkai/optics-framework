@@ -1,8 +1,9 @@
 """HTTP guards for the servers that expose keywords: CORS allowlist, Host check, bearer token, exposure warning."""
 import hmac
 import ipaddress
+import json
 import os
-from typing import Any
+from typing import Any, Optional
 
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
@@ -14,6 +15,11 @@ from optics_framework.common.logging_config import internal_logger
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
 ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
+ENV_API_TOKENS = "OPTICS_API_TOKENS"  # nosec B105 - an env var name, not a secret
+ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS"
+ENV_MAX_SESSIONS_PER_CALLER = "OPTICS_MAX_SESSIONS_PER_CALLER"
+ENV_SESSION_IDLE_TTL_S = "OPTICS_SESSION_IDLE_TTL_S"
+DEFAULT_CALLER_ID = "default"
 OPEN_PATHS = frozenset({"/", "/health"})
 
 
@@ -77,29 +83,114 @@ def api_token() -> str:
     return os.environ.get(ENV_API_TOKEN, "").strip()
 
 
-class TokenGuard:
-    """Refuse a request without the ``OPTICS_API_TOKEN`` bearer token; the health check stays open for probes.
+def _parse_token_pair(entry: str) -> tuple[str, str]:
+    sep = "=" if "=" in entry else ":"
+    if sep not in entry:
+        raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} entries must be 'caller=token' or 'caller:token'")
+    caller_id, _, token = entry.partition(sep)
+    caller_id, token = caller_id.strip(), token.strip()
+    if not caller_id or not token:
+        raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} entries must have a non-empty caller and token")
+    return caller_id, token
 
-    The token is read on each request, so the guard is always installed and does nothing while the variable is unset.
+
+def api_tokens() -> dict[str, str]:
+    """Per-caller tokens from ``OPTICS_API_TOKENS`` (``caller=token,...`` or JSON object); empty by default."""
+    raw = os.environ.get(ENV_API_TOKENS, "").strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} must be valid JSON: {e}") from e
+        if not isinstance(parsed, dict) or any(
+            not isinstance(k, str) or not isinstance(v, str) or not k.strip() or not v.strip()
+            for k, v in parsed.items()
+        ):
+            raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} JSON must map non-empty caller strings to non-empty tokens")
+        return {k.strip(): v.strip() for k, v in parsed.items()}
+    return dict(_parse_token_pair(entry) for entry in raw.split(",") if entry.strip())
+
+
+def has_api_auth() -> bool:
+    """Return True when either ``OPTICS_API_TOKEN`` or ``OPTICS_API_TOKENS`` is configured."""
+    return bool(api_token() or api_tokens())
+
+
+def authenticate_token(given: str) -> Optional[str]:
+    """Return the matching ``caller_id`` for a bearer token, or ``None`` if invalid."""
+    candidate = given.strip().encode()
+    if not candidate:
+        return None
+    matched_caller: Optional[str] = None
+    for caller_id, token in api_tokens().items():
+        if hmac.compare_digest(candidate, token.encode()):
+            matched_caller = caller_id
+    single = api_token()
+    if single and hmac.compare_digest(candidate, single.encode()) and matched_caller is None:
+        matched_caller = DEFAULT_CALLER_ID
+    return matched_caller
+
+
+def _positive_number_env(name: str, caster: type, label: str) -> Any:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        val = caster(raw)
+    except ValueError as e:
+        raise OpticsError(Code.E0501, f"{name} must be a positive {label}, got {raw!r}") from e
+    if val <= 0:
+        raise OpticsError(Code.E0501, f"{name} must be a positive {label}, got {val}")
+    return val
+
+
+def max_sessions() -> Optional[int]:
+    """Global concurrent session limit from ``OPTICS_MAX_SESSIONS``; unlimited when unset."""
+    return _positive_number_env(ENV_MAX_SESSIONS, int, "integer")
+
+
+def max_sessions_per_caller() -> Optional[int]:
+    """Per-caller concurrent session limit from ``OPTICS_MAX_SESSIONS_PER_CALLER``; unlimited when unset."""
+    return _positive_number_env(ENV_MAX_SESSIONS_PER_CALLER, int, "integer")
+
+
+def session_idle_ttl_s() -> Optional[float]:
+    """Idle session timeout in seconds from ``OPTICS_SESSION_IDLE_TTL_S``; disabled when unset."""
+    return _positive_number_env(ENV_SESSION_IDLE_TTL_S, float, "number")
+
+
+class TokenGuard:
+    """Refuse a request without a valid ``OPTICS_API_TOKEN`` / ``OPTICS_API_TOKENS`` bearer token.
+
+    The health check stays open for probes. When a request is authenticated, ``scope["state"]["caller_id"]``
+    is set so downstream endpoints can isolate sessions per caller.
     """
 
     def __init__(self, app: Any) -> None:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and self._refuses(scope):
-            response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
-            await response(scope, receive, send)
-            return
+        if scope["type"] == "http":
+            caller_id, refuses = self._authenticate(scope)
+            if refuses:
+                response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+                await response(scope, receive, send)
+                return
+            if caller_id is not None:
+                scope.setdefault("state", {})["caller_id"] = caller_id
         await self.app(scope, receive, send)
 
     @staticmethod
-    def _refuses(scope: Any) -> bool:
-        token = api_token()
-        if not token or scope["path"] in OPEN_PATHS:
-            return False
+    def _authenticate(scope: Any) -> tuple[Optional[str], bool]:
+        if not has_api_auth() or scope["path"] in OPEN_PATHS:
+            return None, False
         scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
-        return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
+        if scheme.lower() != "bearer":
+            return None, True
+        caller_id = authenticate_token(given)
+        return caller_id, caller_id is None
 
 
 def add_http_guards(app: Any) -> None:
