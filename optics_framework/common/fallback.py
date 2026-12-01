@@ -15,12 +15,18 @@ KEPT_FAILURES = 5
 
 Combo = tuple[Any, ...]
 
-_more_to_try: ContextVar[bool] = ContextVar("fallback_more_to_try", default=False)
+# Whether a combination comes after the running one, and how many combinations the ladder will never try.
+_place: ContextVar[tuple[bool, int]] = ContextVar("fallback_place", default=(False, 0))
 
 
 def more_to_try() -> bool:
     """True while the running combination is not the ladder's last, so a keyword that would report a miss as a value raises it instead."""
-    return _more_to_try.get()
+    return _place.get()[0]
+
+
+def untried() -> int:
+    """How many combinations the ladder leaves out past ``MAX_ATTEMPTS``, so a check that needs every value can refuse to pass."""
+    return _place.get()[1]
 
 
 def advances(exc: BaseException) -> bool:
@@ -108,13 +114,13 @@ def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subj
     """``call`` on each combination until one succeeds; a non-element error is raised as is."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
-        token = _more_to_try.set(ladder.tried < ladder.limit)
+        token = _place.set((ladder.tried < ladder.limit, ladder.total - ladder.limit))
         try:
             return call(combo)
         except Exception as exc:
             ladder.failed(combo, exc)
         finally:
-            _more_to_try.reset(token)
+            _place.reset(token)
     raise ladder.exhausted()
 
 
@@ -122,11 +128,11 @@ async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Comb
     """``run`` for a coroutine ``call``."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
-        token = _more_to_try.set(ladder.tried < ladder.limit)
+        token = _place.set((ladder.tried < ladder.limit, ladder.total - ladder.limit))
         try:
             return await call(combo)
         except Exception as exc:
             ladder.failed(combo, exc)
         finally:
-            _more_to_try.reset(token)
+            _place.reset(token)
     raise ladder.exhausted()

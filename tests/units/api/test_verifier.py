@@ -1,6 +1,7 @@
 """Verifier on a fake phone: the real strategies over a fake driver, element source and OCR engine."""
 import pytest
 
+from optics_framework.common import fallback
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fakes import Node, Phone, phone_keywords
 
@@ -21,29 +22,35 @@ def expect_failure(check, code, message):
 
 
 SHOWN_SECOND, NONE_SHOWN = ["Sign in", "Login"], ["Sign in", "Log on"]
+GONE = [f"Gone {n}" for n in range(fallback.MAX_ATTEMPTS + 1)]
 
 
-@pytest.mark.parametrize(("step", "locators", "outcome"), [
-    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_SECOND, [True], id="soft visibility, shown"),
-    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], id="soft visibility, none shown"),
-    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_SECOND, [True], id="soft presence, shown"),
-    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], id="soft presence, none shown"),
-    pytest.param(("Validate Screen", ["${login}", "timeout=0"]), SHOWN_SECOND, [True], id="validate screen, shown"),
-    pytest.param(("Validate Screen", ["${login}", "timeout=0"]), NONE_SHOWN, [False], id="validate screen, none shown"),
-    pytest.param(("Is Element", ["${login}", "visible", "0"]), SHOWN_SECOND, [None], id="visible, shown"),
-    pytest.param(("Is Element", ["${login}", "visible", "0"]), NONE_SHOWN, Code.E0401, id="visible, none shown"),
-    pytest.param(("Is Element", ["${login}", "invisible", "0"]), SHOWN_SECOND, Code.E0401, id="invisible, shown"),
-    pytest.param(("Is Element", ["${login}", "invisible", "0"]), NONE_SHOWN, [None], id="invisible, none shown"),
+@pytest.mark.parametrize(("step", "locators", "outcome", "pressed"), [
+    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_SECOND, [True], False, id="soft visibility, shown"),
+    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], False, id="soft visibility, none shown"),
+    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_SECOND, [True], False, id="soft presence, shown"),
+    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], False, id="soft presence, none shown"),
+    pytest.param(("Validate Screen", ["${login}", "timeout=0"]), SHOWN_SECOND, [True], False, id="validate screen, shown"),
+    pytest.param(("Validate Screen", ["${login}", "timeout=0"]), NONE_SHOWN, [False], False, id="validate screen, none shown"),
+    pytest.param(("Detect And Press", ["${login}", "timeout=0"]), SHOWN_SECOND, [None], True, id="detect and press, shown"),
+    pytest.param(("Detect And Press", ["${login}", "timeout=0"]), NONE_SHOWN, [None], False, id="detect and press, none shown"),
+    pytest.param(("Is Element", ["${login}", "visible", "0"]), SHOWN_SECOND, [None], False, id="visible, shown"),
+    pytest.param(("Is Element", ["${login}", "visible", "0"]), NONE_SHOWN, Code.E0401, False, id="visible, none shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), SHOWN_SECOND, Code.E0401, False, id="invisible, shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), NONE_SHOWN, [None], False, id="invisible, none shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), GONE[:-1], [None], False, id="invisible, as many as the ladder tries"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), GONE, Code.E0401, False, id="invisible, more than the ladder tries"),
 ])
-def test_a_check_looks_at_every_locator_of_an_element(tmp_path, step, locators, outcome):
-    keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path, modules={"check": [step]})
+def test_a_check_looks_at_every_locator_of_an_element(tmp_path, step, locators, outcome, pressed):
+    phone = Phone([Node("Login", SUBMIT)])
+    keywords = phone_keywords(phone, tmp_path, modules={"check": [step]})
     for locator in locators:
         keywords.flow_control.session.elements.add_element("login", locator)
     try:
         result = keywords.flow_control.execute_module("check")
     except OpticsError as e:
         result = e.code
-    assert result == outcome
+    assert (result, bool(phone.taps)) == (outcome, pressed)
 
 
 class TestAssertVisibility:

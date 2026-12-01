@@ -132,6 +132,11 @@ class Verifier:
         if state == "invisible" and fallback.more_to_try():
             # This locator is gone, but the element is invisible only when its later locators are gone too.
             raise ElementNotFound(element)
+        if state == "invisible" and fallback.untried():
+            raise OpticsError(
+                Code.E0401,
+                message=f"A step tries only {fallback.MAX_ATTEMPTS} locator combinations and this element has "
+                        f"{fallback.untried()} more, so it cannot be shown to be invisible.")
 
     def _wait_gone(self, element: str, seconds: int) -> bool:
         """Look again every 0.5 s until the element goes or the timeout ends; a screen that is still scrolling or
