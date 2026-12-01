@@ -30,6 +30,8 @@ class WebDriver:
         self.granted.append((command, params["descriptor"]["name"]))
 
     def execute_async_script(self, script, write, text):
+        if isinstance(self.reply, Exception):
+            raise self.reply
         if write:
             self.writes.append(text)
         return self.reply
@@ -92,7 +94,8 @@ def test_a_page_that_cannot_reach_the_clipboard_fails_with_e0401_and_says_why(re
     (True, {"text": "REF-2026"}, [""], False),
     (False, {"text": "REF-2026"}, [], False),
     (True, {"error": "insecure"}, [""], True),
-], ids=["used", "untouched", "clear refused"])
+    (True, ConnectionResetError("connection lost"), [], True),
+], ids=["used", "untouched", "clear refused", "connection lost"])
 def test_ending_a_session_empties_the_clipboard_only_when_it_used_it(internal_log, used, reply, cleared, warned):
     driver = session(reply={"text": "REF-2026"})
     webdriver = driver.driver

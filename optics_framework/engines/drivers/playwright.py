@@ -1060,8 +1060,11 @@ class Playwright(DriverInterface):
         return super().supports(capability)
 
     def uses_host_clipboard(self) -> bool:
-        # A headless browser keeps a clipboard of its own; a headed one or an Electron app uses the computer's.
-        return bool(self._setting("app", None)) or not self._setting("headless", False)
+        # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the
+        # computer's. A browser reached by url ignores the headless setting, so it counts as the computer's too.
+        if self._setting("app", None) or self.config.get("url"):
+            return True
+        return not self._setting("headless", False)
 
     def get_clipboard_text(self) -> str:
         """The text on the clipboard of the browser, as the page would paste it."""

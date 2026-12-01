@@ -528,8 +528,8 @@ class SeleniumDriver(DriverInterface):
             return True
         try:
             error = (self.driver.execute_async_script(self._CLIPBOARD_JS, True, "") or {}).get("error")
-        except WebDriverException as e:
-            error = e.msg or str(e)
+        except Exception as e:  # a lost connection raises urllib3's errors too, and the session must still quit
+            error = getattr(e, "msg", None) or str(e) or type(e).__name__
         if error:
             internal_logger.warning("Could not empty the clipboard: %s", error)
         return not error
