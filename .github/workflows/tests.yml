@@ -2,6 +2,7 @@ name: tests
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -196,7 +197,7 @@ jobs:
   # adds the CLI installed the way a user installs it, scaffolding and running
   # the sample, so it runs where releases are cut from instead.
   playwright-sample:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: windows-latest
     timeout-minutes: 25
     permissions:
