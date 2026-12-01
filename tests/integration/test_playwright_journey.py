@@ -1,6 +1,7 @@
 """Web journeys against a local fixture site in headless Playwright browsers."""
 
 import asyncio
+import functools
 import json
 import os
 import pathlib
@@ -8,7 +9,9 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 from html import escape
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
 
 import pytest
@@ -194,6 +197,22 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_suite_acts_inside_nested_iframes(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'frames.html').as_uri()}",
+        "Enter Text,Card number,4242",
+        # The top document wins a text both it and a frame hold; frame= picks the frame's.
+        "Press Element,Pay now",
+        "Assert Presence,Top pay pressed,2",
+        "Press Element,frame=#checkout >> Pay now",
+        "Assert Presence,Paid with 4242,2",
+        "Press Element,Accept terms",
+        "Assert Presence,Terms accepted,2",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path):
     fields = (FIXTURE / "fields.html").as_uri()
     steps = [f"Launch App,{fields}", "Enter Text,Mobile Number,9876543210"]
@@ -244,6 +263,46 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
             await client.call_tool(
                 "assert_presence", {"session_id": session_id, "elements": "Welcome, ava@example.com"}
             )
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+
+@pytest.fixture
+def cross_origin_frames():
+    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(SimpleHTTPRequestHandler, directory=FIXTURE))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    yield f"http://127.0.0.1:{port}/frames.html?checkout=http://localhost:{port}/frame_checkout.html"
+    server.shutdown()
+
+
+async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(cross_origin_frames):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server()) as client:
+        started = await client.call_tool("start_session", {"driver": "playwright", "capabilities": {"headless": True}})
+        session_id = started.content[0].text.split()[1]
+        try:
+            await client.call_tool("launch_app", {"session_id": session_id, "app_identifier": cross_origin_frames})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Accept terms"})
+            resource = await client.read_resource(f"optics://session/{session_id}/elements")
+            rows = {(el["label"], el.get("loc", "").startswith("frame=")): el for el in json.loads(resource[0].text)}
+            checkout, frame_pay, terms = rows[("Checkout", False)], rows[("Pay now", True)], rows[("Accept terms", True)]
+
+            assert terms["loc"].count("frame=") == 2
+            left, top, right, bottom = checkout["bounds"]
+            for row in (frame_pay, terms):
+                x1, y1, x2, y2 = row["bounds"]
+                assert left <= x1 < x2 <= right
+                assert top <= y1 < y2 <= bottom
+
+            await client.call_tool("press_element", {"session_id": session_id, "element": frame_pay["loc"]})
+            await client.call_tool("press_element", {"session_id": session_id, "element": terms["loc"]})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Paid with"})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Terms accepted"})
+            source = await client.read_resource(f"optics://session/{session_id}/source")
+            assert "Terms accepted" in source[0].text
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 

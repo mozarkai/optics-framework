@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frames</title></head>
+<body>
+  <h1>Order summary</h1>
+  <button onclick="document.getElementById('status').textContent = 'Top pay pressed'">Pay now</button>
+  <p id="status"></p>
+  <iframe id="checkout" title="Checkout" src="frame_checkout.html" width="520" height="320"></iframe>
+  <script>
+    const src = new URLSearchParams(location.search).get('checkout');
+    if (src) document.getElementById('checkout').src = src;
+  </script>
+</body>
+</html>
