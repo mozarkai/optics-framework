@@ -1100,11 +1100,14 @@ class Playwright(DriverInterface):
         await self._context.grant_permissions(permissions, **({"origin": origin} if origin else {}))
         self._clipboard_origins.add(origin)
 
-    async def _clear_clipboard(self) -> None:
-        """A headed browser shares the computer's clipboard, so what a clipboard keyword set or read, a secret too,
-        must not outlive the session. A page's own copy is left as any browser leaves it."""
+    async def _clear_clipboard(self) -> bool:
+        """Empty the clipboard when a clipboard keyword used it, and say whether it is empty.
+
+        A headed browser shares the computer's clipboard, so what a keyword set or read, a secret too, must not outlive
+        the session. Only the keywords trigger this; once one has, it empties whatever is on the clipboard then, a page's
+        later copy included. A session whose only copies are the page's own leaves the clipboard as any browser does."""
         if not (self._clipboard_origins and self._context):
-            return
+            return True
         # The session's page may be insecure or gone; this page is secure, served here and never fetched.
         page = None
         try:
@@ -1120,6 +1123,7 @@ class Playwright(DriverInterface):
                     await page.close()
         if error:
             internal_logger.warning("[Playwright] Could not empty the clipboard: %s", error)
+        return not error
 
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
@@ -1170,15 +1174,19 @@ class Playwright(DriverInterface):
         internal_logger.info("[Playwright] Terminating session")
         # Half the call's budget at most, so closing the browser always has time left.
         budget_s = min(self._CLIPBOARD_CLEAR_TIMEOUT_S, self._action_timeout_s() / 2)
+        cleared = False
         try:
-            await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
+            cleared = await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
         except TimeoutError:
             internal_logger.warning("[Playwright] Could not empty the clipboard in %gs", budget_s)
         finally:
             await self._cleanup_resources()
         if self.event_sdk:
             self.event_sdk.send_all_events()
-        internal_logger.info("[Playwright] Session terminated successfully")
+        if cleared:
+            internal_logger.info("[Playwright] Session terminated successfully")
+        else:
+            internal_logger.warning("[Playwright] Session terminated; the clipboard may still hold what it set or read")
 
     def get_driver_session_id(self):
         return None

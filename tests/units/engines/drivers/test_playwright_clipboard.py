@@ -16,11 +16,12 @@ pytestmark = pytest.mark.white_box
 class Page:
     """A page whose clipboard script answers with ``reply``; ``clipboard`` keeps the writes every page made."""
 
-    def __init__(self, clipboard, url="https://shop.example/invite", reply=None, hang=False):
+    def __init__(self, clipboard, url="https://shop.example/invite", reply=None, hang=False, refuse=False):
         self.clipboard = clipboard
         self.url = url
         self.reply = {} if reply is None else reply
         self.hang = hang
+        self.refuse = refuse
 
     async def route(self, url, handler):
         pass
@@ -32,6 +33,8 @@ class Page:
         if self.hang:
             await asyncio.Event().wait()
         write, text = arg
+        if write and self.refuse:
+            return {"error": "NotAllowedError: Write permission denied."}
         if write and self.url.startswith("https://"):
             self.clipboard.append(text)
             return {}
@@ -42,17 +45,18 @@ class Page:
 
 
 class Context:
-    def __init__(self, clipboard, grant_error=None, hang=False):
+    def __init__(self, clipboard, grant_error=None, hang=False, refuse=False):
         self.clipboard = clipboard
         self.grant_error = grant_error
         self.hang = hang
+        self.refuse = refuse
 
     async def grant_permissions(self, permissions, origin=None):
         if self.grant_error:
             raise self.grant_error
 
     async def new_page(self):
-        return Page(self.clipboard, url="about:blank", hang=self.hang)
+        return Page(self.clipboard, url="about:blank", hang=self.hang, refuse=self.refuse)
 
 
 class Browser:
@@ -63,11 +67,11 @@ class Browser:
         self.closed = True
 
 
-def session(browser="chromium", url="https://shop.example/invite", reply=None, grant_error=None, hang=False):
+def session(browser="chromium", url="https://shop.example/invite", reply=None, grant_error=None, hang=False, refuse=False):
     driver = Playwright({"capabilities": {"browser": browser, "action_timeout_ms": 400}})
     clipboard = []
     driver.page = Page(clipboard, url=url, reply=reply)
-    driver._context = Context(clipboard, grant_error, hang)
+    driver._context = Context(clipboard, grant_error, hang, refuse)
     driver._browser = Browser()
     return driver, clipboard
 
@@ -108,20 +112,23 @@ def test_a_page_that_cannot_reach_the_clipboard_fails_with_e0401_and_says_why(ur
     assert says in str(failed.value)
 
 
-@pytest.mark.parametrize(("used", "last_url", "cleared"), [
-    (True, "https://shop.example/invite", [""]),
-    (True, "http://plain.example/", [""]),
-    (False, "https://shop.example/invite", []),
-], ids=["used", "used, then an insecure page", "untouched"])
-def test_ending_a_session_empties_the_clipboard_only_when_it_used_it(used, last_url, cleared):
-    driver, clipboard = session(reply={"text": "REF-2026"})
+@pytest.mark.parametrize(("used", "last_url", "refuse", "cleared"), [
+    (True, "https://shop.example/invite", False, [""]),
+    (True, "http://plain.example/", False, [""]),
+    (False, "https://shop.example/invite", False, []),
+    (True, "https://shop.example/invite", True, []),
+], ids=["used", "used, then an insecure page", "untouched", "clear refused"])
+def test_ending_a_session_empties_the_clipboard_only_when_it_used_it(internal_log, used, last_url, refuse, cleared):
+    driver, clipboard = session(reply={"text": "REF-2026"}, refuse=refuse)
     if used:
         driver.get_clipboard_text()
     driver.page.url = last_url
 
     driver.terminate()
 
+    said = [text for _, text in internal_log]
     assert clipboard == cleared
+    assert any("may still hold" in text for text in said) is refuse
 
 
 def test_a_clipboard_clean_up_that_hangs_still_closes_the_browser():
