@@ -3,12 +3,20 @@
 import pytest
 
 from optics_framework.common import test_context
+from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, use_secrets
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.optics import Optics
 from tests.units.fakes import Node, Phone, phone_keywords
 
 pytestmark = pytest.mark.white_box
+
+APPIUM_ONLY = {
+    "driver_sources": [
+        {"appium": {"enabled": True, "capabilities": {"platformName": "Android"}}}
+    ],
+    "elements_sources": [],
+}
 
 
 @pytest.fixture
@@ -50,16 +58,25 @@ def test_get_clipboard_text_store_as_registers_secret_named_values(keywords):
         test_context.stored.reset(token)
 
 
-def test_driver_without_clipboard_raises_e0105(keywords):
-    _, action = keywords()
-
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("get_clipboard_text", ()),
+        ("set_clipboard_text", ("paste-me",)),
+    ],
+)
+def test_optics_clipboard_keywords_raise_e0105_when_driver_lacks_them(method, args):
     class _Bare(DriverInterface):
         pass
 
     _Bare.__abstractmethods__ = frozenset()
-    action.driver = _Bare()
-
-    with pytest.raises(OpticsError) as excinfo:
-        action.get_clipboard_text()
-
-    assert excinfo.value.code == Code.E0105
+    optics = Optics()
+    optics.setup(config=APPIUM_ONLY)
+    try:
+        optics.action_keyword.driver = _Bare()
+        call = getattr(optics, method)
+        with pytest.raises(OpticsError) as excinfo:
+            call(*args)
+        assert excinfo.value.code == Code.E0105
+    finally:
+        optics.quit()
