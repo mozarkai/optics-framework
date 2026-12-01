@@ -49,24 +49,33 @@ def test_a_marked_clipboard_secret_is_recorded_as_a_variable():
         )
         modules_csv, elements_csv = session.recorder.csv()
         held = next(iter(session.recorder.secrets))
+        marked_ref = "${" + held + "}"
         replay = prepare(
             Action(
                 "keyword",
                 keyword="set_clipboard_text",
-                params={"text": "${" + held + "}"},
+                params={"text": marked_ref},
             ),
             RefTable(),
             {"set_clipboard_text": set_clipboard_text},
             session.recorder.elements,
         )
-        return step, modules_csv, elements_csv, list(session.recorder.notes), held, replay
+        rerun = await session.act(
+            Action("keyword", keyword="set_clipboard_text", params={"text": marked_ref})
+        )
+        return step, modules_csv, elements_csv, list(session.recorder.notes), held, replay, rerun
 
-    step, modules_csv, elements_csv, notes, held, replay = asyncio.run(go())
+    step, modules_csv, elements_csv, notes, held, replay, rerun = asyncio.run(go())
     dumped = modules_csv + elements_csv + "\n".join(notes)
+    marked = f"{SENSITIVE_PREFIX}invite-token"
 
     assert step.ok
     assert step.secret
-    assert ran == [("set_clipboard_text", {"text": f"{SENSITIVE_PREFIX}invite-token"})]
+    assert ran == [
+        ("set_clipboard_text", {"text": marked}),
+        ("set_clipboard_text", {"text": marked}),
+    ]
+    assert rerun.ok
     assert "${" + held + "}" in modules_csv
     assert "invite-token" not in dumped
     assert REDACTED in elements_csv
