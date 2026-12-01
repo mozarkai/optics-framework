@@ -505,4 +505,3 @@ def test_follow_pages_noop_when_context_is_none():
     driver._follow_pages()
     assert driver._network_context is None
     assert driver.get_network_responses() == []
-
