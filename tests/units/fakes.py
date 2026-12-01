@@ -110,6 +110,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.holds, self.drags = [], []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -162,8 +163,13 @@ def _box(node):
     return (node.at[0] - 5, node.at[1] - 5), (node.at[0] + 5, node.at[1] + 5)
 
 
+def _point(located):
+    """Where a located value is on the phone: a point as it is, a node where it sits."""
+    return tuple(located) if isinstance(located, tuple) else located.at
+
+
 class PhoneDriver(DriverInterface):
-    """An Android driver of ``phone`` on a 100 x 100 window: taps, swipes and typing reach it."""
+    """An Android driver of ``phone`` on a 100 x 100 window: taps, swipes, holds, drags and typing reach it."""
 
     def __init__(self, phone):
         self.phone = phone
@@ -182,6 +188,14 @@ class PhoneDriver(DriverInterface):
     def press_element(self, element, repeat, event_name=None):
         self._name(event_name)
         self.phone.tap(*element.at)
+
+    def long_press(self, target, seconds, event_name=None):
+        self._name(event_name)
+        self.phone.holds.append((_point(target), seconds))
+
+    def drag(self, source, target, event_name=None):
+        self._name(event_name)
+        self.phone.drags.append((_point(source), _point(target)))
 
     def enter_text_element(self, element, text, event_name=None):
         self._name(event_name)

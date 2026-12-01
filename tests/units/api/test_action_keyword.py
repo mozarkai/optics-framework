@@ -2,9 +2,10 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Layer, Node, Phone, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, ScriptedModel, phone_keywords
 
 COUNTRY = (50, 10)
+GROCERIES, DONE = (50, 20), (50, 80)
 
 
 @pytest.fixture
@@ -48,6 +49,24 @@ class TestPressElement:
         with pytest.raises(OpticsError) as missed:
             action.press_element("Pay")
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
+
+
+class TestLongPressElement:
+    @pytest.mark.parametrize("node", [
+        pytest.param(Node("Groceries", GROCERIES), id="an element"),
+        pytest.param(Node("Groceries", GROCERIES, web=True), id="a point on a web page"),
+    ])
+    def test_the_element_is_held_for_the_duration_in_seconds(self, keywords, node):
+        phone, action = keywords(node)
+        action.long_press_element("Groceries", duration="2.5", event_name="held")
+        assert (phone.holds, phone.named) == ([(GROCERIES, 2.5)], ["held"])
+
+    @pytest.mark.parametrize("duration", ["soon", "-1", "61", "nan"])
+    def test_a_duration_that_is_not_0_to_60_seconds_is_refused_before_the_lookup(self, keywords, duration):
+        phone, action = keywords(Node("Groceries", GROCERIES))
+        with pytest.raises(OpticsError) as refused:
+            action.long_press_element("Groceries", duration=duration)
+        assert (refused.value.code, phone.lookups, phone.holds) == (Code.E0403, [], [])
 
 
 class TestEnterText:
@@ -134,3 +153,26 @@ class TestDirections:
         phone, action = keywords(Node("Terms", (50, 50), web=True))
         getattr(action, method)(*args)
         assert phone.swipes == moved
+
+
+class TestDragElement:
+    @pytest.mark.parametrize(("nodes", "options"), [
+        pytest.param((Node("Groceries", GROCERIES), Node("Done", DONE, web=True)), {}, id="an element onto a web page's point"),
+        pytest.param((Node("Groceries", GROCERIES, ocr=True), Node("Done", DONE)), {"ocr": True}, id="a text OCR reads onto an element"),
+    ])
+    def test_the_element_is_dropped_on_the_target(self, keywords, nodes, options):
+        phone, action = keywords(*nodes, **options)
+        action.drag_element("Groceries", "Done", event_name="moved")
+        assert (phone.drags, phone.named) == ([(GROCERIES, DONE)], ["moved"])
+
+    @pytest.mark.parametrize(("element", "target", "missing"), [
+        pytest.param("Groceries", "Archive", "Archive", id="the target"),
+        pytest.param("Milk", "Done", "Milk", id="the element"),
+    ])
+    def test_a_missing_element_fails_the_drag_by_its_name_and_self_heal_does_not_pass_it(self, keywords, element, target, missing):
+        model = ScriptedModel({"action": "done", "reason": "Groceries is in the list already."})
+        phone, action = keywords(Node("Groceries", GROCERIES), Node("Done", DONE), llm=model)
+        with pytest.raises(OpticsError) as missed:
+            action.drag_element(element, target)
+        assert (missed.value.code, missed.value.message) == (Code.E0201, f"'{missing}' is not on the screen.")
+        assert (phone.drags, model.prompts) == ([], [])

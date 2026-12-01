@@ -1,0 +1,122 @@
+"""Long press and drag on a local page in headless Chrome, through each web driver with the same suite."""
+
+import asyncio
+import os
+import pathlib
+import shutil
+
+import pytest
+
+from optics_framework.helper.execute import run_project
+
+pytestmark = pytest.mark.black_box
+
+FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
+
+DRIVERS = {
+    "playwright": """\
+  - playwright:
+      enabled: true
+      capabilities:
+        headless: true
+        element_timeout_ms: 3000
+""",
+    "selenium": """\
+  - selenium:
+      enabled: true
+      url: {url}
+      capabilities:
+        browserName: chrome
+        goog:chromeOptions:
+          args: ["--headless=new"]
+        element_timeout_ms: 3000
+""",
+}
+
+CONFIG = """\
+driver_sources:
+{driver}elements_sources:
+  - {name}_find_element:
+      enabled: true
+  - {name}_page_source:
+      enabled: true
+  - {name}_screenshot:
+      enabled: true
+image_detection:
+  - templatematch:
+      enabled: true
+"""
+
+TEST_CASES = """\
+test_case,test_step
+Suite Setup,Open Gestures
+Gestures,Gestures
+Suite Teardown,Close Gestures
+"""
+
+# The first locator of review_row finds nothing, so the drop needs the next one.
+ELEMENTS = """\
+Element_Name,Element_ID,Element_ID_2
+review_row,#stale-review-id,Review code
+"""
+
+
+def _require_chromium():
+    playwright_api = pytest.importorskip("playwright.async_api")
+
+    async def launch():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            await browser.close()
+    try:
+        asyncio.run(launch())
+    except Exception as e:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"Chromium is not installed for Playwright: {e}")
+
+
+@pytest.fixture(params=list(DRIVERS))
+def config(request):
+    """The project's config.yaml for one web driver, once its browser can start."""
+    if request.param == "selenium":
+        driver = DRIVERS["selenium"].format(url=request.getfixturevalue("server_url"))
+    else:
+        _require_chromium()
+        driver = DRIVERS["playwright"]
+    return CONFIG.format(driver=driver, name=request.param)
+
+
+def _project(tmp_path, config, steps):
+    modules = [
+        "module_name,module_step,param_1,param_2",
+        f"Open Gestures,Launch App,{(FIXTURE / 'gestures.html').as_uri()}",
+        *(f"Gestures,{step}" for step in steps),
+        "Close Gestures,Close And Terminate App",
+    ]
+    files = {
+        "config.yaml": config,
+        "test_cases/test_cases.csv": TEST_CASES,
+        "modules/modules.csv": "\n".join(modules) + "\n",
+        "test_data/elements.csv": ELEMENTS,
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    shutil.copy(FIXTURE / "grip.png", tmp_path / "test_data" / "grip.png")
+    return str(tmp_path)
+
+
+def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config):
+    project = _project(tmp_path, config, [
+        "Long Press Element,Hold to edit",
+        "Assert Presence,Held: Hold to edit,5",
+        "Long Press Element,grip.png",
+        "Assert Presence,Held: Ship it,5",
+        "Drag Element,Ship it,Write tests",
+        'Assert Presence,"Order: Ship it, Write tests, Review code",5',
+        "Drag Element,grip.png,${review_row}",
+        'Assert Presence,"Order: Write tests, Ship it, Review code",5',
+    ])
+    assert run_project(project, use_printer=False) is True

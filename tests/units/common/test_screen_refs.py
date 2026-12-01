@@ -2,6 +2,7 @@ import pytest
 
 from optics_framework.common.agent_core import Action, Fail, Recorder, prepare
 from optics_framework.common.screen_snapshot import RefTable
+from tests.units.fakes import Phone, phone_keywords
 
 
 def _native(label: str, cls: str, act: list[str], rid: str = "", y: int = 0) -> dict:
@@ -94,6 +95,20 @@ def test_a_recording_of_camera_taps_names_glyphs_and_flags_text_that_holds_a_num
         "back_text", "menu_text", "see_all_properties_text", "bhk_text"]
     assert [note.split()[0] for note in recorder.notes] == ["see_all_properties_text", "bhk_text"]
 
+
+
+def test_a_drag_from_one_ref_onto_another_acts_on_both_rows_and_records_both_as_elements(tmp_path):
+    keywords = {"drag_element": phone_keywords(Phone([]), tmp_path).keyword_map["drag_element"]}
+    refs = RefTable()
+    groceries, done = refs.snapshot([_native("Groceries", "list_item", ["tap"], rid="groceries"),
+                                     _native("Done", "list_item", ["tap"], rid="done", y=40)]).rows
+    recorder = Recorder(keywords)
+    dragged = prepare(Action("keyword", keyword="drag_element", params={"element": groceries.ref, "target": done.ref}),
+                      refs, keywords)
+    recorder.add(1, dragged)
+
+    assert [call.params["target"][0] for call in dragged.calls] == ['//list_item[@id="done"]']
+    assert recorder.csv()[0].splitlines()[1] == "recorded,Drag Element,${groceries_list_item},${done_list_item}"
 
 def test_a_label_names_the_open_menu_item_before_list_cells_with_the_same_text():
     refs = RefTable()
