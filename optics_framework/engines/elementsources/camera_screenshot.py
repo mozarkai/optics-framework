@@ -16,6 +16,7 @@ from optics_framework.common.image_decode import MAX_ENCODED_BYTES, check_encode
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import invalid_fields
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.utils import write_image
 from optics_framework.engines.elementsources import camera_lens, screen_finder
 from optics_framework.engines.elementsources.webcam import Frames, open_webcam
 
@@ -501,7 +502,11 @@ class CameraScreenshot(ElementSourceInterface):
             return None
         path = os.path.join(folder, f"{name}_{time.strftime('%Y%m%d-%H%M%S')}.jpg")
         os.makedirs(folder, exist_ok=True)
-        return path if cv2.imwrite(path, frame) else None
+        try:
+            write_image(path, frame)
+        except OSError:
+            return None
+        return path
 
     def _capture_frame(self) -> np.ndarray:
         if self.http_url:
