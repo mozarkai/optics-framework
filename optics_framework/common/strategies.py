@@ -583,7 +583,7 @@ def _same_screen(frame: np.ndarray, previous: np.ndarray | None) -> bool:
 class _AssertState:
     elements: list[str]
     found: dict[str, bool]
-    strategies: list[LocatorStrategy]
+    strategies: dict[LocatorStrategy, set[str]]
     visible: bool
     rule: str
     deadline: float
@@ -594,6 +594,10 @@ class _AssertState:
     frame: np.ndarray | None = None
     frame_ts: str | None = None
     checked_frame: np.ndarray | None = None
+
+    @property
+    def simultaneous(self) -> bool:
+        return self.visible and self.rule == "all"
 
 
 def _supplements_screen_elements(element_source: Any) -> bool:
@@ -994,11 +998,11 @@ class StrategyManager:
         """Assert elements are present -- possibly off-screen, anywhere in the page/DOM."""
         return self._assert(elements, element_type, timeout, rule, method_name="assert_elements")
 
-    def assert_visibility(self, elements: list, element_type: str, timeout: int = 30, rule: str = 'any'):
+    def assert_visibility(self, elements: list, element_type: str | None, timeout: int = 30, rule: str = 'any'):
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
         return self._assert(elements, element_type, timeout, rule, method_name="assert_elements_visible")
 
-    def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
+    def _assert(self, elements: list, element_type: str | None, timeout: int, rule: str, method_name: str):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
         self.require_screen()
         rule = checked_rule(rule)
@@ -1007,20 +1011,16 @@ class StrategyManager:
 
         parsed = [utils.parse_text_only_prefix(el) for el in elements]
         effective_elements = [element if text_only else utils.resolve_locator(element) for element, text_only in parsed]
-        text_only = any(flag for _, flag in parsed)
-        strategies = [
-            s for s in self._assertion_strategies(element_type, method_name, text_only)
-            if any(s.can_assert(e) for e in effective_elements)
-        ]
-        covered = [e for e in effective_elements if any(s.can_assert(e) for s in strategies)]
-        if not covered or (rule == "all" and len(covered) < len(effective_elements)):
+        strategies = self._assertion_candidates(elements, parsed, effective_elements, element_type, method_name)
+        covered = set().union(*strategies.values())
+        if not covered or (rule == "all" and not covered.issuperset(effective_elements)):
             raise NoLocatorSource(
                 Code.E0201,
                 message=f"No configured element source can look for {_quoted(elements)}",
                 hint="Add an element source, or OCR or image detection, to config.yaml that reads this kind of locator.",
             )
-        native = [s for s in strategies if not _is_unconfigured_ocr(s)]
-        ocr_skipped = not text_only and 0 < len(native) < len(strategies)
+        native = {s: locators for s, locators in strategies.items() if not _is_unconfigured_ocr(s)}
+        ocr_skipped = not any(flag for _, flag in parsed) and 0 < len(native) < len(strategies)
         if ocr_skipped:
             # OCR with no engine fails at once, and its error would hide the native lookups' miss.
             strategies = native
@@ -1044,6 +1044,25 @@ class StrategyManager:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
         raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
 
+    def _assertion_candidates(
+        self, elements: list, parsed: list, effective: list, element_type: str | None, method_name: str
+    ) -> dict[LocatorStrategy, set[str]]:
+        if element_type is not None:
+            groups = {(element_type, any(flag for _, flag in parsed)): effective}
+        else:
+            groups = {}
+            for element, (_, text_only), locator in zip(elements, parsed, effective):
+                kind = utils.determine_element_type(element)
+                groups.setdefault(("Text" if kind == "CSS" else kind, text_only), []).append(locator)
+
+        candidates: dict[LocatorStrategy, set[str]] = {}
+        for (kind, text_only), locators in groups.items():
+            for strategy in self._assertion_strategies(kind, method_name, text_only):
+                supported = {locator for locator in locators if strategy.can_assert(locator)}
+                if supported:
+                    candidates.setdefault(strategy, set()).update(supported)
+        return {strategy: candidates[strategy] for strategy in sorted(candidates, key=_is_vision)}
+
     def _assertion_strategies(self, element_type: str, method_name: str, text_only: bool) -> list[LocatorStrategy]:
         """Locator strategies in config order, then one vision strategy per kind: they all read the same frame."""
         usable = [
@@ -1060,6 +1079,8 @@ class StrategyManager:
     def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None] | None:
         """Give each strategy one look at the elements still pending; the result once the rule is met."""
         state.frame = None
+        if state.simultaneous:
+            state.found = dict.fromkeys(state.found, False)
         state.vision_due = self._vision_due(state)
         checked = False
         for strategy in state.strategies.copy():
@@ -1082,7 +1103,7 @@ class StrategyManager:
     def _due_pending(strategy: LocatorStrategy, state: _AssertState) -> list[str]:
         if _is_vision(strategy) and not state.vision_due:
             return []
-        return [e for e, hit in state.found.items() if not hit and strategy.can_assert(e)]
+        return [e for e, hit in state.found.items() if not hit and e in state.strategies[strategy]]
 
     @staticmethod
     def _vision_due(state: _AssertState) -> bool:
@@ -1090,7 +1111,7 @@ class StrategyManager:
         if state.last_vision is None or time.monotonic() - state.last_vision >= _VISION_INTERVAL_S:
             return True
         cheap = [s for s in state.strategies if not _is_vision(s)]
-        return any(not any(s.can_assert(e) for s in cheap) for e, hit in state.found.items() if not hit)
+        return any(not any(e in state.strategies[s] for s in cheap) for e, hit in state.found.items() if not hit)
 
     def _round_frame(self, state: _AssertState) -> np.ndarray | None:
         """The screenshot all vision strategies share this round; None when it cannot be taken or was already read."""
@@ -1103,7 +1124,7 @@ class StrategyManager:
                 if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
                     raise
                 state.last_exception, frame = e, None
-            if frame is None or _same_screen(frame, state.checked_frame):
+            if frame is None or (not state.simultaneous and _same_screen(frame, state.checked_frame)):
                 state.vision_due = False
                 if frame is not None:
                     state.last_vision = started
@@ -1129,7 +1150,7 @@ class StrategyManager:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
             state.last_exception = e
-            state.strategies.remove(strategy)
+            del state.strategies[strategy]
             return None
         timestamp = state.frame_ts if frame is not None else utils.get_timestamp()
         hit_elements = [element for element, hit in zip(pending, hits) if hit]
