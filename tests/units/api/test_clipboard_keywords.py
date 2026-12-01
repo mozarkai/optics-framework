@@ -2,9 +2,10 @@
 
 import pytest
 
-from optics_framework.common import test_context
+from optics_framework.common import utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.models import ElementData
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, use_secrets
 from optics_framework.optics import Optics
 from tests.units.fakes import Node, Phone, phone_keywords
@@ -52,14 +53,14 @@ def test_set_clipboard_text_strips_secret_prefix(optics):
 def test_get_clipboard_text_store_as_registers_secret_named_values(optics):
     phone, facade = optics()
     phone.clipboard = "tokensecret"
-    token = test_context.stored.set({})
-    try:
-        assert facade.get_clipboard_text(store_as="api_token") == "tokensecret"
-        elements = facade.action_keyword.session.elements
-        assert elements.get_element("api_token") == ["tokensecret"]
-        assert "tokensecret" in elements.secrets
-    finally:
-        test_context.stored.reset(token)
+    elements = ElementData()
+
+    returned, kept = utils.call_and_store(elements, facade.get_clipboard_text, [], {}, "api_token")
+
+    assert returned == "tokensecret"
+    assert elements.get_element("api_token") == ["tokensecret"]
+    assert "tokensecret" in elements.secrets
+    assert "tokensecret" not in str(kept)
 
 
 @pytest.mark.parametrize(

@@ -1404,7 +1404,6 @@ class ActionKeyword:
         internal_logger.info(f"Going back one screen with the {type(self.driver).__name__} driver (event: {event_name})")
         self.driver.go_back(event_name=event_name)
 
-    @utils.stores_result
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.
