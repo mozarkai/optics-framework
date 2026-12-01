@@ -494,23 +494,45 @@ def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):
 
 
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
-@pytest.mark.parametrize("covered", [False, True], ids=["uncovered", "exposed-edge"])
-def test_zoomed_iphone_taps_a_button_in_an_offset_frame(tmp_path, covered):
+def test_zoomed_iphone_waits_for_a_sliding_button_to_settle(tmp_path):
     from optics_framework.engines.drivers.playwright import Playwright
 
-    overlay = '<div style="position:absolute;inset:0 10% 0 0"></div>' if covered else ""
-    frame = f"""<div style="position:relative;width:200px">
-        <button style="width:100%" ontouchend="this.textContent='Tapped'">Tap me</button>{overlay}
-        </div>"""
-    page = tmp_path / "frame.html"
-    page.write_text(f"""<!doctype html>
-        <iframe style="position: absolute; left: 300px; top: 250px; width: 400px"
-            srcdoc="{escape(frame, quote=True)}"></iframe>
+    page = tmp_path / "sliding.html"
+    page.write_text("""<!doctype html>
+        <div style="width:1200px;height:1200px">
+          <button id="slide" style="position:relative;left:0;transition:left 250ms linear"
+              ontouchend="this.textContent='Tapped'">Slide</button>
+        </div>
+        <script>
+          requestAnimationFrame(() => { document.getElementById('slide').style.left = '220px'; });
+        </script>
         """, encoding="utf-8")
     driver = Playwright({"capabilities": {"browser": "webkit", "device": "iPhone 15", "headless": True}})
     try:
         driver.launch_app(page.as_uri())
-        button = driver.page.frame_locator("iframe").get_by_role("button")
+        button = driver.page.locator("#slide")
+        driver.press_element(button)
+        assert driver.get_text_element(button) == "Tapped"
+    finally:
+        driver.terminate()
+
+
+@pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
+def test_zoomed_iphone_scrolls_past_a_sticky_header(tmp_path):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    page = tmp_path / "sticky.html"
+    page.write_text("""<!doctype html>
+        <div style="position:fixed;top:0;left:0;right:0;height:120px;background:gray;z-index:10"></div>
+        <div style="width:1200px;padding-top:3000px;padding-bottom:1000px">
+          <button id="buy" style="width:200px;height:60px"
+              ontouchend="this.textContent='Tapped'">Buy</button>
+        </div>
+        """, encoding="utf-8")
+    driver = Playwright({"capabilities": {"browser": "webkit", "device": "iPhone 15", "headless": True}})
+    try:
+        driver.launch_app(page.as_uri())
+        button = driver.page.locator("#buy")
         driver.press_element(button)
         assert driver.get_text_element(button) == "Tapped"
     finally:

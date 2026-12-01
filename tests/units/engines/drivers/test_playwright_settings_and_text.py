@@ -130,3 +130,75 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
     summary, call_log = str(error.value).splitlines()
     assert summary == "Waiting for the target button to reappear (Last observed state: The element is disabled.)"
     assert call_log == "Locator call log"
+
+
+def test_zoomed_webkit_waits_until_the_target_stops_moving():
+    driver = Playwright({"capabilities": {"browser": "webkit"}})
+    driver._touch = True
+    driver.page = Page()
+    driver.page.touchscreen = Page()
+    tapped = []
+
+    async def tap(x, y):
+        tapped.append((x, y))
+
+    driver.page.touchscreen.tap = tap
+    driver.page.evaluate = AsyncMock(return_value=0.5)
+    responses = [
+        {"point": [10, 20], "rect": [0, 0, 100, 40]},
+        {"point": [50, 20], "rect": [40, 0, 100, 40]},
+        {"point": [50, 20], "rect": [40, 0, 100, 40]},
+    ]
+
+    class Locator:
+        async def scroll_into_view_if_needed(self, *, timeout):
+            pass
+
+        async def is_enabled(self, *, timeout):
+            return True
+
+        async def evaluate(self, script, arg=None, *, timeout):
+            return responses.pop(0)
+
+    driver.press_element(Locator())
+    assert tapped == [(50, 20)]
+    assert responses == []
+
+
+def test_zoomed_webkit_scrolls_to_center_when_covered_by_sticky_header():
+    driver = Playwright({"capabilities": {"browser": "webkit"}})
+    driver._touch = True
+    driver.page = Page()
+    driver.page.touchscreen = Page()
+    tapped = []
+    scrolls = []
+
+    async def tap(x, y):
+        tapped.append((x, y))
+
+    driver.page.touchscreen.tap = tap
+    driver.page.evaluate = AsyncMock(return_value=0.5)
+
+    class Locator:
+        def __init__(self):
+            self.align = "top"
+
+        async def scroll_into_view_if_needed(self, *, timeout):
+            scrolls.append("default")
+            self.align = "top"
+
+        async def is_enabled(self, *, timeout):
+            return True
+
+        async def evaluate(self, script, arg=None, *, timeout):
+            if script == pw_driver._SCROLL_BLOCK_JS:
+                scrolls.append(arg)
+                self.align = arg
+                return None
+            if self.align == "top":
+                return {"covered": True, "reason": "No tested point can receive a tap."}
+            return {"point": [30, 80], "rect": [20, 70, 100, 40]}
+
+    driver.press_element(Locator())
+    assert scrolls == ["default", "center", "center"]
+    assert tapped == [(30, 80)]
