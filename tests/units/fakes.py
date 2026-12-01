@@ -109,7 +109,7 @@ class Phone:
 
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
-        self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.lookups, self.taps, self.swipes, self.pinches, self.typed, self.named, self.source_reads = [], [], [], [], [], [], 0
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -195,6 +195,14 @@ class PhoneDriver(DriverInterface):
 
     def swipe_percentage(self, x_percentage, y_percentage, direction, swipe_percentage, event_name=None):
         self.phone.swipes.append((x_percentage, y_percentage, direction, swipe_percentage))
+
+    def pinch(self, x_coor, y_coor, direction, percent, event_name=None):
+        self._name(event_name)
+        self.phone.pinches.append(((x_coor, y_coor), direction, percent))
+
+    def pinch_element(self, element, direction, percent, event_name=None):
+        self._name(event_name)
+        self.phone.pinches.append((element.at, direction, percent))
 
     def get_text_element(self, element):
         if not element.readable:

@@ -90,6 +90,38 @@ class TestSwipeUntilElementAppears:
         assert phone.swipes == []
 
 
+class TestPinchElement:
+    def test_a_pinch_out_reaches_the_driver_with_its_event_name(self, keywords):
+        phone, action = keywords(Node("Map", (60, 80)))
+        action.pinch_element("Map", event_name="zoomed")
+        assert (phone.pinches, phone.named) == ([((60, 80), "out", 50)], ["zoomed"])
+
+    def test_a_pinch_in_by_a_named_percent(self, keywords):
+        phone, action = keywords(Node("Photo", (50, 50)))
+        action.pinch_element("Photo", direction="in", percent="75")
+        assert phone.pinches == [((50, 50), "in", 75)]
+
+    def test_a_point_on_a_web_page_is_pinched_by_coordinates(self, keywords):
+        phone, action = keywords(Node("Map", (60, 80), web=True))
+        action.pinch_element("Map")
+        assert phone.pinches == [((60, 80), "out", 50)]
+
+    def test_a_direction_that_is_neither_in_nor_out(self, keywords):
+        phone, action = keywords(Node("Map", (60, 80)))
+        with pytest.raises(OpticsError) as caught:
+            action.pinch_element("Map", direction="sideways")
+        assert caught.value.code == Code.E0403
+        assert phone.pinches == []
+
+    @pytest.mark.parametrize("percent", ["101", "-1", "lots"])
+    def test_a_percent_outside_the_screen(self, keywords, percent):
+        phone, action = keywords(Node("Map", (60, 80)))
+        with pytest.raises(OpticsError) as caught:
+            action.pinch_element("Map", percent=percent)
+        assert caught.value.code == Code.E0403
+        assert phone.pinches == []
+
+
 class TestScrollUntilElementAppears:
     def test_an_element_several_scrolls_down(self, keywords):
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
