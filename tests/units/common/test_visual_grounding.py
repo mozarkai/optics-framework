@@ -2,6 +2,7 @@
 
 import json
 
+import numpy as np
 import pytest
 
 from optics_framework.api.action_keyword import ActionKeyword
@@ -135,19 +136,30 @@ class TestVisualGroundingStrategy:
         assert "the blue Pay button" in call["prompt"]
         assert "visual:" not in call["prompt"]
 
-    def test_aoi_coordinates_are_mapped_back_to_the_full_screen(self):
-        manager, _, _ = _manager(_match())
-        results = list(
-            manager.locate(
-                "visual:the blue Pay button",
-                aoi_x=50,
-                aoi_y=50,
-                aoi_width=50,
-                aoi_height=50,
-            )
+    def test_letterboxed_screenshot_coordinates_map_back_to_window_points(self):
+        class LetterboxedPhoneSource(PhoneSource):
+            REQUIRED_DRIVER_TYPE = "appium"
+
+            def capture(self):
+                self.phone.captures += 1
+                return np.full((200, 300, 3), 255, dtype=np.uint8)
+
+        phone = Phone([])
+        source = LetterboxedPhoneSource(phone, PhoneDriver(phone))
+        model = _GroundingModel(_match())
+        manager = StrategyManager(
+            InstanceFallback([source]),
+            text_detection=None,
+            image_detection=None,
+            llm_provider=lambda: model,
         )
+
+        results = list(manager.locate("visual:the blue Pay button"))
+
+        # A 100x100 Appium window is letterboxed into a 300x200 frame:
+        # scale=2 and horizontal offset=50. Pixel center (120, 80) maps to (35, 40).
         assert len(results) == 1
-        assert results[0].value == (70, 70)
+        assert results[0].value == (35, 40)
 
     def test_model_not_found_result_never_yields_a_tap_point(self):
         manager, _, _ = _manager({"found": False, "bbox": None})
