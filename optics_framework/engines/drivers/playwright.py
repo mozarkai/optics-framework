@@ -740,12 +740,15 @@ class Playwright(DriverInterface):
                         if (right <= left || bottom <= top) {
                             return {reason: "The element is outside the visible viewport."};
                         }
-                        // Start at the center and look for an exposed point if an overlay covers it.
-                        const offsets = [0.5, 0.25, 0.75];
-                        for (const dy of offsets) {
-                            for (const dx of offsets) {
-                                const x = left + (right - left) * dx;
-                                const y = top + (bottom - top) * dy;
+                        // Try the center first, then sample as close as one screen pixel to each edge.
+                        const points = (start, end) => {
+                            const span = end - start;
+                            const inset = Math.min(span / 4, 1 / scale);
+                            return new Set([start + span / 2, start + span / 4, end - span / 4, start + inset, end - inset]);
+                        };
+                        const xs = points(left, right);
+                        for (const y of points(top, bottom)) {
+                            for (const x of xs) {
                                 let hit = el.ownerDocument.elementFromPoint(x, y);
                                 while (hit && !el.contains(hit)) {
                                     const nested = hit.shadowRoot?.elementFromPoint(x, y);
@@ -763,10 +766,12 @@ class Playwright(DriverInterface):
                 else:
                     reason = "The element is disabled."
                 await asyncio.sleep(min(0.05, max(0, deadline - time.monotonic())))
-        except PlaywrightTimeoutError:
-            # A final locator call can time out before it can update the last observed reason.
+        except PlaywrightTimeoutError as error:
             if reason is None:
                 raise
+            summary, newline, details = str(error).partition("\n")
+            # The run report only shows the first line of browser errors.
+            raise PlaywrightTimeoutError(f"{summary} (Last observed state: {reason}){newline}{details}") from error
         raise PlaywrightTimeoutError(f"WebKit tap timed out after {timeout_ms:g}ms. {reason or 'No touch point was found.'}")
 
     async def _press_at(self, x, y):

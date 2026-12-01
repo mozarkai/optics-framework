@@ -480,7 +480,7 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, dev
 
 
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
-@pytest.mark.parametrize("overlay", ["center-column", "center-row"])
+@pytest.mark.parametrize("overlay", ["center-column", "center-row", "right-edge"])
 def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):
     page = (FIXTURE / "desktop_site.html").as_uri()
     project = _project(tmp_path, [
