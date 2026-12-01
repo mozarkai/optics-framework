@@ -1,0 +1,462 @@
+"""``optics execute --on``: one suite on several devices of the devices block at once, each device in a process of its own.
+
+Each device runs the project as a devices run of that device alone (``pool_worker``), so its stack, its values, its
+captures and its own report are those of any devices run. The pool reads every device's events, shows them, and writes
+one report with a test suite for each device. With ``split`` the devices share the test cases instead of each running
+them all: a device takes the next one when it is free, longest first by the times of the last report.
+"""
+import asyncio
+import multiprocessing
+import os
+import signal
+import sys
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from multiprocessing.connection import Connection, wait
+from multiprocessing.process import BaseProcess
+from pathlib import Path
+from statistics import fmean
+from typing import Optional
+from xml.etree import ElementTree  # nosec B405 - reads only the report this command wrote
+
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.events import EntityType, Event, EventStatus
+from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
+from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.models import CaseKind, DeviceStep
+from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
+from optics_framework.helper.abort import abort_with_panel
+from optics_framework.helper.case_selection import select_devices
+from optics_framework.helper.execute import BaseRunner, RunnerArgs, stops
+from optics_framework.helper.pool_report import PoolRun, write_report
+from optics_framework.helper.pool_view import Grid, Lines, PoolView
+from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
+
+_ENDED = (EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR)
+# The device, not the app: its session could not start (a device that died between test cases), or it ended.
+_DEVICE_GONE = (Code.E0102.value, Code.E0106.value)
+_WRAPPED = (CaseKind.SETUP.value, CaseKind.TEARDOWN.value)
+_STOP_CHECK_S = 0.5
+
+
+class _Project(BaseRunner):
+    """The project as each device reads it, checked once before any device starts; it opens nothing."""
+
+    def __init__(self, args: RunnerArgs, on: list[str]):
+        self.on = on
+        super().__init__(args)
+
+    def _exit_wrong_devices(self) -> None:
+        if self.runner != "test_runner":
+            abort_with_panel([f"--on runs the suite with the test_runner, and this run asks for {self.runner}."], Code.E0503.value)
+        if not self.config.devices:
+            abort_with_panel(["--on names devices of the devices block in config.yaml, and it has no such block."], Code.E0503.value)
+        named = sorted({step.device for steps in self.filtered_test_cases.values() for step in steps if isinstance(step, DeviceStep)})
+        if named:
+            abort_with_panel([
+                f"Steps of the selected test cases name their devices ({', '.join(named)}), so those devices take turns in one run.",
+                "--on runs a suite whose steps name no device, on each device it names.",
+            ], Code.E0503.value)
+        try:
+            self.devices = select_devices(list(self.config.devices), self.on)
+        except OpticsError as error:
+            abort_with_panel(error.message.splitlines(), error.code.value, status=3)
+
+    def _setup_session(self) -> None:
+        return None
+
+
+@dataclass
+class _Device:
+    name: str
+    process: BaseProcess
+    link: Connection
+    # The test case handed to it, from the answer until it asks again: its suite setup may run before it begins.
+    assigned: Optional[str] = None
+    case: Optional[str] = None
+    held: list[Event] = field(default_factory=list)
+    lost: Optional[str] = None
+    running: bool = False
+    meeting: Optional[Connection] = None
+    finished: set[Optional[str]] = field(default_factory=set)
+
+
+class _Pool:
+    def __init__(self, project: _Project, split: bool):
+        self.project, self.split = project, split
+        self.output_dir = Path(project.config.execution_output_path or Path(project.folder_path) / "execution_output")
+        self.plan = run_plan(project.execution_queue)
+        tests = [case.name for case in self.plan if case.kind == CaseKind.TEST.value]
+        # Shared when the devices split the suite; each device's own, in file order, when each runs it all.
+        self.queue: deque[str] = deque(_longest_first(tests, _times(self.output_dir / "junit_output.xml")) if split else ())
+        self.own = {device: deque(tests) for device in ([] if split else project.devices)}
+        self.report = JUnitEventHandler(self.output_dir / "junit_output.xml", suite_name=suite_name(project.config), per_device=True)
+        self.view = _view(project.output, [case.name for case in self.plan if case.kind not in _WRAPPED], project.devices)
+        self.devices: dict[Connection, _Device] = {}
+        self.waiting: deque[_Device] = deque()
+        # Each meeting, by its test case and its point, with the devices there: (their meeting number, their value).
+        self.points: dict[tuple[Optional[str], str], dict[str, tuple[int, Optional[str]]]] = {}
+        self.moved: dict[str, tuple[str, str]] = {}
+        self.problems: dict[str, str] = {}
+        self.notes: dict[str, list[str]] = defaultdict(list)
+        self.results: dict[str, dict[str, Event]] = defaultdict(dict)
+        self.opened: set[str] = set()
+        self.stopping = 0
+        self.loop = asyncio.new_event_loop()
+
+    def run(self) -> bool:
+        started = time.monotonic()
+        for device in self.project.devices:
+            self.report.plan_run(device, [] if self.split else self.plan)
+        try:
+            with self.view, stops(self._stop):
+                self._start()
+                self._serve()
+            self._leftovers()
+            self.report.close()
+            elapsed = time.monotonic() - started
+            page = write_report(PoolRun(
+                project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
+                split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
+                output_dir=self.output_dir))
+            self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
+        finally:
+            self.loop.close()
+        if self.stopping:
+            raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
+        statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
+        return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
+
+    def _serve(self) -> None:
+        """Read every device's pipes until the last device ends."""
+        while self.devices:
+            # A stop comes in a signal handler, which sends nothing: the loop answers the waiting devices.
+            meetings = {device.meeting: device for device in self.devices.values() if device.meeting}
+            for link in wait([*self.devices, *meetings], timeout=_STOP_CHECK_S):
+                # A device that ended in this round closed both its pipes; the other may be in the list too.
+                if link in meetings and meetings[link].meeting is link:
+                    self._meet(meetings[link])
+                elif link in self.devices:
+                    self._read(self.devices[link])
+            self._hand_out()
+            self._release()
+
+    def _start(self) -> None:
+        # spawn on every OS: fork is unsafe once a process has threads, and macOS libraries start them.
+        context = multiprocessing.get_context("spawn")
+        project = self.project
+        for name in project.devices:
+            ours, theirs = context.Pipe()
+            meet_ours, meet_theirs = context.Pipe()
+            assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split)
+            process = context.Process(target=work, args=(theirs, meet_theirs, assignment), name=f"optics {name}")
+            process.start()
+            theirs.close()
+            meet_theirs.close()
+            self.devices[ours] = _Device(name, process, ours, meeting=meet_ours)
+
+    def _stop(self, signum: int, _frame: object) -> None:
+        if self.stopping:
+            for device in self.devices.values():
+                device.process.kill()
+            return
+        self.stopping = signum
+        for device in self.devices.values():
+            if device.running:
+                _send(device, signum)
+
+    def _read(self, device: _Device) -> None:
+        try:
+            kind, *body = device.link.recv()
+        except EOFError:
+            kind, body = None, []
+            self._ended(device)
+        match kind:
+            case Ask.EVENT:
+                if not device.running:
+                    device.running = True
+                    # A device that was connecting when the stop came is told now: a second stop there would cut its
+                    # connect short and leave the server a session that nothing ends.
+                    if self.stopping:
+                        _send(device, self.stopping)
+                self._event(device, Event.model_validate(body[0]))
+            case Ask.PROBLEM:
+                self._problem(device, *body)
+            case Ask.TAKE:
+                self._settle(device)
+                device.assigned = None
+                self.waiting.append(device)
+            case Ask.BEGIN:
+                device.case = body[0]
+            case Ask.GIVE_BACK:
+                self.queue.appendleft(device.assigned)
+                device.assigned, device.case, device.held = None, None, []
+                device.link.send((Answer.LOST,) if device.lost or self.stopping else (Answer.DONE,))
+        self._hand_out()
+
+    def _event(self, device: _Device, event: Event) -> None:
+        # The pool decides how the run went; each device's own verdict is in its own report.
+        if event.entity_type == EntityType.EXECUTION:
+            return
+        extra = {**event.extra, "device": device.name}
+        if event.entity_type == EntityType.TEST_CASE and event.name in self.moved and event.name == device.case:
+            extra["moved_from"] = self.moved[event.name][0]
+        event = event.model_copy(update={"extra": extra})
+        # The runner gives a test case ERROR only when the driver's session is gone, whatever code the driver raised.
+        gone = event.status is EventStatus.ERROR or (event.status is EventStatus.FAIL and event.code in _DEVICE_GONE)
+        if event.entity_type == EntityType.TEST_CASE and gone and not device.lost:
+            device.lost = event.message.splitlines()[0]
+            if not self.split:
+                # What the device has not started is not run on any device: an error, with why.
+                self._note(device.name, f"lost: {device.lost}", event.code)
+                self.report.plan_run(device.name, self.plan, start_error=f"{device.name} was lost: {device.lost}",
+                                     start_code=event.code or "")
+        self.loop.run_until_complete(self.view.on_event(event))
+        if device.case is None:
+            self._commit(event)
+        else:
+            device.held.append(event)
+
+    def _meet(self, device: _Device) -> None:
+        try:
+            number, point, value = device.meeting.recv()
+        except EOFError:
+            device.meeting = None
+            return
+        self.points.setdefault((device.case, point), {})[device.name] = (number, value)
+
+    def _release(self) -> None:
+        """Let a meeting go once every device that will come is there: all at once, each with every value.
+
+        A device comes when it still has the meeting's test case to run, or, when the devices split the suite, when it
+        runs that test case now; a device that ended the test case without coming is not waited for."""
+        here = {device.name: device for device in self.devices.values() if not device.lost and device.meeting}
+        for (case, point), arrived in list(self.points.items()):
+            coming = {name for name, device in here.items()
+                      if (device.case == case if self.split else case not in device.finished)}
+            if not coming <= arrived.keys():
+                continue
+            del self.points[(case, point)]
+            values = {name: arrived[name][1] for name in self.project.devices if name in arrived and name in here}
+            for name in values:
+                here[name].meeting.send((arrived[name][0], values))
+
+    def _hand_out(self) -> None:
+        """Answer the devices that wait for a test case, in the order they asked.
+
+        When they split the suite and the queue is empty, a device waits while another still runs a case: a device
+        lost on it hands it back."""
+        while self.waiting:
+            device = self.waiting[0]
+            queue = self.queue if self.split else self.own[device.name]
+            if device.lost or self.stopping:
+                answer: tuple = (Answer.LOST,)
+            elif queue:
+                device.assigned = queue.popleft()
+                answer = (Answer.RUN, device.assigned)
+            elif self.split and any(other.assigned for other in self.devices.values()):
+                return
+            else:
+                answer = (Answer.DONE,)
+            self.waiting.popleft()
+            device.link.send(answer)
+
+    def _settle(self, device: _Device, ended: bool = False) -> None:
+        """Report the test case ``device`` ran, or, when the device was lost on it, hand it to another device once."""
+        case, held = device.case, device.held
+        if case is None:
+            return
+        device.case, device.held = None, []
+        device.finished.add(case)
+        gone = device.lost or ("its process ended" if ended else None)
+        if self.split and gone and not self.stopping:
+            # A case that loses a second device keeps its error: it may be what ends them.
+            if case not in self.moved and self._others(device):
+                self.moved[case] = (device.name, gone)
+                self.queue.appendleft(case)
+                self.view.moved(case, device.name)
+                self._note(device.name, f'lost: {gone}; "{case}" goes to another device')
+                return
+            self._note(device.name, f"lost: {gone}")
+        for event in held:
+            self._commit(event)
+
+    def _note(self, device: str, message: str, code: Optional[str] = None) -> None:
+        self.notes[device].append(message + (f" [{code}]" if code else ""))
+        self.view.note(device, message, code)
+
+    def _others(self, device: _Device) -> bool:
+        return any(other is not device and not other.lost for other in self.devices.values())
+
+    def _problem(self, device: _Device, lines: list[str], code: str) -> None:
+        self.problems[device.name] = lines[0]
+        self._note(device.name, f"did not start: {lines[0]}", code)
+        if not self.split:
+            self.report.plan_run(device.name, self.plan, start_error=lines[0], start_code=code)
+
+    def _ended(self, device: _Device) -> None:
+        del self.devices[device.link]
+        if device in self.waiting:
+            self.waiting.remove(device)
+        device.link.close()
+        if device.meeting:
+            device.meeting.close()
+            device.meeting = None
+        device.process.join()
+        code = device.process.exitcode
+        begun = device.case is not None
+        self._settle(device, ended=code != 0)
+        # A case it was handed but never began, as when it ended in its suite setup, is another device's to run.
+        if self.split and device.assigned and not begun:
+            self.queue.appendleft(device.assigned)
+        device.assigned = None
+        if not self.split and code != 0 and not self.stopping:
+            reason = f"its process ended with code {code}"
+            self._note(device.name, reason)
+            self.report.plan_run(device.name, self.plan, start_error=f"{device.name}: {reason}", start_code=Code.E0701.value)
+
+    def _leftovers(self) -> None:
+        """Report the test cases no device took, in a suite of their own."""
+        if not self.queue:
+            return
+        left = set(self.queue)
+        if self.stopping:
+            reason, code = None, ""
+        elif self.problems.keys() >= set(self.project.devices):
+            reason = "No device started: " + "; ".join(f"{name}: {self.problems[name]}" for name in self.project.devices)
+            code = Code.E0102.value
+        else:
+            reason, code = "No device was left to run it.", Code.E0106.value
+        self.report.plan_run("", [case for case in self.plan if case.name in left], start_error=reason, start_code=code)
+
+    def _commit(self, event: Event) -> None:
+        device = event.extra["device"]
+        if event.entity_type == EntityType.TEST_CASE:
+            if event.status is EventStatus.RUNNING:
+                self.opened.add(event.entity_id)
+            elif event.status in _ENDED:
+                if event.entity_id not in self.opened:
+                    # The on-screen error check reports a failed test case that never started.
+                    self._deliver(event.model_copy(update={"status": EventStatus.RUNNING}))
+                if event.extra.get("kind") == CaseKind.TEST.value:
+                    self.results[event.name][device] = event
+        self._deliver(event)
+
+    def _deliver(self, event: Event) -> None:
+        self.loop.run_until_complete(self.report.on_event(
+            event.model_copy(update={"extra": {**event.extra, "session_id": event.extra["device"]}})))
+
+    def _summary(self, elapsed: float) -> list[str]:
+        ran = sum(len(by_device) for by_device in self.results.values())
+        busy = sum(result.elapsed or 0.0 for by_device in self.results.values() for result in by_device.values())
+        devices = len(self.project.devices)
+        lines = [f"{ran} test case runs on {devices} device{'s' * (devices > 1)} in {_duration(elapsed)}"
+                 + (f" ({_duration(busy)} of test case time)" if self.split else "")]
+        order = self.project.devices
+        differs = [line for case, by_device in self.results.items() if (line := _differs(case, by_device, order))]
+        if differs:
+            lines += ["", "Differs by device:", *differs]
+        if self.moved:
+            lines += ["", "Moved:", *(f'  "{case}": from {origin} ({why}) to {self._ran_on(case)}'
+                                      for case, (origin, why) in self.moved.items())]
+        return lines
+
+    def _ran_on(self, case: str) -> str:
+        return ", ".join(self.results.get(case, {})) or "no device"
+
+
+
+def _send(device: _Device, signum: int) -> None:
+    """Stop ``device`` as the pool was stopped; one that already stopped ignores it."""
+    try:
+        os.kill(device.process.pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def _view(output: OutputMode, cases: list[str], devices: list[str]) -> PoolView:
+    if output is OutputMode.TREE:
+        return Grid(cases, devices)
+    if prints_lines(output):
+        return Lines(output)
+    return PoolView()
+
+
+def _times(report: Path) -> dict[str, float]:
+    """Each test case's time in an earlier report that it passed in, the mean when several devices ran it."""
+    try:
+        root = ElementTree.parse(report).getroot()  # nosec B314 - the report this command wrote
+    except (OSError, ElementTree.ParseError):
+        return {}
+    times: dict[str, list[float]] = defaultdict(list)
+    for case in root.iter("testcase"):
+        # A case that failed may have ended early, so only a pass tells how long a case takes.
+        if case.get("kind") == CaseKind.TEST.value and case.get("status") == EventStatus.PASS.value:
+            times[case.get("name", "")].append(float(case.get("time", "0")))
+    return {name: fmean(seen) for name, seen in times.items()}
+
+
+def _longest_first(cases: list[str], times: dict[str, float]) -> list[str]:
+    """Longest first, as LPT scheduling orders jobs; a case with no time takes the mean, as pytest-split does."""
+    known = [times[case] for case in cases if case in times]
+    unknown = fmean(known) if known else 0.0
+    return sorted(cases, key=lambda case: times.get(case, unknown), reverse=True)
+
+
+def _differs(case: str, by_device: dict[str, Event], order: list[str]) -> Optional[str]:
+    """A line for a test case that passed on some devices and not on others: the bugs only some devices have."""
+    passed: list[str] = []
+    failed: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for device, result in sorted(by_device.items(), key=lambda item: order.index(item[0])):
+        if result.status is EventStatus.PASS:
+            passed.append(device)
+        else:
+            reason = " ".join(result.message.split()) + (f" [{result.code}]" if result.code else "")
+            failed[(result.status.value, reason)].append(device)
+    if not passed or not failed:
+        return None
+    others = "; ".join(f"{status} on {', '.join(devices)}: {reason}" for (status, reason), devices in failed.items())
+    return f'  "{case}": PASS on {", ".join(passed)}; {others}'
+
+
+def _duration(seconds: float) -> str:
+    minutes, rest = divmod(round(seconds, 1), 60)
+    return f"{int(minutes)}m{int(rest):02d}s" if minutes else f"{rest:.1f}s"
+
+
+def run_pool(
+    folder_path: str,
+    on: list[str],
+    split: bool = False,
+    include: Optional[list[str]] = None,
+    exclude: Optional[list[str]] = None,
+    output: Optional[OutputMode] = None,
+    use_printer: bool = True,
+    runner: str = "test_runner",
+) -> bool:
+    """Run the project on each device of its devices block that ``on`` names, at once; True when nothing failed.
+
+    With ``split`` the devices share the test cases. Each device's own run is in ``execution_output/<device>/``, and
+    ``execution_output/junit_output.xml`` holds one test suite for each device."""
+    args = RunnerArgs(
+        folder_path=folder_path, runner=runner, use_printer=use_printer, output=output, include=include, exclude=exclude,
+    )
+    return _Pool(_Project(args, on), split).run()
+
+
+def pool_main(
+    folder_path: str,
+    on: list[str],
+    split: bool = False,
+    include: Optional[list[str]] = None,
+    exclude: Optional[list[str]] = None,
+    output: Optional[OutputMode] = None,
+    runner: str = "test_runner",
+) -> None:
+    """Entry point for ``optics execute --on``."""
+    mode = output_mode_for(output, True)
+    if prints_lines(mode):
+        console_logs_to_stderr()
+    if not run_pool(folder_path, on, split, include, exclude, mode, runner=runner):
+        sys.exit(1)

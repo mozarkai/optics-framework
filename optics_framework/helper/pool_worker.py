@@ -1,0 +1,156 @@
+"""One device of a pool run, in a process of its own: the project runs as a devices run of that device alone.
+
+Messages are tuples on one pipe, each led by an ``Ask`` from the device or an ``Answer`` from the pool.
+"""
+import asyncio
+import itertools
+import time
+from enum import StrEnum
+from multiprocessing.connection import Connection
+from typing import AsyncIterator, Callable, NamedTuple, Optional
+
+from optics_framework.common import test_context
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.events import Event, EventSubscriber, get_event_manager
+from optics_framework.common.logging_config import silence_console_logs
+from optics_framework.common.models import CaseKind, State, TestCaseNode
+from optics_framework.common.runner.event_stream import OutputMode
+from optics_framework.helper.execute import ExecuteRunner, RunnerArgs, run_until_stopped, start_problem
+
+
+class Ask(StrEnum):
+    """What a device sends: each event of its run, why it cannot start, a request for its next test case, the start of
+    one, and, when the devices split the suite, one it hands back because it cannot run it."""
+    EVENT = "event"
+    PROBLEM = "problem"
+    TAKE = "take"
+    BEGIN = "begin"
+    GIVE_BACK = "give_back"
+
+
+class Answer(StrEnum):
+    """The pool's answer to TAKE and GIVE_BACK: run this test case, run the suite teardown and end, or end at once."""
+    RUN = "run"
+    DONE = "done"
+    LOST = "lost"
+
+
+class Assignment(NamedTuple):
+    folder_path: str
+    device: str
+    include: Optional[list[str]]
+    exclude: Optional[list[str]]
+    split: bool
+
+
+class _DeviceRun(ExecuteRunner):
+    def _setup_session(self) -> None:
+        # A device that cannot start is a problem of this device, which the pool reports; the run goes on.
+        self._open_session()
+
+
+class _Forward(EventSubscriber):
+    def __init__(self, link: Connection):
+        self.link = link
+
+    async def on_event(self, event: Event) -> None:
+        self.link.send((Ask.EVENT, event.model_dump(mode="json")))
+
+
+class PulledCases:
+    """The test cases of one device of a pool run, each asked for when the one before is done.
+
+    Its suite setup, each test case the pool hands it with that case's own setup and teardown, then its suite
+    teardown. A device that gets no test case opens no suite, and one the pool has lost runs no teardown. With
+    ``hands_back``, as when the devices share the suite, a case whose first step the guard skipped goes back to the
+    pool for another device, and this device takes no more."""
+
+    def __init__(self, queue: Optional[TestCaseNode], link: Connection, hands_back: bool):
+        self.link, self.hands_back = link, hands_back
+        self.suite_setup: list[TestCaseNode] = []
+        self.suite_teardown: list[TestCaseNode] = []
+        self.units: dict[str, list[TestCaseNode]] = {}
+        setup: list[TestCaseNode] = []
+        node, test = queue, ""
+        while node:
+            match node.kind:
+                case CaseKind.SUITE_SETUP:
+                    self.suite_setup.append(node)
+                case CaseKind.SUITE_TEARDOWN:
+                    self.suite_teardown.append(node)
+                case CaseKind.SETUP:
+                    setup = [node]
+                case CaseKind.TEST:
+                    test, self.units[node.name], setup = node.name, [*setup, node], []
+                case CaseKind.TEARDOWN:
+                    self.units[test].append(node)
+            node = node.next
+
+    async def __aiter__(self) -> AsyncIterator[TestCaseNode]:
+        answer = await self._ask(Ask.TAKE)
+        if answer[0] is not Answer.RUN:
+            return
+        for node in self.suite_setup:
+            yield node
+        while answer[0] is Answer.RUN:
+            unit = self.units[answer[1]]
+            self.link.send((Ask.BEGIN, answer[1]))
+            for node in unit:
+                yield node
+            # The guard skipped its first step: a failed suite setup or a popup stopped this device for good.
+            stopped = self.hands_back and unit[0].state is State.SKIPPED
+            answer = await self._ask(Ask.GIVE_BACK, answer[1]) if stopped else await self._ask(Ask.TAKE)
+        if answer[0] is Answer.DONE:
+            for node in self.suite_teardown:
+                yield node
+
+    async def _ask(self, *message: str) -> tuple[Answer, ...]:
+        self.link.send(message)
+        return await asyncio.to_thread(self.link.recv)
+
+
+def _meeting(link: Connection) -> Callable[[str, Optional[str], float], dict[str, Optional[str]]]:
+    """Meet the other devices at a point over a pipe of its own, so a keyword's thread never shares the events' pipe.
+
+    Each meeting has a number: an answer to one that this device gave up on is dropped, not taken for the next."""
+    numbers = itertools.count()
+
+    def meet(point: str, value: Optional[str], timeout_s: float) -> dict[str, Optional[str]]:
+        number = next(numbers)
+        link.send((number, point, value))
+        deadline = time.monotonic() + timeout_s
+        while link.poll(max(0.0, deadline - time.monotonic())):
+            answered, values = link.recv()
+            if answered == number:
+                return values
+        raise OpticsError(Code.E0401, message=f"The other devices did not reach '{point}' within {timeout_s:g} s.")
+    return meet
+
+
+def work(link: Connection, meeting: Connection, assignment: Assignment) -> None:
+    """The body of a device's process."""
+    silence_console_logs()
+    args = RunnerArgs(
+        folder_path=assignment.folder_path, output=OutputMode.NONE,
+        include=assignment.include, exclude=assignment.exclude, device=assignment.device,
+    )
+    try:
+        runner = _DeviceRun(args)
+    except OpticsError as error:
+        link.send((Ask.PROBLEM, [error.summary], error.code.value))
+        return
+    problem = start_problem(runner, assignment.folder_path)
+    if problem is not None:
+        link.send((Ask.PROBLEM, problem.lines, problem.code))
+        if not assignment.split:
+            runner.report_no_start(problem)
+        runner.cleanup()
+        return
+    get_event_manager(runner.session_id).subscribe("device_pool", _Forward(link))
+    runner.cases = PulledCases(runner.execution_queue, link, hands_back=assignment.split)
+    test_context.devices_meeting.set(_meeting(meeting))
+    try:
+        run_until_stopped(runner.execute())
+    except KeyboardInterrupt:
+        # The device's run ended its sessions and wrote its report; the pool reports the stop.
+        pass
