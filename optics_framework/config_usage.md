@@ -304,7 +304,7 @@ All devices share one store. A value that one device keeps with `store_as=name` 
 ### Devices that wait
 While one device runs its steps, the other devices wait. A device server can end a session that gets no command, so Optics sends a small command to each device that waits.
 
-- OPTICS_DEVICE_IDLE_S: Environment variable. Time in seconds without a command before Optics sends one to a device that waits (default 240).
+- OPTICS_DEVICE_IDLE_S: Environment variable. Time in seconds without a command before Optics sends one to a device that waits (default 240, `0` to send none).
 - OPTICS_SERVE_CLIENT_IDLE_S: Environment variable, for `optics serve` only. When the client of a start call with a `devices` block sends no request for this time in seconds (default 900, `0` for no limit), Optics stops these commands, so the device server can take the devices back. The next request of the client starts them again.
 
 ## Best Practices ✅
