@@ -20,6 +20,32 @@ def expect_failure(check, code, message):
     assert (failure.value.code, failure.value.message) == (code, message)
 
 
+SHOWN_SECOND, NONE_SHOWN = ["Sign in", "Login"], ["Sign in", "Log on"]
+
+
+@pytest.mark.parametrize(("step", "locators", "outcome"), [
+    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_SECOND, [True], id="soft visibility, shown"),
+    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], id="soft visibility, none shown"),
+    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_SECOND, [True], id="soft presence, shown"),
+    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], id="soft presence, none shown"),
+    pytest.param(("Validate Screen", ["${login}", "timeout=0"]), SHOWN_SECOND, [True], id="validate screen, shown"),
+    pytest.param(("Validate Screen", ["${login}", "timeout=0"]), NONE_SHOWN, [False], id="validate screen, none shown"),
+    pytest.param(("Is Element", ["${login}", "visible", "0"]), SHOWN_SECOND, [None], id="visible, shown"),
+    pytest.param(("Is Element", ["${login}", "visible", "0"]), NONE_SHOWN, Code.E0401, id="visible, none shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), SHOWN_SECOND, Code.E0401, id="invisible, shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), NONE_SHOWN, [None], id="invisible, none shown"),
+])
+def test_a_check_looks_at_every_locator_of_an_element(tmp_path, step, locators, outcome):
+    keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path, modules={"check": [step]})
+    for locator in locators:
+        keywords.flow_control.session.elements.add_element("login", locator)
+    try:
+        result = keywords.flow_control.execute_module("check")
+    except OpticsError as e:
+        result = e.code
+    assert result == outcome
+
+
 class TestAssertVisibility:
     def test_an_element_not_shown(self, verifier):
         expect_failure(lambda: verifier().assert_visibility("Option 47", "0"), Code.E0201, "'Option 47' is not on the screen.")
@@ -28,15 +54,6 @@ class TestAssertVisibility:
     @pytest.mark.parametrize("fail", [False, "false", " FALSE "])
     def test_an_element_not_shown_with_fail_off_returns_false(self, verifier, check, fail):
         assert getattr(verifier(), check)("Option 47", "0", fail=fail) is False
-
-    @pytest.mark.parametrize("check", ["Assert Visibility", "Assert Presence"])
-    @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
-    def test_fail_off_tries_every_locator_of_an_element(self, tmp_path, check, locators, found):
-        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
-                                  modules={"check": [(check, ["${login}", "timeout_str=0", "fail=false"])]})
-        for locator in locators:
-            keywords.flow_control.session.elements.add_element("login", locator)
-        assert keywords.flow_control.execute_module("check") == [found]
 
     @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
     @pytest.mark.parametrize("elements", ["Option 47|button.png", "Submit|missing.png"])

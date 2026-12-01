@@ -124,9 +124,14 @@ class Verifier:
             # One guarded step around the whole wait, so a popup that comes back counts against max_per_step.
             present = self._popup_step("is_element", element, lambda: self._wait_gone(element, seconds))
         if state == "visible" and not present:
+            if fallback.more_to_try():
+                raise ElementNotFound(element)
             raise OpticsError(Code.E0401, message=f"Element '{element}' is not visible.")
         if state == "invisible" and present:
             raise OpticsError(Code.E0401, message=f"Element '{element}' is visible but expected invisible.")
+        if state == "invisible" and fallback.more_to_try():
+            # This locator is gone, but the element is invisible only when its later locators are gone too.
+            raise ElementNotFound(element)
 
     def _wait_gone(self, element: str, seconds: int) -> bool:
         """Look again every 0.5 s until the element goes or the timeout ends; a screen that is still scrolling or
@@ -410,7 +415,7 @@ class Verifier:
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
