@@ -11,6 +11,12 @@ _UNSPACED = (
     (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0xFF66, 0xFF9F), (0x20000, 0x3FFFF),
 )
 
+_PAIRED_BRACKETS = {
+    "(": ")",
+    "[": "]",
+    "{": "}",
+}
+
 Point = tuple[int, int]
 
 
@@ -51,11 +57,13 @@ def _word_goes_on(text: str, i: int) -> bool:
 
 
 def _bidi_class(char: str) -> str:
-    """L or R for a letter, EN or AN for a number, empty for a neutral character."""
+    """The Unicode bidi class used by embedding-level resolution."""
     kind = unicodedata.bidirectional(char)
     if kind in ("R", "AL"):
         return "R"
     if kind in ("EN", "AN"):
+        return kind
+    if kind in ("ES", "CS"):
         return kind
     return "L" if kind == "L" else ""
 
@@ -66,10 +74,47 @@ def _direction(text: str) -> int:
     return next(({"L": 1, "R": -1, "AL": -1}[kind] for kind in strong if kind in ("L", "R", "AL")), 0)
 
 
+def _has_paired_brackets(text: str) -> set[int]:
+    """Return indexes of ASCII brackets that have a matching bracket."""
+    paired: set[int] = set()
+    for opening, closing in _PAIRED_BRACKETS.items():
+        depth = 0
+        start = -1
+        for i, char in enumerate(text):
+            if char == opening:
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif char == closing and depth:
+                depth -= 1
+                if depth == 0:
+                    paired.update((start, i))
+    return paired
+
+
 def _levels(text: str) -> list[int]:
-    """Embedding levels by the Unicode bidirectional rules W7, N1 and I1-I2, for text with no explicit embeddings."""
+    """Embedding levels for text without explicit embeddings."""
     base = "R" if _direction(text) < 0 else "L"
     kinds = [_bidi_class(char) for char in text]
+
+    # W4: resolve numeric separators before weak/neutral resolution.
+    for i, kind in enumerate(kinds):
+        if kind not in ("ES", "CS"):
+            continue
+        before = next((kinds[j] for j in range(i - 1, -1, -1) if kinds[j]), "")
+        after = next((kinds[j] for j in range(i + 1, len(kinds)) if kinds[j]), "")
+        if kind == "ES" and before == "EN" and after == "EN":
+            kinds[i] = "EN"
+        elif kind == "CS":
+            if before == after and before in ("EN", "AN"):
+                kinds[i] = before
+            elif before in ("EN", "AN") and after in ("EN", "AN"):
+                kinds[i] = "AN"
+
+    # N0: paired brackets take the surrounding/base embedding direction.
+    for i in _has_paired_brackets(text):
+        kinds[i] = base
+
     last = base
     for i, kind in enumerate(kinds):
         if kind in ("L", "R"):
@@ -251,7 +296,6 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             left, top = min(w.left for w in words), min(w.top for w in words)
             right, bottom = max(w.right for w in words), max(w.bottom for w in words)
             box = ((round(left), round(top)), (round(right), round(bottom)))
-            # A wrapped match's middle falls between its lines, so the tap goes to the middle of its first line.
             line = [w for w in words if _same_row(w, words[0])]
             x = (min(w.left for w in line) + max(w.right for w in line)) / 2
             y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
@@ -260,11 +304,7 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
 
 
 def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
-    """Every place ``text`` appears, on one line or wrapped onto the next: whole words first, each group in reading order.
-
-    Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``,
-    only whole words count, so ``Pay`` does not find ``Payment``; otherwise a part of a word counts too.
-    """
+    """Every place ``text`` appears, on one line or wrapped onto the next: whole words first, each group in reading order."""
     wanted = "".join(_normalized(text).split()).casefold()
     if not wanted:
         return []
