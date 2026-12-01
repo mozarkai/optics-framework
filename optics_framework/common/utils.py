@@ -14,7 +14,8 @@ from datetime import timezone, timedelta
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
+import ipaddress
 import inspect
 import functools
 from skimage.metrics import structural_similarity as ssim
@@ -1603,3 +1604,33 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     if char in "])":
         return max(depth - 1, 0), quote
     return depth, quote
+
+
+def env_number(name: str, default: float) -> float:
+    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
+    try:
+        return max(float(os.environ.get(name, "") or default), 0.0)
+    except ValueError:
+        return default
+
+
+def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
+    """The capabilities as the Appium server reads them: each key in appium:options moves up with the appium: prefix."""
+    options = caps.get("appium:options")
+    if not isinstance(options, dict):
+        return caps
+    rest = {k: v for k, v in caps.items() if k != "appium:options"}
+    return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
+
+
+def server_address(server_url: str) -> str:
+    """The server's address in one form: this machine under one name, the port always given, no credentials."""
+    parts = urlsplit(server_url)
+    host = parts.hostname or ""
+    try:
+        address = ipaddress.ip_address(host)
+        local = address.is_loopback or address.is_unspecified
+    except ValueError:
+        local = host == "localhost"
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, "")
+    return urlunsplit(parts._replace(netloc=f"{'localhost' if local else host}:{port}", path=parts.path.rstrip("/")))

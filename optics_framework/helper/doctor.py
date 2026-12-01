@@ -39,6 +39,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
+from optics_framework.common.utils import promote_appium_options
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
@@ -475,12 +476,6 @@ def _appium_platforms() -> Any:
     return appium_platforms
 
 
-def _promoted(caps: dict) -> dict:
-    """The capabilities as the Appium server reads them, so that every check reads appium:options the same way."""
-    platforms = _appium_platforms()
-    return platforms.promote_appium_options(caps) if platforms else caps
-
-
 def _cap(caps: dict, key: str) -> Any:
     return caps.get(key) or caps.get(f"appium:{key}")
 
@@ -663,7 +658,7 @@ def _enabled_caps(stack: dict, section: str, name: str) -> dict | None:
 
 def _appium_problems(caps: dict) -> tuple[list[str], bool]:
     """The missing capabilities, and whether one stops the session from starting."""
-    caps = _promoted(caps)
+    caps = promote_appium_options(caps)
     desktop = _desktop_problem(caps)
     if desktop is not None:
         return desktop
@@ -746,7 +741,7 @@ def _target_rows() -> dict[str, tuple[str, ...]]:
 
 def _appium_platform(stack: dict) -> str:
     """The stack's appium platformName, lower case; a stack with no platformName gets the Android checks."""
-    caps = _promoted(_drivers(stack).get("appium", {}).get("capabilities") or {})
+    caps = promote_appium_options(_drivers(stack).get("appium", {}).get("capabilities") or {})
     return str(_cap(caps, "platformName") or "android").strip().lower()
 
 
