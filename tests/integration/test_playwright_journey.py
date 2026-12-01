@@ -583,6 +583,12 @@ def test_a_journey_reaches_the_fields_and_buttons_inside_an_iframe(tmp_path):
         "Assert Equality,${card},4242",
         # The >> in the iframe's title belongs to the selector, not to the frame= split.
         'Assert Visibility,frame=iframe[title="Checkout >> Payment"] >> Card number',
+        # The terms iframe runs past the bottom of the page: Agree shows only once the page scrolls.
+        "Assert Visibility,frame=#terms >> Terms of sale",
+        "Scroll,down",
+        "Assert Visibility,frame=#terms >> Agree",
+        "Press Element,frame=#terms >> Agree",
+        "Assert Presence,agreed",
     ])
     assert run_project(project, use_printer=False) is True
 
@@ -614,6 +620,15 @@ async def test_mcp_lists_an_iframes_elements_on_the_page_and_fills_them():
             ]
             # The frame's button is drawn under the page's own, so its row is placed there too.
             assert pays[1]["bounds"][1] > pays[0]["bounds"][3]
+            # The terms iframe runs past the bottom of the page: a row is on screen only where the page shows it,
+            # and a visibility check does not count a match below the fold.
+            terms = {el["label"]: el.get("offscreen", False) for el in rows if el["label"] in ("Terms of sale", "Agree")}
+            assert terms == {"Terms of sale": False, "Agree": True}
+            hidden = await client.call_tool(
+                "assert_visibility",
+                {"session_id": session_id, "elements": "frame=#terms >> Agree", "timeout_str": "1", "fail": "False"},
+            )
+            assert hidden.content[0].text.lower() == "false"
 
             await client.call_tool("enter_text", {"session_id": session_id, "element": card[1][1], "text": "4242"})
             await client.call_tool("press_element", {"session_id": session_id, "element": pays[1]["loc"]})

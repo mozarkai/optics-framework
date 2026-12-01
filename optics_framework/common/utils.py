@@ -1575,3 +1575,44 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     if char in "])":
         return max(depth - 1, 0), quote
     return depth, quote
+
+
+# For one element: the part of it that its document shows, less what overflow ancestors and the viewport
+# clip, as [left, top, right, bottom] from the element's own top-left; null when none of it shows.
+SHOWN_PART_JS = """
+(el) => {
+    const rect = el.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.opacity === '0') return null;
+    let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
+    for (let node = el.parentElement; node; node = node.parentElement) {
+        const nodeStyle = window.getComputedStyle(node);
+        if (nodeStyle.opacity === '0') return null;
+        if (nodeStyle.overflow === 'visible') continue;
+        const clip = node.getBoundingClientRect();
+        [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
+        [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
+    }
+    [top, left] = [Math.max(top, 0), Math.max(left, 0)];
+    [bottom, right] = [Math.min(bottom, window.innerHeight), Math.min(right, window.innerWidth)];
+    if (bottom <= top || right <= left) return null;
+    return [left - rect.left, top - rect.top, right - rect.left, bottom - rect.top];
+}
+"""
+
+Region = tuple[float, float, float, float]
+EVERYWHERE: Region = (-float("inf"), -float("inf"), float("inf"), float("inf"))
+
+
+def region_of(rect: dict[str, float]) -> Region:
+    """An ``{x, y, width, height}`` rect as a ``(left, top, right, bottom)`` region."""
+    return (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
+
+
+def intersect(a: Region | None, b: Region | None) -> Region | None:
+    """The part two regions share, or ``None`` when there is none."""
+    if a is None or b is None:
+        return None
+    left, top, right, bottom = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    return (left, top, right, bottom) if right > left and bottom > top else None

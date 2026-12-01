@@ -63,7 +63,10 @@ class Frame:
         return {"x": 10, "y": 20, "width": 100, "height": 50}
 
     async def evaluate(self, script, arg=None):
-        return [0, 0, True, "/html/body/iframe"]
+        return [0, 0, 100, 50] if "getBoundingClientRect" in script else [0, 0, "/html/body/iframe"]
+
+    async def dispose(self):
+        pass
 
     async def content(self):
         raise RuntimeError("frame navigated mid-read")

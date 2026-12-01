@@ -982,7 +982,7 @@ class WebDomInspector:
         return extra
 
 
-# For an iframe element: where its content starts inside its box, whether it is on screen, and its path in its document.
+# For an iframe element: where its content starts inside its box, and its path in its document.
 _FRAME_ELEMENT_JS = """el => {
     const parts = [];
     for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
@@ -990,21 +990,18 @@ _FRAME_ELEMENT_JS = """el => {
         parts.unshift(node.tagName.toLowerCase() + (same.length > 1 ? `[${same.indexOf(node) + 1}]` : ''));
     }
     const style = window.getComputedStyle(el);
-    return [
-        el.clientLeft + parseFloat(style.paddingLeft), el.clientTop + parseFloat(style.paddingTop),
-        (""" + utils.VISIBLE_FLAGS_JS + """)([el], true)[0], '/' + parts.join('/'),
-    ];
+    return [el.clientLeft + parseFloat(style.paddingLeft), el.clientTop + parseFloat(style.paddingTop), '/' + parts.join('/')];
 }"""
 
 
 @dataclass(frozen=True)
 class _FramePlacement:
-    """Where an iframe's content sits on the page, and what names its elements from the page."""
+    """Where an iframe's content sits on the page, the part of the page it shows in, and what names its elements from the page."""
 
     frame: Any
     x: float
     y: float
-    shown: bool
+    clip: utils.Region | None
     prefix: str
 
 
@@ -1141,7 +1138,9 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     def _frame_placements(self) -> list[_FramePlacement]:
         """Every rendered iframe of the page, parents before their children; one that is not rendered hides its children."""
         page = self._require_page()
-        placed: dict[Any, _FramePlacement | None] = {page.main_frame: _FramePlacement(page.main_frame, 0.0, 0.0, True, "")}
+        placed: dict[Any, _FramePlacement | None] = {
+            page.main_frame: _FramePlacement(page.main_frame, 0.0, 0.0, utils.EVERYWHERE, "")
+        }
 
         def place(frame: Any) -> _FramePlacement | None:
             if frame not in placed:
@@ -1157,17 +1156,31 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         """Where ``frame`` shows on the page, or ``None`` for an iframe that is not rendered or has gone."""
         from optics_framework.engines.drivers import playwright_locator  # here, so AppiumWeb can import this module without playwright
         try:
-            element = self.driver.run(frame.frame_element())
-            box = self.driver.run(element.bounding_box())
-            if box is None:
+            measured = self._measure_iframe(frame, parent.clip)
+            if measured is None:
                 return None
-            left, top, shown, xpath = self.driver.run(element.evaluate(_FRAME_ELEMENT_JS))
+            x, y, clip, xpath = measured
             locator = self._suggest_locators(frame.parent_frame, [xpath])[0]
         except Exception as e:
             internal_logger.debug("[PlaywrightPageSource] Frame %s is not placed: %s", frame.url, e)
             return None
         prefix = parent.prefix + playwright_locator.frame_prefix(self._iframe_value(locator, xpath))
-        return _FramePlacement(frame, box["x"] + left, box["y"] + top, parent.shown and bool(shown), prefix)
+        return _FramePlacement(frame, x, y, clip, prefix)
+
+    def _measure_iframe(self, frame: Any, parent_clip: utils.Region | None) -> tuple[float, float, utils.Region | None, str] | None:
+        """The iframe's content origin on the page, the part of the page it shows in (within ``parent_clip``) and its
+        path in its document; ``None`` when it is not rendered. The element handle is released either way."""
+        from optics_framework.engines.drivers import playwright_locator  # here, so AppiumWeb can import this module without playwright
+        element = self.driver.run(frame.frame_element())
+        try:
+            box = self.driver.run(element.bounding_box())
+            if box is None:
+                return None
+            left, top, xpath = self.driver.run(element.evaluate(_FRAME_ELEMENT_JS))
+            clip = utils.intersect(parent_clip, playwright_locator.shown_region(element, box, self.driver.run))
+        finally:
+            self.driver.run(element.dispose())
+        return box["x"] + left, box["y"] + top, clip, xpath
 
     @staticmethod
     def _iframe_value(locator: str | None, xpath: str) -> str:
@@ -1206,7 +1219,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return self._placement.frame if self._placement is not None else self._require_page()
 
     def _on_page(self, rects: list[dict[str, Any] | None] | None) -> list[dict[str, Any] | None] | None:
-        """Frame-relative rects moved onto the page; off screen when the frame itself is."""
+        """Frame-relative rects moved onto the page; off screen when outside the part of the page the frame shows in."""
         placement = self._placement
         if placement is None or rects is None:
             return rects
@@ -1214,7 +1227,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         for rect in rects:
             if isinstance(rect, dict):
                 rect = {**rect, "x": rect["x"] + placement.x, "y": rect["y"] + placement.y}
-                if not placement.shown:
+                if utils.intersect(placement.clip, utils.region_of(rect)) is None:
                     rect["offscreen"] = True
             placed.append(rect)
         return placed

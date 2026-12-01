@@ -65,6 +65,30 @@ def names_frame(element: str) -> bool:
     return element.strip()[: len(FRAME_PREFIX)].lower() == FRAME_PREFIX
 
 
+def shown_region(iframe: Any, box: dict[str, float], run: Callable) -> utils.Region | None:
+    """Where on the page the ``iframe`` element at ``box`` (its bounding box, in page coordinates) shows, less what
+    its own document clips; ``None`` when none of it does."""
+    part = run(iframe.evaluate(utils.SHOWN_PART_JS))
+    if part is None:
+        return None
+    return (box["x"] + part[0], box["y"] + part[1], box["x"] + part[2], box["y"] + part[3])
+
+
+def frame_region(frame: Any, run: Callable) -> utils.Region | None:
+    """The part of the page where ``frame``'s content can show, through every enclosing iframe: the whole page for
+    the main frame, ``None`` when none of it shows. Each iframe's handle is released."""
+    region: utils.Region | None = utils.EVERYWHERE
+    while region is not None and frame.parent_frame is not None:
+        iframe = run(frame.frame_element())
+        try:
+            box = run(iframe.bounding_box())
+            region = utils.intersect(region, None if box is None else shown_region(iframe, box, run))
+        finally:
+            run(iframe.dispose())
+        frame = frame.parent_frame
+    return region
+
+
 def _frame_selector(iframe: str) -> str:
     """A Playwright selector for the iframe: ``css=`` and ``xpath=`` as given, a bare XPath prefixed, anything else CSS."""
     if (css := _strip_prefix(iframe, "css=")) is not None:
@@ -139,12 +163,35 @@ def _nth_match(locator: Any, index: int, visible_only: bool, on_screen: bool, ru
             count = run(locator.count())
             return (locator.nth(index) if count > index else None), count
         flags = run(locator.evaluate_all(utils.VISIBLE_FLAGS_JS, on_screen))
+        visible = [i for i, shown in enumerate(flags) if shown]
+        if on_screen and visible:
+            visible = _on_page(locator, visible, run)
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
         return None, 0  # an unparsable selector matches nothing
-    visible = [i for i, shown in enumerate(flags) if shown]
     return (locator.nth(visible[index]) if len(visible) > index else None), len(visible)
+
+
+def _on_page(locator: Any, visible: list[int], run: Callable) -> list[int]:
+    """Of the matches on their frame's screen, those on the page's.
+
+    A frame's screen is its own viewport, so an element inside an iframe below the fold passes the frame's check;
+    it must also fall inside the part of the page every enclosing iframe shows.
+    """
+    handles = run(locator.element_handles())
+    try:
+        if len(handles) <= visible[-1]:
+            return []  # the matches changed between the two looks; the caller looks again
+        frame = run(handles[visible[0]].owner_frame())
+        if frame is None or frame.parent_frame is None:
+            return visible
+        region = frame_region(frame, run)
+        boxes = {i: run(handles[i].bounding_box()) for i in visible} if region is not None else {}
+    finally:
+        for handle in handles:
+            run(handle.dispose())
+    return [i for i in visible if boxes.get(i) is not None and utils.intersect(region, utils.region_of(boxes[i])) is not None]
 
 
 def find(

@@ -7,6 +7,7 @@
   <p><button onclick="document.getElementById('status').textContent = 'paid at the counter'">Pay</button></p>
   <iframe id="payment" title="Checkout >> Payment" src="payment.html" width="400" height="160"></iframe>
   <iframe id="receipt" title="Receipt" src="payment.html" hidden></iframe>
+  <iframe id="terms" title="Terms" src="terms.html" style="position: absolute; top: 700px; left: 0; width: 400px; height: 400px"></iframe>
   <script>
     addEventListener('message', (e) => { document.getElementById('status').textContent = e.data; });
   </script>
