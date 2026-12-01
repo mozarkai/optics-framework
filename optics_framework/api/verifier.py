@@ -281,8 +281,10 @@ class Verifier:
         :param expected_status: Optional expected HTTP status code (e.g. ``200``).
         :param contains_text: Optional substring that must appear in the response body.
         :param jsonpath: Optional JSONPath expression (e.g. ``$.data.id`` or ``data.id``).
-        :param expected_value: Optional literal expected value for the extracted ``jsonpath`` match.
-        :param condition: Optional expression evaluated via ``expression.check_condition`` (``$`` is the match).
+        :param expected_value: Optional expected value compared against ``str(match)`` (e.g. ``"200"``
+            for ``200`` or ``"True"`` for JSON ``true``). Use ``condition`` for typed comparisons.
+        :param condition: Optional expression evaluated against the typed JSON value via
+            ``expression.check_condition`` (e.g. ``$ == True``, ``$ == 42``, ``len($) > 0``).
         :param method: Optional HTTP method filter when waiting live.
         :param timeout: Maximum seconds to wait when ``url_pattern`` is used.
         :param since: Optional Unix timestamp freshness boundary when waiting live.

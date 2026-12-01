@@ -166,9 +166,12 @@ runner-level `store_as` and pass `${resp}` to `Assert Network Response`:
 ```csv
 module_name,module_step,param_1,param_2,param_3,param_4
 Verify Order API,Clear Network Responses,,,,
+Verify Order API,Press Element,${submit_order},,,
 Verify Order API,Wait For Network Response,/api/orders,method=POST,timeout=10,store_as=resp
 Verify Order API,Assert Network Response,response=${resp},expected_status=201,jsonpath=$.status,expected_value=accepted
 ```
+
+`Wait For Network Response` searches buffered responses in FIFO order and consumes each match once; call `Clear Network Responses` before the triggering action (or pass `since=<unix_ts>`, which filters by response arrival time rather than request-start time) so older responses do not match. In `Assert Network Response`, `expected_value` compares `str(match)` (e.g. `"True"` for JSON `true`), whereas `condition` (e.g. `condition="$ == True and len($) > 0"`) evaluates against the typed JSON value.
 
 ## From the steps resource
 `optics://session/{id}/steps` lists every action of the session with `ok` and

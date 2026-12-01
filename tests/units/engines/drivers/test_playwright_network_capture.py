@@ -466,3 +466,36 @@ def test_repeated_context_setup_and_terminate_cycles():
         assert context.listener_count("response") == 0
         assert driver.get_network_responses() == []
 
+
+@pytest.mark.parametrize(
+    ("content_type", "payload", "expected_ok", "expected_body"),
+    [
+        pytest.param("application/json", '{"greeting": "café"}'.encode("utf-8"), True, '{"greeting": "café"}', id="utf8-json"),
+        pytest.param("text/plain; charset=iso-8859-1", "café".encode("iso-8859-1"), True, "café", id="iso-8859-1"),
+        pytest.param("text/plain; charset=windows-1252", b"\x93smart\x94", True, "\u201csmart\u201d", id="windows-1252"),
+        pytest.param("text/plain", b"\xff\xfe", False, None, id="invalid-utf8"),
+        pytest.param("text/plain; charset=bogus-encoding", b"fallback", True, "fallback", id="unknown-charset"),
+        pytest.param("image/png", b"\x89PNG\r\n\x1a\n", True, None, id="binary-image"),
+        pytest.param("text/event-stream", b"data: 1\n\n", True, None, id="sse-skipped"),
+    ],
+)
+def test_charset_aware_and_binary_body_decoding(content_type, payload, expected_ok, expected_body):
+    driver = Playwright({})
+    page = FakePage()
+    driver.page = page
+    driver._watch(page)
+
+    driver.run(
+        page.emit_async(
+            "response",
+            FakeResponse("https://shop.test/decode", status=200, body=payload, headers={"content-type": content_type}),
+        )
+    )
+    entry = driver.get_network_responses()[0]
+    assert entry.status == 200
+    assert entry.url == "https://shop.test/decode"
+    assert entry.body_ok is expected_ok
+    assert entry.body == expected_body
+    if not expected_ok:
+        assert entry.body_error is not None
+

@@ -881,11 +881,16 @@ class ActionKeyword:
         """
         Wait for a captured network response matching ``url_pattern`` and return its structured details.
 
+        Searches buffered responses in FIFO order and consumes the matched response once. Previously
+        captured responses may satisfy a later wait unless ``Clear Network Responses`` was called
+        before the triggering action or ``since`` excludes them.
+
         :param url_pattern: URL substring, ``exact:<url>``, or ``regex:<pattern>`` to match.
         :param method: Optional HTTP method filter (e.g. ``GET``, ``POST``), case-insensitive.
         :param expected_status: Optional expected HTTP status code (e.g. ``200``).
         :param timeout: Maximum seconds to wait for a matching response.
-        :param since: Optional Unix timestamp freshness boundary; responses older than this are skipped.
+        :param since: Optional Unix timestamp freshness boundary compared against response arrival time
+            (not request-start time); responses arriving before this timestamp are skipped.
         :return: Dict with ``url``, ``method``, ``status``, ``headers``, ``content_type``, ``body``,
             ``body_ok``, ``body_error``, ``body_truncated``, and ``timestamp``.
         """

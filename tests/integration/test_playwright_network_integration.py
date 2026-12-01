@@ -261,3 +261,32 @@ def test_cleanup_and_listener_lifecycle(network_server):
     assert len(driver._network_pages) == 0
     assert len(driver._network_responses) == 0
     assert driver._network_body_bytes == 0
+
+
+def test_sse_response_capture_non_blocking_and_subsequent_fetch(network_server):
+    with _optics_browser(network_server) as app:
+        app.clear_network_responses()
+        try:
+            app.execute_script("window._sse = new EventSource('/api/network/stream');")
+            sse_resp = app.wait_for_network_response("/api/network/stream", expected_status="200", timeout="5")
+            assert sse_resp["status"] == 200
+            assert "text/event-stream" in sse_resp["content_type"]
+            assert sse_resp["body"] is None
+            assert sse_resp["body_ok"] is True
+
+            # Wait completed while the EventSource stream remains open (0=CONNECTING, 1=OPEN).
+            ready_state = app.execute_script("return window._sse.readyState")
+            assert ready_state in (0, 1)
+
+            # A subsequent normal fetch must still be captured and asserted while SSE stays open.
+            app.execute_script("fetch('/api/network/users').then(r => r.json())")
+            users_resp = app.assert_network_response(
+                url_pattern="/api/network/users",
+                expected_status="200",
+                jsonpath="$.users[0].name",
+                expected_value="Alice",
+                timeout="5",
+            )
+            assert users_resp["status"] == 200
+        finally:
+            app.execute_script("if (window._sse) { window._sse.close(); }")

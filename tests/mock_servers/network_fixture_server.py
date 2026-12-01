@@ -9,13 +9,14 @@ from dataclasses import dataclass
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
 _ORDER_SEQ = itertools.count(1)
 
 
-def create_app() -> FastAPI:
+def create_app(stop_event: threading.Event | None = None) -> FastAPI:
     app = FastAPI()
+    shutdown_flag = stop_event or threading.Event()
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
@@ -74,6 +75,15 @@ def create_app() -> FastAPI:
     async def get_status_variant(code: int = 200) -> Response:
         return JSONResponse(status_code=code, content={"variant_code": code})
 
+    @app.get("/api/network/stream")
+    async def stream_events(request: Request) -> StreamingResponse:
+        async def event_generator():
+            yield 'data: {"connected": true}\n\n'
+            while not shutdown_flag.is_set() and not await request.is_disconnected():
+                await asyncio.sleep(0.05)
+
+        return StreamingResponse(event_generator(), media_type="text/event-stream")
+
     return app
 
 
@@ -92,8 +102,10 @@ class RunningNetworkServer:
     base_url: str
     _server: _ReadySignallingServer
     _thread: threading.Thread
+    _stop_event: threading.Event
 
     def stop(self) -> None:
+        self._stop_event.set()
         self._server.should_exit = True
         self._thread.join(timeout=10)
         if self._thread.is_alive():
@@ -107,12 +119,19 @@ def start_network_server() -> RunningNetworkServer:
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
 
-    config = uvicorn.Config(create_app(), log_level="warning")
+    stop_event = threading.Event()
+    config = uvicorn.Config(create_app(stop_event), log_level="warning")
     server = _ReadySignallingServer(config)
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     if not server.started_event.wait(30):
+        stop_event.set()
         server.should_exit = True
         thread.join(timeout=10)
         raise RuntimeError("network fixture server failed to start within 30s")
-    return RunningNetworkServer(base_url=f"http://127.0.0.1:{port}", _server=server, _thread=thread)
+    return RunningNetworkServer(
+        base_url=f"http://127.0.0.1:{port}",
+        _server=server,
+        _thread=thread,
+        _stop_event=stop_event,
+    )
