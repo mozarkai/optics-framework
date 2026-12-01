@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from lxml import etree
 
@@ -90,3 +92,15 @@ class TestBatchFailureDegradesGracefully:
         src, _ = _source(_grid_html(3), lambda script, xpaths: [{"x": 0, "y": 0, "width": 5, "height": 5}])
         elements = src.get_interactive_elements(None)
         assert elements == []
+
+
+# The page was parsed with iframes [a, b]; then an iframe went in before a, so the live read puts a at index 1.
+@pytest.mark.parametrize(("live_index", "holder"), [(0, "a.html"), (1, None)], ids=["unchanged", "shifted"])
+def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(live_index, holder):
+    page = Page("", None)
+    tree = etree.HTML('<html><body><iframe src="a.html"></iframe><iframe src="b.html"></iframe></body></html>')
+    frame_a = SimpleNamespace(frame=object(), parent=page.main_frame, index=live_index,
+                              attrs={"id": "", "name": "", "src": "a.html", "title": ""})
+    html = pw.html_with_frames(page, tree, [(frame_a, etree.HTML("<html><body><p>inside a</p></body></html>"))])
+    holders = etree.HTML(html).xpath("//iframe[contains(., 'inside a')]/@src")  # iframe content parses as text
+    assert holders == ([holder] if holder else [])
