@@ -157,6 +157,15 @@ class TestMatches:
         assert screen.matches(PopupDetect(**detect)) == matched
         assert screen.missed == missed
 
+    @pytest.mark.parametrize(("attribute", "shown"), [("visible", False), ("displayed", False), ("enabled", True)])
+    @pytest.mark.parametrize("tag", [BUTTON, "XCUIElementTypeButton"])
+    def test_buttons_require_visibility_but_can_be_disabled(self, tag, attribute, shown):
+        button = node(tag, label="Dismiss", **{attribute: "false"})
+        source = android(button) if tag == BUTTON else f"<AppiumAUT>{button}</AppiumAUT>"
+        screen = AppiumScreen(source)
+        assert screen.matches(PopupDetect(buttons=["Dismiss"])) == (["buttons"] if shown else None)
+        assert screen.missed == ("" if shown else "buttons")
+
     def test_matches_an_xpath_on_no_page_source(self):
         screen = AppiumScreen(None)
         assert screen.matches(PopupDetect(xpath="//*")) is None

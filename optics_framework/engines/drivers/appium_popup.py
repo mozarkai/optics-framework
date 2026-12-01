@@ -166,6 +166,7 @@ class AppiumScreen:
         if detect.buttons:
             labels = {text.casefold() for text in self._texts(
                 n for n in self.nodes if n.tag.endswith("Button")
+                and not any(n.get(attr) == "false" for attr in ("visible", "displayed"))
             )}
             if not all(" ".join(button.split()).casefold() in labels for button in detect.buttons):
                 self.missed = "buttons"
