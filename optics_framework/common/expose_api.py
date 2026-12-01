@@ -26,7 +26,8 @@ from optics_framework.common.execution import (
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
 from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback
+from pathlib import Path
+from optics_framework.common import fallback, safe_fs
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import Config, DependencyConfig, config_from, env_names, load_project_yaml, resolve_config_file
 from optics_framework.common.caller_policy import refuse_local_capabilities
@@ -576,53 +577,69 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
 
 
 def _load_project_config(project_path: Optional[str]) -> Optional[Config]:
-    """Load and resolve ``config.yaml`` from ``project_path`` when present."""
-    if not project_path:
+    """Load and resolve ``config.yaml`` from ``project_path`` when local reads are allowed."""
+    if not server_reads_allowed or not project_path:
         return None
-    config_file = os.path.join(project_path, "config.yaml")
-    if not os.path.isfile(config_file):
+    root = Path(project_path).resolve()
+    config_file = safe_fs.refuse_symlinks(root / "config.yaml", root)
+    try:
+        raw = load_project_yaml(str(config_file))
+    except FileNotFoundError:
         return None
-    raw = load_project_yaml(config_file)
     if not isinstance(raw, dict):
         return None
-    return config_from(resolve_config_file(raw, project_path))
+    return config_from(resolve_config_file(raw, str(root)))
+
+
+def _merge_self_heal(config: SessionConfig, project_cfg: Optional[Config]) -> Tuple[bool, List[Dict[str, DependencyConfig]]]:
+    ai_self_heal, llm_models = _resolve_self_heal_settings(config)
+    if project_cfg is None:
+        return ai_self_heal, llm_models
+    if config.ai_self_heal is None and not ai_self_heal:
+        ai_self_heal = project_cfg.ai_self_heal
+    if not llm_models and project_cfg.llm_models:
+        llm_models = project_cfg.llm_models
+    return ai_self_heal, llm_models
+
+
+def _resolve_strict_match(config: SessionConfig, project_cfg: Optional[Config]) -> bool:
+    if config.strict_element_match is not None:
+        return bool(config.strict_element_match)
+    if project_cfg is not None:
+        return project_cfg.strict_element_match
+    return False
 
 
 def _build_session_config(config: SessionConfig, normalized: Dict[str, List[Dict[str, DependencyConfig]]]) -> Config:
     """Layer explicit ``SessionConfig`` fields over ``project_path/config.yaml`` (when allowed)."""
     project_cfg = _load_project_config(config.project_path)
-    driver_sources = normalized.get(KEY_DRIVER_SOURCES) or (project_cfg.driver_sources if project_cfg else [])
-    elements_sources = normalized.get(KEY_ELEMENTS_SOURCES) or (project_cfg.elements_sources if project_cfg else [])
-    text_detection = normalized.get(KEY_TEXT_DETECTION) or (project_cfg.text_detection if project_cfg else [])
-    image_detection = normalized.get(KEY_IMAGE_DETECTION) or (project_cfg.image_detection if project_cfg else [])
-
-    ai_self_heal, llm_models = _resolve_self_heal_settings(config)
-    if project_cfg is not None:
-        if config.ai_self_heal is None and not ai_self_heal:
-            ai_self_heal = project_cfg.ai_self_heal
-        if not llm_models and project_cfg.llm_models:
-            llm_models = project_cfg.llm_models
-
     base = project_cfg.model_dump() if project_cfg is not None else {}
-    base.update(
-        remote_caller=not server_reads_allowed,
-        driver_sources=driver_sources,
-        elements_sources=elements_sources,
-        text_detection=text_detection,
-        image_detection=image_detection,
-        llm_models=llm_models,
-        ai_self_heal=ai_self_heal,
-        project_path=config.project_path,
-        log_level=project_cfg.log_level if project_cfg is not None else LOG_LEVEL_DEBUG,
-        save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
-        strict_element_match=(
-            bool(config.strict_element_match)
-            if config.strict_element_match is not None
-            else (project_cfg.strict_element_match if project_cfg is not None else False)
-        ),
-        popup_rules=parse_popup_rules(config.popup_rules) if config.popup_rules else (project_cfg.popup_rules if project_cfg is not None else []),
-        permissions=config.permissions if config.permissions else (project_cfg.permissions if project_cfg is not None else {}),
-    )
+
+    source_keys = (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION)
+    for key in source_keys:
+        req_val = normalized.get(key)
+        if req_val:
+            base[key] = req_val
+        elif project_cfg is None:
+            base[key] = []
+
+    ai_self_heal, llm_models = _merge_self_heal(config, project_cfg)
+    base["remote_caller"] = not server_reads_allowed
+    base["llm_models"] = llm_models
+    base["ai_self_heal"] = ai_self_heal
+    base["project_path"] = config.project_path
+    base["save_captures"] = False  # do not save screenshots or pagesource when using `optics serve`
+    base["strict_element_match"] = _resolve_strict_match(config, project_cfg)
+    if project_cfg is None:
+        base["log_level"] = LOG_LEVEL_DEBUG
+    if config.popup_rules:
+        base["popup_rules"] = parse_popup_rules(config.popup_rules)
+    elif project_cfg is None:
+        base["popup_rules"] = []
+    if config.permissions:
+        base["permissions"] = config.permissions
+    elif project_cfg is None:
+        base["permissions"] = {}
     return Config(**base)
 
 

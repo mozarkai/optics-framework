@@ -174,4 +174,5 @@ def test_create_session_loads_project_config_yaml_and_allows_overrides(monkeypat
     assert resolved.file_log is True
     assert resolved.log_level == "INFO"
     assert resolved.strict_element_match is False
-    assert resolved.driver_sources and "appium" in resolved.driver_sources[0]
+    assert resolved.driver_sources
+    assert "appium" in resolved.driver_sources[0]
