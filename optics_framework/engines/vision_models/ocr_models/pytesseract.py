@@ -1,14 +1,14 @@
-from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.logging_config import internal_logger
-import pytesseract
+from optics_framework.common.text_interface import TextInterface
 import cv2
+import pytesseract
 
 
 class PytesseractHelper(TextInterface):
     """
-    Helper class for Optical Character Recognition (OCR) using EasyOCR.
+    Helper class for Optical Character Recognition (OCR) using Pytesseract.
 
-    This class uses EasyOCR to detect text in images and optionally locate
+    This class uses Pytesseract to detect text in images and optionally locate
     specific reference text.
     """
 
@@ -22,12 +22,15 @@ class PytesseractHelper(TextInterface):
         :raises RuntimeError: If Pytesseract fails to initialize.
         """
         self.pytesseract_config = "--oem 3 --psm 6"
-        # internal_logger.debug(f"Pytesseract initialized with config: {self.pytesseract_config}")
 
     def detect_text(self, image):
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         _, binary_image = cv2.threshold(image, 150, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        data = pytesseract.image_to_data(binary_image, config=self.pytesseract_config, output_type=pytesseract.Output.DICT)
+        data = pytesseract.image_to_data(
+            binary_image,
+            config=self.pytesseract_config,
+            output_type=pytesseract.Output.DICT,
+        )
         detected_texts = []
         for i in range(len(data["text"])):
             text = data["text"][i].strip()
@@ -37,12 +40,12 @@ class PytesseractHelper(TextInterface):
                 w = data["width"][i]
                 h = data["height"][i]
                 try:
-    conf = float(data["conf"][i])
-    if not 0 <= conf <= 100:
-        conf = 0.0
-except (ValueError, TypeError):
-    conf = 0.0
-                # Build 4-point bounding box
+                    conf = float(data["conf"][i])
+                    if not 0 <= conf <= 100:
+                        conf = 0.0
+                except (TypeError, ValueError):
+                    conf = 0.0
+
                 top_left = (x, y)
                 top_right = (x + w, y)
                 bottom_right = (x + w, y + h)
