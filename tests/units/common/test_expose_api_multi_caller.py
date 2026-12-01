@@ -1,12 +1,13 @@
 import asyncio
 import json
 import threading
+from types import SimpleNamespace
+import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from optics_framework.common import expose_api, http_guard
-from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 
 
@@ -129,7 +130,7 @@ def test_per_caller_and_global_session_limits(monkeypatch, client):
     assert r_carol.status_code == 429
 
 
-def test_idle_session_reaping_skips_busy_sessions_and_frees_idle_ones(monkeypatch, client):
+def test_idle_session_reaping_skips_busy_sessions_and_frees_idle_ones(monkeypatch):
     monkeypatch.setenv(http_guard.ENV_API_TOKENS, "alice=tok-a")
     monkeypatch.setenv(http_guard.ENV_MAX_SESSIONS_PER_CALLER, "1")
     monkeypatch.setenv(http_guard.ENV_SESSION_IDLE_TTL_S, "10")
@@ -143,24 +144,137 @@ def test_idle_session_reaping_skips_busy_sessions_and_frees_idle_ones(monkeypatc
 
     monkeypatch.setattr(expose_api, "execute_keyword", fake_launch)
 
-    sid1 = expose_api.session_manager.create_session(Config(), None, None, None, None, owner="alice")
-    session1 = expose_api.session_manager.get_session(sid1)
-    assert session1 is not None
+    in_driver = threading.Event()
+    release_driver = threading.Event()
 
-    # Busy sessions past TTL are NOT reaped while work is active
-    session1.begin_activity()
-    session1.last_active_at -= 20.0
-    assert expose_api.session_manager.reap_idle_sessions(10.0) == []
-    assert expose_api.session_manager.get_session(sid1) is not None
-    assert client.post("/v1/sessions/start", json={}, headers=_headers("tok-a")).status_code == 429
+    def slow_settings(_settings):
+        in_driver.set()
+        release_driver.wait(5)
 
-    # Once active work finishes and the session becomes idle past TTL, it is reaped
-    session1.end_activity()
-    session1.last_active_at -= 20.0
-    resp = client.post("/v1/sessions/start", json={}, headers=_headers("tok-a"))
-    assert resp.status_code == 200
-    assert resp.json()["session_id"] != sid1
-    assert expose_api.session_manager.get_session(sid1) is None
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=expose_api.app),
+            base_url="http://testserver",
+        ) as ac:
+            started = await ac.post("/v1/sessions/start", json={}, headers=_headers("tok-a"))
+            assert started.status_code == 200
+            sid1 = started.json()["session_id"]
+
+            session1 = expose_api.session_manager.get_session(sid1)
+            assert session1 is not None
+            session1.driver = SimpleNamespace(
+                active_instance=SimpleNamespace(update_appium_settings=slow_settings),
+                instances=[],
+            )
+
+            in_flight = asyncio.ensure_future(
+                ac.put(
+                    f"/v1/sessions/{sid1}/appium_settings",
+                    json={"settings": {"autoClickAlertSelector": "x"}},
+                    headers=_headers("tok-a"),
+                )
+            )
+            await asyncio.to_thread(in_driver.wait, 5)
+
+            # While the driver operation is held open and clock advances past TTL, list/start must not reap it
+            session1.last_active_at -= 20.0
+            listed = await ac.get("/v1/sessions", headers=_headers("tok-a"))
+            assert [s["session_id"] for s in listed.json()["sessions"]] == [sid1]
+            assert (await ac.post("/v1/sessions/start", json={}, headers=_headers("tok-a"))).status_code == 429
+
+            # Releasing the driver operation finishes it and refreshes activity; once idle past TTL, it is reaped
+            release_driver.set()
+            settings_resp = await in_flight
+            assert settings_resp.status_code == 200
+
+            session1.last_active_at -= 20.0
+            started2 = await ac.post("/v1/sessions/start", json={}, headers=_headers("tok-a"))
+            assert started2.status_code == 200
+            assert started2.json()["session_id"] != sid1
+            assert expose_api.session_manager.get_session(sid1) is None
+
+    asyncio.run(run())
+
+
+def test_appium_settings_cancellation_keeps_session_busy_until_worker_exits(monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_SESSION_IDLE_TTL_S, "10")
+    in_driver = threading.Event()
+    release_driver = threading.Event()
+
+    def slow_settings(_settings):
+        in_driver.set()
+        release_driver.wait(5)
+
+    sid = expose_api.session_manager.create_session(
+        expose_api.Config(), None, None, None, None, owner="alice"
+    )
+    session = expose_api.session_manager.get_session(sid)
+    assert session is not None
+    session.driver = SimpleNamespace(
+        active_instance=SimpleNamespace(update_appium_settings=slow_settings),
+        instances=[],
+    )
+
+    async def run():
+        tok = http_guard.current_caller_id.set("alice")
+        try:
+            task = asyncio.ensure_future(
+                expose_api.update_appium_settings(sid, expose_api.AppiumSettingsUpdate(settings={"a": 1}))
+            )
+            await asyncio.to_thread(in_driver.wait, 5)
+            task.cancel()
+            await asyncio.wait([task], timeout=0.05)
+
+            # Even after caller cancellation, activity stays active while worker thread runs
+            session.last_active_at -= 20.0
+            assert expose_api.session_manager.reap_idle_sessions(10.0) == []
+            assert session.is_busy is True
+
+            release_driver.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert session.is_busy is False
+        finally:
+            http_guard.current_caller_id.reset(tok)
+
+    asyncio.run(run())
+
+
+def test_session_startup_is_protected_from_reaping_until_launch_completes(monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_SESSION_IDLE_TTL_S, "10")
+    in_launch = threading.Event()
+    release_launch = threading.Event()
+
+    async def slow_launch(session_id, request):
+        session = expose_api.session_manager.get_session(session_id)
+        assert session is not None
+        assert session.is_busy is True
+        session.last_active_at -= 20.0
+        in_launch.set()
+        await asyncio.to_thread(release_launch.wait, 5)
+        return expose_api.ExecutionResponse(execution_id="exec-1", status="SUCCESS", data={"result": "driver-1"})
+
+    monkeypatch.setattr(expose_api, "execute_keyword", slow_launch)
+
+    async def run():
+        tok = http_guard.current_caller_id.set("alice")
+        try:
+            start_task = asyncio.ensure_future(expose_api.create_session(expose_api.SessionConfig()))
+            await asyncio.to_thread(in_launch.wait, 5)
+            # Published session cannot be reaped while launch is in progress
+            assert expose_api.session_manager.reap_idle_sessions(10.0) == []
+            release_launch.set()
+            res = await start_task
+            session = expose_api.session_manager.get_session(res.session_id)
+            assert session is not None
+            assert session.is_busy is False
+            # Once idle past TTL after startup finished, it becomes eligible for reaping
+            session.last_active_at -= 20.0
+            assert expose_api.session_manager.reap_idle_sessions(10.0) == [res.session_id]
+        finally:
+            http_guard.current_caller_id.reset(tok)
+
+    asyncio.run(run())
 
 
 def test_concurrent_session_starts_respect_cap_and_cancellation(monkeypatch):

@@ -584,7 +584,12 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
 
 
 def _caller_id() -> Optional[str]:
-    """Return the authenticated caller ID set by TokenGuard, or None when auth is disabled."""
+    """Return the authenticated caller ID set by TokenGuard, or None when auth is disabled.
+
+    Only HTTP requests handled by ``expose_api.app`` pass through ``TokenGuard``; in-process
+    callers such as the MCP server leave ``current_caller_id`` as ``None`` and enforce their own
+    session-ID/gateway ownership boundary.
+    """
     return current_caller_id.get()
 
 
@@ -735,6 +740,7 @@ async def create_session(config: SessionConfig):
                 templates=templates,
                 owner=caller,
                 reservation_id=reservation_id,
+                busy_on_create=True,
             ))
             session_id = await asyncio.shield(creation)
         except BaseException:
@@ -744,6 +750,7 @@ async def create_session(config: SessionConfig):
                 session_manager.release_session_slot(reservation_id)
             raise
         session_manager.release_session_slot(reservation_id)
+        created_session = session_manager.get_session(session_id)
         launch: Optional[asyncio.Future] = None
         try:
             reconfigure_logging(session_config)
@@ -764,6 +771,9 @@ async def create_session(config: SessionConfig):
             # The caller never gets this id, so nothing else can end the session.
             await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
             raise
+        finally:
+            if created_session is not None and hasattr(created_session, "end_activity"):
+                created_session.end_activity()
         return SessionResponse(
             session_id=session_id,
             driver_id=(driver_session.data or {}).get(KEY_RESULT)
@@ -1259,9 +1269,14 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     update = getattr(driver, "update_appium_settings", None)
     if update is None:
         raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
+    worker = asyncio.ensure_future(asyncio.to_thread(update, body.settings))
     try:
         with _session_activity(session):
-            await asyncio.to_thread(update, body.settings)
+            try:
+                await asyncio.shield(worker)
+            except BaseException:
+                await asyncio.gather(worker, return_exceptions=True)
+                raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}

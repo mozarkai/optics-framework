@@ -256,12 +256,15 @@ class SessionManager(SessionHandler):
                        templates: Optional[TemplateData] = None,
                        error_definitions: Optional[ErrorDefinitions] = None,
                        owner: Optional[str] = None,
-                       reservation_id: Optional[str] = None) -> str:
+                       reservation_id: Optional[str] = None,
+                       busy_on_create: bool = False) -> str:
         """Creates a new session with a unique ID."""
         session_id = str(uuid.uuid4())
         session = Session(
             session_id, config, test_cases, modules, elements, apis, templates, error_definitions, owner=owner
         )
+        if busy_on_create:
+            session.begin_activity()
         with self._lock:
             if reservation_id is not None:
                 self._pending_owners.pop(reservation_id, None)
