@@ -202,7 +202,7 @@ class _Pool:
                 self._give_back(device)
                 self.queue.appendleft(device.assigned)
                 device.assigned, device.case, device.held = None, None, []
-                device.link.send((Answer.LOST,) if device.lost or self.stopping else (Answer.DONE,))
+                _tell(device.link, (Answer.LOST,) if device.lost or self.stopping else (Answer.DONE,))
         self._hand_out()
 
     def _event(self, device: _Device, event: Event) -> None:
@@ -233,29 +233,31 @@ class _Pool:
 
     def _meet(self, device: _Device) -> None:
         try:
-            number, point, value = device.meeting.recv()
+            number, case, point, value = device.meeting.recv()
         except EOFError:
             device.meeting = None
             return
-        self.points.setdefault((device.case, point), {})[device.name] = (number, value)
+        self.points.setdefault((case, point), {})[device.name] = (number, value)
 
     def _release(self) -> None:
         """Let a meeting go once every device that will come is there: all at once, each with every value.
 
         A device comes when it still has the meeting's test case to run, or, when the devices split the suite, when it
-        runs that test case now; a device that ended the test case without coming is not waited for."""
+        holds that test case now; a device that ended the test case without coming is not waited for. With a split
+        suite, a meeting in a suite setup or teardown waits for no other device: an idle one runs neither."""
         here = {device.name: device for device in self.devices.values() if not device.lost and device.meeting}
 
         def coming(case: Optional[str]) -> set[str]:
-            return {name for name, device in here.items()
-                    if (device.case == case if self.split else case not in device.finished)}
+            if self.split:
+                return {name for name, device in here.items() if case is not None and device.assigned == case}
+            return {name for name, device in here.items() if case not in device.finished}
 
         ready = [meeting for meeting, arrived in self.points.items() if coming(meeting[0]) <= arrived.keys()]
         for meeting in ready:
             arrived = self.points.pop(meeting)
             values = {name: arrived[name][1] for name in self.project.devices if name in arrived and name in here}
             for name in values:
-                here[name].meeting.send((arrived[name][0], values))
+                _tell(here[name].meeting, (arrived[name][0], values))
 
     def _hand_out(self) -> None:
         """Answer the devices that wait for a test case, in the order they asked.
@@ -275,7 +277,7 @@ class _Pool:
             else:
                 answer = (Answer.DONE,)
             self.waiting.popleft()
-            device.link.send(answer)
+            _tell(device.link, answer)
 
     def _give_back(self, device: _Device) -> None:
         """Note why ``device`` hands its test case back: the reason its run skipped the case, as a failed suite setup."""
@@ -390,6 +392,14 @@ class _Pool:
 
     def _ran_on(self, case: str) -> str:
         return ", ".join(self.results.get(case, {})) or "no device"
+
+
+def _tell(link: Connection, message: tuple) -> None:
+    """Answer a device; one whose process has just ended is left to the end of its pipe, which the loop reads next."""
+    try:
+        link.send(message)
+    except OSError:
+        pass
 
 
 def _send(device: _Device, signum: int) -> None:

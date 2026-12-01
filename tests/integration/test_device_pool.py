@@ -2,6 +2,7 @@
 import csv
 import os
 import pathlib
+import queue
 import re
 import shutil
 import signal
@@ -218,10 +219,33 @@ def _execute(folder, *arguments):
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
 
 
+def _lines(run, timeout=120):
+    """Each line the run prints until it ends; a run that has not ended within ``timeout`` seconds is killed and fails."""
+    read: queue.Queue = queue.Queue()
+
+    def pump():
+        for line in run.stdout:
+            read.put(line)
+        read.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    deadline, seen = time.monotonic() + timeout, []
+    while True:
+        try:
+            line = read.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            os.killpg(run.pid, signal.SIGKILL)
+            pytest.fail(f"The run did not end within {timeout} s. It printed:\n{''.join(seen)}")
+        if line is None:
+            return
+        seen.append(line)
+        yield line
+
+
 def _kill_on_long(run, farm, kills):
     """Kill the Chrome of each device that starts "Long", ``kills`` times at most; the devices killed, in order."""
     killed = []
-    for line in run.stdout:
+    for line in _lines(run):
         started = re.search(r'RUNNING +test case "Long" on (PH\d)', line)
         if started and len(killed) < kills and started.group(1) not in killed:
             farm[started.group(1)][0].kill()
@@ -248,7 +272,7 @@ def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_
     folder = _project(tmp_path, _farm_config(farm), FARM_CASES, FARM_MODULES)
     run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
     lines = []
-    for line in run.stdout:
+    for line in _lines(run):
         lines.append(line)
         if 'RUNNING  test case "Long" on PH1' in line:
             farm["PH1"][0].kill()
@@ -269,7 +293,7 @@ def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(
     folder = _project(tmp_path, _devices("PH1", "PH2"), [SHOP[0], ("Hold", "Hold"), ("Also Hold", "Hold"), SHOP[-1]], modules)
     run = _execute(folder, "--on", "PH1", "PH2", *arguments, "--output", "plain")
     running: set[str] = set()
-    for line in run.stdout:
+    for line in _lines(run):
         running.update(re.findall(r'RUNNING +test case "(?:Also )?Hold" on (PH\d)', line))
         if len(running) == 2:
             break
@@ -277,7 +301,6 @@ def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(
         os.killpg(run.pid, stop)
     else:
         run.send_signal(stop)
-    threading.Thread(target=run.stdout.read, daemon=True).start()
     held = sorted((device, status) for device, suite in _wait_for_report(run, folder).items()
                   for name, status, _ in suite if "Hold" in name and status != "NOT_RUN")
     assert (run.returncode, held) == (code, [("PH1", "ERROR"), ("PH2", "ERROR")])
@@ -302,8 +325,8 @@ def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(t
     modules = SHOP_MODULES + "Wait,Sleep,3\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [(f"Slow {n}", "Wait") for n in range(1, 4)], modules)
     run = _execute(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
-    lines, running = [], set()
-    for line in run.stdout:
+    lines, running, printed = [], set(), _lines(run)
+    for line in printed:
         lines.append(line)
         running.update(re.findall(r'RUNNING +test case "Slow \d" on (PH\d)', line))
         if len(running) == 2:
@@ -311,7 +334,7 @@ def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(t
     workers = subprocess.run(["pgrep", "-P", str(run.pid), "-f", "spawn_main"],  # nosec B603 B607
                              capture_output=True, text=True, check=True).stdout.split()
     os.kill(int(workers[0]), signal.SIGKILL)
-    lines += run.stdout.readlines()
+    lines += printed
     cases = [case for suite in _suites(folder).values() for case in suite]
     assert (run.wait(120), sorted(name for name, status, _ in cases if status == "PASS"),
             sum(1 for _, _, moved in cases if moved), any("its process ended" in line for line in lines)) == (
@@ -328,7 +351,11 @@ def test_the_report_opens_a_failed_device_with_what_its_screen_showed(tmp_path, 
         page = browser.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto((folder / "execution_output" / "report.html").as_uri())
+        # CI may keep only the page: it must show the screenshot on its own.
+        alone = tmp_path / "published" / "report.html"
+        alone.parent.mkdir()
+        shutil.copy(folder / "execution_output" / "report.html", alone)
+        page.goto(alone.as_uri())
         failed = page.locator("tr:has(th:text-is('Rider Check')) button")
         failed.click()
         shot = page.locator(f"#{failed.get_attribute('aria-controls')} img")
@@ -354,7 +381,7 @@ def test_a_device_that_dies_between_test_cases_hands_its_next_one_to_another_dev
     folder = _project(tmp_path, _farm_config(farm), cases, SHOP_MODULES + "Hold,Sleep,2\n")
     run = _execute(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
     killed = None
-    for line in run.stdout:
+    for line in _lines(run):
         started = re.search(r'RUNNING +test case "Slow \d" on (PH\d)', line)
         if started and killed is None:
             # The case that runs now only sleeps, so it passes; the next one opens the store on a browser that is gone.
@@ -508,9 +535,14 @@ def test_a_check_across_devices_names_what_each_device_had(tmp_path, cli, chrome
     assert sorted(sum(_failures(folder).values(), [])) == sorted(failures)
 
 
-def test_a_meeting_in_a_split_suite_waits_for_no_other_device(tmp_path, cli, chrome, locked_seats):
+@pytest.mark.parametrize("where", ["test case", "suite setup"])
+def test_a_meeting_in_a_split_suite_waits_for_no_other_device(tmp_path, cli, chrome, locked_seats, where):
     folder = _meeting_project(tmp_path, locked_seats, [], {"PH1": {"who": "a"}, "PH2": {"who": "b"}},
                               check="${result},Booked: exactly 1,60")
+    if where == "suite setup":
+        # One test case for two devices: the other device stays idle and never runs a suite setup.
+        _project(folder, (folder / "config.yaml").read_text(), [("Suite Setup", "Gate"), ("Book Seat", "Open Seat")],
+                 (folder / "modules.csv").read_text() + "Gate,Wait For Devices,gate,60\n")
     started = time.monotonic()
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--split", "--output", "plain")
     assert (result.returncode, time.monotonic() - started < 45) == (0, True)
