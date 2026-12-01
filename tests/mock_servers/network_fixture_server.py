@@ -96,6 +96,8 @@ class RunningNetworkServer:
     def stop(self) -> None:
         self._server.should_exit = True
         self._thread.join(timeout=10)
+        if self._thread.is_alive():
+            raise RuntimeError("network fixture server failed to stop within 10s")
 
 
 def start_network_server() -> RunningNetworkServer:

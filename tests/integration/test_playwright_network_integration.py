@@ -59,11 +59,21 @@ def _optics_browser(base_url: str):
             ],
         }
     )
-    app.launch_app(base_url)
     try:
+        app.launch_app(base_url)
         yield app
     finally:
         app.close_and_terminate_app()
+
+
+def _wait_until_buffered(driver, url_substring: str, timeout_s: float = 5.0) -> None:
+    """Wait until a matching response is buffered without consuming it."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if any(url_substring in entry.url for entry in driver.get_network_responses()):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"Timed out waiting for '{url_substring}' to appear in driver buffer")
 
 
 def test_fetch_response_capture_and_jsonpath_assertion(network_server):
@@ -209,10 +219,12 @@ def test_freshness_since_skips_stale_response(network_server):
 
 def test_clear_network_responses_removes_buffered_and_allows_new(network_server):
     with _optics_browser(network_server) as app:
+        driver = app.action_keyword.driver.current_instance
         app.execute_script("fetch('/api/network/not-found').then(r => r.json())")
         app.wait_for_network_response("/api/network/not-found", timeout="5")
 
         app.execute_script("fetch('/api/network/not-found').then(r => r.json())")
+        _wait_until_buffered(driver, "/api/network/not-found")
         app.clear_network_responses()
 
         with pytest.raises(OpticsError) as caught:
@@ -243,6 +255,8 @@ def test_cleanup_and_listener_lifecycle(network_server):
         popup_resp = app.wait_for_network_response("/api/network/plain-text", timeout="5")
         assert popup_resp["body"] == "OK"
 
+    # Private-state assertions are necessary here because no public API exposes
+    # detached context/page listeners or internal buffer memory after termination.
     assert driver._network_context is None
     assert len(driver._network_pages) == 0
     assert len(driver._network_responses) == 0
