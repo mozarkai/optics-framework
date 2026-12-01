@@ -48,6 +48,11 @@ class _Project(BaseRunner):
         super().__init__(args)
 
     def _exit_wrong_devices(self) -> None:
+        if sys.platform == "win32":
+            # Windows has no signal that a process can send another one: os.kill ends it at once, so a stopped device
+            # would write no report of its own and leave its driver session open.
+            abort_with_panel(["--on does not run on Windows yet: a stop there would end each device at once, without "
+                              "its report or the end of its driver session."], Code.E0503.value)
         if self.runner != "test_runner":
             abort_with_panel([f"--on runs the suite with the test_runner, and this run asks for {self.runner}."], Code.E0503.value)
         if not self.config.devices:
@@ -77,6 +82,8 @@ class _Device:
     case: Optional[str] = None
     held: list[Event] = field(default_factory=list)
     lost: Optional[str] = None
+    # The code of its last failed test case: a failed suite setup's code is why it hands its cases back.
+    failed_code: str = ""
     running: bool = False
     meeting: Optional[Connection] = None
     finished: set[Optional[str]] = field(default_factory=set)
@@ -99,6 +106,8 @@ class _Pool:
         self.points: dict[tuple[Optional[str], str], dict[str, tuple[int, Optional[str]]]] = {}
         self.moved: dict[str, tuple[str, str]] = {}
         self.problems: dict[str, str] = {}
+        # Why each device stopped taking test cases before the queue ran out, with the code of that cause.
+        self.stopped: dict[str, tuple[str, str]] = {}
         self.notes: dict[str, list[str]] = defaultdict(list)
         self.results: dict[str, dict[str, Event]] = defaultdict(dict)
         self.opened: set[str] = set()
@@ -190,6 +199,7 @@ class _Pool:
             case Ask.BEGIN:
                 device.case = body[0]
             case Ask.GIVE_BACK:
+                self._give_back(device)
                 self.queue.appendleft(device.assigned)
                 device.assigned, device.case, device.held = None, None, []
                 device.link.send((Answer.LOST,) if device.lost or self.stopping else (Answer.DONE,))
@@ -205,8 +215,11 @@ class _Pool:
         event = event.model_copy(update={"extra": extra})
         # The runner gives a test case ERROR only when the driver's session is gone, whatever code the driver raised.
         gone = event.status is EventStatus.ERROR or (event.status is EventStatus.FAIL and event.code in _DEVICE_GONE)
+        if event.entity_type == EntityType.TEST_CASE and event.status in (EventStatus.FAIL, EventStatus.ERROR):
+            device.failed_code = event.code or ""
         if event.entity_type == EntityType.TEST_CASE and gone and not device.lost:
             device.lost = event.message.splitlines()[0]
+            self.stopped[device.name] = (f"lost: {device.lost}", Code.E0106.value)
             if not self.split:
                 # What the device has not started is not run on any device: an error, with why.
                 self._note(device.name, f"lost: {device.lost}", event.code)
@@ -232,12 +245,14 @@ class _Pool:
         A device comes when it still has the meeting's test case to run, or, when the devices split the suite, when it
         runs that test case now; a device that ended the test case without coming is not waited for."""
         here = {device.name: device for device in self.devices.values() if not device.lost and device.meeting}
-        for (case, point), arrived in list(self.points.items()):
-            coming = {name for name, device in here.items()
-                      if (device.case == case if self.split else case not in device.finished)}
-            if not coming <= arrived.keys():
-                continue
-            del self.points[(case, point)]
+
+        def coming(case: Optional[str]) -> set[str]:
+            return {name for name, device in here.items()
+                    if (device.case == case if self.split else case not in device.finished)}
+
+        ready = [meeting for meeting, arrived in self.points.items() if coming(meeting[0]) <= arrived.keys()]
+        for meeting in ready:
+            arrived = self.points.pop(meeting)
             values = {name: arrived[name][1] for name in self.project.devices if name in arrived and name in here}
             for name in values:
                 here[name].meeting.send((arrived[name][0], values))
@@ -261,6 +276,14 @@ class _Pool:
                 answer = (Answer.DONE,)
             self.waiting.popleft()
             device.link.send(answer)
+
+    def _give_back(self, device: _Device) -> None:
+        """Note why ``device`` hands its test case back: the reason its run skipped the case, as a failed suite setup."""
+        skipped = (event.message for event in device.held
+                   if event.entity_type == EntityType.TEST_CASE and event.status is EventStatus.NOT_RUN and event.message)
+        why = next(skipped, "it could not run it").splitlines()[0]
+        self.stopped[device.name] = (why, device.failed_code)
+        self._note(device.name, f'gave "{device.assigned}" back: {why}', device.failed_code or None)
 
     def _settle(self, device: _Device, ended: bool = False) -> None:
         """Report the test case ``device`` ran, or, when the device was lost on it, hand it to another device once."""
@@ -291,6 +314,7 @@ class _Pool:
 
     def _problem(self, device: _Device, lines: list[str], code: str) -> None:
         self.problems[device.name] = lines[0]
+        self.stopped[device.name] = (f"did not start: {lines[0]}", code)
         self._note(device.name, f"did not start: {lines[0]}", code)
         if not self.split:
             self.report.plan_run(device.name, self.plan, start_error=lines[0], start_code=code)
@@ -327,7 +351,9 @@ class _Pool:
             reason = "No device started: " + "; ".join(f"{name}: {self.problems[name]}" for name in self.project.devices)
             code = Code.E0102.value
         else:
-            reason, code = "No device was left to run it.", Code.E0106.value
+            why = [(name, *self.stopped[name]) for name in self.project.devices if name in self.stopped]
+            reason = "No device was left to run it" + (": " + "; ".join(f"{name}: {text.rstrip('.')}" for name, text, _ in why) if why else "") + "."
+            code = next((code for _, _, code in why if code), Code.E0106.value)
         self.report.plan_run("", [case for case in self.plan if case.name in left], start_error=reason, start_code=code)
 
     def _commit(self, event: Event) -> None:
@@ -364,7 +390,6 @@ class _Pool:
 
     def _ran_on(self, case: str) -> str:
         return ", ".join(self.results.get(case, {})) or "no device"
-
 
 
 def _send(device: _Device, signum: int) -> None:

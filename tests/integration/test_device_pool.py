@@ -15,7 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-pytestmark = pytest.mark.black_box
+pytestmark = [pytest.mark.black_box,
+              pytest.mark.skipif(sys.platform == "win32", reason="--on refuses Windows; test_device_pool_windows.py")]
 
 STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
 SOURCES = ("elements_sources:\n  - playwright_find_element: {enabled: true}\n"
@@ -258,7 +259,6 @@ def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_
         [(name, "PASS", None) for name in ("Long", "Quick A", "Quick B")])
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGINT to send to a child process")
 @pytest.mark.parametrize(("arguments", "stop", "group", "code"), [
     ([], signal.SIGINT, False, 130),
     ([], signal.SIGINT, True, 130),
@@ -298,7 +298,6 @@ def test_test_cases_no_device_could_start_are_errors_in_a_suite_of_their_own(tmp
         1, {"PH1": [], "PH2": [], "": [("Store Is Open", "ERROR", None)]}, "E0102", True)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="pgrep finds the devices' processes")
 def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(tmp_path, chrome):
     modules = SHOP_MODULES + "Wait,Sleep,3\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [(f"Slow {n}", "Wait") for n in range(1, 4)], modules)
@@ -439,8 +438,7 @@ def test_devices_that_book_one_seat_at_the_same_moment_find_a_double_booking(tmp
     root = ET.parse(folder / "execution_output" / "junit_output.xml").getroot()  # nosec B314
     failures = sorted(failure.get("message") for failure in root.iter("failure"))
     double = "'Booked: exactly 1' does not hold: Booked on PH1, PH2."
-    expected = (1, [double, double]) if server == "racy" else (0, [])
-    assert (result.returncode, failures) == expected
+    assert (result.returncode, failures) == ((1, [double, double]) if server == "racy" else (0, []))
 
 
 def test_a_run_of_one_device_goes_on_at_a_meeting_and_checks_its_own_value(tmp_path, cli, chrome, seats):
@@ -518,19 +516,30 @@ def test_a_meeting_in_a_split_suite_waits_for_no_other_device(tmp_path, cli, chr
     assert (result.returncode, time.monotonic() - started < 45) == (0, True)
 
 
-def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome):
+NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
+
+
+@pytest.mark.parametrize(("ph1_ready", "ran", "left"), [
+    ("Optics Store", ["Case 1", "Case 2", "Case 3", "Case 4"], set()),
+    ("Not here", [], {("E0201", f"No device was left to run it: PH1: {NOT_READY}; PH2: {NOT_READY}.")}),
+])
+def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome, ph1_ready, ran, left):
     modules = SHOP_MODULES + "Ready,Assert Presence,${ready},2\n"
     config = SOURCES + "devices:\n" + "".join(
-        f"  {device}:\n{CHROME}    values: {{ready: '{ready}'}}\n" for device, ready in (("PH1", "Optics Store"), ("PH2", "Not here")))
+        f"  {device}:\n{CHROME}    values: {{ready: '{ready}'}}\n" for device, ready in (("PH1", ph1_ready), ("PH2", "Not here")))
     cases = [("Suite Setup", "Open Store"), ("Suite Setup", "Ready"), *((f"Case {n}", "Pause") for n in range(1, 5)),
              ("Suite Teardown", "Leave")]
     folder = _project(tmp_path, config, cases, modules)
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--split", "--output", "plain")
     suites = _suites(folder)
-    ran = sorted(name for name, status, _ in suites["PH1"] if name.startswith("Case") and status == "PASS")
+    passed = sorted(name for name, status, _ in suites["PH1"] if name.startswith("Case") and status == "PASS")
     ph2 = [(name, status) for name, status, _ in suites["PH2"]]
-    # A failed suite setup skips every case but the suite teardown, on a device of a pool as on any run.
-    assert (result.returncode, ran, ph2) == (1, ["Case 1", "Case 2", "Case 3", "Case 4"], [("Suite Setup", "FAIL"), ("Suite Teardown", "PASS")])
+    root = ET.parse(folder / "execution_output" / "junit_output.xml").getroot()  # nosec B314
+    nobody = {(error.get("code"), error.get("message")) for suite in root.iter("testsuite") if not suite.get("device")
+              for error in suite.iter("error")}
+    # A failed suite setup skips every case but the suite teardown, on a device of a pool as on any run; the cases
+    # that no device could take carry the failed suite setups, not a lost device.
+    assert (result.returncode, passed, ph2, nobody) == (1, ran, [("Suite Setup", "FAIL"), ("Suite Teardown", "PASS")], left)
 
 
 def test_split_with_more_devices_than_selected_test_cases_runs_each_selected_one_once(tmp_path, cli, chrome):
