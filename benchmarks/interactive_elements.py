@@ -22,6 +22,12 @@ def main():
         "--scale-bounds", action=argparse.BooleanOptionalAction, default=True
     )
     args = parser.parse_args()
+    if args.iterations < 2:
+        parser.error("--iterations must be at least 2")
+    if args.warmups < 0:
+        parser.error("--warmups must not be negative")
+    if args.delay_ms < 0:
+        parser.error("--delay-ms must not be negative")
 
     with tempfile.TemporaryDirectory() as output:
         phone = Phone([Node("First", (10, 20)), Node("Second", (30, 40))])
