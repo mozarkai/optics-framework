@@ -40,7 +40,8 @@ _FUNCTION_BODY_JS = "args => (function () {{\n{}\n}}).apply(null, args)"
 _FUNCTION_SOURCE_RE = re.compile(r"^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)")
 _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
-_LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
+_HIT_AT_JS = "(el, [x, y]) => { const hit = document.elementFromPoint(x, y); return !!hit && el.contains(hit); }"
+_LABEL_CONTROL_JS ="el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
 # The only field in the nearest container that holds one; none when that container holds several.
 _NEARBY_FIELD_JS = """(el, selector) => {
@@ -1065,8 +1066,11 @@ class Playwright(DriverInterface):
             if box is None:
                 raise OpticsError(Code.E0401, message="The element has no box on the page to press.")
             x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-            if not (0 <= x < viewport["width"] and 0 <= y < viewport["height"]):
-                raise OpticsError(Code.E0401, message="The element is outside the window, so the gesture cannot reach it.")
+            # Unscrolled, a box inside the window can still be clipped by a scrolling parent, so ask what the point hits.
+            reachable = await locator.evaluate(_HIT_AT_JS, [x, y]) if has_point else (
+                0 <= x < viewport["width"] and 0 <= y < viewport["height"])
+            if not reachable:
+                raise OpticsError(Code.E0401, message="The element is not shown at its centre, so the gesture cannot reach it.")
             centres.append((x, y))
         return centres
 

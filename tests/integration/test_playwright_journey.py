@@ -691,14 +691,17 @@ def test_a_drag_from_a_screen_point_keeps_the_page_where_the_point_was_read():
         milk = tuple(driver.execute_script(
             "() => { const r = document.querySelector('li').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }"
         ))
-        with pytest.raises(OpticsError) as refused:
-            driver.drag(milk, "#far", 200)
+        refused = []
+        for hidden in ("#far", "#clipped"):
+            with pytest.raises(OpticsError) as caught:
+                driver.drag(milk, hidden, 200)
+            refused.append(caught.value.code)
         unmoved = driver.execute_script("() => [window.scrollY, document.getElementById('order').textContent]")
         driver.drag(milk, "li:nth-child(3)", 200)
         moved = driver.execute_script("() => document.getElementById('order').textContent")
     finally:
         driver.terminate()
 
-    assert refused.value.code == Code.E0401
+    assert refused == [Code.E0401, Code.E0401]
     assert unmoved == [0, "Order: Milk, Eggs, Bread"]
     assert moved == "Order: Eggs, Bread, Milk"
