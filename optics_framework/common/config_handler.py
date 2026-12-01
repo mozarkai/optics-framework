@@ -222,6 +222,12 @@ class NLAgentConfig(BaseModel):
     escalation_model: str = ""
 
 
+class LiveDeviceProfile(BaseModel):
+    """Appium connection settings for a platform selected in optics live."""
+    url: str | None = None
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
 class Config(BaseModel):
     """Default configuration structure."""
     console: bool = True
@@ -247,6 +253,7 @@ class Config(BaseModel):
     ai_self_heal: bool = False
     strict_element_match: bool = False
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
+    live_device_profiles: dict[Literal["android", "ios"], LiveDeviceProfile] = Field(default_factory=dict)
     popup_rules: List[PopupRule] = Field(default_factory=list)
     permissions: Permissions = Field(default_factory=dict)
 

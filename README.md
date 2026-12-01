@@ -104,6 +104,20 @@ pip install "optics-framework[appium,easyocr]"
 3. **Describe it.** Press <kbd>Ctrl</kbd>+<kbd>N</kbd> in `optics live` and describe the flow. An AI model (Gemini, Claude, OpenAI or a local model) drives the device one step at a time, then keeps only the steps that mattered.
 4. **Delegate it.** Run `optics mcp install` to register the MCP server with Claude Code, or add `optics mcp` to any MCP client. Your agent looks, taps, types and checks through the tools. When it is done, it gets the steps it ran as a suite.
 
+### Switch devices during a live session
+
+For an Appium project, `/device` lists connected Android and iOS devices. To switch platforms, add a profile for the other platform to your project’s `config.yaml`. For example, an Android project can add:
+
+```yaml
+live_device_profiles:
+  ios:
+    url: http://localhost:4723  # Optional. Defaults to the original Appium URL.
+    capabilities:
+      bundleId: com.example.ios
+```
+
+The profile supplies the target’s app and capabilities. Optics sets the platform and selected device ID, and defaults to XCUITest for iOS or UiAutomator2 for Android. The original Appium settings are available when switching back. Use `/device ios:<udid>` or `/device android:<udid>` to select a device that the local picker cannot discover, such as a remote device. The current session stays active if the replacement fails to start.
+
 ## A test is data
 
 A suite is three kinds of file. Optics finds each file by its CSV header or YAML keys, not by its folder.

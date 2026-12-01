@@ -134,6 +134,28 @@ def test_bare_quit_and_exit_behave_like_slash_quit(monkeypatch, word):
     assert messages == []
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("/device ios:simulator-123", ("simulator-123", "ios")),
+        ("/device 127.0.0.1:5555", ("127.0.0.1:5555", None)),
+    ],
+)
+async def test_device_command_passes_the_selected_platform_and_full_serial(monkeypatch, command, expected):
+    tui, app, messages = _tui_with_stubbed_app(monkeypatch)
+    calls = []
+    tasks = []
+    app.create_background_task = tasks.append
+    tui.controller.supports_device_switching = lambda: True
+    tui.controller.switch_device = lambda serial, platform: calls.append((serial, platform))
+
+    tui._submit(command)
+    await tasks[0]
+
+    assert calls == [expected]
+    assert messages[-1] == f"Active device is now {expected[0]}"
+
+
 def _popup_text(tui) -> str:
     return "".join(text for _style, text in tui._render_popup())
 

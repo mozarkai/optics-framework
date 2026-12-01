@@ -68,6 +68,7 @@ from optics_framework.common.nl_agent import (
     AgentResult,
 )
 from optics_framework.api import ActionKeyword
+from optics_framework.engines.drivers.appium_platforms import SESSION_ID_CAPS, normalize_platform, promote_appium_options
 from optics_framework.api.keywords import build_keywords
 from optics_framework.helper.execute import (
     discover_templates,
@@ -338,6 +339,7 @@ class LiveController:
         os.makedirs(self._artifacts_dir, exist_ok=True)
         config.execution_output_path = self._artifacts_dir
         self.config: Config = config
+        self._initial_config = config
         initialize_handlers(self.config)
 
         self.templates: TemplateData = discover_templates(self.folder_path)
@@ -992,7 +994,8 @@ class LiveController:
         """
         caps = self._enabled_driver_caps() or {}
         if self.driver_type == "appium":
-            for key in ("udid", "deviceName", "deviceUDID"):
+            caps = promote_appium_options(caps)
+            for key in ("appium:udid", "udid", "appium:deviceName", "deviceName", "deviceUDID"):
                 if caps.get(key):
                     return str(caps[key])
         elif self.driver_type == "selenium":
@@ -1030,8 +1033,7 @@ class LiveController:
         """
         if self.driver_type != "appium":
             return False
-        caps = self._enabled_driver_caps() or {}
-        return str(caps.get("platformName", "")).lower() == "android"
+        return self._appium_platform(self.config) == "android"
 
     def list_android_devices(self) -> List[str]:
         """Available Android device serials for the hot-plug monitor."""
@@ -1045,13 +1047,53 @@ class LiveController:
         active = driver.active_instance if driver is not None else None
         return active.discover_devices(platform) if active is not None else []
 
-    def switch_device(self, udid: str) -> None:
-        """Switch the active device by rebuilding the session with the chosen ``udid``.
+    @staticmethod
+    def _appium_platform(config: Config) -> str:
+        caps = promote_appium_options(LiveController._appium_settings(config).capabilities)
+        return normalize_platform(caps.get("platformName") or caps.get("appium:platformName"))
 
-        Appium only (Android or iOS); web drivers (selenium/playwright) have no device
-        concept. The picked device must match the session's configured platform — picking
-        a cross-platform device surfaces a clear session-rebuild failure rather than a crash.
-        """
+    @staticmethod
+    def _appium_settings(config: Config) -> DependencyConfig:
+        return next(entry["appium"] for entry in config.driver_sources
+                    if "appium" in entry and entry["appium"].enabled)
+
+    def _device_platform(self, udid: str) -> str:
+        matches = {kind for serial, kind in self.list_devices() if serial == udid}
+        if len(matches) > 1:
+            raise OpticsError(Code.E0501, message="Device ID is ambiguous. Use android:<id> or ios:<id>.")
+        return next(iter(matches)) if matches else self._appium_platform(self.config)
+
+    def _platform_settings(self, platform: str) -> DependencyConfig:
+        original = self._appium_settings(self._initial_config)
+        profile = self.config.live_device_profiles.get(platform)
+        if profile is not None:
+            caps = promote_appium_options(profile.model_copy(deep=True).capabilities)
+            if not (caps.get("automationName") or caps.get("appium:automationName")):
+                caps["automationName"] = "UiAutomator2" if platform == "android" else "XCUITest"
+            return DependencyConfig(enabled=True, url=profile.url or original.url, capabilities=caps)
+        if platform == self._appium_platform(self._initial_config):
+            return original.model_copy(deep=True)
+        raise OpticsError(Code.E0501, message=f"Configure live_device_profiles.{platform} in config.yaml before switching.")
+
+    def _switch_config(self, udid: str, platform: str) -> Config:
+        config = self.config.model_copy(deep=True)
+        appium = self._appium_settings(config)
+        if platform != self._appium_platform(self.config):
+            target = self._platform_settings(platform)
+            appium.url, appium.capabilities = target.url, target.capabilities
+
+        caps = promote_appium_options(appium.capabilities).copy()
+        for key in (*SESSION_ID_CAPS, "appium:udid", "appium:deviceName"):
+            caps.pop(key, None)
+        caps.update(udid=udid, deviceName=udid)
+        if platform in ("android", "ios"):
+            caps.pop("appium:platformName", None)
+            caps["platformName"] = "Android" if platform == "android" else "iOS"
+        appium.capabilities = caps
+        return config
+
+    def switch_device(self, udid: str, platform: str | None = None) -> None:
+        """Start a replacement Appium session before releasing the active device."""
         if not self.supports_device_switching():
             raise OpticsError(
                 Code.E0501,
@@ -1060,26 +1102,35 @@ class LiveController:
                     f"this session uses {self.driver_type}."
                 ),
             )
-        caps = self._enabled_driver_caps()
-        if caps is not None:
-            caps["udid"] = udid
-            caps["deviceName"] = udid
-        existing_elements, existing_modules = self.session.elements, self.session.modules
-        self.manager.terminate_session(self.session_id)
-        self.session_id = self.manager.create_session(
-            self.config,
-            None,
-            existing_modules,
-            existing_elements if existing_elements is not None else ElementData(),
-            ApiData(),
-            self.templates,
+        if not udid or (platform is not None and platform not in ("android", "ios")):
+            raise OpticsError(Code.E0501, message="Specify an Android or iOS device ID.")
+        config = self._switch_config(udid, platform or self._device_platform(udid))
+        old = self.session
+        driver = old.driver.active_instance if old.driver is not None else None
+        if (driver is not None and driver.get_driver_session_id() and udid == self.active_target_label
+                and self._appium_platform(config) == self._appium_platform(self.config)):
+            return
+
+        session_id = self.manager.create_session(
+            config, old.test_cases, old.modules, old.elements, old.apis,
+            old.templates, old.error_definitions,
         )
-        session = self.manager.get_session(self.session_id)
-        if session is None:  # pragma: no cover - defensive
-            raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
-        self.session = session
-        self._build_registry()
+        session = self.manager.get_session(session_id)
+        try:
+            if session is None:  # pragma: no cover - defensive
+                raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
+            keywords = build_keywords(session)
+            if not keywords.keyword_map["launch_app"]():
+                raise OpticsError(Code.E0702, message="Appium did not return a session ID for the selected device.")
+        except Exception:
+            self.manager.terminate_session(session_id)
+            raise
+
+        self.session, self.session_id, self.config = session, session_id, config
+        self.keyword_map, self._action_keyword = keywords.keyword_map, keywords.action_keyword
         self.active_target_label = udid
+        self._nl_agent = None
+        self.manager.terminate_session(old.session_id)
 
     # -- Screenshot ---------------------------------------------------------------
 

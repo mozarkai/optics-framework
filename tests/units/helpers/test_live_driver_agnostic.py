@@ -154,6 +154,82 @@ class TestDeviceListing:
             manager.terminate_session(session_id)
 
 
+@pytest.mark.parametrize("failure", [None, "startup", "profile"])
+def test_device_switch_starts_target_with_its_profile_before_closing_the_old_session(
+    tmp_path, monkeypatch, failure,
+):
+    appium_webdriver = pytest.importorskip("appium.webdriver")
+    from selenium.common.exceptions import WebDriverException
+
+    from tests.units.fake_appium import AppiumServer
+
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    monkeypatch.setattr(subprocess, "run", _fake_run(adb_out=_ADB_OUT, ios_out=_IDEVICE_OUT))
+    (tmp_path / "config.yaml").write_text(textwrap.dedent("""
+        driver_sources:
+          - appium:
+              enabled: true
+              url: http://appium.test:4723
+              capabilities:
+                platformName: Android
+                appium:options:
+                  udid: emulator-5554
+                  appPackage: example.android
+                  appActivity: .Main
+        elements_sources:
+          - appium_find_element: {enabled: true}
+        live_device_profiles:
+          ios:
+            capabilities:
+              appium:options:
+                bundleId: example.ios
+                udid: stale-ios-id
+                existingSessionId: stale-session
+    """), encoding="utf-8")
+    ctrl = LiveController(str(tmp_path))
+    try:
+        ctrl.keyword_map["launch_app"]()
+        original = ctrl.session_id
+        if failure:
+            if failure == "startup":
+                server.answers["new_session"] = WebDriverException("synthetic startup failure")
+                error = "synthetic startup failure"
+            else:
+                ctrl.config.live_device_profiles.clear()
+                error = r"Configure live_device_profiles\.ios"
+            with pytest.raises(OpticsError, match=error):
+                ctrl.switch_device("00008030-001A2D3E1234567A")
+            assert ctrl.session_id == original
+            assert ctrl.active_target_label == "emulator-5554"
+            assert ctrl.keyword_map["get_driver_session_id"]() == "session-1"
+            assert list(ctrl.manager.sessions) == [original]
+            assert server.commands("quit") == []
+            return
+
+        ctrl.switch_device("00008030-001A2D3E1234567A")
+        android, ios, released = server.commands("new_session", "quit")
+        assert android[1]["appium:appPackage"] == "example.android"
+        assert ios[1]["platformName"].lower() == "ios"
+        assert ios[1]["appium:automationName"] == "XCUITest"
+        assert ios[1]["appium:udid"] == "00008030-001A2D3E1234567A"
+        assert ios[1]["appium:bundleId"] == "example.ios"
+        assert set(ios[1]).isdisjoint({"appium:appPackage", "appium:appActivity", "appium:existingSessionId"})
+        assert released == ("quit",)
+        assert ctrl.keyword_map["get_driver_session_id"]() == "session-2"
+        assert not ctrl.supports_adb_hotplug()
+
+        ctrl.switch_device("ABCD1234", "android")
+        returned = server.commands("new_session")[-1][1]
+        assert returned["appium:udid"] == "ABCD1234"
+        assert returned["appium:appPackage"] == "example.android"
+        assert "appium:bundleId" not in returned
+        assert ctrl.supports_adb_hotplug()
+        assert list(ctrl.manager.sessions) == [ctrl.session_id]
+    finally:
+        ctrl.teardown()
+
+
 class _FakeManager:
     def terminate_session(self, _session_id):
         return None

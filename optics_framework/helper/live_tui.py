@@ -82,7 +82,7 @@ Slash commands (work in both modes)
                  Save recorded actions as <module_name> in modules/modules.csv and a
                  <test_case> row in test_cases/test_cases.csv (appends if they exist;
                  clears the buffer so the next actions form the next module)
-  /device [id]   List/switch connected Android + iOS devices (Appium sessions only)
+  /device [id]   List/switch Appium devices (also accepts android:<id> or ios:<id>)
   /elements      Show named elements and their locators (read-only)
   /screenshot    Capture the device screen to a file
   /help          Show this reference
@@ -238,7 +238,7 @@ class LiveTUI:
         # Set to the (test_case, module_name) of the last /save that hit a name
         # conflict; re-running the identical /save then confirms the append.
         self._save_armed: Optional[Tuple[str, str]] = None
-        self._known_devices: List[str] = []
+        self._device_switching = False
 
         # Natural-language mode: when on, the whole input box is treated as English and
         # routed through the LLM agent. Off by default — keyword-first flow is unchanged.
@@ -857,24 +857,38 @@ class LiveTUI:
         if not devices:
             self._info("No connected devices found (adb / idevice_id).")
             return
-        active = self.controller.active_target()
+        active = self.controller.active_target_label
         items: List[Tuple[str, str]] = []
         for udid, platform in devices:
             label = f"{udid}  ({platform})"
-            if active.endswith(udid):
+            if active == udid:
                 label += "  (active)"
-            items.append((label, udid))
+            items.append((label, f"{platform}:{udid}"))
         self.open_overlay("Select device", items, self._switch_device)
         get_app().invalidate()
 
-    def _switch_device(self, serial: str) -> None:
+    def _switch_device(self, target: str) -> None:
+        platform, _, serial = target.partition(":")
+        if platform not in ("android", "ios"):
+            serial, platform = target, None
+        get_app().create_background_task(self._perform_device_switch(serial, platform))
+
+    async def _perform_device_switch(self, serial: str, platform: str | None) -> None:
+        if self._busy:
+            self._info(f"Busy — run /device to switch to {serial} when ready.")
+            return
+        self._busy = self._device_switching = True
+        app = get_app()
         self._info(f"Switching to device {serial}…")
         try:
-            self.controller.switch_device(serial)
-        except Exception as exc:  # noqa: BLE001
+            await asyncio.get_running_loop().run_in_executor(None, self.controller.switch_device, serial, platform)
+        except Exception as exc:  # noqa: BLE001 - report errors in the TUI
             self._info(f"Device switch failed: {exc}")
-            return
-        self._info(f"Active device is now {serial}")
+        else:
+            self._info(f"Active device is now {serial}")
+        finally:
+            self._busy = self._device_switching = False
+            app.invalidate()
 
     def _cmd_elements(self, _arg: str) -> None:
         names = self.controller.element_names()
@@ -926,6 +940,9 @@ class LiveTUI:
         self._request_quit()
 
     def _request_quit(self) -> None:
+        if self._device_switching:
+            self._info("Wait for the device switch to finish before quitting.")
+            return
         if not self.controller.saved and self.controller.recorded and not self._quit_armed:
             self._quit_armed = True
             self._info(
@@ -949,48 +966,28 @@ class LiveTUI:
 
     # -- Run ----------------------------------------------------------------------
 
-    async def _auto_init_device(self, serial: str, loop, app) -> None:
-        """Switch to a freshly connected device and launch the app (best effort)."""
-        if self._busy:
-            self._info(
-                f"New device detected: {serial} — run /device to switch when ready"
-            )
-            app.invalidate()
-            return
-        self._info(f"New device connected: {serial} — initializing…")
-        app.invalidate()
+    async def _check_hotplug(self, known_devices: list[str] | None) -> list[str] | None:
+        if not self.controller.supports_adb_hotplug():
+            return None
         try:
-            await loop.run_in_executor(None, self.controller.switch_device, serial)
-            self._info(f"Active device: {serial}")
-            self._run_keyword_async("launch_app")
-        except Exception as exc:  # noqa: BLE001 - reported to the user and never crashes
-            self._info(f"Auto-init for {serial} failed: {exc}")
-        app.invalidate()
+            devices = await asyncio.get_running_loop().run_in_executor(None, self.controller.list_android_devices)
+        except Exception:  # noqa: BLE001 - retry a transient adb error next tick
+            return known_devices
+        if known_devices is not None:
+            for serial in devices:
+                if serial not in known_devices and self.controller.supports_adb_hotplug():
+                    await self._perform_device_switch(serial, "android")
+        return devices
 
     def _start_device_monitor(self) -> None:
-        """Poll adb every 3 s; auto-initialize any newly connected device."""
-        app = get_app()
-
-        async def _poll_devices(loop) -> Optional[List[str]]:
-            try:
-                return await loop.run_in_executor(None, self.controller.list_android_devices)
-            except Exception:  # noqa: BLE001 - transient adb hiccup retried next tick
-                return None
-
-        async def _monitor() -> None:
-            loop = asyncio.get_running_loop()
-            self._known_devices = await _poll_devices(loop) or []
+        """Poll Android while the active Appium session is an Android session."""
+        async def monitor() -> None:
+            known_devices: list[str] | None = None
             while True:
+                known_devices = await self._check_hotplug(known_devices)
                 await asyncio.sleep(3)
-                devices = await _poll_devices(loop)
-                if devices is None:
-                    continue
-                new_serials = [d for d in devices if d not in self._known_devices]
-                self._known_devices = list(devices)
-                for serial in new_serials:
-                    await self._auto_init_device(serial, loop, app)
 
-        app.create_background_task(_monitor())
+        get_app().create_background_task(monitor())
 
     def _on_startup(self) -> None:
         """Show where the session log is going, then open the configured session."""
@@ -1000,7 +997,7 @@ class LiveTUI:
         self._run_keyword_async("launch_app")
         # adb hot-plug auto-init only applies to Android Appium sessions; iOS devices
         # are still listed/switchable via /device.
-        if self.controller.supports_adb_hotplug():
+        if self.controller.supports_device_switching():
             self._start_device_monitor()
 
     def run(self) -> None:
