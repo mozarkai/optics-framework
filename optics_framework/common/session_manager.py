@@ -94,6 +94,12 @@ def _end(session: "Session") -> None:
     _release(session.session_id, session._session_dir)
 
 
+def _end_group(group: "Session") -> None:
+    group.idle.stop()
+    for ended in [*group.devices.values(), group]:
+        _end(ended)
+
+
 class SessionHandler(ABC):
     """Abstract interface for session management."""
     @abstractmethod
@@ -266,7 +272,7 @@ class SessionManager(SessionHandler):
         store = ElementData() if devices and elements is None else elements
         shared = (modules, store, apis, templates, error_definitions, open_devices)
         own_config = config.model_copy(update={"devices": {}}) if devices else config
-        session = self.sessions[session_id] = Session(session_id, own_config, test_cases, *shared)
+        session = Session(session_id, own_config, test_cases, *shared)
         try:
             for identifier in devices:
                 session.devices[identifier] = _device_session(session, identifier, config, shared)
@@ -274,8 +280,11 @@ class SessionManager(SessionHandler):
                 identifier: device.driver.instances if device.driver else () for identifier, device in session.devices.items()
             }, left_after_s)
         except BaseException:
-            self.terminate_session(session_id)
+            _end_group(session)
             raise
+        # Only a whole session is published: terminate_all must not end half of one that is still being built.
+        with self._leaving:
+            self.sessions[session_id] = session
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
@@ -305,9 +314,7 @@ class SessionManager(SessionHandler):
             group.idle.forget(session.device)
             _end(session)
             return
-        group.idle.stop()
-        for ended in [*group.devices.values(), group]:
-            _end(ended)
+        _end_group(group)
 
     def terminate_all(self) -> None:
         """Terminates every session; one session failing to close does not spare the rest."""
