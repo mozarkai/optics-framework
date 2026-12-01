@@ -292,3 +292,33 @@ def test_optics_gesture_wrappers_support_fallback_lists(keywords):
     assert phone.long_presses == [(10, 20, 700)]
     assert phone.drags == [(10, 20, 80, 90, 600)]
     assert phone.pinches == [(80, 90, "out", 120)]
+
+
+@pytest.mark.parametrize(
+    "call,reply,check",
+    [
+        (
+            lambda action: action.long_press_element("Old Hold", duration_ms="700"),
+            {"action": "keyword", "keyword": "long_press_element", "params": ["From", "700"], "completed": True, "reason": "renamed"},
+            lambda phone: phone.long_presses == [(10, 20, 700)],
+        ),
+        (
+            lambda action: action.drag_from_element("Old From", "To", duration_ms="600"),
+            {"action": "keyword", "keyword": "drag_from_element", "params": ["From", "To", "600"], "completed": True, "reason": "renamed"},
+            lambda phone: phone.drags == [(10, 20, 80, 90, 600)],
+        ),
+        (
+            lambda action: action.pinch_element("Old Map", "in", scale="90"),
+            {"action": "keyword", "keyword": "pinch_element", "params": ["To", "in", "90"], "completed": True, "reason": "renamed"},
+            lambda phone: phone.pinches == [(80, 90, "in", 90)],
+        ),
+    ],
+    ids=["long_press_element", "drag_from_element", "pinch_element"],
+)
+def test_gesture_keywords_can_be_recovered_by_ai_self_heal(tmp_path, fake_time, call, reply, check):
+    from tests.units.fakes import ScriptedModel
+
+    phone = Phone([Node("From", (10, 20)), Node("To", (80, 90))])
+    action = phone_keywords(phone, tmp_path, llm=ScriptedModel(reply)).action_keyword
+    call(action)
+    assert check(phone)

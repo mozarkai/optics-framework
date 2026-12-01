@@ -250,7 +250,8 @@ The two gesture keywords name directions differently:
 - `swipe_by_percentage` names the way the finger moves: "up" (finger drags bottom to top) reveals \
 content further down.
 
-Use `long_press_element` when a tap opens nothing but a long press would (context menus, drag handles).""",
+Use `long_press_element` when a tap opens nothing but a long press would (context menus, drag handles). \
+Use `drag_from_element` or `pinch_element` only to complete a failed drag or pinch step.""",
 )
 
 
@@ -339,6 +340,8 @@ class ActionKeyword:
             "press_keycode": self.press_keycode,
             "press_by_percentage": self.press_by_percentage,
             "long_press_element": self.long_press_element,
+            "drag_from_element": self.drag_from_element,
+            "pinch_element": self.pinch_element,
         }
 
     def _record_successful_step(self, func_name: str, element: Any, args: tuple, value: str | None = None) -> None:
