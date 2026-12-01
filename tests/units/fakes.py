@@ -1,6 +1,7 @@
 """Fakes for what the runner and the keywords reach outside the process: a session, an event manager, a phone and a model."""
 import json
 import os
+import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
@@ -9,6 +10,7 @@ import cv2
 import numpy as np
 
 from optics_framework.api.keywords import build_keywords
+from optics_framework.common import test_context
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.driver_interface import DriverInterface
@@ -105,13 +107,15 @@ class SessionGone(Exception):
 class Phone:
     """An app's nodes under popup layers. A lookup sees past no layer that ``hides``; any layer takes a tap on the app.
     A scroll down brings the ``below`` nodes into view, once ``far`` scrolls have passed. Once ``gone``, the session has ended and every lookup fails.
-    The first ``drawing`` screenshots show nothing, as a screen that is still loading."""
+    The first ``drawing`` screenshots show nothing, as a screen that is still loading. A lookup in the app waits up to
+    ``waits`` seconds for its element, as a web page's does, and gives up early once the step no longer needs it."""
 
-    def __init__(self, app, *layers, below=(), drawing=0, far=0):
+    def __init__(self, app, *layers, below=(), drawing=0, far=0, waits=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
+        self.waits, self.waiting, self.ocr_reads = waits, 0, 0
 
     def scroll(self, direction):
         self.swipes.append(direction)
@@ -231,10 +235,22 @@ class PhoneSource(ElementSourceInterface):
         return frame
 
     def locate(self, element, index=None):
-        node = self.phone.find(element, int(index or 0))
+        node = self._wait_for(element, int(index or 0))
         if node is not None and node.web:
             return ScreenPoint(*node.at, text=node.value or node.text, enabled=node.enabled)
         return node
+
+    def _wait_for(self, element, index):
+        deadline = time.monotonic() + self.phone.waits
+        self.phone.waiting += 1
+        try:
+            node = self.phone.find(element, index)
+            while node is None and not test_context.lookup_over(deadline):
+                time.sleep(0.01)
+                node = self.phone.find(element, index)
+            return node
+        finally:
+            self.phone.waiting -= 1
 
     def get_bbox_for_element(self, element):
         return _box(element)
@@ -283,6 +299,7 @@ class PhoneOCR(TextInterface):
         self.phone = phone
 
     def detect_text(self, input_data):
+        self.phone.ocr_reads += 1
         lines = [([(left, top), (right, top), (right, bottom), (left, bottom)], node.text, 0.9)
                  for node in self.phone.shown() for (left, top), (right, bottom) in [_box(node)]]
         return " ".join(text for _, text, _ in lines), lines

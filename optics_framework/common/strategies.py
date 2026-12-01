@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 import inspect
@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import utils
+from optics_framework.common import lookup_race, utils
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
@@ -949,28 +949,25 @@ class StrategyManager:
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
 
-        yielded = False
-        last_error: Exception | None = None
-        blind: Exception | None = None
-        for strategy in self._locate_strategies(text_only):
+        def look(strategy: LocatorStrategy) -> Optional[LocateResult]:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
-            try:
-                locate_result = self._try_strategy_locate(
-                    strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
-                )
-            except Exception as e:
-                raise_if_session_dead(e)
-                # A missing OCR engine explains nothing when a native lookup also ran.
-                if text_only or not _is_unconfigured_ocr(strategy):
-                    last_error = e
-                blind = e if _is_blind(e) else blind
-                continue
-            if locate_result:
+            return self._try_strategy_locate(
+                strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+            )
+
+        # A missing OCR engine explains nothing when a native lookup also ran.
+        misses = lookup_race.Misses(lambda s: text_only or not _is_unconfigured_ocr(s), _is_blind)
+        ladder = list(enumerate(self._locate_strategies(text_only)))
+        app, screen = [(p, s) for p, s in ladder if not _is_vision(s)], [(p, s) for p, s in ladder if _is_vision(s)]
+        races = _can_look(app, element_type, effective_element) and _can_look(screen, element_type, effective_element)
+        yielded = False
+        with closing(lookup_race.race(app, screen, look, misses) if races else lookup_race.in_turn(ladder, look, misses)) as found:
+            for result in found:
                 yielded = True
-                yield locate_result
+                yield result
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
-            raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+            raise misses.blind or _not_found(element, effective_element, text_only, misses.last, hint)
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
@@ -1326,3 +1323,11 @@ def boxed_frame(
 def _kept_error(kept: Exception | None, new: Exception) -> Exception:
     """The error to report when no source reads: a blind camera's, else the latest."""
     return kept if kept is not None and _is_blind(kept) else new
+
+
+def _can_look(ladder: list[tuple[int, LocatorStrategy]], element_type: str, element: str) -> bool:
+    """Whether a strategy of ``ladder`` can look ``element`` up."""
+    return any(
+        s.supports(element_type, s.element_source) and s.can_assert(element) and not _is_unconfigured_ocr(s)
+        for _, s in ladder
+    )

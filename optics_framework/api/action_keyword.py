@@ -1,5 +1,5 @@
 import collections
-import itertools
+from contextlib import closing
 import shlex
 import time
 import json
@@ -13,7 +13,7 @@ from optics_framework.common.strategies import (
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import keyword_outcome, test_context, utils
+from optics_framework.common import keyword_outcome, lookup_race, test_context, utils
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.agent_core import bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
@@ -544,9 +544,10 @@ class ActionKeyword:
         def attempt() -> Any:
             with one_capture_per_source():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
-                return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
-                )
+                with closing(results):  # stops a strategy that still looks beside the one the step acted on
+                    return self._act_until_success(
+                        results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    )
 
         return self._popup_step(func_name, element, attempt)
 
@@ -558,7 +559,7 @@ class ActionKeyword:
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
             results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
             try:
-                return itertools.chain([next(results)], results), screenshot_np
+                return lookup_race.ahead(next(results), results), screenshot_np
             except OpticsError as miss:
                 if not self._look_again(miss, element, deadline):
                     return _missed(miss), screenshot_np

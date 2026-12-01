@@ -75,3 +75,13 @@ def capture() -> Iterator[Outcome]:
         yield outcome
     finally:
         _outcome.reset(token)
+
+
+@contextmanager
+def apart() -> Iterator[None]:
+    """A block whose lookups and logged errors are not the keyword's outcome: a lookup that runs in a thread beside it."""
+    token = _outcome.set(None)
+    try:
+        yield
+    finally:
+        _outcome.reset(token)

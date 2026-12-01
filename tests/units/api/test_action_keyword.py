@@ -1,6 +1,9 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
+import time
+
 import pytest
 
+from optics_framework.common import lookup_race
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fakes import Layer, Node, Phone, phone_keywords
 
@@ -9,8 +12,8 @@ COUNTRY = (50, 10)
 
 @pytest.fixture
 def keywords(tmp_path, fake_time):
-    def build(*nodes, drawing=0, below=(), far=0, **options):
-        phone = Phone(nodes, below=below, drawing=drawing, far=far)
+    def build(*nodes, drawing=0, below=(), far=0, waits=0, **options):
+        phone = Phone(nodes, below=below, drawing=drawing, far=far, waits=waits)
         return phone, phone_keywords(phone, tmp_path, **options).action_keyword
     return build
 
@@ -26,8 +29,12 @@ class TestPressElement:
         action.press_element("Pay")
         assert phone.taps == [(60, 80)]
 
-    def test_a_session_that_ends_during_the_lookup_stops_the_step_as_a_dead_session(self, keywords):
-        phone, action = keywords(Node("Pay", (60, 80)))
+    @pytest.mark.parametrize("options", [
+        pytest.param({}, id="the app alone looks"),
+        pytest.param({"ocr": True}, id="OCR looks beside the app"),
+    ])
+    def test_a_session_that_ends_during_the_lookup_stops_the_step_as_a_dead_session(self, keywords, options):
+        phone, action = keywords(Node("Pay", (60, 80)), **options)
         phone.gone = True
         with pytest.raises(OpticsError) as caught:
             action.press_element("Pay")
@@ -48,6 +55,33 @@ class TestPressElement:
         with pytest.raises(OpticsError) as missed:
             action.press_element("Pay")
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
+
+
+class TestLookupThatWaitsInTheApp:
+    """A text lookup in the app may wait for its element; OCR reads the screen beside it after a head start."""
+
+    def test_a_text_only_ocr_reads_is_pressed_without_waiting_out_the_app(self, keywords, monkeypatch):
+        monkeypatch.setattr(lookup_race, "SCREEN_READ_HEAD_START_S", 0.05)
+        phone, action = keywords(Node("Pay", (60, 80), ocr=True), waits=30, ocr=True)
+        started = time.monotonic()
+        action.press_element("Pay")
+        assert time.monotonic() - started < 10
+        assert _soon(lambda: phone.waiting == 0), "the lookup in the app kept waiting after the step"
+        assert phone.taps == [(60, 80)]
+
+    def test_a_text_the_app_finds_at_once_costs_no_screen_read(self, keywords):
+        phone, action = keywords(Node("Pay", (60, 80)), waits=30, ocr=True)
+        action.press_element("Pay")
+        assert (phone.taps, phone.ocr_reads) == ([(60, 80)], 0)
+
+
+def _soon(condition, within=5.0):
+    deadline = time.monotonic() + within
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 class TestEnterText:
