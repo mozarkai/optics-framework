@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import internal_logger, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
@@ -109,6 +109,7 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         target = self._target()
         if target is None:
             return func(self, *args, **kwargs)
+        use_secrets(target.session.elements.secrets)
         bound = inspect.signature(func).bind(self, *args, **kwargs)
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
@@ -150,6 +151,7 @@ class _OnDevice:
 
         @wraps(found)
         def call(*args: Any, **kwargs: Any) -> Any:
+            use_secrets(self._target.session.elements.secrets)
             with self._target.idle.busy(self._target.device):
                 return found(*args, **kwargs)
         return call
