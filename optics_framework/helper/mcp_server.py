@@ -1400,7 +1400,8 @@ def run_mcp_server(
                 transport=transport, host=host, port=port,
                 # fastmcp's guard runs first and also checks Origin, so it must trust the CORS origins.
                 host_origin_protection="auto", allowed_hosts=allowed_hosts() or None,
-                allowed_origins=cors_origins() or None, middleware=http_guards(),
+                # No path skips the token: fastmcp serves no probe, and its path setting can put MCP at "/".
+                allowed_origins=cors_origins() or None, middleware=http_guards(open_paths=frozenset()),
             )
     finally:
         signal.signal(signal.SIGTERM, previous_handler)

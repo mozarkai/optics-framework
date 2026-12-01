@@ -12,6 +12,7 @@ import uvicorn
 pytest.importorskip("fastmcp")
 
 from fastapi.testclient import TestClient
+import fastmcp
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
@@ -102,31 +103,43 @@ def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
         os.close(read_fd)
 
 
-@pytest.mark.parametrize(("token", "authorization", "status"), [
-    ("", None, 200),
-    ("s3cret", None, 401),
-    ("s3cret", "Bearer wrong", 401),
-    ("s3cret", "Bearer s3cret", 200),
-], ids=["no token set", "no credential", "wrong token", "right token"])
-def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, status):
+_INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+_MCP_ACCEPT = {"Accept": "application/json, text/event-stream"}
+
+
+@pytest.mark.parametrize(("token", "authorization", "path", "status"), [
+    ("", None, "/mcp", 200),
+    ("s3cret", None, "/mcp", 401),
+    ("s3cret", "Bearer wrong", "/mcp", 401),
+    ("s3cret", "Bearer s3cret", "/mcp", 200),
+    # The REST server leaves its probe paths open; MCP served at one of them must not inherit that.
+    ("s3cret", None, "/", 401),
+    ("s3cret", None, "/health", 401),
+], ids=["no token set", "no credential", "wrong token", "right token", "no credential at /", "no credential at /health"])
+def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, path, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
-    headers = {"Accept": "application/json, text/event-stream"} | ({"Authorization": authorization} if authorization else {})
-    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                  "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+    monkeypatch.setattr(fastmcp.settings, "streamable_http_path", path)
+    headers = _MCP_ACCEPT | ({"Authorization": authorization} if authorization else {})
     with _served_http_app(monkeypatch) as client:
-        assert client.post("/mcp", json=initialize, headers=headers).status_code == status
+        assert client.post(path, json=_INITIALIZE, headers=headers).status_code == status
 
 
-@pytest.mark.parametrize(("origin", "allowed"), [
-    ("https://tester.example", "https://tester.example"),
-    ("https://evil.example", None),
+@pytest.mark.parametrize(("origin", "allowed", "exposed"), [
+    ("https://tester.example", "https://tester.example", "mcp-session-id"),
+    ("https://evil.example", None, None),
 ], ids=["listed_origin_is_allowed", "other_origin_is_not"])
-def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, origin, allowed):
+def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, origin, allowed, exposed):
     monkeypatch.setenv(http_guard.ENV_CORS_ORIGINS, "https://tester.example")
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
     preflight = {"Origin": origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization"}
+    call = _MCP_ACCEPT | {"Origin": origin, "Authorization": "Bearer s3cret"}
     with _served_http_app(monkeypatch) as client:
-        assert client.options("/mcp", headers=preflight).headers.get("access-control-allow-origin") == allowed
+        answered = client.options("/mcp", headers=preflight)
+        initialized = client.post("/mcp", json=_INITIALIZE, headers=call)
+    assert answered.headers.get("access-control-allow-origin") == allowed
+    # A browser client reads its session id from this header, so CORS must expose it.
+    assert initialized.headers.get("access-control-expose-headers") == exposed
 
 
 def _served_http_app(monkeypatch):
