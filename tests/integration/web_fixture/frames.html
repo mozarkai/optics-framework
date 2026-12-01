@@ -7,8 +7,10 @@
   <p id="status"></p>
   <iframe id="checkout" title="Checkout" src="frame_checkout.html" width="520" height="320"></iframe>
   <script>
-    const src = new URLSearchParams(location.search).get('checkout');
-    if (src) document.getElementById('checkout').src = src;
+    const params = new URLSearchParams(location.search), checkout = document.getElementById('checkout');
+    if (params.get('checkout')) checkout.src = params.get('checkout');
+    if (params.has('below')) checkout.style.marginTop = '3000px';
+    if (params.has('scale')) checkout.style.cssText += 'transform: scale(1.5); transform-origin: 0 0; border: 4px solid;';
   </script>
 </body>
 </html>

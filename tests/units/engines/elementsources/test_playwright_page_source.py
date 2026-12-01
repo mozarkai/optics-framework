@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pytest
 from lxml import etree
 
@@ -97,36 +95,24 @@ class TestBatchFailureDegradesGracefully:
         assert elements == []
 
 
-# The page was parsed with two iframes; then an iframe went in before the first, so the live read puts it at 1 of 3.
-@pytest.mark.parametrize(("parsed", "live_index", "live_count", "holder"), [
-    (("a.html", "b.html"), 0, 2, 0),
-    (("a.html", "b.html"), 1, 3, None),
-    (("a.html", "a.html"), 1, 3, None),
-], ids=["unchanged", "shifted", "shifted_onto_an_identical_iframe"])
-def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(parsed, live_index, live_count, holder):
-    page = Page("", None)
-    iframes = "".join(f'<iframe src="{src}"></iframe>' for src in parsed)
-    tree = etree.HTML(f"<html><body>{iframes}</body></html>")
-    frame_a = SimpleNamespace(frame=object(), parent=page.main_frame, index=live_index, count=live_count,
-                              attrs={"id": "", "name": "", "src": "a.html", "title": ""})
-    html = pw.html_with_frames(page, tree, [(frame_a, etree.HTML("<html><body><p>inside a</p></body></html>"))])
-    # Iframe content parses back as text; the holder is told by its position, since identical iframes share attributes.
-    holders = [i for i, node in enumerate(etree.HTML(html).xpath("//iframe")) if "inside a" in node.xpath("string()")]
-    assert holders == ([holder] if holder is not None else [])
+def _box(index=0, count=1, src=""):
+    """A frame-box read: where the iframe sits among its document's iframes, unscaled at the top left."""
+    return {"index": index, "count": count, "x": 0, "y": 0, "sx": 1, "sy": 1,
+            "attrs": {"id": "", "name": "", "src": src, "title": ""}}
 
 
 class IframeElement:
-    """The iframe element that shows a frame at the top left; ``gone`` once the iframe is removed after that read."""
+    """The iframe element that shows a frame; ``gone`` once the iframe is removed after its box was read."""
 
-    def __init__(self, gone):
-        self.gone = gone
+    def __init__(self, box, gone):
+        self.box, self.gone = box, gone
 
     async def evaluate(self, script):
-        if script != playwright_locator._FRAME_BOX_JS:
-            if self.gone:
-                raise PlaywrightError("Element is not attached to the DOM")
-            return "css=iframe"
-        return {"index": 0, "count": 1, "x": 0, "y": 0, "attrs": {"id": "", "name": "", "src": "", "title": ""}}
+        if script == playwright_locator._FRAME_BOX_JS:
+            return self.box
+        if self.gone:
+            raise PlaywrightError("Element is not attached to the DOM")
+        return "css=iframe"
 
     async def dispose(self):
         pass
@@ -135,19 +121,41 @@ class IframeElement:
 class ChildFrame:
     """A frame with one button; reading its content fails when ``unreadable``."""
 
-    def __init__(self, children=(), iframe_gone=False, unreadable=False):
+    def __init__(self, children=(), iframe_gone=False, unreadable=False, box=None):
         self.child_frames, self.iframe_gone, self.unreadable = children, iframe_gone, unreadable
+        self.box = box or _box()
 
     async def frame_element(self):
-        return IframeElement(self.iframe_gone)
+        return IframeElement(self.box, self.iframe_gone)
 
     async def content(self):
         if self.unreadable:
             raise PlaywrightError("Frame was detached")
-        return '<html><body><iframe></iframe><button id="inside">Inside</button></body></html>'
+        return '<html><body><button id="inside">Inside</button></body></html>'
 
     async def evaluate(self, script, xpaths):
         return _uniform_rects(script, xpaths)
+
+
+_A_B = '<iframe src="a.html"></iframe><iframe src="b.html"></iframe>'
+
+
+# The frame's iframe is a.html; the live read gives its index and the iframe count when the frame was read.
+@pytest.mark.parametrize(("iframes", "live_index", "live_count", "holder"), [
+    (_A_B, 0, 2, 0),
+    (_A_B, 1, 3, None),
+    ('<iframe src="a.html"></iframe><iframe src="a.html"></iframe>', 1, 3, None),
+    ('<template><iframe src="a.html"></iframe></template><iframe src="a.html"></iframe>', 0, 1, 1),
+], ids=["unchanged", "shifted", "shifted_onto_an_identical_iframe", "after_an_iframe_in_a_template"])
+def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(iframes, live_index, live_count, holder):
+    src, page = _source(f"<html><body>{iframes}</body></html>", _uniform_rects)
+    page.main_frame.child_frames = [ChildFrame(box=_box(live_index, live_count, "a.html"))]
+
+    html, _ = src.get_page_source()
+
+    # Iframe content parses back as text; the holder is told by its position, since identical iframes share attributes.
+    holders = [i for i, node in enumerate(etree.HTML(html).xpath("//iframe")) if "Inside" in node.xpath("string()")]
+    assert holders == ([holder] if holder is not None else [])
 
 
 @pytest.mark.parametrize("frames", [
