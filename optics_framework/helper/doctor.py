@@ -40,6 +40,7 @@ from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
+from optics_framework.helper.environment import pip_command
 from optics_framework.helper import updates
 from optics_framework.helper.setup import ALL_ENGINES, DISTRIBUTION_NAME, EngineBackend
 
@@ -115,7 +116,7 @@ def check_core() -> list[Check]:
     except PackageNotFoundError:
         rows.append(Check("optics-framework", "warn",
                           "not installed as a package (source checkout?)",
-                          "pip install optics-framework"))
+                          pip_command(sys.executable, "install", "optics-framework")))
     row = describe_environment(detect_environment())
     if row:
         rows.append(Check("environment", *row))

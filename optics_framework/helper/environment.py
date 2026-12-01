@@ -207,6 +207,14 @@ def shell_join(args: list[str]) -> str:
     return list2cmdline(args) if os.name == "nt" else shlex.join(args)
 
 
+def pip_command(python: str, *args: str) -> str:
+    """A pip command line bound to ``python``, quoted for this OS's shell.
+
+    A bare ``pip`` resolves through ``PATH`` and can belong to another Python
+    than the one running optics; ``<python> -m pip`` cannot."""
+    return shell_join([python, "-m", "pip", *args])
+
+
 def project_add_command(env: Environment) -> str:
     """The command that adds a dependency through this environment's manager."""
     return _ADD_COMMANDS.get(env.manager or "uv", "uv add")
