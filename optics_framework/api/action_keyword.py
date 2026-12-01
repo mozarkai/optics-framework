@@ -9,7 +9,7 @@ from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
-    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
+    NoLocatorSource, StrategyManager, boxed_frame, cannot_match, changing_screen, drop_held_frames, one_capture_per_source,
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -1249,7 +1249,7 @@ class ActionKeyword:
                 if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
-                if e.code != Code.E0201 or isinstance(e, NoLocatorSource):
+                if e.code != Code.E0201 or cannot_match(e):
                     raise
             if time.monotonic() >= deadline:
                 raise OpticsError(Code.E0201, message=f"{element_label(element)} did not appear after {moving} for {timeout}s.")

@@ -8,7 +8,7 @@ from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
 from optics_framework.common.runner.step_params import resolve_scalar_param
-from optics_framework.common.strategies import LocateResult, StrategyManager, checked_rule
+from optics_framework.common.strategies import LocateResult, StrategyManager, cannot_match, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -216,7 +216,7 @@ class Verifier:
             self.strategy_manager.assert_presence([element], utils.determine_element_type(element), timeout=timeout)
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
-            if not is_element_not_found(e.code):
+            if not is_element_not_found(e.code) or cannot_match(e):
                 raise
             return None, None, e
         if result is None:

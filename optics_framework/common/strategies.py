@@ -389,7 +389,7 @@ def _is_blind(error: Exception) -> bool:
 
 
 class NoLocatorSource(OpticsError):
-    """No configured strategy can look for the elements: a setup problem that waiting or scrolling cannot fix."""
+    """A lookup no wait or scroll can answer: no configured strategy runs it, or the device refused its query."""
 
 
 def _quoted(elements: list) -> str:
@@ -1338,6 +1338,10 @@ class NativeLookupStrategy(XPathStrategy):
         return element_type == "Native" and bool(getattr(element_source, "NATIVE_LOOKUPS", None)) and \
             LocatorStrategy._is_method_implemented(element_source, "locate")
 
+    def can_assert(self, element: str) -> bool:
+        name, _ = native_locators.split(element) or ("", "")
+        return name in getattr(self.element_source, "NATIVE_LOOKUPS", {}) and self.element_source.can_locate(element)
+
 
 def _require_native_lookup(strategies: list[LocatorStrategy], element: str, element_type: str) -> None:
     """Refuse a platform lookup no source in the session runs, so an element's value for another platform is tried."""
@@ -1352,3 +1356,14 @@ def _require_native_lookup(strategies: list[LocatorStrategy], element: str, elem
         hint="A platform's own lookup runs only on that platform. Give the element one value per platform "
              "in elements.csv, so the next value is tried.",
     )
+
+
+def cannot_match(error: BaseException | None) -> bool:
+    """Whether ``error`` or one of its causes is a ``NoLocatorSource``: waiting or scrolling cannot answer it."""
+    seen: list[BaseException] = []
+    while error is not None and all(error is not s for s in seen):
+        if isinstance(error, NoLocatorSource):
+            return True
+        seen.append(error)
+        error = error.__cause__
+    return False

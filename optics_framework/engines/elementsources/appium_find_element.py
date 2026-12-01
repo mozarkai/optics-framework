@@ -11,6 +11,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import native_locators
+from optics_framework.common.strategies import NoLocatorSource
 from optics_framework.engines.drivers.appium import largest_part
 from optics_framework.engines.drivers.appium_platforms import ANDROID, IOS
 
@@ -310,7 +311,16 @@ class AppiumFindElement(ElementSourceInterface):
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         check = self._is_located_and_displayed if visible else self._is_located
-        return [check(element) for element in elements]
+        hits, refused = [], []
+        for element in elements:
+            try:
+                hits.append(check(element))
+            except _RefusedQuery as e:
+                hits.append(False)
+                refused.append(e)
+        if refused and len(refused) == len(elements):
+            raise refused[0]  # nothing here can ever match, so the assertion stops instead of waiting
+        return hits
 
     def assert_elements_visible(self, elements: List[str], timeout: int = 10, rule: str = "any"):
         """
@@ -346,8 +356,8 @@ class AppiumFindElement(ElementSourceInterface):
         return (by, query) if by else None
 
 
-class _RefusedQuery(OpticsError):
-    """The device refused a lookup's query, so it never matches: an assertion stops at once instead of waiting."""
+class _RefusedQuery(NoLocatorSource):
+    """The device refused a lookup's query, so it never matches: no wait or scroll can answer it."""
 
     def __init__(self, element: str, error: InvalidSelectorException):
         super().__init__(

@@ -7,6 +7,7 @@ from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.common import native_locators, utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.strategies import StrategyManager
 from optics_framework.optics import Optics
 from tests.units.fake_appium import AppiumServer
 
@@ -85,6 +86,8 @@ def test_one_element_holds_a_lookup_per_platform_and_skips_the_others_without_se
 @pytest.mark.parametrize("step", [
     pytest.param(lambda o, locator: o.press_element(locator), id="press"),
     pytest.param(lambda o, locator: o.assert_presence(locator, timeout="30"), id="assert"),
+    pytest.param(lambda o, locator: o.assert_text(locator, "Pay", timeout="30"), id="assert text"),
+    pytest.param(lambda o, locator: o.scroll_until_element_appears(locator, "down", "30"), id="scroll until"),
 ])
 def test_a_query_the_device_refuses_fails_at_once_with_the_devices_reason(phone, step):
     asked = []
@@ -100,6 +103,13 @@ def test_a_query_the_device_refuses_fails_at_once_with_the_devices_reason(phone,
     assert "The device refused 'predicate=text === 'Pay'': Invalid predicate: Unable to parse the format string" in str(caught.value)
 
 
+def test_a_refused_query_in_an_any_list_does_not_hide_the_others(phone):
+    refused = InvalidSelectorException("Message: Invalid predicate")
+    optics, _ = phone(ANDROID, {("-android predicate string", "text === 'Pay'"): refused,
+                                ("-android predicate string", "text == 'Pay'"): PAY})
+    assert optics.assert_presence("predicate=text === 'Pay'|predicate=text == 'Pay'", timeout="1", rule="any") is True
+
+
 def test_a_predicates_or_stays_in_its_locator_in_an_assertion_list(phone):
     query = "text == 'Pay' || text == 'Paid'"
     optics, _ = phone(ANDROID, {("-android predicate string", query): PAY})
@@ -112,14 +122,37 @@ def test_an_index_picks_that_match_of_a_platform_lookup(phone):
     assert server.commands("click") == [("click", "[0,60][100,110]")]
 
 
-def test_a_source_offers_a_lookup_by_naming_it(monkeypatch):
-    monkeypatch.setattr(native_locators, "_names", set(native_locators.registered()))
+def test_a_source_offers_a_lookup_by_naming_it_and_gets_only_the_lookups_it_names(monkeypatch):
+    monkeypatch.setattr(native_locators, "_names", set(native_locators.registered()) | {"predicate"})
     assert utils.determine_element_type("viewtag=pay") == "Text"
 
     class ViewTagSource(ElementSourceInterface):
         NATIVE_LOOKUPS = {"viewtag": "-android viewtag"}
 
-    assert utils.determine_element_type("viewtag=pay") == "Native"
+        def __init__(self):
+            self.asked = []
+
+        def capture(self):
+            raise NotImplementedError
+
+        def locate(self, element, index=None):
+            self.asked.append(element)
+            return "node"
+
+        def assert_elements(self, elements, timeout=30, rule="any"):
+            raise NotImplementedError
+
+        def get_interactive_elements(self, filter_config=None, compact=False):
+            raise NotImplementedError
+
+    source = ViewTagSource()
+    strategies = StrategyManager(source, text_detection=None, image_detection=None)
+    found = next(strategies.locate("viewtag=pay")).value
+    undeclared = strategies.locate("predicate=label == 'OK'")
+    with pytest.raises(OpticsError) as caught:
+        next(undeclared)
+    assert (found, source.asked, caught.value.code) == ("node", ["viewtag=pay"], Code.E0201)
+    assert "No element source in this session runs 'predicate=' lookups." in str(caught.value)
 
 
 @pytest.mark.parametrize("name", ["xpath", "css", "View Tag"])
