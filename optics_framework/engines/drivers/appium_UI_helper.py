@@ -962,7 +962,7 @@ class UIHelper:
             extra["resource-id"] = rid
         elif node.attrib.get("id"):
             extra["id"] = node.attrib["id"]
-        if node.attrib.get("password") == "true":
+        if self._is_password(node):
             extra["password"] = True
         if "input" in actions:
             hint = next((v for a in FIELD_NAME_ATTRS if (v := (node.attrib.get(a) or "").strip())), "")
@@ -978,6 +978,12 @@ class UIHelper:
         if "toggle" in actions and (ticked == "true" or (ticked == "false" and "menu" not in extra["class"].lower())):
             entry["checked"] = ticked == "true"
         return entry
+
+    @staticmethod
+    def _is_password(node: etree.Element) -> bool:
+        if _is_dom_node(node):
+            return node.get("type", "").lower() == "password"
+        return node.attrib.get("password") == "true"
 
     def _area_of(self, node: etree.Element) -> str:
         """The name of the nearest named group around ``node``, which tells rows with the same label apart."""
