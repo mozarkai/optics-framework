@@ -63,6 +63,7 @@ app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_session
 
 # Store last workspace hash per session for change detection
 workspace_hashes: Dict[str, str] = {}
+_BACKGROUND_WORKERS: set[asyncio.Future[Any]] = set()
 
 # --- API / HTTP messages ---
 SESSION_NOT_FOUND = "Session not found"
@@ -616,6 +617,30 @@ async def _active_stream(session: Any, stream: Any):
                 await stream.aclose()
 
 
+async def _run_session_worker(
+    session: Any,
+    fn: Callable[..., Any],
+    *args: Any,
+    on_success: Optional[Callable[[Any], None]] = None,
+) -> Any:
+    """Run blocking work in a thread while holding session activity even across repeated cancellation."""
+    async def _run() -> Any:
+        with _session_activity(session):
+            result = await asyncio.to_thread(fn, *args)
+            if on_success is not None:
+                on_success(result)
+            return result
+
+    worker = asyncio.ensure_future(_run())
+    _BACKGROUND_WORKERS.add(worker)
+    worker.add_done_callback(_BACKGROUND_WORKERS.discard)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await asyncio.shield(worker)
+        raise
+
+
 def _get_owned_session(session_id: str) -> Session:
     """Return the session if it exists and belongs to the current caller, else raise 404/403."""
     session = session_manager.get_session(session_id)
@@ -629,17 +654,17 @@ def _get_owned_session(session_id: str) -> Session:
     return session
 
 
-def _reap_expired_sessions() -> None:
-    """Terminate idle non-busy sessions if ``OPTICS_SESSION_IDLE_TTL_S`` is configured."""
+async def _reap_expired_sessions() -> None:
+    """Terminate idle non-busy sessions off the event loop if ``OPTICS_SESSION_IDLE_TTL_S`` is configured."""
     ttl = session_idle_ttl_s()
     if ttl is not None:
-        for expired_id in session_manager.reap_idle_sessions(ttl):
+        for expired_id in await asyncio.to_thread(session_manager.reap_idle_sessions, ttl):
             workspace_hashes.pop(expired_id, None)
 
 
-def _reserve_session_slot(caller: Optional[str]) -> str:
+async def _reserve_session_slot(caller: Optional[str]) -> str:
     """Reap idle sessions and atomically reserve a slot within global/per-caller limits."""
-    _reap_expired_sessions()
+    await _reap_expired_sessions()
     try:
         return session_manager.reserve_session_slot(
             owner=caller,
@@ -662,7 +687,7 @@ async def _end_creation_after(creation: asyncio.Future, reservation_id: str) -> 
 @app.get("/v1/sessions")
 async def list_sessions():
     """List active sessions visible to the current caller."""
-    _reap_expired_sessions()
+    await _reap_expired_sessions()
     caller = _caller_id()
     sessions = session_manager.list_sessions(owner=caller)
     return {
@@ -727,7 +752,7 @@ async def create_session(config: SessionConfig):
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
         caller = _caller_id()
-        reservation_id = _reserve_session_slot(caller)
+        reservation_id = await _reserve_session_slot(caller)
         creation: Optional[asyncio.Future] = None
         try:
             creation = asyncio.ensure_future(asyncio.to_thread(
@@ -1166,15 +1191,25 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e
     base_dir = session._session_dir
-    os.makedirs(base_dir, exist_ok=True)
     try:
         safe_stem = _safe_template_filename(body.name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-    await asyncio.to_thread(_write_bytes_to_path, path, raw)
-    session.inline_templates[body.name] = path
+    await _run_session_worker(
+        session,
+        _write_template_bytes,
+        base_dir,
+        path,
+        raw,
+        on_success=lambda _res: session.inline_templates.__setitem__(body.name, path),
+    )
     return {"name": body.name, "status": STATUS_OK}
+
+
+def _write_template_bytes(base_dir: str, path: str, data: bytes) -> None:
+    os.makedirs(base_dir, exist_ok=True)
+    _write_bytes_to_path(path, data)
 
 
 _REQUIRED_COLUMNS = {"modules_csv": ("module_name", "module_step"), "elements_csv": ("element_name",)}
@@ -1269,14 +1304,10 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     update = getattr(driver, "update_appium_settings", None)
     if update is None:
         raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
-    worker = asyncio.ensure_future(asyncio.to_thread(update, body.settings))
     try:
-        with _session_activity(session):
-            try:
-                await asyncio.shield(worker)
-            except BaseException:
-                await asyncio.gather(worker, return_exceptions=True)
-                raise
+        await _run_session_worker(session, update, body.settings)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
