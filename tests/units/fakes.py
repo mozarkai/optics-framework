@@ -223,6 +223,9 @@ class PhoneSource(ElementSourceInterface):
     def __init__(self, phone, driver):
         self.phone, self.driver = phone, driver
 
+    def can_locate(self, element):
+        return True  # the phone matches a node by its exact string, a platform lookup included
+
     def capture(self):
         self.phone.captures += 1
         frame = np.full((100, 100, 3), 255, dtype=np.uint8)

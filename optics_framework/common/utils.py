@@ -1505,11 +1505,11 @@ def bboxes_from_webelements(
     return result
 
 
-_STRUCTURED = ("XPath", "CSS")
+_STRUCTURED = ("XPath", "CSS", "Native")
 
 
 def split_locators(elements: str) -> list[str]:
-    """The locators in a ``|``-separated list; in an XPath or CSS locator a ``|`` inside quotes, brackets or
+    """The locators in a ``|``-separated list; in an XPath, CSS or platform locator a ``|`` inside quotes, brackets or
     parentheses stays in its locator, while plain text and image names end at the next ``|``."""
     parts, start = [], 0
     while True:

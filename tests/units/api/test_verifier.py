@@ -52,6 +52,7 @@ class TestAssertPresence:
         pytest.param("//*[contains(@text, '|')]", id="in a function call"),
         pytest.param("//a[@id='x' or (@name='|')]", id="in a nested predicate"),
         pytest.param("(//a|//b)[1]", id="a union in parentheses"),
+        pytest.param('predicate=label MATCHES "Apps|Network"', id="in a platform lookup"),
     ])
     def test_a_pipe_inside_a_locator_stays_in_it(self, verifier, locator):
         assert verifier(Node(locator, SUBMIT)).assert_presence(locator, "0") is True
