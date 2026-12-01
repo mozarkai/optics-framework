@@ -5,11 +5,11 @@ FROM gcr.io/oss-fuzz-base/base-builder-python:v1
 ENV PYTHON_VERSION="3.12.11"
 RUN unset CFLAGS CXXFLAGS && \
     apt-get update && \
-    apt-get install -y --no-install-recommends zlib1g-dev libncurses5-dev libgdbm-dev libnss3-dev libssl-dev \
-        libsqlite3-dev libreadline-dev libffi-dev libbz2-dev liblzma-dev && \
+    apt-get install -y --no-install-recommends libbz2-dev libffi-dev libgdbm-dev liblzma-dev libncurses5-dev libnss3-dev libreadline-dev \
+        libsqlite3-dev libssl-dev zlib1g-dev && \
     rm -rf /var/lib/apt/lists/* && \
     cd /tmp && \
-    curl -fsSLO "https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tar.xz" && \
+    curl --proto '=https' --tlsv1.2 -fsSLO "https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tar.xz" && \
     tar -xf "Python-${PYTHON_VERSION}.tar.xz" && \
     cd "Python-${PYTHON_VERSION}" && \
     ./configure --enable-shared && \
