@@ -243,3 +243,33 @@ class TestRunDoctor:
         closing = out.split("Before your first real run:")[1]
         assert "Install Android platform-tools" in closing
         assert XA11Y_INSTALL not in closing
+
+
+@pytest.mark.usefixtures("machine")
+def test_each_device_is_checked_with_its_own_usb_and_ble_settings(tmp_path, monkeypatch):
+    raw = """
+devices:
+  a:
+    driver_sources:
+      - appium: {enabled: true, capabilities: {platformName: Android, udid: A}}
+    elements_sources:
+      - usb_screenshot: {enabled: true, capabilities: {platform: android}}
+  b:
+    driver_sources:
+      - ble: {enabled: true, capabilities: {platform: android, frame: {width: 10, height: 20}}}
+"""
+    folder = _write_config(tmp_path, raw=raw)
+    seen = []
+
+    def usb_rows(usb_caps, ble_caps):
+        seen.append((usb_caps, ble_caps))
+        return [doctor.Check("usb", "ok", "")] if usb_caps is not None else []
+
+    monkeypatch.setattr(doctor, "check_usb_screen", usb_rows)
+    monkeypatch.setattr(doctor, "check_ble", lambda caps: [doctor.Check("ble", "ok", "")])
+
+    diagnosis = doctor.diagnose(folder)
+
+    assert seen == [({"platform": "android"}, None), (None, {"platform": "android", "frame": {"width": 10, "height": 20}})]
+    names = [row.name for _, rows in diagnosis.sections for row in rows]
+    assert "[a] usb" in names and "[b] ble" in names

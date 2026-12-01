@@ -468,3 +468,33 @@ def test_sigint_cancels_workers_and_writes_merged_junit(tmp_path):
     assert set(suites) == {"w1", "w2"}
     assert all(int(s.get("errors", "0")) >= 1 for s in suites.values())
     assert len(merged.findall(".//error[@code='E0706']")) >= 2
+
+
+@pytest.mark.parametrize("flag", ["--each-device", "--split"])
+def test_a_step_that_names_its_device_is_refused_before_any_worker_starts(tmp_path, flag):
+    cfg = _playwright_devices_yaml(
+        """
+  pw_1:
+    driver_sources:
+      - playwright:
+          enabled: true
+  pw_2:
+    driver_sources:
+      - playwright:
+          enabled: true
+"""
+    )
+    proj = _write_project(
+        tmp_path,
+        config_yaml=cfg,
+        test_cases={"Share": ["Remember"]},
+        modules={"Remember": ["Sleep,0"]},
+    )
+    (proj / "test_cases.csv").write_text("test_case,test_step,device\nShare,Remember,pw_1\n", encoding="utf-8")
+
+    result = _run_cli("execute", str(proj), flag)
+
+    assert result.returncode == 1
+    assert "E0503" in result.stderr + result.stdout
+    assert "name their device" in " ".join((result.stderr + result.stdout).split())
+    assert not (proj / "execution_output" / "pw_1").exists()

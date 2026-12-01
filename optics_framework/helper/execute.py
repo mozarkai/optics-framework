@@ -212,6 +212,30 @@ def _is_config_file(yaml_data: dict) -> bool:
     )
 
 
+def _names_a_device(node: Any) -> bool:
+    if isinstance(node, dict):
+        return any(str(k).strip().lower() == "device" or _names_a_device(v) for k, v in node.items())
+    return isinstance(node, list) and any(_names_a_device(item) for item in node)
+
+
+def _refuse_device_named_steps(test_case_files: List[str]) -> None:
+    """A step that names its device is one test case on several devices; it cannot also run once per device."""
+    for path in test_case_files:
+        if path.endswith(".csv"):
+            named = "device" in (read_csv_headers(path) or set())
+        else:
+            named = _names_a_device(load_project_yaml(path) or {})
+        if named:
+            raise OpticsError(
+                Code.E0503,
+                message=(
+                    f"{path} has steps that name their device, so they are one test case on several devices. "
+                    "Running the suite once on each device (--each-device or --split) would mix the two meanings of `devices`. "
+                    "Run it without those flags, or remove the device from the steps."
+                ),
+            )
+
+
 def _is_devices_only_file(yaml_data: dict) -> bool:
     """A ``devices`` mapping beside no test, module, element or API keys is project config, even when an entry is malformed."""
     devices = yaml_data.get("devices")
@@ -793,6 +817,8 @@ class BaseRunner:
                 split=args.split,
                 jobs=args.jobs,
             )
+            if self.multi_device_plan is not None:
+                _refuse_device_named_steps(test_case_files)
         except OpticsError as e:
             abort_with_panel([e.message], e.code.value)
 

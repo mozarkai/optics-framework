@@ -688,18 +688,48 @@ def _section_entries_for_project(data: dict, key: str) -> dict[str, dict]:
     return combined
 
 
-def _usb_caps(folder: str | None) -> dict | None:
+def _hardware_scopes(folder: str | None) -> list[tuple[str, dict | None, dict | None]]:
+    """``(device label, usb_screenshot capabilities, ble capabilities)`` for the project, or for each device.
+
+    A device that sets no ``driver_sources`` or ``elements_sources`` uses the top-level ones, and its settings
+    are never mixed with another device's."""
     data, _ = _load_project_yaml(folder) if folder else (None, None)
-    cfg = _section_entries_for_project(data or {}, "elements_sources").get("usb_screenshot")
-    return None if cfg is None else cfg.get("capabilities") or {}
+    if not isinstance(data, dict):
+        return [("", None, None)]
+
+    def caps(drivers: object, sources: object) -> tuple[dict | None, dict | None]:
+        usb = _enabled_entries(sources).get("usb_screenshot")
+        ble = _enabled_entries(drivers).get("ble")
+        return (None if usb is None else usb.get("capabilities") or {}, None if ble is None else ble.get("capabilities") or {})
+
+    devices = data.get("devices")
+    if not isinstance(devices, dict) or not devices:
+        usb, ble = caps(data.get("driver_sources"), data.get("elements_sources"))
+        return [("", usb, ble)]
+    scopes = []
+    for name, entry in devices.items():
+        entry = entry if isinstance(entry, dict) else {}
+        usb, ble = caps(
+            entry.get("driver_sources", data.get("driver_sources")),
+            entry.get("elements_sources", data.get("elements_sources")),
+        )
+        scopes.append((str(name), usb, ble))
+    return scopes
 
 
-def _ble_caps(folder: str | None) -> dict | None:
-    data, _ = _load_project_yaml(folder) if folder else (None, None)
-    if data is None:
-        return None
-    cfg = _section_entries_for_project(data, "driver_sources").get("ble")
-    return None if cfg is None else cfg.get("capabilities") or {}
+def _hardware_sections(folder: str | None) -> list[tuple[str, list[Check]]]:
+    ble_rows: list[Check] = []
+    usb_rows: list[Check] = []
+    has_ble = False
+    for label, usb_caps, ble_caps in _hardware_scopes(folder):
+        tag = f"[{label}] " if label else ""
+        if ble_caps is not None:
+            has_ble = True
+            ble_rows += [row._replace(name=tag + row.name) for row in check_ble(ble_caps)]
+        usb_rows += [row._replace(name=tag + row.name) for row in check_usb_screen(usb_caps, ble_caps)]
+    if has_ble:
+        return [("Bluetooth", ble_rows + usb_rows)]
+    return [("Screen over USB", usb_rows)] if usb_rows else []
 
 
 def _appium_problems(caps: dict) -> tuple[list[str], bool]:
@@ -944,12 +974,7 @@ def diagnose(folder: str | None = None) -> Diagnosis:
         ("Desktop", check_desktop(host, port, target=target)),
         ("Web", check_web(_playwright_browser(folder))),
     ]
-    ble_caps = _ble_caps(folder)
-    usb_rows = check_usb_screen(_usb_caps(folder), ble_caps)
-    if ble_caps is not None:
-        sections.append(("Bluetooth", check_ble(ble_caps) + usb_rows))
-    elif usb_rows:
-        sections.append(("Screen over USB", usb_rows))
+    sections.extend(_hardware_sections(folder))
     if folder:
         sections.append(("Project", validate_project(folder)))
     elif not os.path.isfile(os.path.join(os.getcwd(), "config.yaml")):
