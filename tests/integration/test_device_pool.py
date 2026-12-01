@@ -264,8 +264,10 @@ def _processes():
                                  capture_output=True, text=True, check=True).stdout
     found = {}
     for line in listing.splitlines():
-        pid, parent, *command = line.split(None, 2)
-        found[int(pid)] = (int(parent), command[0] if command else "")
+        # A line that is not "<pid> <parent pid> [command]", as a blank one, names no process.
+        fields = line.split(None, 2)
+        if len(fields) >= 2 and fields[0].isdigit() and fields[1].isdigit():
+            found[int(fields[0])] = (int(fields[1]), fields[2] if len(fields) == 3 else "")
     return found
 
 
@@ -441,7 +443,10 @@ def test_a_pool_stopped_again_and_again_still_writes_its_report(tmp_path, chrome
     stop, code = (signal.SIGBREAK, 149) if sys.platform == "win32" else (signal.SIGTERM, 143)
     stopped = time.monotonic()
     while run.poll() is None and time.monotonic() - stopped < 30:
-        _stop_group(run, stop) if sys.platform == "win32" else run.send_signal(stop)
+        if sys.platform == "win32":
+            _stop_group(run, stop)
+        else:
+            run.send_signal(stop)
         time.sleep(0.01)
     written = (folder / "execution_output" / "report.html").exists()
     held = sorted((device, status) for device, suite in _suites(folder).items() for name, status, _ in suite if name == "Hold") if written else []
