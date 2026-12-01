@@ -713,9 +713,10 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
             if isinstance(error, OpticsError) and not asked:
                 return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
                                     code=error.code.value)
-            runner.report_no_start()
-            # Inside the block, where a second stop is ignored: the cleanup ends the sessions that did start.
-            runner.cleanup()
+            # A stop here would cut short the cleanup that ends the sessions that did start.
+            with _stops(signal.SIG_IGN):
+                runner.report_no_start()
+                runner.cleanup()
             stop_if_asked()
             raise
     return None
