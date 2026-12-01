@@ -1,5 +1,4 @@
 """Keeps open the session of each device that waits for its turn in a run of several devices."""
-import os
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -7,10 +6,13 @@ from typing import Iterable, Iterator, Optional
 
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.utils import env_number
 
 IDLE_ENV = "OPTICS_DEVICE_IDLE_S"
 # A device hub ends a phone session that gets no command for about 600 s.
 DEFAULT_IDLE_S = 240.0
+# A keep-alive command that hangs on a dead server must not hold the end of the session for a whole idle period.
+STOP_WAIT_S = 10.0
 
 
 class IdleDevices:
@@ -38,8 +40,8 @@ class IdleDevices:
         self._locks = {identifier: threading.Lock() for identifier in drivers}
         self._since = dict.fromkeys(drivers, time.monotonic())
         waiting = [identifier for identifier, found in self._drivers.items() if found]
-        if len(waiting) > 1:
-            self._idle_s = float(os.environ.get(IDLE_ENV, DEFAULT_IDLE_S))
+        self._idle_s = env_number(IDLE_ENV, DEFAULT_IDLE_S)
+        if len(waiting) > 1 and self._idle_s:
             # A thread for each device: a server that does not answer holds only the command of its own device.
             self._threads = [threading.Thread(target=self._watch, args=(identifier,), name="optics-idle-devices", daemon=True)
                              for identifier in waiting]
@@ -79,7 +81,7 @@ class IdleDevices:
 
     def stop(self) -> None:
         self._stopped.set()
-        deadline = time.monotonic() + self._idle_s
+        deadline = time.monotonic() + STOP_WAIT_S
         for thread in self._threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 

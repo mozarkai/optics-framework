@@ -373,9 +373,7 @@ class SessionManager(SessionHandler):
             group.idle.forget(session.device)
             _end(session)
             return
-        group.idle.stop()
-        for ended in [*group.devices.values(), group]:
-            _end(ended)
+        _end_group(group)
 
     def terminate_all(self) -> None:
         """Terminates every session, and each one still opening once it opens; one failing does not spare the rest."""
