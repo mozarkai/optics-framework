@@ -179,7 +179,7 @@ def _append_split_nodes(session_id: str, nodes: List[TestCaseNode]) -> None:
 
 
 SPLIT_URL_ENV = "OPTICS_SPLIT_URL"
-SPLIT_TOKEN_FILE_ENV = "OPTICS_SPLIT_TOKEN_FILE"  # nosec B105 - env var name, not a secret
+SPLIT_GRANT_FILE_ENV = "OPTICS_SPLIT_GRANT_FILE"  # nosec B105 - env var name, not a secret
 
 
 CLAIM_ATTEMPTS = 3
@@ -188,25 +188,25 @@ CLAIM_ATTEMPTS = 3
 class SplitQueueClient:
     """Claims one regular test case at a time from the parent split queue server."""
 
-    def __init__(self, url: str, token: str, device: Optional[str]) -> None:
+    def __init__(self, url: str, grant: str, device: Optional[str]) -> None:
         self.url = url.rstrip("/")
-        self.token = token
+        self.grant = grant
         self.device = device or ""
 
     @classmethod
     def from_env(cls, device: Optional[str]) -> Optional["SplitQueueClient"]:
         url = os.environ.get(SPLIT_URL_ENV, "").strip()
-        token_file = os.environ.get(SPLIT_TOKEN_FILE_ENV, "").strip()
-        if not url and not token_file:
+        grant_file = os.environ.get(SPLIT_GRANT_FILE_ENV, "").strip()
+        if not url and not grant_file:
             return None
         try:
-            key = Path(token_file).read_text(encoding="utf-8").strip() if token_file else None
+            key = Path(grant_file).read_text(encoding="utf-8").strip() if grant_file else None
         except OSError:
             key = None
         if not url or not key or urlsplit(url).scheme not in ("http", "https"):
             raise OpticsError(
                 Code.E0501,
-                message=f"The split queue named by {SPLIT_URL_ENV} and {SPLIT_TOKEN_FILE_ENV} cannot be reached, so this device cannot take its share of the suite.",
+                message=f"The split queue named by {SPLIT_URL_ENV} and {SPLIT_GRANT_FILE_ENV} cannot be reached, so this device cannot take its share of the suite.",
             )
         return cls(url, key, device)
 
@@ -218,7 +218,7 @@ class SplitQueueClient:
                 f"{self.url}/claim",
                 data=body,
                 headers={
-                    "Authorization": f"Bearer {self.token}",
+                    "Authorization": f"Bearer {self.grant}",
                     "Content-Type": "application/json",
                 },
                 method="POST",

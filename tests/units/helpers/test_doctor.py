@@ -272,4 +272,5 @@ devices:
 
     assert seen == [({"platform": "android"}, None), (None, {"platform": "android", "frame": {"width": 10, "height": 20}})]
     names = [row.name for _, rows in diagnosis.sections for row in rows]
-    assert "[a] usb" in names and "[b] ble" in names
+    assert "[a] usb" in names
+    assert "[b] ble" in names

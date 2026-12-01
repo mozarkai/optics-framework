@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -496,5 +497,6 @@ def test_a_step_that_names_its_device_is_refused_before_any_worker_starts(tmp_pa
 
     assert result.returncode == 1
     assert "E0503" in result.stderr + result.stdout
-    assert "name their device" in " ".join((result.stderr + result.stdout).split())
+    panel_text = re.sub(r"[|\s]+", " ", result.stderr + result.stdout)
+    assert "name their device" in panel_text
     assert not (proj / "execution_output" / "pw_1").exists()

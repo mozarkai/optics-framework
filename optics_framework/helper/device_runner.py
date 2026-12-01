@@ -35,7 +35,7 @@ from optics_framework.common.runner.event_stream import EventStreamPrinter, Outp
 
 ENV_DEVICE_OUTPUT_DIR = "OPTICS_DEVICE_OUTPUT_DIR"  # nosec B105 - env var name, not a secret
 ENV_SPLIT_URL = "OPTICS_SPLIT_URL"  # nosec B105 - env var name, not a secret
-ENV_SPLIT_TOKEN_FILE = "OPTICS_SPLIT_TOKEN_FILE"  # nosec B105 - env var name, not a secret
+ENV_SPLIT_GRANT_FILE = "OPTICS_SPLIT_GRANT_FILE"  # nosec B105 - env var name, not a secret
 
 _JUNIT_FILENAME = "junit_output.xml"
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
@@ -239,8 +239,8 @@ class SplitQueueServer:
         self._claimed: dict[str, list[str]] = {}
         self._issued: dict[tuple[str, str], Optional[str]] = {}
         self._lock = threading.Lock()
-        self.token = secrets.token_urlsafe(24)
-        self.token_file: Optional[Path] = None
+        self.grant = secrets.token_urlsafe(24)
+        self.grant_file: Optional[Path] = None
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -255,7 +255,7 @@ class SplitQueueServer:
         prefix = "Bearer "
         if not header.startswith(prefix):
             return False
-        return hmac.compare_digest(header[len(prefix):], self.token)
+        return hmac.compare_digest(header[len(prefix):], self.grant)
 
     def claim(self, device: str, claim_id: str = "") -> Optional[str]:
         """Hand out the next test; a repeated ``claim_id`` returns the same answer, so a lost reply can be retried."""
@@ -282,8 +282,8 @@ class SplitQueueServer:
         handler_cls = _make_split_handler(self)
         fd, raw_path = tempfile.mkstemp(prefix="optics_split_", suffix=".key")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(self.token)
-        self.token_file = Path(raw_path)
+            fh.write(self.grant)
+        self.grant_file = Path(raw_path)
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
@@ -298,9 +298,9 @@ class SplitQueueServer:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
-        if self.token_file is not None:
-            self.token_file.unlink(missing_ok=True)
-            self.token_file = None
+        if self.grant_file is not None:
+            self.grant_file.unlink(missing_ok=True)
+            self.grant_file = None
 
     def __enter__(self) -> "SplitQueueServer":
         return self.start()
@@ -847,7 +847,7 @@ def run_devices(
         extra_env: dict[str, str] = {}
         if use_dynamic:
             split_server = SplitQueueServer(test_names).start()
-            extra_env = {ENV_SPLIT_URL: split_server.url, ENV_SPLIT_TOKEN_FILE: str(split_server.token_file)}
+            extra_env = {ENV_SPLIT_URL: split_server.url, ENV_SPLIT_GRANT_FILE: str(split_server.grant_file)}
         display.start()
         concurrency = min(plan.jobs, max(len(assignments), 1))
         with ThreadPoolExecutor(max_workers=concurrency) as pool:

@@ -97,7 +97,7 @@ def test_split_queue_server_concurrent_claims_and_auth():
         assert exc_info.value.code == 401
 
         def worker(dev_id: str) -> list[str]:
-            client = SplitQueueClient(srv.url, srv.token, dev_id)
+            client = SplitQueueClient(srv.url, srv.grant, dev_id)
             got: list[str] = []
             while True:
                 item = client.claim()
@@ -117,20 +117,20 @@ def test_split_queue_server_concurrent_claims_and_auth():
 
 def test_split_queue_server_reports_unclaimed_cases():
     with SplitQueueServer(["A", "B", "C"]) as srv:
-        client = SplitQueueClient(srv.url, srv.token, "d1")
+        client = SplitQueueClient(srv.url, srv.grant, "d1")
         assert client.claim() == "A"
         assert srv.unclaimed() == ["B", "C"]
 
 
 @pytest.mark.parametrize(
-    ("url", "token_file"),
+    ("url", "grant_file"),
     [("http://127.0.0.1:1", "missing"), ("ftp://127.0.0.1:1", "present"), ("", "present")],
 )
-def test_a_split_queue_that_cannot_be_used_stops_the_worker(monkeypatch, tmp_path, url, token_file):
-    key = tmp_path / "token"
+def test_a_split_queue_that_cannot_be_used_stops_the_worker(monkeypatch, tmp_path, url, grant_file):
+    key = tmp_path / "grant"
     key.write_text("secret", encoding="utf-8")
     monkeypatch.setenv("OPTICS_SPLIT_URL", url)
-    monkeypatch.setenv("OPTICS_SPLIT_TOKEN_FILE", str(key if token_file == "present" else tmp_path / "gone"))
+    monkeypatch.setenv("OPTICS_SPLIT_GRANT_FILE", str(key if grant_file == "present" else tmp_path / "gone"))
 
     with pytest.raises(OpticsError) as exc_info:
         SplitQueueClient.from_env("d1")
@@ -151,7 +151,7 @@ def test_a_claim_reply_cut_short_is_retried_with_the_same_claim():
                 raise http.client.IncompleteRead(b"")
             return resp
 
-        client = SplitQueueClient(srv.url, srv.token, "d1")
+        client = SplitQueueClient(srv.url, srv.grant, "d1")
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(urllib.request, "urlopen", cut_once)
             assert client.claim() == "A"
@@ -298,7 +298,7 @@ async def test_test_runner_dynamic_split_stops_dead_worker_so_healthy_finishes(m
 
     with SplitQueueServer(["T1", "T2", "T3"]) as srv:
         monkeypatch.setenv("OPTICS_SPLIT_URL", srv.url)
-        monkeypatch.setenv("OPTICS_SPLIT_TOKEN_FILE", str(srv.token_file))
+        monkeypatch.setenv("OPTICS_SPLIT_GRANT_FILE", str(srv.grant_file))
 
         async def run_one(dev: str, head: TestCaseNode) -> TestRunner:
             out_dir = str(tmp_path / dev)
