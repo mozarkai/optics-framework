@@ -20,8 +20,10 @@ class FasterWhisper(SpeechInterface):
     """Whisper through faster-whisper.
 
     ``capabilities``: ``model`` (default ``base``; a size such as ``small.en``, or the folder of a converted model),
-    ``language`` (such as ``en`` or ``hi``; default: detected from the speech), ``device`` (default ``auto``)
+    ``language`` (such as ``en`` or ``hi``; default: detected from the speech), ``device`` (default ``cpu``)
     and ``compute_type`` (default ``int8``). A model size downloads from Hugging Face once, on first use.
+    ``cuda`` and ``auto`` are opt-in: an NVIDIA driver without the CUDA runtime libraries makes ``auto`` pick a
+    GPU that cannot run the model.
     """
 
     def __init__(self, config: dict[str, Any] | None = None):
@@ -34,7 +36,7 @@ class FasterWhisper(SpeechInterface):
         model = caps.get("model", "base")
         self._language: str | None = caps.get("language")
         try:
-            self._model = WhisperModel(model, device=caps.get("device", "auto"), compute_type=caps.get("compute_type", "int8"))
+            self._model = WhisperModel(model, device=caps.get("device", "cpu"), compute_type=caps.get("compute_type", "int8"))
         except Exception as e:
             raise OpticsError(Code.E0601, message=f"faster_whisper cannot load the model '{model}'.", cause=e) from e
 

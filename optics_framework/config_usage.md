@@ -233,7 +233,7 @@ On Linux, also install the `libportaudio2` package.
 Speech engines turn what the audio source heard into words, on this computer, so the sound never leaves it.
 
 ### faster_whisper
-- What it does: Runs Whisper with faster-whisper. `model` is a size such as `base` (the default), `small` or `small.en`, or the folder of a converted model; a size downloads once, on first use. `language` (such as `en` or `hi`) skips the language detection. `device` (default `auto`) and `compute_type` (default `int8`) pass through to faster-whisper.
+- What it does: Runs Whisper with faster-whisper. `model` is a size such as `base` (the default), `small` or `small.en`, or the folder of a converted model; a size downloads once, on first use. `language` (such as `en` or `hi`) skips the language detection. `device` (default `cpu`) and `compute_type` (default `int8`) pass through to faster-whisper. Set `device: cuda` to use an NVIDIA GPU; `auto` picks CUDA whenever the NVIDIA driver is present, even without the CUDA runtime libraries the model needs.
 ```bash
 speech_to_text:
   - faster_whisper:
