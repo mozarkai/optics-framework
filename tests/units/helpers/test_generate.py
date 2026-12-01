@@ -83,11 +83,16 @@ def csv_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.fixture
-def yaml_project(tmp_path: Path) -> Path:
-    _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
-    _write(tmp_path, "modules.yaml", YAML_MODULES)
-    _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+@pytest.fixture(params=("split", "combined"))
+def yaml_project(tmp_path: Path, request) -> Path:
+    if request.param == "combined":
+        suite = tmp_path / "suite"
+        suite.mkdir()
+        _write(suite, "scenario.yaml", YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS)
+    else:
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
     _write(tmp_path, "config.yaml", CONFIG_YAML)
     return tmp_path
 
@@ -127,6 +132,7 @@ class TestGenerateTestFile:
         generate_test_file(str(yaml_project), framework=framework)
         code = _generated_output(yaml_project, framework)
         assert "Verify Module" in code or "verify_module" in code
+        assert "loginBtn" in code
 
 
     def test_copies_input_templates(self, csv_project):
