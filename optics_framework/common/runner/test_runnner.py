@@ -618,6 +618,8 @@ class TestRunner(Runner):
             heal = pop_heal(self.keyword_map)
         keyword_result.stored = stored
         keyword_node.state = State.COMPLETED_PASSED
+        healed = heal_extra(heal, self._steps_with_refs(heal, keyword_node.params)) if heal else None
+        keyword_result.heal_summary = healed["heal_summary"] if healed else ""
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -628,7 +630,7 @@ class TestRunner(Runner):
             elapsed=time.time() - start_time,
             logs=capture_handler.records,
             stored=stored,
-            healed=heal_extra(heal, self._steps_with_refs(heal, keyword_node.params)) if heal else None,
+            healed=healed,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True

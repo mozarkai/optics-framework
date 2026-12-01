@@ -217,7 +217,11 @@ def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, de
         "summary": "AI self-heal recovered 'press_element' after 2 steps",
         "suggested_steps": [{"keyword": "scroll", "params": ["down"]}, {"keyword": "press_element", "params": ["#title"]}],
     }
-    run({"M": [("Press Element", "${title_label}")]}, {"TC": ["M"]})
+    results = run({"M": [("Press Element", "${title_label}")]}, {"TC": ["M"]})
+
+    keyword_result = results["TC"].modules[0].keywords[0]
+    assert keyword_result.status == "PASS"
+    assert keyword_result.heal_summary == "AI self-heal recovered 'press_element' after 2 steps"
 
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     [healed] = (kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
