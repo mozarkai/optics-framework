@@ -119,6 +119,80 @@ class TestFindElement:
         assert abs(center[1] - (y + 42)) <= 6
 
 
+def colour_button(bgr: tuple[int, int, int]) -> np.ndarray:
+    button = np.full((56, 180, 3), 245, np.uint8)
+    cv2.rectangle(button, (4, 4), (175, 51), bgr, -1)
+    cv2.putText(button, "Pay now", (24, 37), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
+    return button
+
+
+def checkout_screen(*buttons: tuple[np.ndarray, int, int]) -> np.ndarray:
+    frame = np.full((600, 900, 3), 250, np.uint8)
+    cv2.putText(frame, "Checkout", (40, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (30, 30, 30), 3)
+    for button, y, x in buttons:
+        paste(frame, button, y, x)
+    return frame
+
+
+def white_balance(image: np.ndarray, gains: tuple[float, float, float]) -> np.ndarray:
+    return np.clip(image.astype(np.float32) * np.array(gains), 0, 255).astype(np.uint8)
+
+
+BLUE, ORANGE, GRAY = (220, 110, 30), (30, 140, 245), (150, 150, 150)
+
+
+class TestColour:
+    """Grayscale matching sees one shape for buttons that differ only in colour; the colour check tells them apart."""
+
+    @pytest.mark.parametrize(
+        ("screen", "found"),
+        [
+            pytest.param(checkout_screen((colour_button(BLUE), 220, 300)), True, id="same colour"),
+            pytest.param(white_balance(checkout_screen((colour_button(BLUE), 220, 300)), (0.88, 1.0, 1.12)), True, id="camera white balance"),
+            pytest.param(white_balance(checkout_screen((colour_button(BLUE), 220, 300)), (0.72, 0.93, 1.12)), True, id="night shift"),
+            pytest.param(checkout_screen((colour_button(ORANGE), 220, 300)), False, id="other hue"),
+            pytest.param(checkout_screen((colour_button(GRAY), 220, 300)), False, id="grey disabled state"),
+        ],
+    )
+    def test_match_requires_the_template_colour(self, screen, found, tmp_path):
+        cv2.imwrite(str(tmp_path / "pay.png"), colour_button(BLUE))
+        helper = make_helper()
+        helper.templates.add_template("pay.png", str(tmp_path / "pay.png"))
+
+        if found:
+            assert helper.find_element(screen, "pay.png")[1] == (390, 248)
+        else:
+            with pytest.raises(RuntimeError, match="good matches|colours differ"):
+                helper.find_element(screen, "pay.png")
+
+    def test_index_counts_only_same_coloured_matches(self, tmp_path):
+        cv2.imwrite(str(tmp_path / "pay.png"), colour_button(BLUE))
+        helper = make_helper()
+        helper.templates.add_template("pay.png", str(tmp_path / "pay.png"))
+        screen = checkout_screen((colour_button(ORANGE), 120, 300), (colour_button(BLUE), 320, 300))
+
+        assert helper.find_element(screen, "pay.png", index=0)[1] == (390, 348)
+
+    def test_colour_check_can_be_turned_off(self):
+        screen = checkout_screen((colour_button(ORANGE), 220, 300))
+
+        assert make_helper(max_chroma_distance=None).element_exist(screen, colour_button(BLUE))[1] == (390, 248)
+
+    def test_a_mostly_white_icon_is_told_apart_by_its_colour(self):
+        def bell(bgr):
+            icon = np.full((48, 48, 3), 255, np.uint8)
+            cv2.circle(icon, (24, 24), 16, bgr, -1)
+            cv2.rectangle(icon, (20, 8), (28, 40), (255, 255, 255), -1)
+            return icon
+
+        screen = checkout_screen((bell((60, 170, 60)), 220, 300))
+        red_bell = bell((50, 50, 210))
+        helper = make_helper()
+
+        with pytest.raises(RuntimeError, match="good matches|colours differ"):
+            helper.element_exist(screen, red_bell)
+
+
 class TestTemplateCache:
     @pytest.mark.parametrize("change_size", [False, True], ids=["mtime_only", "size_change"])
     def test_modified_template_file_invalidates_cache(self, rng, tmp_path, change_size):

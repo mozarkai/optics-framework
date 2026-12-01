@@ -35,6 +35,20 @@ _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
 _TEMPLATE_CACHE_SIZE = 64
 _TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
+# Matching runs on grayscale, which maps colours of equal luminance (a red and a green button) to the
+# same values, so a hit must also agree in colour. A display or camera tints the whole frame (Night Shift,
+# True Tone, white balance): the region's per-channel gain against the template is removed first, within
+# the range a light source can cause, so a tint is forgiven while a hue change is not. What is left is the
+# median CIELAB a*b* distance over the pixels that carry colour in either image. Measured on 400 random
+# icons: digital screenshots under a tint at most 10.5, camera captures (tint, desaturation, noise, JPEG)
+# at most 32.6, other hues median 59.
+_DEFAULT_MAX_CHROMA_DISTANCE = 40.0
+_TINT_GAIN_RANGE = (0.7, 1.4)
+_COLOURFUL_CHROMA = 15.0
+_MIN_COLOURFUL_SHARE = 0.02
+_MIN_NEUTRAL_SHARE = 0.05
+# A grey (disabled) copy of a coloured control keeps its hue-free shape; cameras keep at least half the chroma.
+_MIN_CHROMA_KEPT = 0.3
 
 
 @dataclass
@@ -189,6 +203,36 @@ def _refine_scale(
     return max(scored)[1] if scored else scale
 
 
+def _chroma_distance(template: np.ndarray, region: np.ndarray) -> float | None:
+    """Colour difference left after removing a tint; ``None`` when either image lacks three colour channels."""
+    if region.shape[0] == 0 or region.shape[1] == 0:
+        return None
+    if template.ndim != 3 or template.shape[2] != 3 or region.ndim != 3 or region.shape[2] != 3:
+        return None
+    th, tw = template.shape[:2]
+    if region.shape[:2] != (th, tw):
+        region = cv2.resize(region, (tw, th), interpolation=cv2.INTER_AREA)
+    expected = cv2.GaussianBlur(template, (3, 3), 0).astype(np.float32)
+    seen = cv2.GaussianBlur(region, (3, 3), 0).astype(np.float32)
+    expected_ab = cv2.cvtColor(expected / 255, cv2.COLOR_BGR2LAB)[:, :, 1:]
+    # A tint shows on what the template has neutral (white text, grey backgrounds); fitting it on coloured
+    # pixels would recolour a grey copy towards the template. Without neutral pixels, fit on all of them.
+    neutral = np.linalg.norm(expected_ab, axis=2) < _COLOURFUL_CHROMA / 3
+    basis = neutral if neutral.mean() >= _MIN_NEUTRAL_SHARE else np.ones(neutral.shape, bool)
+    gains = (expected[basis] * seen[basis]).sum(axis=0) / np.maximum((expected[basis] ** 2).sum(axis=0), 1e-6)
+    tint = np.clip(gains / gains.mean(), *_TINT_GAIN_RANGE)
+    seen = np.clip(seen / tint, 0, 255)
+    seen_ab = cv2.cvtColor(seen / 255, cv2.COLOR_BGR2LAB)[:, :, 1:]
+    colourful = (np.linalg.norm(expected_ab, axis=2) > _COLOURFUL_CHROMA) | (np.linalg.norm(seen_ab, axis=2) > _COLOURFUL_CHROMA)
+    if colourful.mean() < _MIN_COLOURFUL_SHARE:
+        return 0.0
+    expected_chroma = float(np.median(np.linalg.norm(expected_ab, axis=2)[colourful]))
+    seen_chroma = float(np.median(np.linalg.norm(seen_ab, axis=2)[colourful]))
+    if expected_chroma > _COLOURFUL_CHROMA and seen_chroma < _MIN_CHROMA_KEPT * expected_chroma:
+        return float("inf")
+    return float(np.median(np.linalg.norm(expected_ab - seen_ab, axis=2)[colourful]))
+
+
 def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
     """The strongest hit, or the ``index``-th in reading order."""
     if not hits:
@@ -233,6 +277,11 @@ class TemplateMatchingHelper(ImageInterface):
         self._template_cache: OrderedDict[tuple[str, int, int], _PreparedTemplate] = (
             OrderedDict()
         )
+        # ``max_chroma_distance: null`` turns the colour check off (shape-only matching, as before).
+        chroma = capabilities.get("max_chroma_distance", _DEFAULT_MAX_CHROMA_DISTANCE)
+        self._max_chroma_distance = None if chroma is None else float(chroma)
+        if self._max_chroma_distance is not None and self._max_chroma_distance <= 0:
+            raise ValueError(f"max_chroma_distance must be > 0 or null, got {chroma!r}.")
 
         # Safe as singletons: the batch runner is sequential within a session,
         # and the concurrent serve/MCP path holds Session.keyword_lock.
@@ -304,20 +353,56 @@ class TemplateMatchingHelper(ImageInterface):
             return None
         frame_gray = _gray(frame)
         prepared = prepared or _PreparedTemplate(bgr=template)
+        colour = (frame, template)
         found = self._search(
-            frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), prepared.get_coarse_factor()
+            frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), prepared.get_coarse_factor(), colour
         )
         if found is None:
             found = self._search(
-                _equalize(frame_gray), prepared.get_equalized(), confidence_level, index, self._scales, prepared.get_eq_coarse_factor()
+                _equalize(frame_gray), prepared.get_equalized(), confidence_level, index, self._scales, prepared.get_eq_coarse_factor(), colour
             )
         return found
+
+    def _same_coloured(self, hits: list[_Hit], index: int | None, frame: np.ndarray, template: np.ndarray) -> list[_Hit]:
+        """The hits ``_pick`` needs that have the template's colours, checking no more than it needs.
+
+        ``index=None`` takes the strongest same-coloured hit; an index takes the first ``index + 1`` in reading order.
+        """
+        if index is None:
+            ordered, wanted = sorted(hits, key=lambda h: -h.score), 1
+        else:
+            ordered, wanted = sorted(hits, key=lambda h: (h.y, h.x)), max(index, 0) + 1
+        kept: list[_Hit] = []
+        for hit in ordered:
+            if len(kept) == wanted:
+                break
+            if self._same_colour(frame, template, hit.x, hit.y, hit.w, hit.h):
+                kept.append(hit)
+        return kept
+
+    def _same_colour(self, frame: np.ndarray, template: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
+        """Whether the ``w`` x ``h`` region at ``(x, y)`` has the template's colours (always true without colour)."""
+        if self._max_chroma_distance is None:
+            return True
+        distance = _chroma_distance(template, frame[y : y + h, x : x + w])
+        if distance is None or distance <= self._max_chroma_distance:
+            return True
+        internal_logger.debug(
+            "Template shape matched at (%d, %d) but colours differ (a*b* distance %.1f > %.1f); skipped.",
+            x, y, distance, self._max_chroma_distance,
+        )
+        return False
 
     def _search(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, scales: tuple[float, ...], factor: float | None = None,
+        colour: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> _MatchResult | _IndexMiss | None:
-        """Pick the best scale on a coarse copy, then score each instance at full resolution."""
+        """Pick the best scale on a coarse copy, then score each instance at full resolution.
+
+        ``colour`` is the ``(frame, template)`` pair in BGR; when given, hits whose colours differ from
+        the template's are dropped before ``index`` is applied, so ``index`` counts same-coloured matches.
+        """
         if factor is None:
             factor = _coarse_factor(template)
         coarse = _coarse_scan(_resize(frame, factor), template, factor, scales)
@@ -334,6 +419,8 @@ class TemplateMatchingHelper(ImageInterface):
             scale = _refine_scale(frame, template, scale, centers[0], margin)
         sized = _resize(template, scale)
         hits = [h for h in (_refine(frame, sized, c, margin) for c in centers) if h and h.score >= confidence_level]
+        if colour is not None:
+            hits = self._same_coloured(hits, index, *colour)
         hit = _pick(hits, index)
         if not isinstance(hit, _Hit):
             return hit
@@ -435,6 +522,14 @@ class TemplateMatchingHelper(ImageInterface):
             raise RuntimeError("Not enough inliers found.")
 
         h, w = template.shape[:2]
+        if self._max_chroma_distance is not None:
+            # Warp the matched region back onto the template's frame, so rotation and scale don't skew the check.
+            region = cv2.warpPerspective(frame, m, (w, h), flags=cv2.INTER_AREA | cv2.WARP_INVERSE_MAP)
+            distance = _chroma_distance(template, region)
+            if distance is not None and distance > self._max_chroma_distance:
+                raise RuntimeError(
+                    f"Template shape matched but colours differ (a*b* distance {distance:.1f} > {self._max_chroma_distance:.1f})."
+                )
         center_template = np.float32([[w / 2, h / 2]]).reshape(-1, 1, 2)
         try:
             center_frame = cv2.perspectiveTransform(center_template, m)
