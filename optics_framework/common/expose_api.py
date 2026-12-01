@@ -28,7 +28,7 @@ from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import Config, DependencyConfig, env_names
+from optics_framework.common.config_handler import Config, DependencyConfig, config_from, env_names, load_project_yaml, resolve_config_file
 from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
@@ -575,6 +575,57 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     await asyncio.to_thread(session_manager.terminate_session, session_id)
 
 
+def _load_project_config(project_path: Optional[str]) -> Optional[Config]:
+    """Load and resolve ``config.yaml`` from ``project_path`` when present."""
+    if not project_path:
+        return None
+    config_file = os.path.join(project_path, "config.yaml")
+    if not os.path.isfile(config_file):
+        return None
+    raw = load_project_yaml(config_file)
+    if not isinstance(raw, dict):
+        return None
+    return config_from(resolve_config_file(raw, project_path))
+
+
+def _build_session_config(config: SessionConfig, normalized: Dict[str, List[Dict[str, DependencyConfig]]]) -> Config:
+    """Layer explicit ``SessionConfig`` fields over ``project_path/config.yaml`` (when allowed)."""
+    project_cfg = _load_project_config(config.project_path)
+    driver_sources = normalized.get(KEY_DRIVER_SOURCES) or (project_cfg.driver_sources if project_cfg else [])
+    elements_sources = normalized.get(KEY_ELEMENTS_SOURCES) or (project_cfg.elements_sources if project_cfg else [])
+    text_detection = normalized.get(KEY_TEXT_DETECTION) or (project_cfg.text_detection if project_cfg else [])
+    image_detection = normalized.get(KEY_IMAGE_DETECTION) or (project_cfg.image_detection if project_cfg else [])
+
+    ai_self_heal, llm_models = _resolve_self_heal_settings(config)
+    if project_cfg is not None:
+        if config.ai_self_heal is None and not ai_self_heal:
+            ai_self_heal = project_cfg.ai_self_heal
+        if not llm_models and project_cfg.llm_models:
+            llm_models = project_cfg.llm_models
+
+    base = project_cfg.model_dump() if project_cfg is not None else {}
+    base.update(
+        remote_caller=not server_reads_allowed,
+        driver_sources=driver_sources,
+        elements_sources=elements_sources,
+        text_detection=text_detection,
+        image_detection=image_detection,
+        llm_models=llm_models,
+        ai_self_heal=ai_self_heal,
+        project_path=config.project_path,
+        log_level=project_cfg.log_level if project_cfg is not None else LOG_LEVEL_DEBUG,
+        save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
+        strict_element_match=(
+            bool(config.strict_element_match)
+            if config.strict_element_match is not None
+            else (project_cfg.strict_element_match if project_cfg is not None else False)
+        ),
+        popup_rules=parse_popup_rules(config.popup_rules) if config.popup_rules else (project_cfg.popup_rules if project_cfg is not None else []),
+        permissions=config.permissions if config.permissions else (project_cfg.permissions if project_cfg is not None else {}),
+    )
+    return Config(**base)
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
@@ -593,29 +644,10 @@ async def create_session(config: SessionConfig):
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
         normalized = config.normalize_sources()
-        driver_sources = normalized.get(KEY_DRIVER_SOURCES, [])
-        elements_sources = normalized.get(KEY_ELEMENTS_SOURCES, [])
-        text_detection = normalized.get(KEY_TEXT_DETECTION, [])
-        image_detection = normalized.get(KEY_IMAGE_DETECTION, [])
-        ai_self_heal, llm_models = _resolve_self_heal_settings(config)
 
         if config.project_path and not server_reads_allowed:
             raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
-        session_config = Config(
-            remote_caller=not server_reads_allowed,
-            driver_sources=driver_sources,
-            elements_sources=elements_sources,
-            text_detection=text_detection,
-            image_detection=image_detection,
-            llm_models=llm_models,
-            ai_self_heal=ai_self_heal,
-            project_path=config.project_path,
-            log_level=LOG_LEVEL_DEBUG,
-            save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
-            strict_element_match=bool(config.strict_element_match),
-            popup_rules=parse_popup_rules(config.popup_rules),
-            permissions=config.permissions,
-        )
+        session_config = _build_session_config(config, normalized)
         templates = (
             discover_templates(config.project_path) if config.project_path else None
         )
