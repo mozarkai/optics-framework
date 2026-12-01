@@ -1,0 +1,53 @@
+name: Publish Docker images
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: Docker/prod/Dockerfile
+          - image: mcp
+            dockerfile: Docker/mcp/prod/Dockerfile
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and publish image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.image }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          image="${IMAGE,,}"
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            docker build --pull \
+              --build-arg OPTICS_FRAMEWORK_GIT_REF="$GITHUB_SHA" \
+              --file "$DOCKERFILE" \
+              --tag "$image:$tag" .
+            docker push "$image:$tag"
+            docker tag "$image:$tag" "$image:latest"
+            docker push "$image:latest"
+          else
+            docker build --pull \
+              --build-arg OPTICS_FRAMEWORK_GIT_REF="$GITHUB_SHA" \
+              --file "$DOCKERFILE" \
+              --tag "$image:unstable" .
+            docker push "$image:unstable"
+          fi

@@ -7,6 +7,26 @@ This guide outlines how to deploy the Optics API and MCP server using Docker:
 2. **Development (REST API)**: Uses a locally built `.whl` package from the Poetry-managed `optics-framework` source (see `dev/Dockerfile`)
 3. **MCP (HTTP transport)**: Uses separate images under `mcp/` that install `optics-framework[mcp]` and run `optics mcp --transport http` on port **8090**
 
+## Published container images
+
+GitHub Actions publishes API and MCP images to GitHub Container Registry. Each push to `main` publishes an `unstable` image; each published GitHub release publishes a version tag and updates `latest`.
+
+| Service | Unstable | Latest release |
+| --- | --- | --- |
+| REST API | `ghcr.io/mozarkai/optics-framework-api:unstable` | `ghcr.io/mozarkai/optics-framework-api:latest` |
+| MCP | `ghcr.io/mozarkai/optics-framework-mcp:unstable` | `ghcr.io/mozarkai/optics-framework-mcp:latest` |
+
+Release images also have a tag matching the release version, such as `1.11.6`. The images install Optics from the source revision that triggered the build, so the `unstable` tag contains the merged `main` code even before its next PyPI release.
+
+Pull an image with `docker pull`, then run it as described below. For example:
+
+```sh
+docker pull ghcr.io/mozarkai/optics-framework-api:latest
+docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost ghcr.io/mozarkai/optics-framework-api:latest
+```
+
+The first publication creates each GitHub package. Set its visibility to **Public** in the package settings so users can pull it without signing in.
+
 ---
 
 ## 📦 Prerequisites

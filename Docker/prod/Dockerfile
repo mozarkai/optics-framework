@@ -12,11 +12,13 @@ ARG VISION_BACKEND=easyocr
 ENV VISION_BACKEND=${VISION_BACKEND}
 
 ARG OPTICS_FRAMEWORK_VERSION=1.11.6
+ARG OPTICS_FRAMEWORK_GIT_REF=
 
 # Install system dependencies (first layer for cache)
 RUN apt-get update && apt-get install --no-install-recommends -y \
     build-essential \
     curl \
+    git \
     libgl1 \
     libglib2.0-0 \
     xvfb \
@@ -35,7 +37,11 @@ RUN eval "$(python3 lock_pins.py)" \
 # Install optics-framework and vision backend (late layer for cache efficiency)
 RUN eval "$(python3 lock_pins.py)" \
     && rm -f poetry.lock lock_pins.py \
-    && uv pip install --system --only-binary=:all: "optics-framework==${OPTICS_FRAMEWORK_VERSION}" \
+    && if [ -n "$OPTICS_FRAMEWORK_GIT_REF" ]; then \
+        uv pip install --system --only-binary=:all: "optics-framework @ git+https://github.com/mozarkai/optics-framework.git@${OPTICS_FRAMEWORK_GIT_REF}"; \
+    else \
+        uv pip install --system --only-binary=:all: "optics-framework==${OPTICS_FRAMEWORK_VERSION}"; \
+    fi \
     && if [ "$VISION_BACKEND" = "easyocr" ]; then \
         uv pip install --system --only-binary=:all: "easyocr==$EASYOCR_VERSION"; \
     elif [ "$VISION_BACKEND" = "google-vision" ]; then \
