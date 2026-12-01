@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from html import escape
 from xml.etree import ElementTree
 
@@ -633,3 +634,74 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+async def _chromium_path():
+    async with playwright_api.async_playwright() as pw:
+        return pw.chromium.executable_path
+
+
+def _remote_browser(protocol, tmp_path):
+    """A browser to reach over ``protocol``, as one process that can be killed, and its url."""
+    from playwright._impl._driver import compute_driver_executable
+
+    port = _free_port()
+    if protocol == "cdp":
+        command = [
+            asyncio.run(_chromium_path()), "--headless=new", f"--remote-debugging-port={port}",
+            f"--user-data-dir={tmp_path / 'profile'}", "about:blank",
+        ]
+        url = f"http://127.0.0.1:{port}"
+    else:
+        command = [*compute_driver_executable(), "run-server", "--port", str(port), "--host", "127.0.0.1"]
+        url = f"ws://127.0.0.1:{port}/"
+    server = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(150):
+        with socket.socket() as ready:
+            if ready.connect_ex(("127.0.0.1", port)) == 0:
+                return server, url
+        time.sleep(0.1)
+    server.kill()
+    pytest.fail(f"The {protocol} browser did not start")
+
+
+@pytest.mark.parametrize("protocol", ["cdp", "playwright"])
+def test_a_remote_browser_that_goes_away_is_a_dead_session(tmp_path, protocol):
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.common.session_liveness import is_dead_session_error
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    server, url = _remote_browser(protocol, tmp_path)
+    driver = Playwright({"url": url, "capabilities": {"protocol": protocol, "connect_timeout_ms": 10000}})
+    try:
+        driver.launch_app("about:blank")
+        server.kill()
+        server.wait()
+        # The driver learns of the closed connection on its own loop, shortly after the process ends.
+        for _ in range(100):
+            if driver.page.is_closed():
+                break
+            time.sleep(0.1)
+
+        with pytest.raises(OpticsError) as lost:
+            driver.launch_app("about:blank")
+        assert lost.value.code == Code.E0106
+        assert "ECONNREFUSED" in str(lost.value)
+        assert is_dead_session_error(lost.value)
+
+        # Once the session is ended, an address nothing answers at is a setup problem again.
+        driver.terminate()
+        with pytest.raises(OpticsError) as unreachable:
+            driver.launch_app("about:blank")
+        assert unreachable.value.code == Code.E0102
+        assert not is_dead_session_error(unreachable.value)
+    finally:
+        server.kill()
+        server.wait()
+        driver.terminate()

@@ -22,6 +22,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_liveness import DEAD_SESSION_MESSAGE
 from optics_framework.common.async_utils import run_async
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -158,6 +159,7 @@ class Playwright(DriverInterface):
         self._pw = None
         self._browser = None
         self._context = None
+        self._reached_remote = False
         self.page: Optional[Page] = None
         self._touch = False
         self._profile_copy: pathlib.Path | None = None
@@ -473,6 +475,7 @@ class Playwright(DriverInterface):
             self._browser = await connect(
                 expand_env(remote.url), headers=remote.expanded_headers(), timeout=self._connect_timeout_ms()
             )
+            self._reached_remote = True
             if remote.context == "existing" and self._browser.contexts:
                 self._context = self._browser.contexts[0]
                 pages = self._context.pages
@@ -484,6 +487,9 @@ class Playwright(DriverInterface):
             return
         except PlaywrightError as e:
             message = remote.mask(str(e))
+        # As with WebDriver, a refusal ends a session only once there was one; before that the setup is wrong.
+        if self._reached_remote and "ECONNREFUSED" in message:
+            raise OpticsError(Code.E0106, f"{DEAD_SESSION_MESSAGE} {message}")
         raise OpticsError(Code.E0102, message)
 
     async def _launch_other_app_async(self, app_name: str, event_name=None):
@@ -1076,6 +1082,7 @@ class Playwright(DriverInterface):
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
         await self._cleanup_resources()
+        self._reached_remote = False
         if self.event_sdk:
             self.event_sdk.send_all_events()
         internal_logger.info("[Playwright] Session terminated successfully")
