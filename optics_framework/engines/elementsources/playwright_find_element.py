@@ -49,12 +49,14 @@ class PlaywrightFindElement(ElementSourceInterface):
 
     def get_page_source(self) -> Tuple[str, str]:
         """
-        Returns current DOM HTML and timestamp.
+        Returns current DOM HTML (including open shadow roots) and timestamp.
         Returns:
             Tuple[str, str]: (page_source, timestamp)
         """
+        from optics_framework.engines.elementsources.playwright_page_source import read_page_html
+
         page = self._require_page()
-        html = self.driver.run(page.content())
+        html = read_page_html(self.driver, page, "PlaywrightFindElement")
         timestamp = utils.get_timestamp()
         return str(html), str(timestamp)
 

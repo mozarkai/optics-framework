@@ -8,6 +8,7 @@ from lxml import etree  # type: ignore
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound, OpticsError, Code
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import utils
 from optics_framework.common.xpath_index import XPathIndex
 
@@ -41,16 +42,48 @@ WEB_INLINE_TAGS = frozenset({
 WEB_TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-cy")
 WEB_COMPACT_LABEL_MAX_CHARS = 120
 
+_RESOLVE_NODE_JS = r"""
+    const resolveNode = (xp) => {
+        if (typeof xp === 'string') {
+            return document.evaluate(
+                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
+            ).singleNodeValue;
+        }
+        if (!Array.isArray(xp) || xp.length < 2 || !xp[0]) return null;
+        let el = document.evaluate(
+            xp[0], document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
+        ).singleNodeValue;
+        for (let s = 1; s < xp.length && el; s++) {
+            el = el.shadowRoot;
+            for (const [tag, idx] of xp[s]) {
+                if (!el) return null;
+                let seen = 0;
+                let next = null;
+                for (const child of el.children) {
+                    if (child.tagName.toLowerCase() === tag) {
+                        if (seen === idx) { next = child; break; }
+                        seen++;
+                    }
+                }
+                el = next;
+            }
+        }
+        return el || null;
+    };
+"""
+
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
 BOUNDS_JS = r"""
 (xpaths) => {
+""" + _RESOLVE_NODE_JS + r"""
     const vv = window.visualViewport;
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
+    const parentNode = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
     const shows = (el, rect) => {
         let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-        for (let node = el.parentElement; node; node = node.parentElement) {
+        for (let node = parentNode(el); node; node = parentNode(node)) {
             if (window.getComputedStyle(node).overflow === 'visible') continue;
             const clip = node.getBoundingClientRect();
             [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
@@ -76,9 +109,7 @@ BOUNDS_JS = r"""
     return xpaths.map((xp) => {
         if (!xp) return null;
         try {
-            const el = document.evaluate(
-                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-            ).singleNodeValue;
+            const el = resolveNode(xp);
             if (!el) return null;
             const rect = el.getBoundingClientRect();
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
@@ -100,6 +131,7 @@ BOUNDS_JS = r"""
 # Per xpath: a locator matching only that node, or null. Rungs run most durable first.
 SUGGEST_LOCATORS_JS = r"""
 (xpaths) => {
+""" + _RESOLVE_NODE_JS + r"""
     const TEST_ATTRS = ['data-testid', 'data-test', 'data-test-id', 'data-qa', 'data-cy'];
     const NAMING_ATTRS = ['name', 'placeholder', 'aria-label', 'title', 'alt'];
     const TEXT_ATTRS = new Set(['aria-label', 'title', 'alt']);
@@ -120,6 +152,69 @@ SUGGEST_LOCATORS_JS = r"""
     };
     const cssMatches = (sel, root) => {
         try { return (root || document).querySelectorAll(sel); } catch (e) { return []; }
+    };
+    const shadowRoots = [];
+    const collectShadows = (root) => {
+        for (const node of root.querySelectorAll('*')) {
+            if (node.shadowRoot) {
+                shadowRoots.push(node.shadowRoot);
+                collectShadows(node.shadowRoot);
+            }
+        }
+    };
+    collectShadows(document);
+    const deepCssMatches = (sel) => {
+        if (!shadowRoots.length) return cssMatches(sel);
+        const out = new Set(cssMatches(sel));
+        for (const sr of shadowRoots) {
+            for (const m of cssMatches(sel, sr)) out.add(m);
+        }
+        return Array.from(out);
+    };
+    const pierceAll = (root, sel) => {
+        const hits = new Set();
+        const visit = (r) => {
+            for (const m of cssMatches(sel, r)) hits.add(m);
+            if (r.shadowRoot) visit(r.shadowRoot);
+            for (const n of r.querySelectorAll('*')) {
+                if (n.shadowRoot) visit(n.shadowRoot);
+            }
+        };
+        visit(root);
+        return Array.from(hits);
+    };
+    const matchChainUnder = (roots, selectors) => {
+        let current = roots;
+        for (const sel of selectors) {
+            const next = new Set();
+            for (const r of current) {
+                for (const m of pierceAll(r, sel)) next.add(m);
+            }
+            current = Array.from(next);
+            if (!current.length) return [];
+        }
+        return current;
+    };
+    const directMatches = (parent, seg) => {
+        const out = [];
+        const check = (container) => {
+            for (const c of container.children) {
+                try { if (c.matches(seg)) out.push(c); } catch (e) {}
+            }
+        };
+        check(parent);
+        if (parent.shadowRoot) check(parent.shadowRoot);
+        return out;
+    };
+    const matchDirectChain = (host, parts) => {
+        let current = [host];
+        for (const seg of parts) {
+            const next = [];
+            for (const p of current) next.push(...directMatches(p, seg));
+            current = next;
+            if (!current.length) return [];
+        }
+        return current;
     };
     const xpMatches = (xp, root) => {
         try {
@@ -173,9 +268,13 @@ SUGGEST_LOCATORS_JS = r"""
     const render = (cssParts, xpParts) => cssParts.every((part) => part !== null)
         ? 'css=' + cssParts.join(' ')
         : 'xpath=//' + xpParts.join('//');
-    const unique = (cssParts, xpParts, el) => cssParts.every((part) => part !== null)
-        ? only(cssMatches(cssParts.join(' ')), el)
-        : only(xpMatches('//' + xpParts.join('//')), el);
+    const unique = (cssParts, xpParts, el) => {
+        if (!cssParts.every((part) => part !== null)) return only(xpMatches('//' + xpParts.join('//')), el);
+        if (cssParts.length === 1) return only(deepCssMatches(cssParts[0]), el);
+        return shadowRoots.length
+            ? only(matchChainUnder([document], cssParts), el)
+            : only(cssMatches(cssParts.join(' ')), el);
+    };
     // Text leaves inside an ancestor that can tell it apart: headings first, in page order.
     const landmarks = (ancestor, el) => {
         const leaves = [];
@@ -198,7 +297,7 @@ SUGGEST_LOCATORS_JS = r"""
     const structural = (el) => {
         const parts = [];
         for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
-            if (node !== el && node.id && !generatedName(node.id) && only(cssMatches('#' + node.id), node)) {
+            if (node !== el && node.id && !generatedName(node.id) && only(deepCssMatches('#' + node.id), node)) {
                 parts.unshift('#' + node.id);
             } else {
                 const tag = node.tagName.toLowerCase();
@@ -207,11 +306,90 @@ SUGGEST_LOCATORS_JS = r"""
                 parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(node) + 1})` : tag);
             }
             const sel = parts.join(' > ');
-            if (only(cssMatches(sel), el)) return 'css=' + sel;
+            if (only(deepCssMatches(sel), el)) return 'css=' + sel;
+        }
+        return null;
+    };
+    const suggestCss = (el) => {
+        const root = el.getRootNode();
+        const isShadow = root !== document;
+        const own = steps(el, false);
+        const relative = [...own, { css: el.tagName.toLowerCase(), digits: false }];
+        if (!isShadow) {
+            for (const digits of [false, true]) {
+                for (const step of own) {
+                    if (step.digits === digits && only(deepCssMatches(step.css), el)) return step.css;
+                }
+                for (const ancestor of ancestors(el)) {
+                    const inside = relative.filter((step) => step.digits <= digits && only(cssMatches(':scope ' + step.css, ancestor), el));
+                    if (!inside.length) continue;
+                    for (const anchor of steps(ancestor, false)) {
+                        if (anchor.digits > digits || !only(deepCssMatches(anchor.css), ancestor)) continue;
+                        for (const step of inside) {
+                            if (only(matchChainUnder([ancestor], [step.css]), el)) return anchor.css + ' ' + step.css;
+                        }
+                    }
+                }
+            }
+            const fallback = structural(el);
+            return fallback ? fallback.slice(4) : null;
+        }
+        const host = root.host;
+        if (!host) return null;
+        for (const digits of [false, true]) {
+            for (const step of own) {
+                if (step.digits === digits && only(deepCssMatches(step.css), el)) return step.css;
+            }
+        }
+        const hostCss = suggestCss(host);
+        if (!hostCss) return null;
+        const srAncestors = ancestors(el);
+        for (const digits of [false, true]) {
+            for (const step of own) {
+                if (step.digits === digits && only(matchChainUnder([host], [step.css]), el)) {
+                    return hostCss + ' ' + step.css;
+                }
+            }
+            for (const ancestor of srAncestors) {
+                const inside = relative.filter((step) => step.digits <= digits && only(cssMatches(':scope ' + step.css, ancestor), el));
+                if (!inside.length) continue;
+                for (const anchor of steps(ancestor, false)) {
+                    if (anchor.digits > digits || !only(matchChainUnder([host], [anchor.css]), ancestor)) continue;
+                    for (const step of inside) {
+                        if (only(matchChainUnder([ancestor], [step.css]), el)) {
+                            return hostCss + ' ' + anchor.css + ' ' + step.css;
+                        }
+                    }
+                }
+            }
+        }
+        const parts = [];
+        for (let curr = el; curr && curr.nodeType === 1; curr = curr.parentElement) {
+            if (curr !== el && curr.id && !generatedName(curr.id) && only(matchChainUnder([host], ['#' + curr.id]), curr)) {
+                parts.unshift('#' + curr.id);
+                const sel = parts.join(' > ');
+                if (only(matchChainUnder([host], [sel]), el)) return hostCss + ' ' + sel;
+            } else {
+                const tag = curr.tagName.toLowerCase();
+                const parent = curr.parentElement;
+                const siblings = parent ? parent.children : root.children;
+                const same = Array.from(siblings).filter((c) => c.tagName === curr.tagName);
+                parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(curr) + 1})` : tag);
+                if (!parent) {
+                    if (only(matchDirectChain(host, parts), el)) return hostCss + ' > ' + parts.join(' > ');
+                } else {
+                    const sel = parts.join(' > ');
+                    if (only(matchChainUnder([host], [sel]), el)) return hostCss + ' ' + sel;
+                }
+            }
         }
         return null;
     };
     const suggest = (el) => {
+        if (el.getRootNode() !== document) {
+            const css = suggestCss(el);
+            return css ? 'css=' + css : null;
+        }
         const own = steps(el, true);
         const relative = [...own, { css: el.tagName.toLowerCase(), xp: el.tagName.toLowerCase(), digits: false }];
         for (const digits of [false, true]) {
@@ -238,9 +416,7 @@ SUGGEST_LOCATORS_JS = r"""
     return xpaths.map((xp) => {
         if (!xp) return null;
         try {
-            const el = document.evaluate(
-                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-            ).singleNodeValue;
+            const el = resolveNode(xp);
             return el && el.nodeType === 1 ? suggest(el) : null;
         } catch (e) {
             return null;
@@ -278,13 +454,29 @@ def _own_text(node: etree.Element) -> str:
     return (node.text or "") + "".join(child.tail or "" for child in node)
 
 
+def _is_open_shadow_root(node: etree.Element) -> bool:
+    return (
+        isinstance(node.tag, str)
+        and node.tag.lower() == "template"
+        and (node.attrib.get("shadowrootmode") or "").lower() == "open"
+    )
+
+
+def _is_skipped_web_tag(node: etree.Element) -> bool:
+    if not isinstance(node.tag, str):
+        return True
+    if _is_open_shadow_root(node):
+        return False
+    return node.tag.lower() in WEB_SKIP_TAGS
+
+
 class WebDomInspector:
     """lxml-side half of the web element sources; :meth:`_inspect_nodes` is the only browser round trip."""
 
     tree: Any = None
 
     def _inspect_nodes(
-        self, xpaths: List[Optional[str]], locate: List[Optional[str]]
+        self, xpaths: List[Any], locate: List[Any]
     ) -> Tuple[Optional[List[Optional[Dict[str, Any]]]], List[Optional[str]]]:
         """Rects for ``xpaths`` (``None`` if the batch failed) and a locator per aligned ``locate`` entry."""
         raise NotImplementedError
@@ -300,7 +492,7 @@ class WebDomInspector:
             nodes = [(node, candidate) for node, candidate in nodes if self._should_include_element(node, filter_config)]
         else:
             nodes = [(node, candidate) for node, candidate in nodes if candidate is not None]
-        xpaths = [self._build_simple_xpath(node) for node, _ in nodes]
+        xpaths = [self._build_node_spec(node) for node, _ in nodes]
         # Locating every node would be slow, so only the useful ones get a loc.
         locate = [xp if candidate is not None else None for (_, candidate), xp in zip(nodes, xpaths)]
         rects, locators = self._inspect_nodes(xpaths, locate)
@@ -326,7 +518,7 @@ class WebDomInspector:
             # If no text-like attribute, use tag name
             text, used_key = node.tag, None
 
-        xpath = self.get_xpath(node)
+        xpath = (locator or "") if self._has_open_shadow_ancestor(node) else self.get_xpath(node)
         extra = self._build_extra_metadata(node.attrib, used_key, node.tag)
 
         entry = {"text": text, "bounds": bounds, "xpath": xpath, "extra": extra}
@@ -388,6 +580,47 @@ class WebDomInspector:
             if value and len(index.matches(node.tag, ((attr, value),))) == 1:
                 return f"//{node.tag}[@{attr}={utils.xpath_literal(value)}]"
         return self._build_hierarchical_xpath(node)
+
+    @staticmethod
+    def _has_open_shadow_ancestor(node: etree.Element) -> bool:
+        return any(_is_open_shadow_root(anc) for anc in node.iterancestors())
+
+    def _shadow_scope(self, node: etree.Element) -> Any:
+        return next((anc for anc in node.iterancestors() if _is_open_shadow_root(anc)), self.tree)
+
+    @staticmethod
+    def _element_tag_index(node: etree.Element) -> int:
+        tag = node.tag.lower()
+        return sum(
+            1
+            for sib in node.itersiblings(preceding=True)
+            if isinstance(sib.tag, str) and sib.tag.lower() == tag
+        )
+
+    def _build_node_spec(self, node: etree.Element) -> Any:
+        """XPath string for light-DOM nodes, or [host_xpath, shadow_steps...] for shadow-DOM nodes."""
+        if node is None or not hasattr(node, "tag"):
+            return None
+        shadow_ancestors = [anc for anc in node.iterancestors() if _is_open_shadow_root(anc)]
+        if not shadow_ancestors:
+            return self._build_simple_xpath(node)
+        shadow_ancestors.reverse()
+        host = shadow_ancestors[0].getparent()
+        host_xpath = self._build_simple_xpath(host) if host is not None else None
+        if not host_xpath:
+            return None
+        segments = []
+        for idx, tmpl in enumerate(shadow_ancestors):
+            target = shadow_ancestors[idx + 1].getparent() if idx + 1 < len(shadow_ancestors) else node
+            steps = []
+            cur = target
+            while cur is not None and cur is not tmpl:
+                if isinstance(cur.tag, str):
+                    steps.append([cur.tag.lower(), self._element_tag_index(cur)])
+                cur = cur.getparent()
+            steps.reverse()
+            segments.append(steps)
+        return [host_xpath, *segments]
 
     def _try_text_content(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
         """
@@ -558,22 +791,30 @@ class WebDomInspector:
                 return val
         return self._label_for(node)
 
-    def _labels_by_target(self) -> dict[str, str]:
+    def _labels_by_target(self) -> dict[tuple[Any, str], str]:
         cache = getattr(self, "_label_cache", None)
         if cache is None or cache[0] is not self.tree:
-            labels: dict[str, str] = {}
+            labels: dict[tuple[Any, str], str] = {}
             for label in self.tree.iter("label") if self.tree is not None else ():
                 target = label.attrib.get("for")
-                if target and target not in labels:
-                    labels[target] = " ".join("".join(label.itertext()).split())
+                if target:
+                    key = (self._shadow_scope(label), target)
+                    if key not in labels:
+                        labels[key] = " ".join("".join(label.itertext()).split())
             cache = self._label_cache = (self.tree, labels)
         return cache[1]
 
     def _label_for(self, node: etree.Element) -> str:
-        named = self._labels_by_target().get(node.attrib.get("id") or "", "")
+        named = self._labels_by_target().get((self._shadow_scope(node), node.attrib.get("id") or ""), "")
         if named or (node.tag or "").lower() not in ("input", "select", "textarea"):
             return named
-        wrapper = next(node.iterancestors("label"), None)
+        wrapper = None
+        for anc in node.iterancestors():
+            if _is_open_shadow_root(anc):
+                break
+            if isinstance(anc.tag, str) and anc.tag.lower() == "label":
+                wrapper = anc
+                break
         if wrapper is not None:
             return " ".join("".join(wrapper.itertext()).split())
         # A bare checkbox or radio button is named by the text right after it.
@@ -600,7 +841,7 @@ class WebDomInspector:
         for child in node:
             if (
                 isinstance(child.tag, str)
-                and child.tag.lower() not in WEB_SKIP_TAGS
+                and not _is_skipped_web_tag(child)
                 and not self._web_element_actions(child)
             ):
                 self._collect_web_text(child, parts)
@@ -694,7 +935,7 @@ class WebDomInspector:
     def _web_line_text(self, node: etree.Element) -> str:
         parts = [node.text or ""]
         for child in node:
-            if isinstance(child.tag, str) and child.tag.lower() not in WEB_SKIP_TAGS and not self._web_is_hidden(child):
+            if isinstance(child.tag, str) and not _is_skipped_web_tag(child) and not self._web_is_hidden(child):
                 parts.append(self._web_line_text(child))
             parts.append(child.tail or "")
         return " ".join(parts)
@@ -704,7 +945,7 @@ class WebDomInspector:
 
     def _has_web_content_descendant(self, node: etree.Element) -> bool:
         for child in node.iterdescendants(etree.Element):
-            if child.tag.lower() in WEB_SKIP_TAGS:
+            if _is_skipped_web_tag(child):
                 continue
             if child.tag.lower() in WEB_MEDIA_TAGS or _has_word(_own_text(child)) or self._web_element_actions(child):
                 return True
@@ -718,7 +959,7 @@ class WebDomInspector:
             for node in self.tree.iter()
             if (candidate := self._compact_web_candidate(node)) is not None
         ]
-        xpaths = [self._build_simple_xpath(node) for node, _ in candidates]
+        xpaths = [self._build_node_spec(node) for node, _ in candidates]
         rects, locators = self._inspect_nodes(xpaths, xpaths)
         if rects is None:
             # Every entry needs bounds, so a failed batch would collapse to an empty list
@@ -769,6 +1010,9 @@ class WebDomInspector:
         Returns:
             True if element should be included, False otherwise
         """
+        if not isinstance(node.tag, str) or _is_open_shadow_root(node):
+            return False
+
         # Default behavior: show all elements when filter_config is None or empty
         if not filter_config or len(filter_config) == 0:
             return True
@@ -981,6 +1225,55 @@ class WebDomInspector:
         return extra
 
 
+SHADOW_DOM_HTML_JS = r"""
+() => {
+    if (!document.documentElement) return null;
+    const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+    let hasShadow = false;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (n.shadowRoot) { hasShadow = true; break; }
+    }
+    if (!hasShadow) return null;
+    const VOID = new Set([
+        'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+        'link', 'meta', 'param', 'source', 'track', 'wbr',
+    ]);
+    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const escAttr = (s) => esc(s).replace(/"/g, '&quot;');
+    const ser = (node) => {
+        if (node.nodeType === 3) return esc(node.nodeValue || '');
+        if (node.nodeType !== 1) return '';
+        const tag = node.tagName.toLowerCase();
+        if (tag === 'script' || tag === 'style' || tag === 'noscript') return `<${tag}></${tag}>`;
+        let attrs = '';
+        for (const a of node.attributes) attrs += ` ${a.name}="${escAttr(a.value)}"`;
+        if (VOID.has(tag)) return `<${tag}${attrs}>`;
+        let inner = '';
+        if (node.shadowRoot) {
+            inner += '<template shadowrootmode="open">';
+            for (const c of node.shadowRoot.childNodes) inner += ser(c);
+            inner += '</template>';
+        }
+        for (const c of node.childNodes) inner += ser(c);
+        return `<${tag}${attrs}>${inner}</${tag}>`;
+    };
+    return '<!DOCTYPE html>' + ser(document.documentElement);
+}
+"""
+
+
+def read_page_html(driver: Any, page: Any, log_prefix: str = "PlaywrightPageSource") -> str:
+    """Return full page HTML including open shadow roots, falling back to ``page.content()``."""
+    try:
+        shadow_html = driver.run(page.evaluate(SHADOW_DOM_HTML_JS))
+        if isinstance(shadow_html, str) and shadow_html:
+            return shadow_html
+    except Exception as e:
+        raise_if_session_dead(e)
+        internal_logger.debug("[%s] Shadow DOM snapshot failed, falling back to page.content(): %s", log_prefix, e)
+    return str(driver.run(page.content()))
+
+
 class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     """
     Playwright Page Source Element Source
@@ -1053,7 +1346,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
 
     def get_page_source(self) -> Tuple[str, str]:
         """
-        Returns full DOM HTML and timestamp.
+        Returns full DOM HTML (including open shadow roots) and timestamp.
         Returns:
             Tuple[str, str]: (page_source, timestamp)
         """
@@ -1061,7 +1354,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.driver.wait_for_page_settled()
         timestamp = utils.get_timestamp()
 
-        html: str = self.driver.run(page.content())
+        html = read_page_html(self.driver, page)
         internal_logger.debug(
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)
@@ -1106,7 +1399,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     # ---------------------------------------------------------
 
     def _inspect_nodes(
-        self, xpaths: List[Optional[str]], locate: List[Optional[str]]
+        self, xpaths: List[Any], locate: List[Any]
     ) -> Tuple[Optional[List[Optional[Dict[str, Any]]]], List[Optional[str]]]:
         page = self._require_page()
         rects = self._resolve_bounds_batch(page, xpaths)
@@ -1115,7 +1408,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return rects, self._suggest_locators(page, locate)
 
     def _resolve_bounds_batch(
-        self, page: Any, xpaths: List[Optional[str]]
+        self, page: Any, xpaths: List[Any]
     ) -> Optional[List[Optional[Dict[str, float]]]]:
         """Resolve bounding rects for every candidate xpath in one round trip.
 
@@ -1149,6 +1442,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         :param node: Element node
         :return: Tuple of (text_value, attribute_used) or (None, None)
         """
+        if self._has_open_shadow_ancestor(node):
+            return super()._try_inner_text(node)
         page = self._require_page()
         try:
             xpath = self._build_simple_xpath(node)
@@ -1166,7 +1461,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
 
         return None, None
 
-    def _suggest_locators(self, page: Any, xpaths: list[str | None]) -> list[str | None]:
+    def _suggest_locators(self, page: Any, xpaths: list[Any]) -> list[str | None]:
         try:
             return list(self.driver.run(page.evaluate(SUGGEST_LOCATORS_JS, xpaths)))
         except Exception as e:

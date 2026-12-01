@@ -569,3 +569,82 @@ def test_a_journey_answers_dialogs_uploads_files_and_saves_a_download(tmp_path):
     ])
     assert run_project(project, use_printer=False) is True
     assert (tmp_path / "execution_output" / "downloads" / "draft.csv").read_text() == "a,b\n1,2\n"
+
+
+async def test_mcp_session_lists_and_acts_on_elements_inside_open_shadow_roots(tmp_path):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+
+    page_file = tmp_path / "shadow.html"
+    page_file.write_text(
+        """<!DOCTYPE html>
+<html><body>
+  <button id="light-btn" onclick="document.getElementById('log').textContent='light'">Light</button>
+  <my-card id="c1"></my-card>
+  <my-card id="c2"></my-card>
+  <div id="log"></div>
+  <script>
+    const s1 = document.getElementById('c1').attachShadow({mode: 'open'});
+    s1.innerHTML = '<button id="shadow-save">Shadow Save</button><button class="act">Buy</button><inner-box></inner-box>';
+    s1.getElementById('shadow-save').onclick = () => { document.getElementById('log').textContent = 'saved'; };
+    s1.querySelector('.act').onclick = () => { document.getElementById('log').textContent = 'buy-c1'; };
+    const s1Nested = s1.querySelector('inner-box').attachShadow({mode: 'open'});
+    s1Nested.innerHTML = '<input placeholder="Shadow note"><button>Deep A</button><button>Deep B</button>';
+    s1Nested.querySelectorAll('button')[1].onclick = () => {
+      document.getElementById('log').textContent = 'deep:' + s1Nested.querySelector('input').value;
+    };
+    const s2 = document.getElementById('c2').attachShadow({mode: 'open'});
+    s2.innerHTML = '<button class="act">Buy</button>';
+    s2.querySelector('.act').onclick = () => { document.getElementById('log').textContent = 'buy-c2'; };
+  </script>
+</body></html>""",
+        encoding="utf-8",
+    )
+
+    async with fastmcp.Client(build_server()) as client:
+        started = await client.call_tool(
+            "start_session", {"driver": "playwright", "capabilities": {"headless": True}}
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            await client.call_tool(
+                "launch_app", {"session_id": session_id, "app_identifier": page_file.as_uri()}
+            )
+            resource = await client.read_resource(f"optics://session/{session_id}/elements")
+            compact = json.loads(resource[0].text)
+            screen = await client.read_resource(f"optics://session/{session_id}/screen_elements")
+            full = json.loads(screen[0].text)["elements"]
+            source = await client.read_resource(f"optics://session/{session_id}/source")
+            assert "Shadow Save" in source[0].text
+
+            by_label = {el["label"]: el.get("loc") for el in compact}
+            assert by_label["Light"] == "css=#light-btn"
+            assert by_label["Shadow Save"] == "css=#shadow-save"
+            assert by_label["Shadow note"] == 'css=input[placeholder="Shadow note"]'
+            assert by_label["Deep B"] is not None
+
+            buy_locs = [el.get("loc") for el in compact if el["label"] == "Buy"]
+            assert len(buy_locs) == 2
+            assert all(loc and loc.startswith("css=") for loc in buy_locs)
+            assert len(set(buy_locs)) == 2
+
+            assert {el.get("loc") for el in full} == {el.get("loc") for el in compact}
+
+            await client.call_tool(
+                "press_element", {"session_id": session_id, "element": by_label["Shadow Save"]}
+            )
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "saved"})
+
+            await client.call_tool("press_element", {"session_id": session_id, "element": buy_locs[1]})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "buy-c2"})
+
+            await client.call_tool(
+                "enter_text",
+                {"session_id": session_id, "element": by_label["Shadow note"], "text": "ok"},
+            )
+            await client.call_tool(
+                "press_element", {"session_id": session_id, "element": by_label["Deep B"]}
+            )
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "deep:ok"})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
