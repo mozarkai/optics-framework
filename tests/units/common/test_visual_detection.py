@@ -121,6 +121,18 @@ def test_ordinary_locator_does_not_initialize_or_call_visual_model():
     assert model.calls == []
 
 
+def test_visual_strategy_can_back_assertion_visibility():
+    model = FakeVisionModel(_found_box())
+    manager, _ = _manager(Phone([Node("Pay", (30, 40))]), model)
+
+    passed, _timestamp, _annotated = manager.assert_visibility(
+        ["visual:the blue Pay button"], "Visual", timeout=1, rule="any"
+    )
+
+    assert passed is True
+    assert len(model.calls) == 1
+
+
 def test_visual_not_found_does_not_return_click_coordinates():
     model = FakeVisionModel({
         "found": False,

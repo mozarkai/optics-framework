@@ -1052,6 +1052,9 @@ class StrategyManager:
                 )
             except Exception as e:
                 raise_if_session_dead(e)
+                # A visual-provider/configuration failure is not an element-not-found result.
+                if isinstance(strategy, VisualDetectionStrategy):
+                    raise
                 # A missing OCR engine explains nothing when a native lookup also ran.
                 if text_only or not _is_unconfigured_ocr(strategy):
                     last_error = e
@@ -1219,6 +1222,9 @@ class StrategyManager:
             hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
             raise_if_session_dead(e)
+            # Provider/configuration errors must be visible; do not turn them into a verification miss.
+            if isinstance(strategy, VisualDetectionStrategy):
+                raise
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
             state.last_exception = e
             state.strategies.remove(strategy)
