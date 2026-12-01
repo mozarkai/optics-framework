@@ -15,14 +15,23 @@ _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=
 # "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
 FRAME_PREFIX = "frame="
 FRAME_SEPARATOR = " >> "
-# Where a frame's viewport starts in its parent's, or null when the iframe does not show.
+# Where a frame's viewport starts in its parent's, or null when the iframe does not show. The path and
+# attributes are read in the same call, so they name the live iframe even if the page changed since a read.
 _FRAME_BOX_JS = """el => {
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return null;
+    const steps = [];
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+        let i = 1;
+        for (let p = n.previousElementSibling; p; p = p.previousElementSibling) i += p.tagName === n.tagName;
+        steps.unshift(`${n.tagName.toLowerCase()}[${i}]`);
+    }
     return {
         index: Array.from(el.ownerDocument.querySelectorAll('iframe, frame')).indexOf(el),
         x: r.x + el.clientLeft + parseFloat(s.paddingLeft),
         y: r.y + el.clientTop + parseFloat(s.paddingTop),
+        path: '/' + steps.join('/'),
+        attrs: Object.fromEntries(['id', 'name', 'src', 'title'].map((a) => [a, el.getAttribute(a) || ''])),
     };
 }"""
 # Other agent browsers' spellings of the same locators.
@@ -217,6 +226,8 @@ class ShownFrame:
     index: int  # among the parent document's iframe and frame elements, in document order
     x: float
     y: float
+    path: str  # the iframe's absolute xpath in its parent document, read with the offset
+    attrs: dict  # its id, name, src and title, to tell whether a parsed iframe node is this one
 
 
 async def shown_frames(page: Any) -> list[ShownFrame]:
@@ -228,7 +239,7 @@ async def shown_frames(page: Any) -> list[ShownFrame]:
         for frame in parent.child_frames:
             box = await _frame_box(frame)
             if box is not None:
-                shown.append(ShownFrame(frame, parent, box["index"], x + box["x"], y + box["y"]))
+                shown.append(ShownFrame(frame, parent, box["index"], x + box["x"], y + box["y"], box["path"], box["attrs"]))
                 pending.append((frame, x + box["x"], y + box["y"]))
     return shown
 
