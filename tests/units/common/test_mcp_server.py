@@ -69,6 +69,14 @@ def test_decode_screenshot_handles_data_url():
     assert mcp_server._decode_screenshot(data_url) == raw
 
 
+def test_a_bad_llm_config_stops_optics_mcp_from_starting(monkeypatch, capsys):
+    monkeypatch.setenv(expose_api.ENV_LLM_CONFIG, '{"claude": {}}')
+    monkeypatch.setattr(mcp_server, "build_server", lambda _toolset: pytest.fail("the server was built"))
+    with pytest.raises(SystemExit) as stop:
+        mcp_server.run_mcp_server("http")
+    assert (stop.value.code, expose_api.ENV_LLM_CONFIG in capsys.readouterr().err) == (1, True)
+
+
 def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
     from rich.console import Console
 
