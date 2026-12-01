@@ -9,6 +9,8 @@ from google.cloud.vision_v1 import ImageAnnotatorClient
 
 
 class GoogleVisionHelper(TextInterface):
+    runs_locally = False  # each read is a call to a remote service
+
     """
     Helper class for Optical Character Recognition (OCR) using EasyOCR.
 

@@ -56,6 +56,9 @@ class TextInterface(ABC):
     pixels returns the earlier result.
     """
 
+    # False for an engine that sends each frame to a remote service, so Optics never reads with it speculatively.
+    runs_locally = True
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         if "detect_text" in cls.__dict__:

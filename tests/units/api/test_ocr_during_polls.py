@@ -26,18 +26,20 @@ class PollingSource(PhoneSource):
 
     polls_for_element = True
 
-    def __init__(self, phone, driver, busy=False):
+    def __init__(self, phone, driver, busy=False, dom_from=0.0, capture_errors=()):
         super().__init__(phone, driver)
-        self.busy = busy
+        self.busy, self.dom_from, self.capture_errors = busy, dom_from, list(capture_errors)
 
     def locate(self, element, index=None):
         deadline = poll_wait.time.monotonic() + TIMEOUT_S
         while True:
-            found = super().locate(element, index)
+            found = super().locate(element, index) if poll_wait.time.now >= self.dom_from else None
             if found is not None or poll_wait.give_up(0.25, deadline):
                 return found
 
     def capture(self):
+        if self.capture_errors and poll_wait.time.now >= ocr_probe.HEAD_START_S:  # the probe's capture, not the step's
+            raise self.capture_errors.pop(0)
         frame = super().capture()
         if self.busy:  # a spinner in the corner: no two frames are equal
             frame[2:12, 2:12] = self.phone.captures % 255
@@ -57,12 +59,14 @@ def web(tmp_path, fake_time, monkeypatch):
 
     monkeypatch.setattr(PhoneOCR, "detect_text", counted)
 
-    def build(*nodes, busy=False):
+    def build(*nodes, extra_sources=(), remote=False, polling_cls=None, **polling):
         phone = Phone(list(nodes))
         config = Config(execution_output_path=str(tmp_path))
         builder = PhoneBuilder(phone, config, ocr=True)
+        builder._ocr.instances[0].runs_locally = not remote
         driver = builder._driver.instances[0]
-        builder._source = InstanceFallback([PollingSource(phone, driver, busy=busy)])
+        poller = (polling_cls or PollingSource)(phone, driver, **polling)
+        builder._source = InstanceFallback([poller, *(make(phone, driver) for make in extra_sources)])
         session = SimpleNamespace(optics=builder, modules=ModuleData(modules={}), elements=ElementData(),
                                   config_handler=ConfigHandler(config))
         return phone, build_keywords(session).action_keyword
@@ -105,4 +109,67 @@ def test_a_text_that_never_shows_reads_a_bounded_number_of_times(web):
 
     assert missed.value.code == Code.E0201
     assert phone.taps == []
-    assert len(web.reads) <= ocr_probe.MAX_READS + 1
+    assert len(web.reads) == ocr_probe.MAX_READS + 1  # the probe's reads, then the ladder's own
+
+
+def test_a_failed_screenshot_during_the_polls_does_not_end_the_web_lookup(web, monkeypatch):
+    phone, action = web.build(Node("Pay", PAY), dom_from=3.0, capture_errors=[RuntimeError("screenshot failed")])
+    monkeypatch.setattr(PhoneOCR, "detect_text", lambda self, frame: ("", []))  # only the DOM can find it, at 3 s
+
+    action.press_element("Pay")
+
+    assert phone.taps == [PAY]
+    assert web.clock.now >= 3.0
+
+
+def test_a_session_that_ends_during_the_polls_stops_the_step(web):
+    phone, action = web.build(Node("Pay", PAY, ocr=True), capture_errors=[OpticsError(Code.E0106, "the session ended")])
+
+    with pytest.raises(OpticsError) as caught:
+        action.press_element("Pay")
+
+    assert caught.value.code == Code.E0106
+    assert phone.taps == []
+
+
+class FindOnlySource(PollingSource):
+    """Playwright's find-element source: it polls, but takes no screenshots (OCR runs on a later source)."""
+
+    def capture(self):
+        raise NotImplementedError
+
+
+class PageSource(PhoneSource):
+    """A page-source lookup that answers at once and finds ``Pay``; it also captures, so OCR runs on it."""
+
+    def locate(self, element, index=None):
+        return Node("Pay", PAY)
+
+
+def test_after_a_failed_act_the_screen_is_read_again(web):
+    phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=FindOnlySource, extra_sources=[PageSource],
+                              dom_from=TIMEOUT_S * 2)
+    taps = phone.tap
+    failures = [RuntimeError("the page moved under the press")]
+
+    def tap(x, y):
+        if failures:
+            phone.taps.append((x, y))
+            raise failures.pop()
+        return taps(x, y)
+
+    phone.tap = tap
+
+    action.press_element("Pay")
+
+    assert phone.taps == [PAY, PAY]
+    assert len(web.reads) == 2  # the probe's read during the polls, then a fresh read after the failed act
+
+
+def test_a_cloud_ocr_engine_is_not_read_speculatively(web):
+    phone, action = web.build(Node("Pay", PAY, ocr=True), remote=True)
+
+    action.press_element("Pay")
+
+    assert phone.taps == [PAY]
+    assert web.reads == [pytest.approx(TIMEOUT_S, abs=0.1)]

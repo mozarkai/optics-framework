@@ -59,9 +59,9 @@ class Screen:
         return ScreenHit(frame, (60, 50), BOX) if frame[50, 60, 0] == 0 else None
 
 
-def _wait_until_given_up(probe, polls=100):
+def _wait_until_given_up(probe, polls=100, left=60.0):
     for poll in range(polls):
-        if probe.wait(0.25):
+        if probe.wait(0.25, left):
             return poll
     return None
 
@@ -70,7 +70,7 @@ def test_no_read_before_the_head_start(clock):
     screen = Screen(_with_text(_frame()))
     probe = OcrProbe(screen.capture, screen.recognise)
 
-    assert not probe.wait(0.25)
+    assert not probe.wait(0.25, 60.0)
     assert screen.captures == 0
 
 
@@ -145,3 +145,72 @@ def test_every_probe_reads_on_the_same_worker_thread(clock):
 
     assert len(threads) == 3
     assert len(set(threads)) == 1
+
+
+def test_a_capture_that_fails_is_a_miss_not_an_error(clock):
+    screen = Screen(_with_text(_frame()))
+    failures = [RuntimeError("screenshot failed once")]
+
+    def flaky():
+        if failures:
+            raise failures.pop()
+        return screen.capture()
+
+    probe = OcrProbe(flaky, screen.recognise)
+
+    assert _wait_until_given_up(probe) is not None
+    probe.close()
+
+
+def test_a_capture_that_finds_the_session_dead_stops_the_lookup(clock):
+    from optics_framework.common.error import Code, OpticsError
+
+    def dead():
+        raise OpticsError(Code.E0106, "the session ended")
+
+    probe = OcrProbe(dead, Screen(_frame()).recognise)
+
+    with pytest.raises(OpticsError) as caught:
+        _wait_until_given_up(probe)
+    assert caught.value.code == Code.E0106
+
+
+def test_no_read_starts_when_the_lookup_ends_before_it_could_finish(clock):
+    screen = Screen(_frame())
+
+    def slow(frame):
+        clock.now += 2.0  # this engine takes two seconds a read
+        return screen.recognise(frame)
+
+    probe = OcrProbe(screen.capture, slow)
+    while screen.reads == 0:  # the read's (empty) result is taken in the same wait
+        probe.wait(0.25, 60.0)
+    reads = screen.reads
+
+    for _ in range(40):
+        probe.wait(0.25, 1.0)  # one second left: a two-second read cannot finish in time
+    probe.close()
+
+    assert reads == 1
+    assert screen.reads == reads
+
+
+def test_a_read_still_running_when_the_lookup_ends_is_finished_and_kept(clock):
+    import threading
+
+    release = threading.Event()
+    screen = Screen(_with_text(_frame()))
+
+    def held(frame):
+        release.wait(5)
+        return screen.recognise(frame)
+
+    probe = OcrProbe(screen.capture, held)
+    while screen.captures == 0:
+        probe.wait(0.25, 60.0)
+    assert probe.hit is None
+
+    release.set()
+    probe.finish()
+
+    assert probe.hit is not None

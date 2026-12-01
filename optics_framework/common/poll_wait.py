@@ -5,8 +5,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-# Called with the seconds to pause; returns True when the lookup should give up because the element was found elsewhere.
-Waiter = Callable[[float], bool]
+# Called with the seconds to pause and the seconds left before the deadline; returns True when the lookup should give
+# up because the element was found elsewhere.
+Waiter = Callable[[float, float], bool]
 
 _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
 
@@ -23,13 +24,13 @@ def during(waiter: Waiter) -> Iterator[None]:
 
 def give_up(interval: float, deadline: float) -> bool:
     """After a poll that missed: True once ``deadline`` (``time.monotonic``) has passed or the waiter found the element;
-    otherwise pause up to ``interval`` (never past the deadline) and return False."""
+    otherwise pause and return False. Without a waiter the pause is ``interval``, as before; a waiter's pause stops at
+    the deadline."""
     left = deadline - time.monotonic()
     if left <= 0:
         return True
-    pause = min(interval, left)
     waiter = _waiter.get()
     if waiter is None:
-        time.sleep(pause)
+        time.sleep(interval)
         return False
-    return waiter(pause)
+    return waiter(min(interval, left), left)

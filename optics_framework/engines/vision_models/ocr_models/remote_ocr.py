@@ -10,6 +10,8 @@ from optics_framework.common.logging_config import internal_logger
 
 
 class RemoteOCR(TextInterface):
+    runs_locally = False  # each read is a call to a remote service
+
     DEPENDENCY_TYPE = "text_detection"
     NAME = "remote_ocr"
 
