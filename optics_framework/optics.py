@@ -14,6 +14,7 @@ from functools import wraps
 import inspect
 import json
 import os
+import re
 from pathlib import Path
 import yaml
 from optics_framework.common.logging_config import internal_logger
@@ -28,7 +29,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import SessionManager
-from optics_framework.api.keywords import build_keywords
+from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -1371,3 +1372,38 @@ class Optics:
     ) -> None:
         """Clean up on context exit."""
         self.quit()
+
+
+_SDK_INTERNAL_KEYWORDS = frozenset({"execute_module", "initialise_setup"})
+
+
+def _component_name(api_class: type) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", api_class.__name__).lower()
+
+
+def _sdk_keyword(name: str, method: Callable[..., Any], component_name: str) -> Callable[..., Any]:
+    @wraps(method)
+    def invoke(self: Optics, *args: Any, **kwargs: Any) -> Any:
+        component = getattr(self, component_name, None)
+        if component is None:
+            raise ValueError(INVALID_SETUP)
+        return getattr(component, name)(*args, **kwargs)
+
+    return keyword(name.replace("_", " ").title())(invoke)
+
+
+def _install_api_keywords(facade: type, sources: tuple[type, ...]) -> None:
+    """Expose API methods on the SDK/Robot facade unless it already adapts that method."""
+    for api_class in sources:
+        component_name = _component_name(api_class)
+        for name, method in inspect.getmembers(api_class, predicate=callable):
+            if (
+                name.startswith("_")
+                or name in _SDK_INTERNAL_KEYWORDS
+                or hasattr(facade, name)
+            ):
+                continue
+            setattr(facade, name, _sdk_keyword(name, method, component_name))
+
+
+_install_api_keywords(Optics, KEYWORD_SOURCES)

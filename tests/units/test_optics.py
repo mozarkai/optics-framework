@@ -1,9 +1,13 @@
 """End-to-end smoke tests for the public ``Optics`` SDK facade."""
+
+import inspect
 import os
+from unittest.mock import Mock
 
 import pytest
 import yaml
 
+from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.optics import Optics
 from tests.units.popup_helpers import rule, rule_dict
@@ -38,6 +42,20 @@ def test_setup_from_file_keeps_every_config_key(tmp_path):
     optics.setup_from_file(str(path))
     assert {key: getattr(optics.config, key) for key in FIELDS_BEYOND_THE_SOURCES} == FIELDS_BEYOND_THE_SOURCES
     optics.quit()
+
+
+def test_sdk_facade_preserves_generated_keyword_signature():
+    assert inspect.signature(Optics.press_checkbox) == inspect.signature(ActionKeyword.press_checkbox)
+    assert Optics.press_checkbox.__wrapped__ is ActionKeyword.press_checkbox
+
+
+def test_sdk_facade_dispatches_generated_api_keyword():
+    optics = Optics()
+    optics.action_keyword = Mock()
+    optics.action_keyword.press_checkbox.return_value = "pressed"
+
+    assert optics.press_checkbox("Agree") == "pressed"
+    optics.action_keyword.press_checkbox.assert_called_once_with("Agree")
 
 
 def test_a_second_setup_ends_the_first_session(optics):
