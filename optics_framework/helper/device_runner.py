@@ -315,10 +315,12 @@ class _LockedStream:
     def __init__(self, target: Any, lock: threading.Lock) -> None:
         self._target = target
         self._lock = lock
+        self._console = Console(file=target, markup=False, highlight=False, emoji=False, soft_wrap=True, color_system=None)
 
     def write(self, data: str) -> int:
         with self._lock:
-            return self._target.write(data)
+            self._console.print(data, end="")
+        return len(data)
 
     def flush(self) -> None:
         with self._lock:
