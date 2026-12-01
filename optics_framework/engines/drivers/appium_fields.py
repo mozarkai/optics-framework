@@ -52,8 +52,35 @@ def field_for(root: Any, caption: Any) -> Optional[Any]:
     for container in caption.iterancestors():
         inside = [node for node in container.iter() if is_field(_tag(node))]
         if inside:
-            return inside[0] if len(inside) == 1 else None
+            return inside[0] if len(inside) == 1 else _laid_out_with(caption, inside)
     return None
+
+
+def _laid_out_with(caption: Any, fields: list) -> Optional[Any]:
+    """The field on the caption's row to its right, else the nearest one under it, as forms lay a label and its field out."""
+    box = _bounds(caption)
+    if box is None:
+        return None
+    placed = [(field, b) for field in fields if (b := _bounds(field))]
+    nearest = _nearest(placed, box, _gap_beside) or _nearest(placed, box, _gap_under)
+    return nearest[0] if len(nearest) == 1 else None
+
+
+def _gap_beside(caption: tuple, field: tuple) -> Optional[int]:
+    _, top, right, bottom = caption
+    return field[0] - right if field[1] < bottom and top < field[3] and field[0] >= right - 1 else None
+
+
+def _gap_under(caption: tuple, field: tuple) -> Optional[int]:
+    left, _, right, bottom = caption
+    return field[1] - bottom if field[1] >= bottom - 1 and field[0] < right and left < field[2] else None
+
+
+def _nearest(placed: list, caption: tuple, gap: Any) -> list:
+    """The fields closest to the caption by ``gap``, several when they are as close."""
+    found = [(g, field) for field, b in placed if (g := gap(caption, b)) is not None]
+    best = min((g for g, _ in found), default=None)
+    return [field for g, field in found if g == best]
 
 
 def absolute_xpath(node: Any) -> str:
