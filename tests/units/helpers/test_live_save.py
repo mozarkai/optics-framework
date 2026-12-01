@@ -6,6 +6,7 @@ import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.common.runner.data_reader import CSVDataReader
 from optics_framework.helper.live import LiveController, SaveConflictError
 
 
@@ -81,3 +82,22 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+def test_save_puts_new_elements_in_existing_columns(tmp_path):
+    elements_path = _seed_elements_csv(
+        tmp_path,
+        "\ufeffNotes,Element_ID_xpath,Element_Name,Element_ID_css\n"
+        "Existing note,//h1,Heading,h1",
+    )
+    controller = _Controller(str(tmp_path), ElementData(elements={
+        "Submit_Button": ["//button", "button"],
+    }))
+    controller.recorded = [("launch_app", [])]
+
+    controller.save("TC", "mod")
+
+    assert CSVDataReader().read_elements(elements_path) == {
+        "Heading": ["//h1", "h1"],
+        "Submit_Button": ["//button", "button"],
+    }
