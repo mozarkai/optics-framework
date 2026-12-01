@@ -36,6 +36,12 @@ TV_PAGE = PROD_HEAD + """<body style="margin:0">
   <div style="visibility:hidden"><p id="ghost">Ghost</p><p id="back" style="visibility:visible">Back</p></div>
   <div id="edge" tabindex="0" style="position:absolute;left:-20px;top:900px;width:100px;height:40px">Edge</div>
   <p hidden>Again</p><p id="again-1">Again</p><p id="again-2">Again</p>
+  <div style="display:none" aria-label="Settings"></div><button id="settings" aria-label="Settings">*</button>
+  <button id="play" name="act">Play now</button><button id="stop" name="act">Stop</button>
+  <svg aria-label="Close" width="10" height="10"></svg><b id="close-1" aria-label="Close">x</b><b id="close-2" aria-label="Close">y</b>
+  <p>1/2</p><button id="two">2</button>
+  <div id="far" style="position:absolute;left:3000px;top:0;width:100px;height:40px">Far away</div>
+  <div id="stale" focused="true" bounds="[1,1][2,2]">Stale</div>
 </section>
 </body></html>"""
 
@@ -119,8 +125,20 @@ def test_a_hidden_node_stays_for_xpath_to_count_but_shows_nothing(browser_page):
     assert hidden.get("bounds") is None
 
 
-def test_the_focused_node_is_marked(browser_page):
-    assert [node.get("id") for node in snapshot(browser_page).iterfind(".//*[@focused='true']")] == ["tile-3"]
+def focused_ids(page) -> list:
+    return [node.get("id") for node in snapshot(page).iterfind(".//*[@focused='true']")]
+
+
+def test_the_focused_node_is_marked_and_the_pages_own_focus_attribute_is_not(browser_page):
+    assert focused_ids(browser_page) == ["tile-3"]
+
+
+def test_nothing_is_marked_focused_when_only_the_body_has_focus(browser_page):
+    browser_page.evaluate("document.activeElement.blur()")
+    try:
+        assert focused_ids(browser_page) == []
+    finally:
+        browser_page.focus("#tile-3")
 
 
 def test_names_and_values_xml_cannot_hold_are_left_out_not_altered(browser_page):
@@ -145,14 +163,33 @@ def test_an_invisible_node_shows_nothing_but_a_child_made_visible_again_does(bro
     assert back.get("bounds")
 
 
+def located(page, words: str) -> list:
+    """What a text locator for ``words`` finds in the app."""
+    helper = tv_helper(page)
+    match = helper.get_locator_and_strategy(words, strict=True)
+    return live(page, helper.get_view_locator(match["strategy"], match["locator"]))
+
+
 def test_a_text_locator_names_a_node_the_app_has(browser_page):
+    assert tv_helper(browser_page).get_locator_and_strategy("Home", strict=True)["strategy"] == DOM_TEXT
+    assert located(browser_page, "Home") == ["DIV"]
+    assert located(browser_page, "Search titles") == ["INPUT"]
+
+
+@pytest.mark.parametrize(("words", "node"), [
+    ("Watch now!", "watch"),  # its words as the element list shows them
+    ("Settings", "settings"),  # not the closed menu named the same
+    ("Stop", "stop"),  # not the first button sharing its name
+    ("2", "two"),  # not the pager reading 1/2
+])
+def test_a_text_locator_finds_the_node_the_element_list_shows(browser_page, words, node):
+    assert located(browser_page, words) == [node]
+
+
+def test_the_nth_label_match_counts_only_what_the_snapshot_holds(browser_page):
     helper = tv_helper(browser_page)
-    home = helper.get_locator_and_strategy("Home", strict=True)
-    assert home["strategy"] == DOM_TEXT
-    assert live(browser_page, helper.get_view_locator(home["strategy"], home["locator"])) == ["DIV"]
-    search = helper.get_locator_and_strategy("Search titles", strict=True)
-    assert search["strategy"] == "placeholder"
-    assert live(browser_page, helper.get_view_locator(search["strategy"], search["locator"])) == ["INPUT"]
+    second = helper.get_locator_and_strategy_using_index("Close", 1, strict=True)
+    assert live(browser_page, helper.nth_view_locator(second["strategy"], second["locator"], second["occurrence"])) == ["close-2"]
 
 
 def test_the_nth_text_match_skips_a_hidden_copy_the_app_still_counts(browser_page):
@@ -162,13 +199,14 @@ def test_the_nth_text_match_skips_a_hidden_copy_the_app_still_counts(browser_pag
     assert live(browser_page, helper.nth_view_locator(second["strategy"], second["locator"], second["occurrence"])) == ["again-2"]
 
 
-def test_presence_reads_a_tv_nodes_text_and_labels_but_not_what_is_hidden(browser_page):
+@pytest.mark.parametrize(("words", "present"), [
+    ("Home", True), ("Search titles", True), ("Ghost", False), ("Far away", False), ("Hidden menu", False),
+])
+def test_presence_reads_a_tv_nodes_text_and_labels_but_not_what_is_off_screen(browser_page, words, present):
     source = AppiumPageSource.__new__(AppiumPageSource)
     source.root = snapshot(browser_page)
     source.tree = etree.ElementTree(source.root)
-    assert source._search_single_text("Home", strict=True)
-    assert source._search_single_text("Search titles", strict=True)
-    assert not source._search_single_text("Ghost")
+    assert source.ui_text_search([words], strict=True) is present
 
 
 def test_the_compact_list_names_a_tv_pages_controls(browser_page):
