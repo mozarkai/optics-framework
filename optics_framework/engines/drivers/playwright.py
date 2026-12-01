@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections import deque
+import math
 import os
 import pathlib
 import re
@@ -326,35 +327,50 @@ class Playwright(DriverInterface):
     def _on_response(self, response: Response):
         self._responses.append(response)
 
-    def wait_for_network_response(self, url_pattern: str, timeout_s: float = 10.0, event_name: Optional[str] = None) -> dict:
+    def wait_for_network_response(self, url_pattern: str, timeout_s: float = 10.0, *, include_body: bool = True) -> dict:
+        if not math.isfinite(timeout_s) or timeout_s < 0:
+            raise OpticsError(Code.E0403, "Network response timeout must be a finite, non-negative number of seconds.")
         return self.run(
-            self._wait_for_network_response_async(url_pattern, timeout_s),
+            self._wait_for_network_response_async(url_pattern, timeout_s, include_body),
             timeout_s=self._call_budget_s(timeout_s),
-            event_name=event_name,
         )
 
-    async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float) -> dict:
+    async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float, include_body: bool) -> dict:
         try:
             pattern = re.compile(url_pattern)
         except re.error as e:
-            raise OpticsError(Code.E0201, f"'{url_pattern}' is not a valid URL pattern: {e}") from e
+            raise OpticsError(Code.E0403, f"'{url_pattern}' is not a valid URL pattern: {e}") from e
         deadline = time.monotonic() + timeout_s
         while True:
             matched = next((r for r in reversed(self._responses) if pattern.search(r.url)), None)
             if matched is not None:
-                return await self._read_response(matched)
+                return await self._read_response(matched, include_body, max(0, deadline - time.monotonic()))
             if time.monotonic() >= deadline:
                 seen = [r.url for r in list(self._responses)[-5:]]
                 raise OpticsError(
                     Code.E0401,
                     f"No network response matching '{url_pattern}' arrived within {timeout_s:g}s. The page got: {', '.join(repr(u) for u in seen) or 'none'}.",
                 )
-            await asyncio.sleep(_RESPONSE_POLL_S)
+            await asyncio.sleep(min(_RESPONSE_POLL_S, max(0, deadline - time.monotonic())))
 
     @staticmethod
-    async def _read_response(response: Response) -> dict:
+    async def _read_response(response: Response, include_body: bool, remaining_s: float) -> dict:
+        result: dict[str, Any] = {
+            "url": response.url,
+            "method": response.request.method,
+            "status_code": response.status,
+            "headers": dict(response.headers),
+            "body": None,
+        }
+        if not include_body:
+            return result
         try:
-            raw = await response.body()
+            raw = await asyncio.wait_for(response.body(), timeout=remaining_s)
+        except asyncio.TimeoutError as e:
+            raise OpticsError(
+                Code.E0401,
+                f"Response '{response.url}' body did not finish within the network response timeout. Use include_body=false for status and headers of an open stream.",
+            ) from e
         except Exception as e:
             internal_logger.debug("[Playwright] The body of %s could not be read: %s", response.url, e)
             raw = b""
@@ -365,13 +381,7 @@ class Playwright(DriverInterface):
             body = json.loads(text)
         except (ValueError, TypeError):
             pass
-        result: dict[str, Any] = {
-            "url": response.url,
-            "method": response.request.method,
-            "status_code": response.status,
-            "headers": dict(response.headers),
-            "body": body,
-        }
+        result["body"] = body
         if truncated:
             result["body_truncated"] = True
         return result
@@ -1035,6 +1045,7 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._responses.clear()
         try:
             if browser is not None:
                 await browser.close()
@@ -1055,6 +1066,8 @@ class Playwright(DriverInterface):
                     await pw.stop()
             except Exception as e:
                 internal_logger.warning("[Playwright] Error stopping Playwright: %s", e)
+            finally:
+                self._responses.clear()
 
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")

@@ -1353,6 +1353,8 @@ class Optics:
         timeout: Optional[fallback_str] = None,
         event_name: Optional[fallback_str] = None,
         store_as: Optional[str] = None,
+        *,
+        include_body: Optional[fallback_str] = None,
     ) -> dict:
         """Wait for a network response the page gets, check its status and data, and return it."""
         if not self.verifier:
@@ -1364,6 +1366,7 @@ class Optics:
             timeout=cast(str, timeout or "10"),
             event_name=cast(Optional[str], event_name),
             store_as=store_as,
+            include_body=cast(str, include_body if include_body is not None else "true"),
         )
 
     @keyword("Quit")

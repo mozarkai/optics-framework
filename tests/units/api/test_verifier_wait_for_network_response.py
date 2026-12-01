@@ -34,11 +34,11 @@ class StubNetDriver:
         self.response, self.failure = response, failure
         self.calls = []
 
-    def wait_for_network_response(self, url_pattern, timeout_s):
-        self.calls.append((url_pattern, timeout_s))
+    def wait_for_network_response(self, url_pattern, timeout_s, *, include_body=True):
+        self.calls.append((url_pattern, timeout_s, include_body))
         if self.failure is not None:
             raise self.failure
-        return dict(self.response)
+        return {**self.response, "body": self.response["body"] if include_body else None}
 
 
 def verifier(tmp_path, driver):
@@ -52,7 +52,7 @@ def test_the_response_the_driver_saw_is_returned(tmp_path):
     found = verifier(tmp_path, driver).wait_for_network_response("api/user")
     assert found["url"] == "https://app.test/api/user"
     assert found["body"] == {"name": "Ada"}
-    assert driver.calls == [("api/user", 10.0)]
+    assert driver.calls == [("api/user", 10.0, True)]
 
 
 def test_a_matching_status_passes(tmp_path):
@@ -67,8 +67,10 @@ def test_a_wrong_status_fails(tmp_path):
     )
 
 
-def test_a_body_holding_the_text_passes(tmp_path):
-    verifier(tmp_path, StubNetDriver()).wait_for_network_response("api/user", body_contains='"name": "Ada"')
+@pytest.mark.parametrize("body, text", [({"name": "Ada"}, '"name": "Ada"'), ({"name": "José"}, "José"), ("hello 世界", "世界")])
+def test_a_body_holding_the_text_passes(tmp_path, body, text):
+    found = verifier(tmp_path, StubNetDriver({**RESPONSE, "body": body})).wait_for_network_response("api/user", body_contains=text)
+    assert found["body"] == body
 
 
 def test_a_body_without_the_text_fails(tmp_path):
@@ -94,3 +96,25 @@ def test_a_driver_that_cannot_watch_fails_the_step(tmp_path):
         Code.E0105,
         "'wait_for_network_response' is not supported by the PhoneDriver driver.",
     )
+
+
+
+def test_metadata_only_waits_can_still_check_status_and_store_headers(tmp_path):
+    built = verifier(tmp_path, StubNetDriver())
+    built.session = SimpleNamespace(elements=ElementData())
+    found = built.wait_for_network_response("api/user", status="200", include_body="false", store_as="metadata")
+    assert found["body"] is None
+    assert found["headers"] == {"content-type": "application/json"}
+    assert json.loads(built.session.elements.get_element("metadata")[0])["body"] is None
+
+
+@pytest.mark.parametrize("params", [
+    {"body_contains": "Ada", "include_body": "false"}, {"timeout": "invalid"}, {"status": "invalid"},
+])
+def test_invalid_checks_fail_before_waiting_for_a_response(tmp_path, params):
+    driver = StubNetDriver()
+    built = verifier(tmp_path, driver)
+    with pytest.raises(OpticsError, match="requires|must be") as failure:
+        built.wait_for_network_response("api/user", **params)
+    assert failure.value.code == Code.E0403
+    assert driver.calls == []

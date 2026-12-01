@@ -601,6 +601,8 @@ class Verifier:
         body_contains: str = "",
         timeout: str = "10",
         event_name: Optional[str] = None,
+        *,
+        include_body: str = "true",
     ) -> dict:
         """
         Waits for a response the page itself gets, then checks its status and data.
@@ -609,23 +611,35 @@ class Verifier:
         returned; keep it with ``store_as`` when a later step reads its values. The step fails
         when no response matches within ``timeout`` seconds, when ``status`` is given and the
         response's status code is not it, or when ``body_contains`` is given and the response
-        body does not hold it.
+        body does not hold it. The timeout covers both matching and reading the body.
+        For open streams such as server-sent events, use ``include_body=false`` to
+        return status and headers immediately, with ``body`` set to null.
+        Body-dependent checks wait for completion and fail if the timeout expires.
 
         :param url_pattern: The URL, or a regular expression matching it.
         :param status: The expected HTTP status code, when it must be checked.
         :param body_contains: Text the response body must hold, when it must be checked.
         :param timeout: The seconds to wait for the response.
         :param event_name: The event triggering the wait, if any.
+        :param include_body: Whether to read the completed body (true by default); false for metadata only.
         :return: The response as a dict of url, method, status_code, headers and body.
         """
-        response = self.driver.wait_for_network_response(url_pattern, float(timeout))
-        if status and response["status_code"] != int(status):
+        read_body = utils.to_bool(include_body, default=True)
+        if body_contains and not read_body:
+            raise OpticsError(Code.E0403, "body_contains requires include_body=true.")
+        try:
+            timeout_s = float(timeout)
+            expected_status = int(status) if status else None
+        except (TypeError, ValueError) as e:
+            raise OpticsError(Code.E0403, "Network response timeout must be a number and status must be an integer.") from e
+        response = self.driver.wait_for_network_response(url_pattern, timeout_s, include_body=read_body)
+        if expected_status is not None and response["status_code"] != expected_status:
             raise OpticsError(
                 Code.E0401,
-                message=f"Response '{response['url']}' returned {response['status_code']}, expected {int(status)}.",
+                message=f"Response '{response['url']}' returned {response['status_code']}, expected {expected_status}.",
             )
         body = response["body"]
-        body_text = body if isinstance(body, str) else json.dumps(body)
+        body_text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
         if body_contains and body_contains not in body_text:
             raise OpticsError(
                 Code.E0401,
