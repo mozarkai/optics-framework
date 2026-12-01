@@ -85,3 +85,45 @@ def test_optics_clipboard_keywords_raise_e0105_when_driver_lacks_them(method, ar
         assert excinfo.value.code == Code.E0105
     finally:
         optics.quit()
+
+
+class _HostClipboard(DriverInterface):
+    """A driver whose clipboard is ``host``'s or its own; it keeps the clipboard calls that reached it."""
+
+    def __init__(self, host):
+        self.host, self.calls = host, []
+
+    def uses_host_clipboard(self):
+        return self.host
+
+    def get_clipboard_text(self):
+        self.calls.append("get")
+        return "REF-2026"
+
+    def set_clipboard_text(self, text, event_name=None):
+        self.calls.append("set")
+
+
+_HostClipboard.__abstractmethods__ = frozenset()
+
+
+@pytest.mark.parametrize(("remote", "host", "refused"), [
+    (True, True, True),
+    (True, False, False),
+    (False, True, False),
+], ids=["remote, headed", "remote, headless", "local, headed"])
+@pytest.mark.parametrize("use", [lambda o: o.get_clipboard_text(), lambda o: o.set_clipboard_text("x")], ids=["get", "set"])
+def test_a_remote_session_cannot_reach_the_servers_own_clipboard(optics, remote, host, refused, use):
+    _, facade = optics()
+    driver = _HostClipboard(host)
+    facade.action_keyword.driver = driver
+    facade.action_keyword._config.remote_caller = remote
+
+    if refused:
+        with pytest.raises(OpticsError) as refusal:
+            use(facade)
+        assert refusal.value.code == Code.E0501
+        assert driver.calls == []
+    else:
+        use(facade)
+        assert len(driver.calls) == 1

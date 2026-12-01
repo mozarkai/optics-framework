@@ -18,7 +18,7 @@ from optics_framework.common.strategies import (
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import keyword_outcome, test_context, utils
-from optics_framework.common.caller_policy import refuse_server_read
+from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
@@ -1408,11 +1408,13 @@ class ActionKeyword:
         """
         Read plaintext text from the device clipboard.
 
-        Supported on Appium Android and iOS sessions, and Playwright sessions in Chromium or WebKit.
-        Other drivers and browsers raise E0105.
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
+        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
+        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
         Use ``store_as`` with a secret-named variable (for example ``api_token``) so the
         value is masked in logs and reports.
         """
+        refuse_host_clipboard(self._config, self.driver)
         internal_logger.info("Reading clipboard text")
         return self.driver.get_clipboard_text()
 
@@ -1420,11 +1422,13 @@ class ActionKeyword:
         """
         Put plaintext text on the device clipboard.
 
-        Supported on Appium Android and iOS sessions, and Playwright sessions in Chromium or WebKit.
-        Other drivers and browsers raise E0105.
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
+        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
+        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
         Prefix a secret with ``@:`` (for example ``@:invite_token``) so it is masked
         in logs and reports.
         """
+        refuse_host_clipboard(self._config, self.driver)
         register_marked_secret(text)
         content = utils.strip_sensitive_prefix(text)
         if is_secret_value(text):

@@ -139,3 +139,12 @@ def test_a_clipboard_clean_up_that_hangs_still_closes_the_browser():
     driver.terminate()
 
     assert browser.closed is True
+
+
+@pytest.mark.parametrize(("capabilities", "host"), [
+    ({"headless": True}, False),
+    ({}, True),
+    ({"headless": True, "app": "app.js"}, True),
+], ids=["headless", "headed", "electron"])
+def test_only_a_headed_browser_or_an_app_uses_its_machine_clipboard(capabilities, host):
+    assert Playwright({"capabilities": capabilities}).uses_host_clipboard() is host

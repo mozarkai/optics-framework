@@ -22,6 +22,15 @@ def refuse_server_read(config: Any, what: str) -> None:
         raise OpticsError(Code.E0501, f"{what} reads the server's files or environment; a remote session must send the data itself")
 
 
+def refuse_host_clipboard(config: Any, driver: Any) -> None:
+    """Refuse a remote caller the clipboard of a headed browser: it is the server machine's own, secrets included."""
+    if _is_remote(config) and driver.uses_host_clipboard():
+        raise OpticsError(
+            Code.E0501,
+            "A remote session cannot use the clipboard of a headed browser, which is the server's own; run it headless",
+        )
+
+
 def _local_scheme(target: Any) -> str | None:
     """The scheme of a URL that opens a local resource of the browser's machine, else None."""
     if not isinstance(target, str):

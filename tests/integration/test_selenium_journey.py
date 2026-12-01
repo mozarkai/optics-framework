@@ -199,3 +199,19 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",
+        "Press Element,Copy code",
+        "Assert Presence,Copied",
+        "Get Clipboard Text,store_as=copied",
+        "Assert Equality,${copied},REF-2026",
+        "Set Clipboard Text,WELCOME2026",
+        "Press Element,Paste",
+        "Assert Presence,Pasted",
+        "Assert Text,css=#code,WELCOME2026,2",
+    ])
+
+    assert run_project(project, use_printer=False) is True

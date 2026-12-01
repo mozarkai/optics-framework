@@ -322,6 +322,10 @@ class DriverInterface(ABC):
         """Put plaintext ``text`` on the device clipboard."""
         self._unsupported("set_clipboard_text")
 
+    def uses_host_clipboard(self) -> bool:
+        """Whether the session's clipboard is the one of the machine the driver runs on, as a headed browser's is."""
+        return False
+
     def device_platform(self) -> Optional[str]:
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None
