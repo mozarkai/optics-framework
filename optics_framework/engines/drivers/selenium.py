@@ -21,6 +21,13 @@ class SeleniumDriver(DriverInterface):
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
+    _SPECIAL_KEYS = {
+        SpecialKey.ENTER: Keys.ENTER,
+        SpecialKey.TAB: Keys.TAB,
+        SpecialKey.BACKSPACE: Keys.BACKSPACE,
+        SpecialKey.SPACE: Keys.SPACE,
+        SpecialKey.ESCAPE: Keys.ESCAPE,
+    }
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
@@ -327,7 +334,19 @@ class SeleniumDriver(DriverInterface):
             raise
 
 
-    def enter_text(self, text: str, event_name: str | None = None) -> None:
+    def _keystrokes(self, text: str | SpecialKey) -> str:
+        """The WebDriver keys for a special key, else the text to type."""
+        if isinstance(text, SpecialKey):
+            keys = self._SPECIAL_KEYS.get(text)
+            if keys is None:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Special key '<{text.value}>' is not supported on Selenium",
+                )
+            return keys
+        return strip_sensitive_prefix(text)
+
+    def enter_text(self, text: str | SpecialKey, event_name: str | None = None) -> None:
         """Selenium needs a focused element to type into."""
         if self.driver is None:
             raise RuntimeError(
@@ -340,7 +359,7 @@ class SeleniumDriver(DriverInterface):
                 active_element.send_keys(Keys.ENTER)
             else:
                 timestamp = self.event_sdk.get_current_time_for_events()
-                active_element.send_keys(strip_sensitive_prefix(text))
+                active_element.send_keys(self._keystrokes(text))
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             internal_logger.debug(f"Typed '{text}' into active element with event: {event_name}")
@@ -348,7 +367,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error("No active element to type into.")
             raise RuntimeError("No active element to type into.")
 
-    def enter_text_element(self, element, text: str, event_name: str | None = None) -> None:
+    def enter_text_element(self, element, text: str | SpecialKey, event_name: str | None = None) -> None:
         """Enter text into a specific Selenium WebElement."""
         if self.driver is None:
             raise RuntimeError(
@@ -356,7 +375,7 @@ class SeleniumDriver(DriverInterface):
         try:
             element.clear()  # Clear existing text first
             timestamp = self.event_sdk.get_current_time_for_events()
-            element.send_keys(strip_sensitive_prefix(text))
+            element.send_keys(self._keystrokes(text))
             internal_logger.debug(
                 f"Entered text '{text}' into element with event: {event_name}")
             if event_name:
@@ -370,21 +389,10 @@ class SeleniumDriver(DriverInterface):
         self._raise_action_not_supported()
 
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
-        key_map = {
-            SpecialKey.ENTER: Keys.ENTER,
-            SpecialKey.TAB: Keys.TAB,
-            SpecialKey.BACKSPACE: Keys.BACKSPACE,
-            SpecialKey.SPACE: Keys.SPACE,
-            SpecialKey.ESCAPE: Keys.ESCAPE,
-        }
-
         try:
             active_element = self.driver.switch_to.active_element
             timestamp = self.event_sdk.get_current_time_for_events()
-            if isinstance(text, SpecialKey):
-                active_element.send_keys(key_map[text])
-            else:
-                active_element.send_keys(strip_sensitive_prefix(text))
+            active_element.send_keys(self._keystrokes(text))
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
