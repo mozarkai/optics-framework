@@ -36,7 +36,7 @@ class JUnitHandlerRegistry:
             # Create session-specific output path
             junit_path = self._get_session_junit_path(session_id, config)
             json_log_path = self._get_json_log_path(config)
-            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config))
+            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=suite_name(config))
 
             # Subscribe to session-specific EventManager
             event_manager = get_event_manager(session_id)
@@ -151,7 +151,7 @@ class PlannedCase(NamedTuple):
     steps: CasePlan
 
 
-def _suite_name(config: Config) -> str | None:
+def suite_name(config: Config) -> str | None:
     """The project's name, else its folder's name; names the test suite and each test case's class."""
     if config.name:
         return config.name
@@ -170,6 +170,10 @@ def _robot_time(epoch: float) -> str:
 
 def _device(device: str | None) -> Dict[str, str]:
     return {"device": device} if device else {}
+
+
+def _moved_from(device: str | None) -> Dict[str, str]:
+    return {"moved_from": device} if device else {}
 
 
 def _set_step_result(element: ET.Element, event: Event) -> None:
@@ -201,10 +205,14 @@ def _add_heal(element: ET.Element, event: Event) -> None:
 
 
 class JUnitEventHandler(EventSubscriber):
-    def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None):
+    def __init__(
+        self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None, per_device: bool = False,
+    ):
+        """With ``per_device``, each session id is a device of a pool run, and its test suite is named after it."""
         self.output_path = output_path
         self.json_output_path = json_output_path
         self.suite_name = suite_name
+        self.per_device = per_device
         self.testsuites = ET.Element("testsuites")
         self.session_suites: Dict[str, ET.Element] = {}
         self.testcase_cases: Dict[str, ET.Element] = {}
@@ -228,6 +236,8 @@ class JUnitEventHandler(EventSubscriber):
         With ``start_error`` the run could not start: each test case is reported as an error with that message and code.
         """
         self.run_plans[session_id] = list(plan)
+        # In plan order, so the report lists its suites the same way on every run.
+        self._session_suite(session_id)
         if start_error:
             self.start_errors[session_id] = (start_error, start_code)
 
@@ -257,14 +267,20 @@ class JUnitEventHandler(EventSubscriber):
         if session_suite is None:
             session_suite = ET.SubElement(
                 self.testsuites, "testsuite",
-                name=self._classname(session_id), id=session_id,
+                name=self._classname(session_id), id=session_id, **self._device_of(session_id),
                 tests="0", failures="0", errors="0", skipped="0", time="0"
             )
             self.session_suites[session_id] = session_suite
         return session_suite
 
     def _classname(self, session_id: str) -> str:
+        if self._device_of(session_id):
+            return f"{self.suite_name} on {session_id}"
         return self.suite_name or f"session_{session_id}"
+
+    def _device_of(self, session_id: str) -> Dict[str, str]:
+        # A pool run's test cases that no device took sit in a suite with no device.
+        return _device(session_id) if self.per_device else {}
 
     def _handle_test_case_event(self, event: Event, session_suite: ET.Element, session_id: str) -> None:
         event_time = getattr(event, 'timestamp', time.time())
@@ -279,7 +295,7 @@ class JUnitEventHandler(EventSubscriber):
             testcase = ET.SubElement(
                 session_suite, "testcase",
                 name=event.name, id=event.entity_id, classname=self._classname(session_id),
-                **_kind(event.extra.get("kind")), time="0", timestamp=timestamp,
+                **_kind(event.extra.get("kind")), **_moved_from(event.extra.get("moved_from")), time="0", timestamp=timestamp,
             )
             self.testcase_cases[event.entity_id] = testcase
             self.start_times[event.entity_id] = event_time

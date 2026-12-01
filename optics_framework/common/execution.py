@@ -4,7 +4,7 @@ import os
 import json
 import inspect
 from abc import ABC, abstractmethod
-from typing import Optional, List, Any, Callable
+from typing import AsyncIterable, Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.keyword_register import keyword_not_found
@@ -34,6 +34,8 @@ class ExecutionParams(BaseModel):
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
+    # A batch that takes its test cases as they are handed out, as a device of a pool run does.
+    cases: Optional[AsyncIterable[TestCaseNode]] = None
 
 
 class Executor(ABC):
@@ -46,9 +48,12 @@ class Executor(ABC):
 class BatchExecutor(Executor):
     """Executes batch test cases."""
 
-    def __init__(self, test_case: Optional[TestCaseNode], event_manager: EventManager):
+    def __init__(
+        self, test_case: Optional[TestCaseNode], event_manager: EventManager, cases: Optional[AsyncIterable[TestCaseNode]] = None,
+    ):
         self.test_case = test_case
         self.event_manager = event_manager
+        self.cases = cases
         if not self.test_case:
             raise OpticsError(Code.E0702, message="Test case is required")
 
@@ -69,7 +74,7 @@ class BatchExecutor(Executor):
             status = EventStatus.NOT_RUN
             message = "No test case to execute"
             if self.test_case:
-                await runner.run_all()
+                await (runner.run_all() if self.cases is None else runner.run_all(self.cases))
                 all_passed = all(
                     tc.status == "PASS" for tc in runner.result_printer.test_state.values())
                 status = EventStatus.PASS if all_passed else EventStatus.FAIL
@@ -320,7 +325,7 @@ class ExecutionEngine:
     ) -> Executor:
         """Create the mode-specific executor; publish errors and raise on failure."""
         if params.mode == "batch":
-            return BatchExecutor(test_case=session.test_cases, event_manager=event_manager)
+            return BatchExecutor(test_case=session.test_cases, event_manager=event_manager, cases=params.cases)
         if params.mode == "dry_run":
             return DryRunExecutor(test_case=session.test_cases, event_manager=event_manager)
         if params.mode == "keyword":

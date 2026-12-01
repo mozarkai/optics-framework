@@ -462,6 +462,14 @@ def quiet_console_logs():
     logging_manager.internal_console_handler.setLevel(logging.WARNING)
 
 
+def silence_console_logs():
+    """Write no log record to the terminal; file handlers still get every record.
+
+    A device of a pool run uses this: several processes share one terminal, and the pool's own view shows their runs."""
+    logging_manager.internal_logger.removeHandler(logging_manager.internal_console_handler)
+    logging_manager.execution_logger.addHandler(logging.NullHandler())
+
+
 def decouple_console_logs():
     """Write console records from a background thread, so an unread stderr cannot block the logger."""
     manager = logging_manager
