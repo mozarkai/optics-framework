@@ -16,7 +16,9 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiData, ElementData, json_schema_validator
+from optics_framework.common.models import (
+    MAX_SCHEMA_PLACE_CHARS, MAX_SCHEMA_REASON_CHARS, ApiData, ElementData, clip_middle, json_schema_validator,
+)
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
@@ -28,9 +30,6 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
-# A schema failure quotes the failing value and the keys above it, all chosen by the server, so a long one
-# would flood the console and the report.
-MAX_SCHEMA_FAILURE_CHARS = 300
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -104,14 +103,6 @@ def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
     """The first param names a variable the keyword sets, so a dry run can count it as defined."""
     func._defines_variable = True  # pylint: disable=protected-access  # type: ignore[attr-defined]
     return func
-
-
-def _clip_middle(text: str, limit: int) -> str:
-    """``text`` cut to ``limit`` characters at its middle, keeping both ends: the explanation of a failure is at its end."""
-    if len(text) <= limit:
-        return text
-    head = (limit - 1) * 2 // 3
-    return text[:head] + "…" + text[len(text) - (limit - 1 - head):]
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -1287,8 +1278,8 @@ class FlowControl:
         error = best_match(json_schema_validator(schema).iter_errors(data))
         if error is None:
             return
-        where = _clip_middle(error.json_path, MAX_SCHEMA_FAILURE_CHARS // 3)
-        reason = _clip_middle(error.message, MAX_SCHEMA_FAILURE_CHARS - len(where))
+        where = clip_middle(error.json_path, MAX_SCHEMA_PLACE_CHARS)
+        reason = clip_middle(error.message, MAX_SCHEMA_REASON_CHARS)
         raise AssertionError(f"API '{api_name}' response does not match json_schema at {where}: {reason}")
 
     def _parse_response_json(self, response: requests.Response):

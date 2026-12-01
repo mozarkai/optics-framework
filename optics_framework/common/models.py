@@ -263,6 +263,20 @@ class RequestDefinition(BaseModel):
     timeout: Optional[int] = None
 
 
+# A schema error names a place (a JSON path or a $ref) and a reason that quotes a value. Each is as long as the
+# text it comes from, the server's response or the project's schema, so each is cut to keep a report readable.
+MAX_SCHEMA_PLACE_CHARS = 100
+MAX_SCHEMA_REASON_CHARS = 200
+
+
+def clip_middle(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters at its middle, keeping both ends: the explanation of a failure is at its end."""
+    if len(text) <= limit:
+        return text
+    head = (limit - 1) * 2 // 3
+    return text[:head] + "…" + text[len(text) - (limit - 1 - head):]
+
+
 def json_schema_validator(schema: Dict[str, Any]) -> Any:
     """A validator for ``schema``, of the draft its ``$schema`` names, else of Draft 2020-12.
 
@@ -274,22 +288,38 @@ def json_schema_validator(schema: Dict[str, Any]) -> Any:
     return validator_for(schema, default=Draft202012Validator)(schema, registry=Registry())
 
 
-def _first_unresolvable_ref(resource: Any, resolver: Any) -> Optional[str]:
-    """The first ``$ref`` or ``$dynamicRef`` in ``resource`` or below it that ``resolver`` cannot find."""
-    from referencing.exceptions import Unresolvable
+def _refuse_a_bad_ref(resource: Any, resolver: Any, validator_class: Any) -> None:
+    """Refuse a ``$ref`` or ``$dynamicRef`` in ``resource`` or below it that is not in the schema or is no schema."""
     if isinstance(resource.contents, dict):
         for keyword in ("$ref", "$dynamicRef"):
             ref = resource.contents.get(keyword)
             if isinstance(ref, str):
-                try:
-                    resolver.lookup(ref)
-                except Unresolvable:
-                    return ref
+                _refuse_a_ref(ref, resolver, validator_class)
     for subresource in resource.subresources():
-        ref = _first_unresolvable_ref(subresource, resolver.in_subresource(subresource))
-        if ref is not None:
-            return ref
-    return None
+        _refuse_a_bad_ref(subresource, resolver.in_subresource(subresource), validator_class)
+
+
+def _refuse_a_ref(ref: str, resolver: Any, validator_class: Any) -> None:
+    """Refuse ``ref`` when ``resolver`` cannot find it, or when the value it points at is not a valid schema."""
+    from jsonschema.exceptions import SchemaError
+    from jsonschema.validators import validator_for
+    from referencing.exceptions import Unresolvable
+    shown = clip_middle(ref, MAX_SCHEMA_PLACE_CHARS)
+    try:
+        target = resolver.lookup(ref).contents
+    except Unresolvable:
+        raise ValueError(
+            f"$ref {shown} is not in the schema. Optics does not download schemas: put the definition under $defs."
+        ) from None
+    # A pointer can reach any value of the schema, such as the "object" of a "type", and only an object or a
+    # boolean is a schema; a target with its own $schema is checked against its own draft.
+    target_class = validator_for(target, default=validator_class) if isinstance(target, dict) else validator_class
+    try:
+        target_class.check_schema(target)
+    except SchemaError as e:
+        raise ValueError(
+            f"$ref {shown} does not point at a valid schema: {clip_middle(e.message, MAX_SCHEMA_REASON_CHARS)}"
+        ) from e
 
 
 class ExpectedResultDefinition(BaseModel):
@@ -307,17 +337,17 @@ class ExpectedResultDefinition(BaseModel):
         from jsonschema_specifications import REGISTRY
         from referencing import Resource
         from referencing.jsonschema import DRAFT202012
+        validator = json_schema_validator(schema)
         try:
-            json_schema_validator(schema).check_schema(schema)
+            validator.check_schema(schema)
         except SchemaError as e:
-            raise ValueError(f"not a valid JSON Schema at {e.json_path}: {e.message}") from e
+            where = clip_middle(e.json_path, MAX_SCHEMA_PLACE_CHARS)
+            raise ValueError(
+                f"not a valid JSON Schema at {where}: {clip_middle(e.message, MAX_SCHEMA_REASON_CHARS)}"
+            ) from e
         # A $ref is followed only when the response reaches it, so one under an absent property would never fail.
         root = Resource.from_contents(schema, default_specification=DRAFT202012)
-        ref = _first_unresolvable_ref(root, REGISTRY.resolver_with_root(root))
-        if ref is not None:
-            raise ValueError(
-                f"$ref {ref} is not in the schema. Optics does not download schemas: put the definition under $defs."
-            )
+        _refuse_a_bad_ref(root, REGISTRY.resolver_with_root(root), type(validator))
         return schema
 
 

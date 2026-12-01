@@ -125,12 +125,35 @@ class TestYAMLDataReader:
         ("    col1:\n      missing: required\n", "col1.name"),
         (_with_schema("{properties: {id: {type: integr}}}"), "not a valid JSON Schema at $.properties.id.type"),
         (_with_schema('{properties: {user: {$ref: "#/$defs/Missing"}}}'), "$ref #/$defs/Missing is not in the schema"),
+        (_with_schema('{type: object, $ref: "#/type"}'),
+         "$ref #/type does not point at a valid schema: 'object' is not of type 'object', 'boolean'"),
     ])
     def test_read_api_data_invalid_structure_raises(self, tmp_path, collection, reason):
         path = _write(tmp_path, "api.yaml", "api:\n  collections:\n" + collection)
         with pytest.raises(ValueError, match="Invalid API data structure") as caught:
             self.reader.read_api_data(path)
         assert reason in str(caught.value)
+
+    @pytest.mark.parametrize("json_schema, long_text, explanation", [
+        ('{$ref: "#/$defs/' + "m" * 5000 + '"}', "m" * 5000, "is not in the schema"),
+        ("{type: " + "t" * 5000 + "}", "t" * 5000, "is not valid under any of the given schemas"),
+    ])
+    def test_read_api_data_names_a_bad_schema_without_repeating_its_long_text(
+        self, tmp_path, json_schema, long_text, explanation,
+    ):
+        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n" + _with_schema(json_schema))
+        with pytest.raises(ValueError, match="Invalid API data structure") as caught:
+            self.reader.read_api_data(path)
+        assert (long_text in str(caught.value), explanation in str(caught.value)) == (False, True)
+
+    def test_read_api_data_keeps_refs_to_an_object_or_a_boolean_schema(self, tmp_path):
+        schema = ('{$defs: {User: {type: object}, Never: false},'
+                  ' properties: {user: {$ref: "#/$defs/User"}, legacy: {$ref: "#/$defs/Never"}}}')
+        api = self.reader.read_api_data(_write(tmp_path, "api.yaml", "api:\n  collections:\n" + _with_schema(schema)))
+        assert api.collections["c1"].apis["a1"].expected_result.json_schema == {
+            "$defs": {"User": {"type": "object"}, "Never": False},
+            "properties": {"user": {"$ref": "#/$defs/User"}, "legacy": {"$ref": "#/$defs/Never"}},
+        }
 
     def test_read_api_data_never_downloads_a_schema(self, tmp_path):
         server = ThreadingHTTPServer(("127.0.0.1", 0), _SchemaHost)
