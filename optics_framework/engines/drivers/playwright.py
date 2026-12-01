@@ -645,7 +645,7 @@ class Playwright(DriverInterface):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while True:
-            for response in list(self._responses):
+            for response in self._responses:
                 if not utils.url_matches(url, response.url) or (status is not None and response.status != status):
                     continue
                 self._responses.remove(response)

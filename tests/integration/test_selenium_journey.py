@@ -1,12 +1,9 @@
 """Web journeys through a chromedriver WebDriver server against the local fixture site."""
 
-import functools
-import http.server
 import json
 import pathlib
 import socket
 import subprocess
-import threading
 import time
 
 import pytest
@@ -79,24 +76,6 @@ def server_url():
     finally:
         server.kill()
         server.wait()
-
-
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-
-@pytest.fixture()
-def site():
-    handler = functools.partial(_QuietHandler, directory=str(FIXTURE))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def _project(tmp_path, server_url, steps, url=STORE_URL):
