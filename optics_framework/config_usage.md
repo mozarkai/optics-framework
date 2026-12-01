@@ -258,6 +258,39 @@ halt_duration: 0.1  # 100ms pause between actions
 project_path: "./tests"
 ```
 
+## Multi-Device Execution (`devices`)
+Run one suite simultaneously on multiple devices (`--each-device`) or split regular test cases across devices (`--split`) from `config.yaml`:
+
+```yaml
+name: my_suite
+
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+
+devices:
+  browser_a:
+    driver_sources:
+      - playwright:
+          enabled: true
+          capabilities:
+            browser: chromium
+            headless: true
+    values:
+      account_user: alice
+      account_pass: $ALICE_PASSWORD
+
+  browser_b:
+    $from: browser_a
+    values:
+      account_user: bob
+      account_pass: $BOB_PASSWORD
+```
+
+- `$from` inside an entry under `devices:` inherits from another named device entry (or an env JSON map) and overrides only the listed keys (`driver_sources` capabilities, `values`, etc.).
+- `values` overrides `${var}` placeholders per device for element fallback lists or test data.
+- Select targets via CLI (`optics execute <folder> --device <id>`, `--each-device [id ...]`, `--split [id ...]`, `--jobs N`) or `run_project(...)`. Merged JUnit output lands in `<execution_output_path>/junit_output.xml`, with per-device artifacts under `<execution_output_path>/<device_id>/`.
+
 ## Best Practices ✅
 - Enable only what you need: Disabled sources reduce overhead
 - Use appropriate OCR: EasyOCR for accuracy, Pytesseract for speed
