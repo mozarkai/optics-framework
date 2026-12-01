@@ -26,8 +26,7 @@ from optics_framework.common.execution import (
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
 from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
-from pathlib import Path
-from optics_framework.common import fallback, safe_fs
+from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import Config, DependencyConfig, config_from, env_names, load_project_yaml, resolve_config_file
 from optics_framework.common.caller_policy import refuse_local_capabilities
@@ -580,15 +579,14 @@ def _load_project_config(project_path: Optional[str]) -> Optional[Config]:
     """Load and resolve ``config.yaml`` from ``project_path`` when local reads are allowed."""
     if not server_reads_allowed or not project_path:
         return None
-    root = Path(project_path).resolve()
-    config_file = safe_fs.refuse_symlinks(root / "config.yaml", root)
+    config_file = os.path.join(project_path, "config.yaml")
     try:
-        raw = load_project_yaml(str(config_file))
+        raw = load_project_yaml(config_file)
     except FileNotFoundError:
         return None
     if not isinstance(raw, dict):
         return None
-    return config_from(resolve_config_file(raw, str(root)))
+    return config_from(resolve_config_file(raw, project_path))
 
 
 def _merge_self_heal(config: SessionConfig, project_cfg: Optional[Config]) -> Tuple[bool, List[Dict[str, DependencyConfig]]]:
