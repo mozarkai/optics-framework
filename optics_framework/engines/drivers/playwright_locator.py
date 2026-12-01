@@ -15,22 +15,17 @@ _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=
 # "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
 FRAME_PREFIX = "frame="
 FRAME_SEPARATOR = " >> "
-# Where a frame's viewport starts in its parent's, or null when the iframe does not show. The path and
-# attributes are read in the same call, so they name the live iframe even if the page changed since a read.
+# Where a frame's viewport starts in its parent's, or null when the iframe does not show. The iframe count and
+# attributes are read in the same call, to tell later whether a parsed iframe node is this one.
 _FRAME_BOX_JS = """el => {
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return null;
-    const steps = [];
-    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
-        let i = 1;
-        for (let p = n.previousElementSibling; p; p = p.previousElementSibling) i += p.tagName === n.tagName;
-        steps.unshift(`${n.tagName.toLowerCase()}[${i}]`);
-    }
+    const iframes = Array.from(el.ownerDocument.querySelectorAll('iframe, frame'));
     return {
-        index: Array.from(el.ownerDocument.querySelectorAll('iframe, frame')).indexOf(el),
+        index: iframes.indexOf(el),
+        count: iframes.length,
         x: r.x + el.clientLeft + parseFloat(s.paddingLeft),
         y: r.y + el.clientTop + parseFloat(s.paddingTop),
-        path: '/' + steps.join('/'),
         attrs: Object.fromEntries(['id', 'name', 'src', 'title'].map((a) => [a, el.getAttribute(a) || ''])),
     };
 }"""
@@ -224,9 +219,9 @@ class ShownFrame:
     frame: Any
     parent: Any
     index: int  # among the parent document's iframe and frame elements, in document order
+    count: int  # how many iframe and frame elements the parent document held at that moment
     x: float
     y: float
-    path: str  # the iframe's absolute xpath in its parent document, read with the offset
     attrs: dict  # its id, name, src and title, to tell whether a parsed iframe node is this one
 
 
@@ -237,18 +232,19 @@ async def shown_frames(page: Any) -> list[ShownFrame]:
     while pending:
         parent, x, y = pending.pop(0)
         for frame in parent.child_frames:
-            box = await _frame_box(frame)
+            box = await on_iframe(frame, _FRAME_BOX_JS)
             if box is not None:
-                shown.append(ShownFrame(frame, parent, box["index"], x + box["x"], y + box["y"], box["path"], box["attrs"]))
+                shown.append(ShownFrame(frame, parent, box["index"], box["count"], x + box["x"], y + box["y"], box["attrs"]))
                 pending.append((frame, x + box["x"], y + box["y"]))
     return shown
 
 
-async def _frame_box(frame: Any) -> dict | None:
+async def on_iframe(frame: Any, script: str) -> Any | None:
+    """``script`` run on the iframe element that holds ``frame``, or ``None`` once that frame has gone."""
     element = None
     try:
         element = await frame.frame_element()
-        return await element.evaluate(_FRAME_BOX_JS)
+        return await element.evaluate(script)
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise

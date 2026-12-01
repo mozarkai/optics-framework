@@ -5,7 +5,10 @@ from lxml import etree
 
 pytest.importorskip("playwright")
 
+from playwright.async_api import Error as PlaywrightError
+
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.engines.drivers import playwright_locator
 from optics_framework.engines.drivers.playwright import Playwright
 from optics_framework.engines.elementsources import playwright_page_source as pw
 
@@ -94,13 +97,68 @@ class TestBatchFailureDegradesGracefully:
         assert elements == []
 
 
-# The page was parsed with iframes [a, b]; then an iframe went in before a, so the live read puts a at index 1.
-@pytest.mark.parametrize(("live_index", "holder"), [(0, "a.html"), (1, None)], ids=["unchanged", "shifted"])
-def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(live_index, holder):
+# The page was parsed with two iframes; then an iframe went in before the first, so the live read puts it at 1 of 3.
+@pytest.mark.parametrize(("parsed", "live_index", "live_count", "holder"), [
+    (("a.html", "b.html"), 0, 2, 0),
+    (("a.html", "b.html"), 1, 3, None),
+    (("a.html", "a.html"), 1, 3, None),
+], ids=["unchanged", "shifted", "shifted_onto_an_identical_iframe"])
+def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(parsed, live_index, live_count, holder):
     page = Page("", None)
-    tree = etree.HTML('<html><body><iframe src="a.html"></iframe><iframe src="b.html"></iframe></body></html>')
-    frame_a = SimpleNamespace(frame=object(), parent=page.main_frame, index=live_index,
+    iframes = "".join(f'<iframe src="{src}"></iframe>' for src in parsed)
+    tree = etree.HTML(f"<html><body>{iframes}</body></html>")
+    frame_a = SimpleNamespace(frame=object(), parent=page.main_frame, index=live_index, count=live_count,
                               attrs={"id": "", "name": "", "src": "a.html", "title": ""})
     html = pw.html_with_frames(page, tree, [(frame_a, etree.HTML("<html><body><p>inside a</p></body></html>"))])
-    holders = etree.HTML(html).xpath("//iframe[contains(., 'inside a')]/@src")  # iframe content parses as text
-    assert holders == ([holder] if holder else [])
+    # Iframe content parses back as text; the holder is told by its position, since identical iframes share attributes.
+    holders = [i for i, node in enumerate(etree.HTML(html).xpath("//iframe")) if "inside a" in node.xpath("string()")]
+    assert holders == ([holder] if holder is not None else [])
+
+
+class IframeElement:
+    """The iframe element that shows a frame at the top left; ``gone`` once the iframe is removed after that read."""
+
+    def __init__(self, gone):
+        self.gone = gone
+
+    async def evaluate(self, script):
+        if script != playwright_locator._FRAME_BOX_JS:
+            if self.gone:
+                raise PlaywrightError("Element is not attached to the DOM")
+            return "css=iframe"
+        return {"index": 0, "count": 1, "x": 0, "y": 0, "attrs": {"id": "", "name": "", "src": "", "title": ""}}
+
+    async def dispose(self):
+        pass
+
+
+class ChildFrame:
+    """A frame with one button; reading its content fails when ``unreadable``."""
+
+    def __init__(self, children=(), iframe_gone=False, unreadable=False):
+        self.child_frames, self.iframe_gone, self.unreadable = children, iframe_gone, unreadable
+
+    async def frame_element(self):
+        return IframeElement(self.iframe_gone)
+
+    async def content(self):
+        if self.unreadable:
+            raise PlaywrightError("Frame was detached")
+        return '<html><body><iframe></iframe><button id="inside">Inside</button></body></html>'
+
+    async def evaluate(self, script, xpaths):
+        return _uniform_rects(script, xpaths)
+
+
+@pytest.mark.parametrize("frames", [
+    lambda: [ChildFrame(iframe_gone=True)],
+    lambda: [ChildFrame(children=[ChildFrame()], unreadable=True)],
+], ids=["iframe_removed_after_the_read", "parent_frame_left_out"])
+def test_rows_of_a_frame_without_a_frame_prefix_are_left_out(frames):
+    src, page = _source('<html><body><button id="top">Top</button><iframe></iframe></body></html>', _uniform_rects)
+    page.main_frame.child_frames = frames()
+
+    texts = [entry["text"] for entry in src.get_interactive_elements(None)]
+
+    assert "Top" in texts
+    assert "Inside" not in texts
