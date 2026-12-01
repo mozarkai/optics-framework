@@ -1555,3 +1555,8 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     if char in "])":
         return max(depth - 1, 0), quote
     return depth, quote
+
+
+def appium_page_source(driver: Any) -> str:
+    """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
+    return driver.page_source() if hasattr(driver, "driver") else driver.page_source
