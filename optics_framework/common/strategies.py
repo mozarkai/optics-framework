@@ -54,6 +54,17 @@ def drop_held_frames() -> None:
         held.clear()
 
 
+def held_frames() -> dict[int, Any]:
+    """The frames held now, by source, to tell later with ``read_again`` whether a lookup took new ones."""
+    return dict(_held_frames.get() or {})
+
+
+def read_again(before: dict[int, Any]) -> bool:
+    """Whether a source's frame has been taken, replaced or dropped since ``before`` was held."""
+    now = _held_frames.get() or {}
+    return now.keys() != before.keys() or any(now[source] is not frame for source, frame in before.items())
+
+
 @contextmanager
 def changing_screen() -> Iterator[None]:
     """Around an action: the frames held before it are dropped, and every capture inside it is new."""
