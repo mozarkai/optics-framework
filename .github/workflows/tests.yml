@@ -29,11 +29,13 @@ jobs:
         run: |
           poetry install --with test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble
           poetry run pip install --only-binary=:all: robotframework==7.5.1
-      - name: Install Chromium
+      - name: Install Playwright browsers
         env:
           POETRY_INSTALLER_ONLY_BINARY: ':all:'
-        run: poetry run playwright install --with-deps chromium
+        run: poetry run playwright install --with-deps ${{ runner.os == 'Linux' && 'chromium firefox webkit' || 'chromium' }}
       - name: Run tests
+        env:
+          OPTICS_TEST_PLAYWRIGHT_ENGINES: ${{ runner.os == 'Linux' && 'chromium,firefox,webkit' || 'chromium' }}
         run: poetry run pytest -c pytest.toml --no-cov -q
 
   wheel:
