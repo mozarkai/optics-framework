@@ -42,9 +42,52 @@ WEB_INLINE_TAGS = frozenset({
 WEB_TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-cy")
 WEB_COMPACT_LABEL_MAX_CHARS = 120
 
+# What page.content() returns, with each open shadow root written into its host as a
+# <template shadowrootmode>, since Playwright's css locators reach into them.
+PAGE_HTML_JS = r"""
+() => {
+    const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '';
+    const html = document.documentElement;
+    if (!html) return doctype;
+    const roots = [];
+    const collect = (root) => {
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+                roots.push(el.shadowRoot);
+                collect(el.shadowRoot);
+            }
+        }
+    };
+    collect(document);
+    if (!roots.length || typeof html.getHTML !== 'function') return doctype + html.outerHTML;
+    const quote = (value) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    const attrs = Array.from(html.attributes, (a) => ` ${a.name}="${quote(a.value)}"`).join('');
+    return `${doctype}<html${attrs}>${html.getHTML({ shadowRoots: roots })}</html>`;
+}
+"""
+
+# The element at a path of the parsed page. document.evaluate cannot enter a shadow root, so a path through
+# one is walked step by step, the root taking its <template> place as the first child of its host.
+NODE_AT_JS = r"""
+    const nodeAt = (xp) => {
+        if (!/\/template(\[\d+\])?\//.test(xp)) {
+            return document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+        }
+        let node = document;
+        for (const step of xp.split('/').slice(1)) {
+            const [, tag, nth] = step.match(/^([^[\]]+)(?:\[(\d+)\])?$/) || [];
+            if (!tag || !node) return null;
+            const kids = [...(node.shadowRoot ? [node.shadowRoot] : []), ...node.children];
+            const named = (kid) => (kid instanceof ShadowRoot ? 'template' : kid.localName.toLowerCase()) === tag;
+            node = kids.filter(named)[(Number(nth) || 1) - 1];
+        }
+        return node instanceof Element ? node : null;
+    };
+"""
+
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
 BOUNDS_JS = r"""
-(xpaths) => {
+(xpaths) => {""" + NODE_AT_JS + r"""
     const vv = window.visualViewport;
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
@@ -78,9 +121,7 @@ BOUNDS_JS = r"""
     return xpaths.map((xp) => {
         if (!xp) return null;
         try {
-            const el = document.evaluate(
-                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-            ).singleNodeValue;
+            const el = nodeAt(xp);
             if (!el) return null;
             const rect = el.getBoundingClientRect();
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
@@ -103,7 +144,7 @@ BOUNDS_JS = r"""
 
 # Per xpath: a locator matching only that node, or null. Rungs run most durable first.
 SUGGEST_LOCATORS_JS = r"""
-(xpaths) => {
+(xpaths) => {""" + NODE_AT_JS + r"""
     const TEST_ATTRS = ['data-testid', 'data-test', 'data-test-id', 'data-qa', 'data-cy'];
     const NAMING_ATTRS = ['name', 'placeholder', 'aria-label', 'title', 'alt'];
     const TEXT_ATTRS = new Set(['aria-label', 'title', 'alt']);
@@ -239,13 +280,61 @@ SUGGEST_LOCATORS_JS = r"""
         }
         return structural(el);
     };
+    // Playwright's css pierces open shadow roots and its xpath does not, so an element in a shadow root
+    // gets css only, unique across every root; a descendant or child step may cross into a host's root.
+    let scopes = null;
+    const allScopes = () => {
+        if (scopes) return scopes;
+        scopes = [document];
+        for (let i = 0; i < scopes.length; i++) {
+            for (const node of scopes[i].querySelectorAll('*')) if (node.shadowRoot) scopes.push(node.shadowRoot);
+        }
+        return scopes;
+    };
+    const up = (node) => node.parentElement || node.getRootNode().host || null;
+    const deepOnly = (sel, el, fits = () => true) => {
+        const hits = allScopes().flatMap((scope) => Array.from(cssMatches(sel, scope))).filter(fits);
+        return hits.length === 1 && hits[0] === el;
+    };
+    const inside = (sel) => (node) => {
+        for (let a = up(node); a; a = up(a)) if (a.matches(sel)) return true;
+        return false;
+    };
+    const childOf = (parts) => (node) => parts.slice(0, -1).reverse().every((part) => (node = up(node)) && node.matches(part));
+    const shadowStructural = (el) => {
+        const parts = [];
+        for (let node = el; node; node = up(node)) {
+            if (node !== el && node.id && !generatedName(node.id) && deepOnly('#' + node.id, node)) {
+                parts.unshift('#' + node.id);
+            } else {
+                const same = Array.from((node.parentElement || node.parentNode).children).filter((c) => c.tagName === node.tagName);
+                parts.unshift(same.length > 1 ? `${node.localName}:nth-of-type(${same.indexOf(node) + 1})` : node.localName);
+            }
+            if (deepOnly(parts.at(-1), el, childOf(parts))) return 'css=' + parts.join(' > ');
+        }
+        return null;
+    };
+    const suggestInShadow = (el) => {
+        const own = steps(el, false).concat({ css: el.localName, digits: false }).filter((step) => step.css);
+        for (const digits of [false, true]) {
+            for (const step of own) if (step.digits === digits && deepOnly(step.css, el)) return 'css=' + step.css;
+            for (let host = el.getRootNode().host; host; host = host.getRootNode().host) {
+                for (const anchor of [...steps(host, false), { css: host.localName, digits: false }]) {
+                    if (anchor.digits > digits || !deepOnly(anchor.css, host)) continue;
+                    for (const step of own) {
+                        if (step.digits <= digits && deepOnly(step.css, el, inside(anchor.css))) return `css=${anchor.css} ${step.css}`;
+                    }
+                }
+            }
+        }
+        return shadowStructural(el);
+    };
     return xpaths.map((xp) => {
         if (!xp) return null;
         try {
-            const el = document.evaluate(
-                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-            ).singleNodeValue;
-            return el && el.nodeType === 1 ? suggest(el) : null;
+            const el = nodeAt(xp);
+            if (!el) return null;
+            return el.getRootNode() instanceof ShadowRoot ? suggestInShadow(el) : suggest(el);
         } catch (e) {
             return null;
         }
@@ -451,6 +540,8 @@ class WebDomInspector:
         """XPath the browser measures bounds with: a unique id, data-testid or name, else the node's path."""
         if node is None or not hasattr(node, "tag"):
             return None
+        if any(parent.tag == "template" and parent.get("shadowrootmode") for parent in node.iterancestors()):
+            return self._build_hierarchical_xpath(node)  # an attribute xpath cannot reach into a shadow root
         index = self._xpath_index(node)
         for attr in _SIMPLE_XPATH_ATTRIBUTES:
             value = node.attrib.get(attr)
@@ -1132,7 +1223,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.driver.wait_for_page_settled()
         timestamp = utils.get_timestamp()
 
-        html: str = self.driver.run(page.content())
+        html: str = self.driver.run(page.evaluate(PAGE_HTML_JS))
         internal_logger.debug(
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)

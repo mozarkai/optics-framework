@@ -475,6 +475,35 @@ async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(cross_ori
             await client.call_tool("terminate_session", {"session_id": session_id})
 
 
+async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server()) as client:
+        session_id = await _core_session(client, "shadow.html")
+        try:
+            resource = await client.read_resource(f"optics://session/{session_id}/elements")
+            rows = [(el["label"], el.get("loc")) for el in json.loads(resource[0].text)]
+
+            # Playwright's css reaches into open shadow roots and its xpath does not, so each row gets
+            # a css locator that only its element matches across every root: two "Apply" buttons need their host.
+            assert ("Summer sale", "css=#summer h2") in rows
+            assert ("Apply", "css=#summer button.apply") in rows
+            assert ("Apply", "css=#winter button.apply") in rows
+            assert ("Coupon code", 'css=input[placeholder="Coupon code"]') in rows
+            assert ("Pay now", 'css=[data-testid="pay"]') in rows
+
+            async def run(tool, **params):
+                await client.call_tool(tool, {"session_id": session_id, **params})
+
+            await run("press_element", element="css=#winter button.apply")
+            await run("assert_presence", elements="Winter sale applied")
+            await run("enter_text", element='css=input[placeholder="Coupon code"]', text="SAVE10")
+            await run("press_element", element='css=[data-testid="pay"]')
+            await run("assert_presence", elements="Paid with SAVE10")
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+
 async def _core_session(client, page, **capabilities):
     started = await client.call_tool(
         "start_session",

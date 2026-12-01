@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout</title></head>
+<body>
+  <h1>Checkout</h1>
+  <promo-card id="summer" title="Summer sale"></promo-card>
+  <promo-card id="winter" title="Winter sale"></promo-card>
+  <checkout-panel></checkout-panel>
+  <p id="status">Not paid</p>
+  <script>
+    customElements.define("promo-card", class extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: "open" });
+        root.innerHTML = `<h2>${this.getAttribute("title")}</h2><button class="apply">Apply</button>`;
+        root.querySelector("button").onclick = () => {
+          document.getElementById("status").textContent = `${this.getAttribute("title")} applied`;
+        };
+      }
+    });
+    customElements.define("pay-button", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<button data-testid="pay">Pay now</button>';
+      }
+    });
+    customElements.define("checkout-panel", class extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: "open" });
+        root.innerHTML = '<input placeholder="Coupon code"><pay-button></pay-button>';
+        root.querySelector("pay-button").addEventListener("click", () => {
+          const coupon = root.querySelector("input").value;
+          document.getElementById("status").textContent = `Paid with ${coupon}`;
+        });
+      }
+    });
+  </script>
+</body>
+</html>
