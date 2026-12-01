@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import pathlib
+import shutil
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
@@ -179,6 +180,25 @@ def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, se
     assert failure.get("code") == "E0201"
     failures = json.loads((output / "failed_steps_elements.json").read_text())
     assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
+
+
+CORNERS_URL = (FIXTURE / "corners.html").as_uri()
+IMAGE_CONFIG = CONFIG + "image_detection:\n  - templatematch:\n      enabled: true\n"
+BOTTOM_RIGHT = "aoi_x=50,aoi_y=50,aoi_width=50,aoi_height=50"
+
+
+def _icon_project(tmp_path, server_url, steps):
+    for icon in ("cart_icon.png", "gift_icon.png"):
+        shutil.copyfile(FIXTURE / icon, tmp_path / icon)
+    return _project(tmp_path, server_url, [f"Launch Other App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
+
+
+@pytest.mark.parametrize("step", [
+    pytest.param(f"Press Element,Add to cart,{BOTTOM_RIGHT}", id="a match outside the area"),
+    pytest.param("Assert Presence,gift_icon.png,2", id="an image the page does not show"),
+])
+def test_a_step_fails_on_what_its_area_or_the_page_does_not_hold(tmp_path, server_url, step):
+    assert run_project(_icon_project(tmp_path, server_url, [step]), use_printer=False) is False
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
