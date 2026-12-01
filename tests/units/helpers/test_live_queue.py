@@ -240,13 +240,45 @@ def test_hotplug_switch_reserves_the_device_until_it_finishes(monkeypatch, cance
             submit(tui, "press_element Login")
             if cancel:
                 press(tui, Keys.ControlC)
+                submit(tui, "press_element Retry")
             assert ctrl.calls == [("device: second", "first")]
         finally:
             ctrl.release.set()
         await app.finish()
-        expected = [("device: second", "first")]
-        if not cancel:
-            expected += [("launch_app", "second"), ("press_element Login", "second")]
+        expected = [
+            ("device: second", "first"), ("launch_app", "second"),
+            ("press_element Retry" if cancel else "press_element Login", "second"),
+        ]
+        assert ctrl.calls == expected
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("still_connected", [True, False])
+def test_hotplug_retries_deferred_devices_after_user_commands(monkeypatch, still_connected):
+    async def journey():
+        ctrl, tui, app = session(monkeypatch)
+        tui._handle_connected_devices(["second", "third"], app)
+        await asyncio.wait_for(ctrl.started.wait(), 5)
+        try:
+            submit(tui, "press_element Login")
+            tui._handle_connected_devices(["second", "third"], app)
+            assert ctrl.calls == [("device: second", "first")]
+        finally:
+            ctrl.release.set()
+        await app.finish()
+        expected = [
+            ("device: second", "first"), ("launch_app", "second"),
+            ("press_element Login", "second"),
+        ]
+        assert ctrl.calls == expected
+        devices = ["second", "third"] if still_connected else ["second"]
+        tui._handle_connected_devices(devices, app)
+        await app.finish()
+        if still_connected:
+            expected += [("device: third", "second"), ("launch_app", "third")]
+        assert ctrl.calls == expected
+        tui._handle_connected_devices(devices, app)
+        await app.finish()
         assert ctrl.calls == expected
     asyncio.run(journey())
 

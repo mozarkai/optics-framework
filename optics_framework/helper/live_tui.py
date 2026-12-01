@@ -246,7 +246,6 @@ class LiveTUI:
         self.entries: List[ActionResult] = []
         self._busy = False
         self._commands: deque[tuple[str, bool]] = deque()
-        self._queue_generation = 0
         self._exit_when_idle = False
         self._stopping = False
         self._queue_pause: Optional[str] = None
@@ -716,7 +715,6 @@ class LiveTUI:
             self._run_keyword_async(text)
 
     def _clear_commands(self, reason: str) -> None:
-        self._queue_generation += 1
         if self._queue_pause == "device":
             self.overlay_active = False
         self._queue_pause = None
@@ -964,14 +962,13 @@ class LiveTUI:
     def _switch_device(self, serial: str, *, launch: bool = False) -> None:
         self._info(f"Switching to device {serial}…")
         self._busy = True
-        generation = self._queue_generation
 
         async def task() -> None:
             failed = False
             try:
                 await asyncio.get_running_loop().run_in_executor(None, self.controller.switch_device, serial)
                 self._info(f"Active device is now {serial}")
-                if launch and not self._exit_when_idle and generation == self._queue_generation:
+                if launch and not self._exit_when_idle:
                     self._commands.appendleft(("launch_app", False))
             except Exception as exc:  # noqa: BLE001
                 failed = True
@@ -1057,18 +1054,21 @@ class LiveTUI:
 
     # -- Run ----------------------------------------------------------------------
 
-    def _auto_init_device(self, serial: str, app) -> None:
+    def _auto_init_device(self, serial: str, app) -> bool:
         """Switch to a freshly connected device and launch the app (best effort)."""
         if self._busy or self._exit_when_idle or self._stopping or self._queue_pause:
-            self._info(
-                f"New device detected: {serial} — run /device to switch when ready"
-            )
-            app.invalidate()
-            return
+            return False
         self._info(f"New device connected: {serial} — initializing…")
         app.invalidate()
         self._switch_device(serial, launch=True)
         app.invalidate()
+        return True
+
+    def _handle_connected_devices(self, devices: List[str], app) -> None:
+        self._known_devices = [serial for serial in self._known_devices if serial in devices]
+        for serial in devices:
+            if serial not in self._known_devices and self._auto_init_device(serial, app):
+                self._known_devices.append(serial)
 
     def _start_device_monitor(self) -> None:
         """Poll adb every 3 s; auto-initialize any newly connected device."""
@@ -1088,10 +1088,7 @@ class LiveTUI:
                 devices = await _poll_devices(loop)
                 if devices is None:
                     continue
-                new_serials = [d for d in devices if d not in self._known_devices]
-                self._known_devices = list(devices)
-                for serial in new_serials:
-                    self._auto_init_device(serial, app)
+                self._handle_connected_devices(devices, app)
 
         app.create_background_task(_monitor())
 

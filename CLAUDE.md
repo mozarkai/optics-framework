@@ -85,6 +85,8 @@ The live TUI queues up to 20 pending commands in submission order, retaining eac
 
 The interactive `/device` picker pauses dispatch until a selection is made, then switches before running the remaining commands. Esc or Ctrl-C cancels selection and clears pending work. A failed `/save`, invalid save arguments or a save-name conflict pauses dispatch; a newly submitted `/save` runs ahead of pending commands so it can resolve the failure. A successful retry resumes the queue. Ctrl-C clears pending work without deleting the recording. Hot-plug auto-init also waits while either prompt is unresolved.
 
+An active hot-plug initialization includes launching the app: Ctrl-C clears user commands but preserves that launch before newly submitted commands run. Quitting skips the launch. Devices deferred while busy or paused remain eligible for initialization on later polls, after queued user commands finish; disconnected devices are dropped.
+
 If the TUI cancels an active background task (for example, on terminal EOF), `_finish_command` clears the queue, requests an AI abort, and stops accepting or dispatching commands. Cancelling an executor await does not stop its running device call, so this path must not release the busy state and start another operation.
 
 ## MCP server journey (`optics mcp`)
