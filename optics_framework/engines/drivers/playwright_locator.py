@@ -1,5 +1,6 @@
 """Turns an Optics element value into a Playwright locator, for every Playwright source."""
 
+import contextlib
 import json
 import time
 from dataclasses import dataclass
@@ -71,11 +72,32 @@ def _unquote(value: str) -> str | None:
     return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
 
 
+def _frame_step(element: str) -> tuple[str, str] | None:
+    """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
+
+    A `` >> `` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``.
+    """
+    rest = _strip_prefix(element, FRAME_PREFIX)
+    quote, escaped = None, False
+    for i, ch in enumerate(rest or ""):
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif quote:
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif rest.startswith(FRAME_SEPARATOR, i):
+            return rest[:i].strip(), rest[i + len(FRAME_SEPARATOR):].strip()
+    return None
+
+
 def _framed(scope: Any, element: str) -> tuple[Any, str]:
     """The frame the ``frame=`` steps of ``element`` name inside ``scope``, and the locator left after them."""
-    while (rest := _strip_prefix(element, FRAME_PREFIX)) is not None and FRAME_SEPARATOR in rest:
-        frame, element = rest.split(FRAME_SEPARATOR, 1)
-        scope, element = scope.frame_locator(frame.strip()), element.strip()
+    while step := _frame_step(element):
+        frame, element = step
+        scope = scope.frame_locator(frame)
     return scope, element
 
 
@@ -152,7 +174,7 @@ def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
 
 def _frames(page: Any, element: str) -> list[Any]:
     """Where to look for ``element``: the top document, then every frame, unless ``frame=`` names one."""
-    if FRAME_SEPARATOR in (_strip_prefix(element.strip(), FRAME_PREFIX) or ""):
+    if _frame_step(element.strip()):
         return [page]
     # ponytail: an absent element costs a lookup per frame, so a page full of ad frames polls slower.
     return [page, *(frame for frame in page.frames if frame is not page.main_frame and not frame.is_detached())]
@@ -212,6 +234,7 @@ async def shown_frames(page: Any) -> list[ShownFrame]:
 
 
 async def _frame_box(frame: Any) -> dict | None:
+    element = None
     try:
         element = await frame.frame_element()
         return await element.evaluate(_FRAME_BOX_JS)
@@ -219,3 +242,7 @@ async def _frame_box(frame: Any) -> dict | None:
         if Playwright.is_dead_session_error(e):
             raise
         return None  # detached while we looked
+    finally:
+        if element is not None:
+            with contextlib.suppress(PlaywrightError):  # the frame already went away
+                await element.dispose()
