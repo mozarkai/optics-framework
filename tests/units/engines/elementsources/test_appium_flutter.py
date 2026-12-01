@@ -6,6 +6,8 @@ import pytest
 
 pytest.importorskip("appium")
 
+from selenium.common.exceptions import WebDriverException  # noqa: E402
+
 from optics_framework.common import utils  # noqa: E402
 from optics_framework.common.elementsource_interface import ScreenPoint  # noqa: E402
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
@@ -37,6 +39,7 @@ class _FakeFlutterWebDriver:
         capabilities: dict | None = None,
         centers: dict[str, tuple[float, float]] | None = None,
         texts: dict[str, str] | None = None,
+        bounds: dict[str, tuple[tuple[float, float], tuple[float, float]]] | None = None,
         render_tree: str = "",
         integration_elements: dict[tuple[str, str], list[object]] | None = None,
     ):
@@ -46,6 +49,7 @@ class _FakeFlutterWebDriver:
         self.context_switches: list[str] = []
         self._centers = centers or {}
         self._texts = texts or {}
+        self._bounds = bounds or {}
         self._render_tree = render_tree
         self._integration_elements = integration_elements or {}
         self.switch_to = _FakeSwitchTo(self)
@@ -55,15 +59,23 @@ class _FakeFlutterWebDriver:
             return self._render_tree
         finder = args[0] if args else ""
         if script == "flutter:waitFor":
-            if finder not in self._centers:
-                raise RuntimeError(f"Widget not found: {finder}")
+            if finder not in self._centers and finder not in self._bounds:
+                raise WebDriverException(f"Widget not found: {finder}")
             return True
         if script == "flutter:getCenter":
+            if finder not in self._centers:
+                raise WebDriverException(f"Widget not found: {finder}")
             dx, dy = self._centers[finder]
             return {"dx": dx, "dy": dy}
+        if script == "flutter:getTopLeft":
+            tl, _ = self._bounds[finder]
+            return {"dx": tl[0], "dy": tl[1]}
+        if script == "flutter:getBottomRight":
+            _, br = self._bounds[finder]
+            return {"dx": br[0], "dy": br[1]}
         if script == "flutter:getText":
             return self._texts.get(finder)
-        raise RuntimeError(f"Unsupported script: {script}")
+        raise WebDriverException(f"Unsupported script: {script}")
 
     def find_elements(self, by: str, value: str) -> list[object]:
         return list(self._integration_elements.get((by, value), []))
@@ -92,6 +104,8 @@ def _appium_with_fake(fake_wd: _FakeFlutterWebDriver, platform: str = "Android")
         ("semantics=Sign in button", "Flutter", ("semantics", "Sign in button")),
         ("tooltip=Help", "Flutter", ("tooltip", "Help")),
         ("type=ElevatedButton", "Flutter", ("type", "ElevatedButton")),
+        ("type=Settings", "Flutter", ("type", "Settings")),
+        ("key=logo.png", "Flutter", ("key", "logo.png")),
         ("flutter:text=Continue", "Flutter", ("text", "Continue")),
         ("text=Login", "Text", ("text", "Login")),
         ("//android.widget.Button", "XPath", None),
@@ -190,3 +204,23 @@ def test_appium_flutter_assertions_and_render_tree():
     elements = source.get_interactive_elements()
     assert elements == [{"class": "RenderParagraph", "actions": ["tap"], "text": "Submit", "bounds": "[10,20][110,60]"}]
     assert parse_render_tree("") == []
+
+
+def test_appium_flutter_visibility_checks_bounds():
+    visible_finder = serialize_flutter_finder("key", "shown")
+    hidden_finder = serialize_flutter_finder("key", "zero_size")
+    fake_wd = _FakeFlutterWebDriver(
+        bounds={
+            visible_finder: ((10.0, 20.0), (110.0, 60.0)),
+            hidden_finder: ((10.0, 20.0), (10.0, 20.0)),
+        },
+    )
+    appium = _appium_with_fake(fake_wd)
+    source = AppiumFlutter(driver=appium)
+
+    assert source.check_elements(["key=shown", "key=zero_size"], visible=False) == [True, True]
+    assert source.check_elements(["key=shown", "key=zero_size"], visible=True) == [True, False]
+    ok, _ = source.assert_elements_visible(["key=shown"], rule="all")
+    assert ok is True
+    with pytest.raises(TimeoutError):
+        source.assert_elements_visible(["key=zero_size"], rule="all")

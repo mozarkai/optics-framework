@@ -185,86 +185,52 @@ class LocatorStrategy(ABC):
         return frame.copy() if boxed is None else boxed
 
 
-class XPathStrategy(LocatorStrategy):
+class _DirectElementStrategy(LocatorStrategy):
+    """Shared strategy for direct element-source lookups."""
+
+    ELEMENT_TYPES: tuple[str, ...] = ()
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+        self._element_source = element_source
+        self._strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
+        return self.element_source.locate(element, index)
+
+    def can_assert(self, element: str) -> bool:
+        return self.element_source.can_locate(element)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        return self.element_source.check_elements(elements, visible), None
+
+    @classmethod
+    def supports(cls, element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type in cls.ELEMENT_TYPES and LocatorStrategy._is_method_implemented(element_source, "locate")
+
+
+class XPathStrategy(_DirectElementStrategy):
     """Strategy for locating elements via XPath."""
 
-    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
-        self._element_source = element_source
-        self._strategy_manager = strategy_manager
-
-    @property
-    def element_source(self) -> ElementSourceInterface:
-        return self._element_source
-
-    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
-        return self.element_source.locate(element, index)
-
-    def can_assert(self, element: str) -> bool:
-        return self.element_source.can_locate(element)
-
-    def check_elements(
-        self, elements: list[str], visible: bool, frame: np.ndarray | None
-    ) -> tuple[list[bool], np.ndarray | None]:
-        return self.element_source.check_elements(elements, visible), None
-
-    @staticmethod
-    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        return element_type == "XPath" and LocatorStrategy._is_method_implemented(element_source, "locate")
+    ELEMENT_TYPES = ("XPath",)
 
 
-class FlutterStrategy(LocatorStrategy):
+class FlutterStrategy(_DirectElementStrategy):
     """Strategy for locating Flutter widgets directly via a Flutter-capable element source."""
 
-    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
-        self._element_source = element_source
-        self._strategy_manager = strategy_manager
-
-    @property
-    def element_source(self) -> ElementSourceInterface:
-        return self._element_source
-
-    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
-        return self.element_source.locate(element, index)
-
-    def can_assert(self, element: str) -> bool:
-        return self.element_source.can_locate(element)
-
-    def check_elements(
-        self, elements: list[str], visible: bool, frame: np.ndarray | None
-    ) -> tuple[list[bool], np.ndarray | None]:
-        return self.element_source.check_elements(elements, visible), None
-
-    @staticmethod
-    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        return element_type == "Flutter" and LocatorStrategy._is_method_implemented(element_source, "locate")
+    ELEMENT_TYPES = ("Flutter",)
 
 
-class TextElementStrategy(LocatorStrategy):
+class TextElementStrategy(_DirectElementStrategy):
     """Strategy for locating text elements directly via the element source."""
 
-    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
-        self._element_source = element_source
-        self._strategy_manager = strategy_manager
-
-    @property
-    def element_source(self) -> ElementSourceInterface:
-        return self._element_source
-
-    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
-        return self.element_source.locate(element, index)
-
-    def can_assert(self, element: str) -> bool:
-        return self.element_source.can_locate(element)
-
-    def check_elements(
-        self, elements: list[str], visible: bool, frame: np.ndarray | None
-    ) -> tuple[list[bool], np.ndarray | None]:
-        return self.element_source.check_elements(elements, visible), None
-
-    @staticmethod
-    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        # Supports Text, CSS and Class types since element sources handle CSS and Class selectors too
-        return element_type in ("Text", "CSS", "Class") and LocatorStrategy._is_method_implemented(element_source, "locate")
+    # Supports Text, CSS and Class types since element sources handle CSS and Class selectors too
+    ELEMENT_TYPES = ("Text", "CSS", "Class")
 
 class TextDetectionStrategy(LocatorStrategy):
     """Strategy for locating text elements using text detection."""
@@ -1174,7 +1140,7 @@ class StrategyManager:
         """Check if strategy can assert elements for the given element type."""
         if not strategy.supports(element_type, strategy.element_source):
             return False
-        if method_name == "assert_elements_visible" and isinstance(strategy, (XPathStrategy, TextElementStrategy)):
+        if method_name == "assert_elements_visible" and isinstance(strategy, _DirectElementStrategy):
             return LocatorStrategy._is_method_implemented(strategy.element_source, "assert_elements_visible")
         return True
 

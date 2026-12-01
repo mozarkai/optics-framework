@@ -19,7 +19,7 @@ _INTEGRATION_BY = {
     "tooltip": "-flutter tooltip",
     "type": "-flutter type",
 }
-_RENDER_NODE_RE = re.compile(r"^\s*(?:[│├└─\s]+)?([A-Za-z_]\w*)(?:#[0-9a-fA-F]+)?")
+_RENDER_NODE_RE = re.compile(r"^[│├└─\s]*([A-Za-z_]\w*)(?:#[0-9a-fA-F]+)?")
 _RENDER_SIZE_RE = re.compile(r"size:\s*Size\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)")
 _RENDER_OFFSET_RE = re.compile(r"offset:\s*Offset\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)")
 _RENDER_TEXT_RE = re.compile(r'(?:text|label):\s*"([^"]*)"')
@@ -227,7 +227,7 @@ class AppiumFlutter(ElementSourceInterface):
             return [False] * len(parsed_list)
         try:
             with self.driver.flutter_context() as driver:
-                return [self._is_present(driver, item) if item is not None else False for item in parsed_list]
+                return [self._is_present(driver, item, visible=visible) if item is not None else False for item in parsed_list]
         except OpticsError as e:
             raise_if_session_dead(e)
             internal_logger.debug(f"AppiumFlutter: no Flutter context available: {e}")
@@ -236,23 +236,47 @@ class AppiumFlutter(ElementSourceInterface):
             internal_logger.debug(f"AppiumFlutter: could not check Flutter elements: {e.msg}")
         return [False] * len(parsed_list)
 
-    def _is_present(self, driver: Any, item: tuple[str, str]) -> bool:
+    def _is_present(self, driver: Any, item: tuple[str, str], *, visible: bool = False) -> bool:
         kind, value = item
         if self._prefers_integration_find(driver):
             by = _INTEGRATION_BY.get(kind)
             if by is not None:
                 try:
-                    return bool(driver.find_elements(by, value))
+                    matches = driver.find_elements(by, value)
                 except WebDriverException as e:
                     raise_if_session_dead(e)
                     return False
+                if not matches:
+                    return False
+                return any(self._is_integration_element_visible(m) for m in matches) if visible else True
         finder = serialize_flutter_finder(kind, value)
         try:
             driver.execute_script("flutter:waitFor", finder, _CHECK_TIMEOUT_MS)
-            return True
+            if not visible:
+                return True
+            top_left = driver.execute_script("flutter:getTopLeft", finder)
+            bottom_right = driver.execute_script("flutter:getBottomRight", finder)
+            return self._has_positive_bounds(top_left, bottom_right)
         except WebDriverException as e:
             raise_if_session_dead(e)
             return False
+
+    @staticmethod
+    def _is_integration_element_visible(element: Any) -> bool:
+        displayed = getattr(element, "is_displayed", None)
+        if callable(displayed) and not displayed():
+            return False
+        rect = getattr(element, "rect", None) or {}
+        return rect.get("width", 0) > 0 and rect.get("height", 0) > 0
+
+    @staticmethod
+    def _has_positive_bounds(top_left: Any, bottom_right: Any) -> bool:
+        if not isinstance(top_left, dict) or not isinstance(bottom_right, dict):
+            return False
+        return (
+            bottom_right.get("dx", 0) > top_left.get("dx", 0)
+            and bottom_right.get("dy", 0) > top_left.get("dy", 0)
+        )
 
     def get_interactive_elements(self, filter_config: Optional[list[str]] = None, compact: bool = False) -> list[dict[str, Any]]:
         if self.driver is None or not self.driver.has_flutter_context():
