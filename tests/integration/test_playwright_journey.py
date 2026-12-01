@@ -603,17 +603,20 @@ async def test_an_id_rung_finds_an_id_that_holds_quotes():
     assert texts == [["Go"], ["Go"]], (css, xpath)
 
 
-def test_a_journey_moves_between_windows(tmp_path):
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_moves_between_windows(tmp_path, engine):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'tools.html').as_uri()}",
         "Press Element,Open help",
+        "Switch Window,Tools",
+        "Assert Presence,Open help",
         "Switch Window,help",
         "Assert Presence,Ask a question",
         "Close Window",
         "Assert Presence,Open help",
         "Get Window Titles,store_as=titles",
         'Assert Equality,${titles},"[""Tools""]"',
-    ])
+    ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 
 
