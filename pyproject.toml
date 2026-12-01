@@ -117,6 +117,7 @@ pytest-cov = ">=6.0,<7.2"
 pytest-mock = ">=3.14,<3.18"
 pytest-asyncio = ">=1.0,<2.0"
 httpx2 = ">=2.12,<3"
+opentelemetry-sdk = ">=1.44,<2"
 
 [tool.poetry.scripts]
 optics = "optics_framework.helper.cli:main"

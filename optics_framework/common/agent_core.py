@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from optics_framework.common import utils
+from optics_framework.common import step_trace, utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
@@ -856,14 +856,17 @@ class AgentSession:
         self, keyword: str, params: dict[str, Value], tried: Sequence[str],
     ) -> tuple[Any, str | None, Fail | None]:
         """Run one keyword: its result, winning strategy and failure; a lost session raises at once."""
-        try:
-            result, strategy = await self.run(keyword, params)
-        except Exception as exc:
-            error = as_fail(exc, keyword, tried)
-            if error.kind in _FATAL_KINDS:
-                raise error from exc
-            return None, None, error
-        return result, strategy, None
+        with step_trace.tool_span(keyword) as span:
+            try:
+                result, strategy = await self.run(keyword, params)
+            except Exception as exc:
+                error = as_fail(exc, keyword, tried)
+                step_trace.end_tool(span, None, error)
+                if error.kind in _FATAL_KINDS:
+                    raise error from exc
+                return None, None, error
+            step_trace.end_tool(span, strategy, None)
+            return result, strategy, None
 
     async def observe(
         self, query: str = "", max_rows: int = 80, png: bytes | None = None, wait_loading: bool = False,
@@ -920,6 +923,12 @@ class AgentSession:
 
     async def act(self, action: Action) -> Step:
         """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
+        with step_trace.step_span(len(self.steps) + 1, action.verb) as span:
+            step = await self._act(action)
+            step_trace.end_step(span, step)
+            return step
+
+    async def _act(self, action: Action) -> Step:
         before = self.refs.latest or await self._read()
         p = prepare(action, self.refs, self.keywords, self.elements)
         key = self._guard_loop(p)
@@ -982,6 +991,12 @@ class AgentSession:
         self, present: Sequence[str], absent: Sequence[str] = (), timeout_s: float = 5, record: bool = True,
     ) -> Step:
         """Poll texts and refs until all are met or ``timeout_s`` passes, then give each locator one look."""
+        with step_trace.step_span(len(self.steps) + 1, "check") as span:
+            step = await self._check(present, absent, timeout_s, record)
+            step_trace.end_step(span, step)
+            return step
+
+    async def _check(self, present: Sequence[str], absent: Sequence[str], timeout_s: float, record: bool) -> Step:
         present = [p.strip() for p in present if p.strip()]
         absent = [a.strip() for a in absent if a.strip()]
         if not present and not absent:
