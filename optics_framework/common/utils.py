@@ -469,6 +469,25 @@ def redact_url(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname}"
 
 
+def compile_url_matcher(pattern: str) -> Callable[[str], bool]:
+    """Compile a URL pattern supporting substring (default), ``exact:``, or ``regex:`` prefixes."""
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise OpticsError(Code.E0403, message="url_pattern must be a non-empty string")
+    if pattern.startswith("exact:"):
+        target = pattern[len("exact:"):]
+        return lambda url: url == target
+    if pattern.startswith("regex:"):
+        raw = pattern[len("regex:"):]
+        if not raw:
+            raise OpticsError(Code.E0403, message="Invalid url_pattern regex '': pattern must not be empty")
+        try:
+            compiled = re.compile(raw)
+        except re.error as e:
+            raise OpticsError(Code.E0403, message=f"Invalid url_pattern regex '{raw}': {e}") from e
+        return lambda url: compiled.search(url) is not None
+    return lambda url: pattern in url
+
+
 def get_timestamp():
     try:
         current_utc_time = datetime.now(timezone.utc)

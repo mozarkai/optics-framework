@@ -4,6 +4,7 @@ from typing import Generic, List, Optional, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 T = TypeVar("T")
@@ -56,7 +57,13 @@ class InstanceFallback(BaseModel, Generic[T]):
                     method = getattr(instance, attr)
                     return method(*args, **kwargs)
                 except Exception as e:
-                    last_exception = e
+                    if not (
+                        isinstance(last_exception, OpticsError)
+                        and last_exception.code == Code.E0105
+                        and isinstance(e, OpticsError)
+                        and e.code == Code.E0102
+                    ):
+                        last_exception = e
                     internal_logger.error(
                         f"Error calling '{attr}' on {instance}: {e}")
             self.current_instance = None

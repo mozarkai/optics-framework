@@ -4,10 +4,35 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.common.utils import redact_url
+
+
+@dataclass
+class CapturedNetworkResponse:
+    """Bounded, driver-agnostic snapshot of an observed HTTP network response."""
+
+    url: str
+    method: str
+    status: int
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
+    content_type: str = ""
+    body: Optional[str] = field(default=None, repr=False)
+    timestamp: float = 0.0
+    body_ok: bool = True
+    body_error: Optional[str] = None
+    body_truncated: bool = False
+
+    def __repr__(self) -> str:
+        return (
+            f"CapturedNetworkResponse(url={redact_url(self.url)!r}, "
+            f"method={self.method!r}, status={self.status}, "
+            f"content_type={self.content_type!r}, body_ok={self.body_ok})"
+        )
 
 
 @functools.cache
@@ -353,6 +378,25 @@ class DriverInterface(ABC):
     def wait_for_download(self, name: Optional[str], timeout_s: float, folder: str) -> str:
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
+
+    def get_network_responses(self) -> list[CapturedNetworkResponse]:
+        """Return buffered network responses captured by the driver."""
+        self._unsupported("get_network_responses")
+
+    def clear_network_responses(self) -> None:
+        """Clear any buffered network responses captured by the driver."""
+        self._unsupported("clear_network_responses")
+
+    def wait_for_network_response(
+        self,
+        url_pattern: str,
+        timeout_s: float = 10.0,
+        method: Optional[str] = None,
+        expected_status: Optional[int] = None,
+        since: Optional[float] = None,
+    ) -> CapturedNetworkResponse:
+        """Wait up to ``timeout_s`` for a matching captured network response and return it."""
+        self._unsupported("wait_for_network_response")
 
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
