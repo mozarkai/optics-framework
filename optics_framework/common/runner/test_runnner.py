@@ -101,6 +101,22 @@ class Runner:
             return {"hint": self._last_failure_hint}
         return {}
 
+    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
+        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
+        positional, keywords = step_arguments(method, params, self.elements)
+        bind_params(name, method, positional, keywords)
+
+    def _define_dry_run_names(self, method: Callable, written: List[str], store_as: Optional[str]) -> None:
+        """Define the names a run would set, after the step's params are checked against the names that already
+        exist: a step that reads the name it is about to set fails as it does in a run."""
+        if store_as is not None:
+            utils.require_store_name(store_as)
+            self.elements.store(store_as, f"<{store_as}>")
+        if getattr(method, "_defines_variable", False) and written:
+            defined = utils.whole_var_name(str(written[0])) or str(written[0]).strip()
+            self.elements.remove_element(defined)
+            self.elements.add_element(defined, f"<{defined}>")
+
     def execute_test_case(self, test_case: str) -> Optional[TestCaseResult]:
         """Empty implementation to satisfy the interface contract.
         Subclasses must provide concrete logic for executing test cases."""
@@ -1025,14 +1041,6 @@ class TestRunner(Runner):
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
-        # Nothing runs here, so define the names a run would set.
-        if store_as is not None:
-            utils.require_store_name(store_as)
-            self.elements.store(store_as, f"<{store_as}>")
-        if getattr(method, "_defines_variable", False) and params:
-            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
-            self.elements.remove_element(defined)
-            self.elements.add_element(defined, f"<{defined}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
@@ -1040,11 +1048,7 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
-
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
-        positional, keywords = step_arguments(method, params, self.elements)
-        bind_params(name, method, positional, keywords)
+        self._define_dry_run_names(method, written, store_as)
 
     async def _dry_run_module(
         self,
@@ -1257,7 +1261,7 @@ class PytestRunner(Runner):
         func_name = "_".join(keyword.split()).lower()
 
         if dry_run:
-            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id)
+            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id, params)
 
         self._queue_event_running(keyword, keyword_id, module_id)
         method = self.keyword_map.get(func_name)
@@ -1277,22 +1281,33 @@ class PytestRunner(Runner):
                     self.event_manager,
                 )
 
-    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id):
-        if not self.keyword_map.get(func_name):
+    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id, params):
+        """Check what a run would fail on before acting: the keyword, the names its params use, and its signature."""
+        method = self.keyword_map.get(func_name)
+        if not method:
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.KEYWORD,
-                entity_id=keyword_id,
-                name=keyword,
-                status=EventStatus.PASS,
-                message="Keyword validated",
-                parent_id=module_id,
-                extra={"session_id": self.session.session_id},
-            ),
-            self.event_manager
-        )
-        return True
+        try:
+            written, store_as = utils.split_store_as(params)
+            self._check_params(keyword, method, written)
+            self._define_dry_run_names(method, written, store_as)
+        except Exception as error:
+            failure = error
+        else:
+            queue_event_sync(
+                Event(
+                    entity_type=EntityType.KEYWORD,
+                    entity_id=keyword_id,
+                    name=keyword,
+                    status=EventStatus.PASS,
+                    message="Keyword validated",
+                    parent_id=module_id,
+                    extra={"session_id": self.session.session_id},
+                ),
+                self.event_manager
+            )
+            return True
+        # Outside the except block, so pytest does not print the unmasked error as the failure's context.
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
 
     def _queue_event_running(self, keyword, keyword_id, module_id):
         queue_event_sync(
