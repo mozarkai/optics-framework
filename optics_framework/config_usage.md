@@ -211,6 +211,42 @@ text_detection:
       capabilities: {}
 ```
 
+## Audio Sources
+Where the session hears the device. The session listens from when it starts, keeps the last two minutes in memory, and writes sound to disk only as the evidence of an `Assert Spoken Text` step.
+
+### audio_input
+- What it does: Listens to an input device of this computer. A microphone beside a phone, TV or speaker hears it as a person would. A loopback input (BlackHole on macOS, a PulseAudio or PipeWire monitor on Linux, VB-Cable on Windows) carries what an emulator, a simulator, a browser or a desktop app on this computer plays. `device` is a part of the input's name or its index in `python -m sounddevice`; without it, the default input is used.
+```bash
+audio_sources:
+  - audio_input:
+      enabled: true
+      capabilities:
+        device: BlackHole
+```
+**Install it with**
+```bash
+optics setup --install audio-input
+```
+On Linux, also install the `libportaudio2` package.
+
+## Speech to Text
+Speech engines turn what the audio source heard into words, on this computer, so the sound never leaves it.
+
+### faster_whisper
+- What it does: Runs Whisper with faster-whisper. `model` is a size such as `base` (the default), `small` or `small.en`, or the folder of a converted model; a size downloads once, on first use. `language` (such as `en` or `hi`) skips the language detection. `device` (default `auto`) and `compute_type` (default `int8`) pass through to faster-whisper.
+```bash
+speech_to_text:
+  - faster_whisper:
+      enabled: true
+      capabilities:
+        model: base
+        language: en
+```
+**Install it with**
+```bash
+optics setup --install faster-whisper
+```
+
 ## Logging Configuration
 
 ### log_level

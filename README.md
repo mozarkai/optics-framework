@@ -86,8 +86,9 @@ pip install "optics-framework[appium,easyocr]"
 | **Drivers** | `appium` · `selenium` · `playwright` · `ble` |
 | **OCR** | `apple-vision` · `rapidocr` · `easyocr` · `pytesseract` · `google-vision` |
 | **AI** | `gemini` · `openai` · `anthropic` |
+| **Speech** | `audio-input` · `faster-whisper` |
 | **MCP server** | `mcp` |
-| **Bundles** | `mobile` · `web` · `vision` · `llm` · `all` |
+| **Bundles** | `mobile` · `web` · `vision` · `llm` · `speech` · `all` |
 
 `optics setup --list` shows the same engines, and `optics setup --install appium easyocr` installs them for the Optics version you have.
 
@@ -210,6 +211,25 @@ text_detection:
 
 `optics configure <folder>` writes this file from a few questions. See the [configuration reference](https://optics-framework.org/docs/reference/config?ref=readme) for every key, the AI engines and self-heal.
 
+## Check what the device says
+
+`Assert Spoken Text` passes when the device says the words, such as "Payment done" after a tap on Pay. The session listens from when it starts, through a microphone beside the device or a loopback input such as BlackHole, so speech that began during an earlier step counts. Speech becomes text on this computer with faster-whisper, and the sound never leaves it.
+
+```yaml
+audio_sources:
+  - audio_input: { enabled: true, capabilities: { device: BlackHole } }
+speech_to_text:
+  - faster_whisper: { enabled: true }
+```
+
+```csv
+module_name,module_step,param_1,param_2
+Pay,Press Element,${pay}
+Pay,Assert Spoken Text,Payment done,10
+```
+
+Case and punctuation do not count, and each check hears only what was said after the words that the previous check matched. A failed check names what the device said and saves the sound it heard as a `.wav` file in `execution_output/`. Install both engines with `optics setup --install speech`.
+
 ## Use the keywords from code
 
 The same keywords work from each of these:
@@ -262,7 +282,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 | Kind | Keywords |
 |---|---|
 | **Actions** | Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Get Text · Sleep · Execute Script |
-| **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
+| **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Spoken Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
