@@ -668,7 +668,6 @@ def generate_test_file(
         "config.yaml": all_files["config"],
         "test cases file": all_files["test_cases"],
         "modules file": all_files["modules"],
-        "elements file": all_files["elements"],
     }
     missing = [label for label, found in required.items() if not found]
     if missing:

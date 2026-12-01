@@ -57,6 +57,30 @@ Elements:
   login_button: loginBtn
 """
 
+CSV_API_TEST_CASES = """\
+test_case,test_step
+Users Test,Verify Module
+"""
+
+CSV_API_MODULES = """\
+module_name,module_step,param_1
+Verify Module,Invoke API,users.get
+"""
+
+API_YAML = """\
+api:
+  collections:
+    users:
+      name: users
+      base_url: https://example.invalid
+      apis:
+        get:
+          name: get
+          endpoint: /users
+          request:
+            method: GET
+"""
+
 CONFIG_YAML = """\
 driver_sources:
   - appium:
@@ -92,6 +116,16 @@ def yaml_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
+@pytest.fixture
+def api_project(tmp_path: Path) -> Path:
+    """An Invoke API project: it ships api.yaml and no elements file."""
+    _write(tmp_path, "test_cases.csv", CSV_API_TEST_CASES)
+    _write(tmp_path, "modules.csv", CSV_API_MODULES)
+    _write(tmp_path, "api.yaml", API_YAML)
+    _write(tmp_path, "config.yaml", CONFIG_YAML)
+    return tmp_path
+
+
 class TestYAMLDataReader:
 
     def test_read_modules_dict_form(self, tmp_path):
@@ -123,10 +157,21 @@ def _generated_output(folder: Path, framework: str) -> str:
 
 class TestGenerateTestFile:
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
-    def test_pipeline_from_yaml(self, yaml_project, framework):
-        generate_test_file(str(yaml_project), framework=framework)
-        code = _generated_output(yaml_project, framework)
+    @pytest.mark.parametrize("project", ["yaml_project", "api_project"])
+    def test_pipeline(self, request, project, framework):
+        folder = request.getfixturevalue(project)
+        generate_test_file(str(folder), framework=framework)
+        code = _generated_output(folder, framework)
         assert "Verify Module" in code or "verify_module" in code
+        if framework == "pytest":
+            compile(code, "generated.py", "exec")
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_element_reference_without_elements_file(self, yaml_project, framework):
+        (yaml_project / "elements.yaml").unlink()
+        folder = str(yaml_project)
+        with pytest.raises(ValueError, match="Element 'username_field' not found"):
+            generate_test_file(folder, framework=framework)
 
 
     def test_copies_input_templates(self, csv_project):
