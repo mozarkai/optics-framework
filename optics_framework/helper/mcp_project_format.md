@@ -160,6 +160,16 @@ becomes an `Evaluate` + `Run Loop`). Live, you drive that logic yourself by
 calling the primitive keyword tools in the loop/branch you decide; you only need
 these keywords when authoring a suite to run headless via `optics execute`.
 
+For Playwright network assertions in a CSV module, capture into a variable with
+runner-level `store_as` and pass `${resp}` to `Assert Network Response`:
+
+```csv
+module_name,module_step,param_1,param_2,param_3,param_4
+Verify Order API,Clear Network Responses,,,,
+Verify Order API,Wait For Network Response,/api/orders,method=POST,timeout=10,store_as=resp
+Verify Order API,Assert Network Response,response=${resp},expected_status=201,jsonpath=$.status,expected_value=accepted
+```
+
 ## From the steps resource
 `optics://session/{id}/steps` lists every action of the session with `ok` and
 `verified`, plus two CSV texts:

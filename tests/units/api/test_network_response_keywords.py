@@ -717,3 +717,47 @@ def test_assert_valid_condition_regression(monkeypatch):
         assert result_len["status"] == 200
     finally:
         cleanup()
+
+
+def test_sensitive_response_headers_are_redacted_in_public_dict(monkeypatch):
+    _session, page, driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        driver.run(
+            page.emit_async(
+                "response",
+                FakeResponse(
+                    "https://shop.test/api/auth",
+                    status=200,
+                    body='{"ok": true}',
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Trace-Id": "trace-42",
+                        "Authorization": "Bearer top-secret",
+                        "Proxy-Authorization": "Basic proxy-secret",
+                        "Cookie": "sid=cookie-secret",
+                        "Set-Cookie": "session=setcookie-secret; HttpOnly",
+                    },
+                ),
+            )
+        )
+        res = keywords.action_keyword.wait_for_network_response("/api/auth", timeout="1")
+        headers = res["headers"]
+        for sensitive_key in ("authorization", "proxy-authorization", "cookie", "set-cookie"):
+            assert sensitive_key in headers
+            assert headers[sensitive_key] == "<redacted>"
+
+        assert headers["content-type"] == "application/json"
+        assert headers["x-trace-id"] == "trace-42"
+
+        serialized = json.dumps(res)
+        for secret in ("top-secret", "proxy-secret", "cookie-secret", "setcookie-secret"):
+            assert secret not in serialized
+
+        checked = keywords.verifier.assert_network_response(
+            response=serialized,
+            jsonpath="$.headers.x-trace-id",
+            expected_value="trace-42",
+        )
+        assert checked["status"] == 200
+    finally:
+        cleanup()

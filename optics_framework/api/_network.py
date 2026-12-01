@@ -103,7 +103,7 @@ def serialize_captured_response(record: CapturedNetworkResponse) -> dict[str, An
         "url": record.url,
         "method": record.method,
         "status": record.status,
-        "headers": dict(record.headers),
+        "headers": utils.redact_headers(record.headers),
         "content_type": record.content_type,
         "body": body_value,
         "body_ok": record.body_ok,

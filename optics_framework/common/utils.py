@@ -11,7 +11,7 @@ import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
@@ -503,6 +503,23 @@ def redact_url_pattern(pattern: str) -> str:
     if "?" in pattern:
         return mask_secrets(pattern.split("?", 1)[0] + "?...")
     return mask_secrets(pattern)
+
+
+SENSITIVE_HEADERS = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+})
+REDACTED_HEADER_VALUE = "<redacted>"
+
+
+def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of ``headers`` with sensitive header values replaced by ``<redacted>``."""
+    return {
+        key: (REDACTED_HEADER_VALUE if str(key).strip().lower() in SENSITIVE_HEADERS else value)
+        for key, value in headers.items()
+    }
 
 
 def get_timestamp():
