@@ -24,7 +24,7 @@ elements_sources:
 
 _MODULES = (
     "module_name,module_step,param_1,param_2\n"
-    "Pass,Evaluate,1 + 1,store_as=total\n"
+    "Pass,Evaluate,${total},1 + 1\n"
     "Break,Not A Keyword,,\n"
 )
 
