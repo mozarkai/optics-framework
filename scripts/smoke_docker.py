@@ -4,8 +4,10 @@ import argparse
 import http.client
 import json
 import subprocess  # nosec B404
+import sys
 import time
 from collections.abc import Callable
+from uuid import uuid4
 
 
 # Docker can unpack the image on the first run, before the health-check timer starts.
@@ -73,12 +75,25 @@ def api_probe(port: int, version: str, timeout: float) -> None:
 
 def mcp_probe(port: int, timeout: float) -> None:
     # Use the FastMCP already in the image to test its published host port.
-    result = subprocess.run([  # nosec B603 B607
-        "docker", "run", "--rm", "--pull=never", "--network=host", "--entrypoint", "python",
-        "--", IMAGES["mcp"], "-c", CHECK_MCP, str(port),
-    ], capture_output=True, text=True, timeout=timeout, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip())
+    container = f"optics-mcp-probe-{uuid4().hex}"
+    try:
+        result = subprocess.run([  # nosec B603 B607
+            "docker", "run", "--rm", "--name", container, "--pull=never", "--network=host",
+            "--entrypoint", "python", "--", IMAGES["mcp"], "-c", CHECK_MCP, str(port),
+        ], capture_output=True, text=True, timeout=timeout, check=False)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip())
+    finally:
+        # A client timeout can leave the container running past the next probe.
+        try:
+            cleanup = subprocess.run(  # nosec B603 B607
+                ["docker", "rm", "--force", "--", container], capture_output=True, text=True, timeout=5, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"Could not clean up MCP probe {container}: {error}", file=sys.stderr)
+        else:
+            if cleanup.returncode != 0 and "No such container" not in cleanup.stderr:
+                print(f"Could not clean up MCP probe {container}: {cleanup.stderr.strip()}", file=sys.stderr)
 
 
 def wait_for_server(probe: Callable[[float], None]) -> None:
