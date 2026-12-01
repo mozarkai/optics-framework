@@ -194,6 +194,7 @@ class Playwright(DriverInterface):
         self._pending_body_events: dict[int, asyncio.Event] = {}
         self._consumed_response_ids: set[int] = set()
         self._network_waiters: list[asyncio.Event] = []
+        self._network_clear_generation: int = 0
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -426,7 +427,9 @@ class Playwright(DriverInterface):
         if len(raw_bytes) > self.MAX_NETWORK_BODY_BYTES:
             raw_bytes = raw_bytes[: self.MAX_NETWORK_BODY_BYTES]
             record.body_truncated = True
-        if not any(entry is record for entry in self._network_responses):
+        in_buffer = any(entry is record for entry in self._network_responses)
+        is_claimed = id(record) in self._consumed_response_ids
+        if not in_buffer and not is_claimed:
             return
         try:
             text = self._decode_utf8_body(raw_bytes, record.body_truncated)
@@ -437,19 +440,18 @@ class Playwright(DriverInterface):
             return
         record.body = text
         record.body_ok = True
-        self._network_body_bytes += len(text.encode("utf-8"))
-        self._evict_excess_body_bytes()
+        if any(entry is record for entry in self._network_responses):
+            self._network_body_bytes += len(text.encode("utf-8"))
+            self._evict_excess_body_bytes()
 
     @staticmethod
     def _decode_utf8_body(raw_bytes: bytes, truncated: bool) -> str:
-        for trim in range(4):
-            candidate = raw_bytes[:-trim] if trim else raw_bytes
-            try:
-                return candidate.decode("utf-8")
-            except UnicodeDecodeError as e:
-                if not truncated or e.start < len(candidate) - 3:
-                    raise
-        return raw_bytes.decode("utf-8")
+        try:
+            return raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as e:
+            if truncated and e.reason == "unexpected end of data" and e.end == len(raw_bytes):
+                return raw_bytes[: e.start].decode("utf-8")
+            raise
 
     def _evict_excess_body_bytes(self) -> None:
         if self._network_body_bytes <= self.MAX_TOTAL_NETWORK_BODY_BYTES:
@@ -476,6 +478,7 @@ class Playwright(DriverInterface):
         self.run(self._clear_network_responses_async())
 
     async def _clear_network_responses_async(self) -> None:
+        self._network_clear_generation += 1
         self._network_responses.clear()
         self._network_body_bytes = 0
         self._consumed_response_ids.clear()
@@ -526,6 +529,7 @@ class Playwright(DriverInterface):
                 found = self._find_eligible_response(matcher, wanted_method, expected_status, since)
                 if found is not None:
                     claimed_id = id(found)
+                    gen = self._network_clear_generation
                     self._consumed_response_ids.add(claimed_id)
                     pending = self._pending_body_events.get(claimed_id)
                     if pending is not None:
@@ -538,6 +542,12 @@ class Playwright(DriverInterface):
                             raise self._network_timeout_error(
                                 url_pattern, timeout_s, wanted_method, expected_status
                             ) from e
+                    if self.page is None and self._context is None:
+                        claimed_id = None
+                        raise OpticsError(Code.E0106, message="Playwright session ended while waiting for network response")
+                    if self._network_clear_generation != gen:
+                        claimed_id = None
+                        continue
                     self._consume_response(found)
                     claimed_id = None
                     return found
@@ -594,12 +604,13 @@ class Playwright(DriverInterface):
         expected_status: Optional[int],
     ) -> OpticsError:
         seen = ", ".join(utils.redact_url(r.url) for r in list(self._network_responses)[-10:]) or "none"
+        safe_pattern = utils.redact_url_pattern(url_pattern)
         method_part = f"{wanted_method} " if wanted_method else ""
         status_part = f" with status {expected_status}" if expected_status is not None else ""
         return OpticsError(
             Code.E0401,
             message=(
-                f"No {method_part}network response matching '{url_pattern}'{status_part} "
+                f"No {method_part}network response matching '{safe_pattern}'{status_part} "
                 f"arrived within {timeout_s:g}s; recent responses: {seen}"
             ),
         )
@@ -1351,6 +1362,7 @@ class Playwright(DriverInterface):
         self._network_context = None
         self._network_pages.clear()
         self._downloads = []
+        self._network_clear_generation += 1
         self._network_responses.clear()
         self._network_body_bytes = 0
         self._consumed_response_ids.clear()

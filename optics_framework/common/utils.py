@@ -488,6 +488,23 @@ def compile_url_matcher(pattern: str) -> Callable[[str], bool]:
     return lambda url: pattern in url
 
 
+def redact_url_pattern(pattern: str) -> str:
+    """Redact credentials and query parameters from a URL pattern for safe diagnostics."""
+    if pattern.startswith("exact:"):
+        return f"exact:{redact_url(pattern[len('exact:'):])}"
+    if pattern.startswith("regex:"):
+        raw = pattern[len("regex:"):]
+        redacted = re.sub(r"://[^/@\s]+@", "://***@", raw)
+        if "?" in redacted:
+            redacted = redacted.split("?", 1)[0] + "?..."
+        return mask_secrets(f"regex:{redacted}")
+    if "://" in pattern:
+        return mask_secrets(redact_url(pattern))
+    if "?" in pattern:
+        return mask_secrets(pattern.split("?", 1)[0] + "?...")
+    return mask_secrets(pattern)
+
+
 def get_timestamp():
     try:
         current_utc_time = datetime.now(timezone.utc)

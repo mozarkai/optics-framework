@@ -107,15 +107,11 @@ def test_timeout_raises_e0401_with_redacted_recent_urls():
     assert "https://shop.test" in caught.value.message
 
 
-def test_freshness_boundary_skips_stale_responses(monkeypatch):
-    from optics_framework.engines.drivers import playwright as pw_driver
-
-    clock = iter([100.0, 250.0])
-    monkeypatch.setattr(pw_driver.time, "time", lambda: next(clock))
-
+def test_freshness_boundary_skips_stale_responses():
     driver, page = _setup_driver()
     driver.run(page.emit_async("response", FakeResponse("https://shop.test/api/orders", body="stale")))
-    boundary = 200.0
+    driver._network_responses[0].timestamp = 1.0
+    boundary = 2.0
 
     async def flow():
         await asyncio.sleep(0)
@@ -344,3 +340,125 @@ def test_buffer_eviction_during_active_wait():
 
     res = driver.run(flow())
     assert res.body == "found"
+
+
+def test_claimed_response_evicted_during_pending_body_read_still_receives_body():
+    driver, page = _setup_driver()
+    gate = asyncio.Event()
+
+    class SlowResponse(FakeResponse):
+        async def body(self) -> bytes:
+            await gate.wait()
+            return self._raw
+
+    async def flow():
+        slow_task = asyncio.create_task(
+            page.emit_async("response", SlowResponse("https://shop.test/api/claimed", body="claimed-payload"))
+        )
+        waiter = asyncio.create_task(
+            driver._wait_for_network_response_async(
+                "/api/claimed", lambda u: "/api/claimed" in u, 1.0, None, None, None
+            )
+        )
+        await asyncio.sleep(0)
+        for idx in range(Playwright.MAX_NETWORK_RESPONSES):
+            await page.emit_async("response", FakeResponse(f"https://shop.test/noise/{idx}", body="x"))
+        gate.set()
+        await slow_task
+        return await waiter
+
+    res = driver.run(flow())
+    assert res.body_ok is True
+    assert res.body == "claimed-payload"
+    assert driver._network_body_bytes == Playwright.MAX_NETWORK_RESPONSES
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "exact:https://user:secretpass@shop.test/api/auth?token=secret999",
+        "https://user:secretpass@shop.test/api/auth?token=secret999",
+        r"regex:https://user:secretpass@shop.test/api/auth\?token=secret999",
+        "/api/auth?token=secret999",
+    ],
+)
+def test_timeout_redacts_sensitive_url_pattern_and_preserves_matching(pattern):
+    driver, page = _setup_driver()
+    with pytest.raises(OpticsError) as caught:
+        driver.wait_for_network_response(pattern, timeout_s=0.02)
+    assert caught.value.code == Code.E0401
+    assert "secret999" not in caught.value.message
+    assert "secretpass" not in caught.value.message
+
+    # Matching behavior itself remains unchanged for the exact URL with query params.
+    driver.run(
+        page.emit_async(
+            "response",
+            FakeResponse("https://user:secretpass@shop.test/api/auth?token=secret999", body="ok"),
+        )
+    )
+    matched = driver.wait_for_network_response(pattern, timeout_s=1.0)
+    assert matched.url == "https://user:secretpass@shop.test/api/auth?token=secret999"
+    assert matched.body == "ok"
+
+
+def test_clear_during_pending_body_read_does_not_return_stale_response():
+    driver, page = _setup_driver()
+    gate = asyncio.Event()
+
+    class SlowResponse(FakeResponse):
+        async def body(self) -> bytes:
+            await gate.wait()
+            return self._raw
+
+    async def flow():
+        slow_task = asyncio.create_task(
+            page.emit_async("response", SlowResponse("https://shop.test/api/item", body="stale"))
+        )
+        waiter = asyncio.create_task(
+            driver._wait_for_network_response_async("/api/item", lambda u: "/api/item" in u, 1.0, None, None, None)
+        )
+        await asyncio.sleep(0)
+        await driver._clear_network_responses_async()
+        gate.set()
+        await slow_task
+        await page.emit_async("response", FakeResponse("https://shop.test/api/item", body="fresh"))
+        return await waiter
+
+    res = driver.run(flow())
+    assert res.body == "fresh"
+
+
+def test_termination_during_pending_body_read_raises_e0106():
+    driver, page = _setup_driver()
+    gate = asyncio.Event()
+
+    class SlowResponse(FakeResponse):
+        async def body(self) -> bytes:
+            await gate.wait()
+            return self._raw
+
+    async def flow():
+        slow_task = asyncio.create_task(
+            page.emit_async("response", SlowResponse("https://shop.test/api/item", body="ok"))
+        )
+        waiter = asyncio.create_task(
+            driver._wait_for_network_response_async("/api/item", lambda u: "/api/item" in u, 1.0, None, None, None)
+        )
+        await asyncio.sleep(0)
+        await driver._cleanup_resources()
+        gate.set()
+        await slow_task
+        with pytest.raises(OpticsError) as caught:
+            await waiter
+        assert caught.value.code == Code.E0106
+
+    driver.run(flow())
+
+
+def test_redact_url_pattern_handles_secrets_and_unparsable_urls():
+    from optics_framework.common import utils
+
+    assert "secret" not in utils.redact_url_pattern("@:secret")
+    assert utils.redact_url_pattern("https://[::1/bad") == "<unparsable url>"
+    assert utils.redact_url_pattern("https://shop.test/api/orders") == "https://shop.test"

@@ -355,14 +355,89 @@ def test_body_read_timeout_records_explicit_failure(monkeypatch):
     assert entry.body_error is not None
 
 
-def test_truncated_multibyte_utf8_decodes_cleanly():
+@pytest.mark.parametrize(
+    ("payload", "expected_ok", "expected_truncated", "expected_body"),
+    [
+        pytest.param(b"hello ascii", True, False, "hello ascii", id="valid-ascii"),
+        pytest.param("héllo € 😀".encode("utf-8"), True, False, "héllo € 😀", id="valid-multibyte-utf8"),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1) + "é".encode("utf-8"),
+            True,
+            True,
+            "a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1),
+            id="two-byte-split-at-boundary",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1) + "€".encode("utf-8"),
+            True,
+            True,
+            "a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1),
+            id="three-byte-split-after-1",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 2) + "€".encode("utf-8"),
+            True,
+            True,
+            "a" * (Playwright.MAX_NETWORK_BODY_BYTES - 2),
+            id="three-byte-split-after-2",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1) + "😀".encode("utf-8"),
+            True,
+            True,
+            "a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1),
+            id="four-byte-split-after-1",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 2) + "😀".encode("utf-8"),
+            True,
+            True,
+            "a" * (Playwright.MAX_NETWORK_BODY_BYTES - 2),
+            id="four-byte-split-after-2",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 3) + "😀".encode("utf-8"),
+            True,
+            True,
+            "a" * (Playwright.MAX_NETWORK_BODY_BYTES - 3),
+            id="four-byte-split-after-3",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1) + b"\x80" + b"z",
+            False,
+            True,
+            None,
+            id="invalid-trailing-continuation-byte",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1) + b"\xff" + b"z",
+            False,
+            True,
+            None,
+            id="invalid-trailing-leading-byte",
+        ),
+        pytest.param(
+            b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 2) + b"\xff" + "é".encode("utf-8"),
+            False,
+            True,
+            None,
+            id="invalid-byte-immediately-before-split",
+        ),
+        pytest.param(
+            b"a\xff" + b"b" * Playwright.MAX_NETWORK_BODY_BYTES,
+            False,
+            True,
+            None,
+            id="invalid-early-byte-on-truncated-payload",
+        ),
+    ],
+)
+def test_utf8_truncation_validation_cases(payload, expected_ok, expected_truncated, expected_body):
     driver = Playwright({})
     page = FakePage()
     driver.page = page
     driver._watch(page)
 
-    # Place a 3-byte UTF-8 euro sign straddling MAX_NETWORK_BODY_BYTES.
-    payload = b"a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1) + "€".encode("utf-8")
     driver.run(
         page.emit_async(
             "response",
@@ -370,9 +445,11 @@ def test_truncated_multibyte_utf8_decodes_cleanly():
         )
     )
     entry = driver.get_network_responses()[0]
-    assert entry.body_ok is True
-    assert entry.body_truncated is True
-    assert entry.body == "a" * (Playwright.MAX_NETWORK_BODY_BYTES - 1)
+    assert entry.body_ok is expected_ok
+    assert entry.body_truncated is expected_truncated
+    assert entry.body == expected_body
+    if not expected_ok:
+        assert entry.body_error is not None
 
 
 def test_repeated_context_setup_and_terminate_cycles():
