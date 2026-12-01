@@ -1,4 +1,5 @@
 """HTTP guards for the servers that expose keywords: CORS allowlist, Host check, bearer token, exposure warning."""
+from contextvars import ContextVar
 import hmac
 import ipaddress
 import json
@@ -21,6 +22,7 @@ ENV_MAX_SESSIONS_PER_CALLER = "OPTICS_MAX_SESSIONS_PER_CALLER"
 ENV_SESSION_IDLE_TTL_S = "OPTICS_SESSION_IDLE_TTL_S"
 DEFAULT_CALLER_ID = "default"
 OPEN_PATHS = frozenset({"/", "/health"})
+current_caller_id: ContextVar[Optional[str]] = ContextVar("optics_caller_id", default=None)
 
 
 def _hostname(host: str) -> str:
@@ -84,9 +86,10 @@ def api_token() -> str:
 
 
 def _parse_token_pair(entry: str) -> tuple[str, str]:
-    sep = "=" if "=" in entry else ":"
-    if sep not in entry:
+    indices = [(entry.index(sep), sep) for sep in ("=", ":") if sep in entry]
+    if not indices:
         raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} entries must be 'caller=token' or 'caller:token'")
+    _, sep = min(indices)
     caller_id, _, token = entry.partition(sep)
     caller_id, token = caller_id.strip(), token.strip()
     if not caller_id or not token:
@@ -180,6 +183,12 @@ class TokenGuard:
                 return
             if caller_id is not None:
                 scope.setdefault("state", {})["caller_id"] = caller_id
+            token = current_caller_id.set(caller_id)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                current_caller_id.reset(token)
+            return
         await self.app(scope, receive, send)
 
     @staticmethod

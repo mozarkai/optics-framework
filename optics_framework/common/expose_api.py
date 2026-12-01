@@ -11,13 +11,13 @@ import inspect
 import asyncio
 import warnings
 import hashlib
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
-from fastapi import FastAPI, HTTPException, Query, Body, Request
+from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_manager import SessionLimitError, SessionManager, Session
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
@@ -26,6 +26,7 @@ from optics_framework.common.execution import (
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
 from optics_framework.common.http_guard import (
     add_http_guards,
+    current_caller_id,
     max_sessions,
     max_sessions_per_caller,
     session_idle_ttl_s,
@@ -582,19 +583,40 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     await asyncio.to_thread(session_manager.terminate_session, session_id)
 
 
-def _caller_id(request: Optional[Request]) -> Optional[str]:
+def _caller_id() -> Optional[str]:
     """Return the authenticated caller ID set by TokenGuard, or None when auth is disabled."""
-    if request is None:
-        return None
-    return getattr(request.state, "caller_id", None)
+    return current_caller_id.get()
 
 
-def _get_owned_session(session_id: str, request: Optional[Request]) -> Session:
+@contextmanager
+def _session_activity(session: Any):
+    """Mark a session as actively running work so idle reaping skips it."""
+    if hasattr(session, "begin_activity"):
+        session.begin_activity()
+    try:
+        yield
+    finally:
+        if hasattr(session, "end_activity"):
+            session.end_activity()
+
+
+async def _active_stream(session: Any, stream: Any):
+    """Keep a session marked active for the full lifetime of an SSE stream."""
+    with _session_activity(session):
+        try:
+            async for item in stream:
+                yield item
+        finally:
+            if hasattr(stream, "aclose"):
+                await stream.aclose()
+
+
+def _get_owned_session(session_id: str) -> Session:
     """Return the session if it exists and belongs to the current caller, else raise 404/403."""
     session = session_manager.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    caller = _caller_id(request)
+    caller = _caller_id()
     if caller is not None and getattr(session, "owner", None) is not None and session.owner != caller:
         raise HTTPException(status_code=403, detail=SESSION_FORBIDDEN)
     if hasattr(session, "touch"):
@@ -603,36 +625,40 @@ def _get_owned_session(session_id: str, request: Optional[Request]) -> Session:
 
 
 def _reap_expired_sessions() -> None:
-    """Terminate idle sessions if ``OPTICS_SESSION_IDLE_TTL_S`` is configured."""
+    """Terminate idle non-busy sessions if ``OPTICS_SESSION_IDLE_TTL_S`` is configured."""
     ttl = session_idle_ttl_s()
     if ttl is not None:
         for expired_id in session_manager.reap_idle_sessions(ttl):
             workspace_hashes.pop(expired_id, None)
 
 
-def _enforce_session_limits(caller: Optional[str]) -> None:
-    """Reap idle sessions (if configured) and enforce per-caller and global session caps."""
+def _reserve_session_slot(caller: Optional[str]) -> str:
+    """Reap idle sessions and atomically reserve a slot within global/per-caller limits."""
     _reap_expired_sessions()
-    if caller is not None:
-        per_caller = max_sessions_per_caller()
-        if per_caller is not None and session_manager.count_sessions(owner=caller) >= per_caller:
-            raise HTTPException(
-                status_code=429,
-                detail=f"Caller '{caller}' reached the maximum of {per_caller} active sessions",
-            )
-    global_max = max_sessions()
-    if global_max is not None and session_manager.count_sessions() >= global_max:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Server reached the maximum of {global_max} active sessions",
+    try:
+        return session_manager.reserve_session_slot(
+            owner=caller,
+            max_global=max_sessions(),
+            max_per_caller=max_sessions_per_caller(),
         )
+    except SessionLimitError as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
+
+
+async def _end_creation_after(creation: asyncio.Future, reservation_id: str) -> None:
+    """Wait for a cancelled session creation worker before releasing its slot or created session."""
+    results = await asyncio.gather(creation, return_exceptions=True)
+    session_manager.release_session_slot(reservation_id)
+    created_id = results[0] if results and isinstance(results[0], str) else None
+    if created_id:
+        await asyncio.to_thread(session_manager.terminate_session, created_id)
 
 
 @app.get("/v1/sessions")
-async def list_sessions(http_request: Request = None):  # type: ignore[assignment]
+async def list_sessions():
     """List active sessions visible to the current caller."""
     _reap_expired_sessions()
-    caller = _caller_id(http_request)
+    caller = _caller_id()
     sessions = session_manager.list_sessions(owner=caller)
     return {
         "sessions": [
@@ -658,14 +684,12 @@ async def list_sessions(http_request: Request = None):  # type: ignore[assignmen
         500: {"description": "Session creation or app launch failed"},
     },
 )
-async def create_session(config: SessionConfig, http_request: Request = None):  # type: ignore[assignment]
+async def create_session(config: SessionConfig):
     """
     Create a new Optics session with the provided configuration.
     Returns the session ID if successful.
     """
     try:
-        caller = _caller_id(http_request)
-        _enforce_session_limits(caller)
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
         normalized = config.normalize_sources()
@@ -697,16 +721,29 @@ async def create_session(config: SessionConfig, http_request: Request = None):  
         )
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
-        session_id = await asyncio.to_thread(
-            session_manager.create_session,
-            session_config,
-            test_cases=None,
-            modules=modules,
-            elements=elements,
-            apis=apis,
-            templates=templates,
-            owner=caller,
-        )
+        caller = _caller_id()
+        reservation_id = _reserve_session_slot(caller)
+        creation: Optional[asyncio.Future] = None
+        try:
+            creation = asyncio.ensure_future(asyncio.to_thread(
+                session_manager.create_session,
+                session_config,
+                test_cases=None,
+                modules=modules,
+                elements=elements,
+                apis=apis,
+                templates=templates,
+                owner=caller,
+                reservation_id=reservation_id,
+            ))
+            session_id = await asyncio.shield(creation)
+        except BaseException:
+            if creation is not None:
+                await asyncio.shield(asyncio.ensure_future(_end_creation_after(creation, reservation_id)))
+            else:
+                session_manager.release_session_slot(reservation_id)
+            raise
+        session_manager.release_session_slot(reservation_id)
         launch: Optional[asyncio.Future] = None
         try:
             reconfigure_logging(session_config)
@@ -1028,7 +1065,7 @@ async def _handle_execution_failure(
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def execute_keyword(session_id: str, request: ExecuteRequest, http_request: Request = None):  # type: ignore[assignment]
+async def execute_keyword(session_id: str, request: ExecuteRequest):
     """
     Execute a keyword in the specified session.
     Supports both positional and named parameters with fallback support.
@@ -1037,7 +1074,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest, http_request
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     return await _execute_session_keyword(session, request)
 
 
@@ -1051,52 +1088,53 @@ async def _execute_session_keyword(session: Session, request: ExecuteRequest):
 
     engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
-    request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
+    with _session_activity(session):
+        request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
-    try:
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_RUNNING,
-            message=f"Starting keyword: {request.keyword}"
-        ).model_dump())
+        try:
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_RUNNING,
+                message=f"Starting keyword: {request.keyword}"
+            ).model_dump())
 
-        keywords = build_keywords(session)
-        keywords.action_keyword._start_popup_run()
+            keywords = build_keywords(session)
+            keywords.action_keyword._start_popup_run()
 
-        keyword_slug = "_".join(request.keyword.split()).lower()
-        method = keywords.keyword_map.get(keyword_slug)
+            keyword_slug = "_".join(request.keyword.split()).lower()
+            method = keywords.keyword_map.get(keyword_slug)
 
-        if not method:
-            raise keyword_not_found(request.keyword, keywords.keyword_map)
-        _reject_server_env_read(keyword_slug, request.params)
+            if not method:
+                raise keyword_not_found(request.keyword, keywords.keyword_map)
+            _reject_server_env_read(keyword_slug, request.params)
 
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
+            result = await _execute_keyword_with_fallback(
+                engine, session_id, request.keyword, request.params, method
+            )
 
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            message=f"Keyword {request.keyword} executed successfully"
-        ).model_dump())
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_SUCCESS,
+                message=f"Keyword {request.keyword} executed successfully"
+            ).model_dump())
 
-        return ExecutionResponse(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
-        )
+            return ExecutionResponse(
+                execution_id=execution_id,
+                status=STATUS_SUCCESS,
+                data={KEY_RESULT: result} if not isinstance(result, dict) else result
+            )
 
-    except Exception as e:
-        await _handle_execution_failure(e, session, execution_id, request.keyword)
-    finally:
-        session.request_template_overrides.clear()
-        for dir_path in request_temp_dirs:
-            try:
-                shutil.rmtree(dir_path, ignore_errors=True)
-            except OSError as e:
-                internal_logger.warning(
-                    "Failed to remove request template directory %s: %s", dir_path, e
-                )
+        except Exception as e:
+            await _handle_execution_failure(e, session, execution_id, request.keyword)
+        finally:
+            session.request_template_overrides.clear()
+            for dir_path in request_temp_dirs:
+                try:
+                    shutil.rmtree(dir_path, ignore_errors=True)
+                except OSError as e:
+                    internal_logger.warning(
+                        "Failed to remove request template directory %s: %s", dir_path, e
+                    )
 
 
 @app.post(
@@ -1107,12 +1145,12 @@ async def _execute_session_keyword(session: Session, request: ExecuteRequest):
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def upload_template(session_id: str, body: TemplateUploadRequest, http_request: Request = None):  # type: ignore[assignment]
+async def upload_template(session_id: str, body: TemplateUploadRequest):
     """
     Upload a template image for the session. The name can be used in execute
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     try:
         raw = _decode_template_base64(body.image_base64)
     except Exception as e:
@@ -1165,12 +1203,12 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def replace_session_modules(session_id: str, body: SessionModulesUpdate, http_request: Request = None):  # type: ignore[assignment]
+async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     """
     Replace the modules the session can run, and add the elements they name. A popup rule that runs a module
     reads them on every check, so the next step already uses them. Empty text removes the modules.
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     try:
         modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
     except OpticsError as e:
@@ -1189,12 +1227,12 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate, h
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def replace_popup_rules(session_id: str, body: PopupRulesUpdate, http_request: Request = None):  # type: ignore[assignment]
+async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     """
     Replace the session's popup rules. The popup guard reads them on every check,
     so the next step already uses the new list. An empty list turns popup handling off.
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     try:
         session.config.popup_rules = parse_popup_rules(body.popup_rules)
     except OpticsError as e:
@@ -1211,18 +1249,19 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate, http_requ
         500: {"description": "The device refused the settings"},
     },
 )
-async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate, http_request: Request = None):  # type: ignore[assignment]
+async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     """
     Change Appium settings of the running session, for example the iOS
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     driver = session.driver.active_instance if session.driver else None
     update = getattr(driver, "update_appium_settings", None)
     if update is None:
         raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
     try:
-        await asyncio.to_thread(update, body.settings)
+        with _session_activity(session):
+            await asyncio.to_thread(update, body.settings)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
@@ -1237,13 +1276,13 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate, ht
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(...)], http_request: Request = None):  # type: ignore[assignment]
+async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(...)]):
     """
     Add or replace API definitions for the session. Request body must be a JSON
     object: either { "api": { "collections": ... } } or the api content at root.
     Replaces session API data (same semantics as Add API keyword).
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     try:
         api_data = _parse_api_data_to_model(body)
     except ValueError as e:
@@ -1258,17 +1297,15 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
 async def run_keyword_endpoint(
     session_id: str,
     keyword: str,
-    http_request: Request = None,  # type: ignore[assignment]
-    params: Optional[List[str | List[str]] | Dict[str, str | List[str]]] = None,
+    params: Optional[List[str | List[str]] | Dict[str, str | List[str]]] = None
 ) -> Any:
     """
     Helper to execute a keyword for a session using the execute_keyword endpoint.
     Supports both positional and named parameters with fallback support.
     """
-    session = _get_owned_session(session_id, http_request)
     safe_params: List[str | List[str]] | Dict[str, str | List[str]] = params or []
     request = ExecuteRequest(mode=MODE_KEYWORD, keyword=keyword, params=safe_params)
-    return await _execute_session_keyword(session, request)
+    return await execute_keyword(session_id, request)
 
 
 @app.get(
@@ -1280,12 +1317,12 @@ async def run_keyword_endpoint(
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def capture_screenshot(session_id: str, http_request: Request = None):  # type: ignore[assignment]
+async def capture_screenshot(session_id: str):
     """
     Capture a screenshot in the specified session.
     Returns the screenshot result.
     """
-    return await run_keyword_endpoint(session_id, "capture_screenshot", http_request)
+    return await run_keyword_endpoint(session_id, "capture_screenshot")
 
 @app.get(
     "/v1/sessions/{session_id}/driver-id",
@@ -1296,20 +1333,20 @@ async def capture_screenshot(session_id: str, http_request: Request = None):  # 
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def get_driver_session_id(session_id: str, http_request: Request = None):  # type: ignore[assignment]
+async def get_driver_session_id(session_id: str):
     """
     Get the underlying Driver session ID for this Optics session.
     Returns ExecutionResponse with the session id in data.result.
     """
-    return await run_keyword_endpoint(session_id, "get_driver_session_id", http_request)
+    return await run_keyword_endpoint(session_id, "get_driver_session_id")
 
 @app.get(
     "/v1/sessions/{session_id}/variables",
     responses={403: {"description": SESSION_FORBIDDEN}, 404: {"description": SESSION_NOT_FOUND}},
 )
-async def get_session_variables(session_id: str, http_request: Request = None):  # type: ignore[assignment]
+async def get_session_variables(session_id: str):
     """Return the session's ``${variable}`` namespace: name -> ordered values."""
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     elements = session.elements
     return {"variables": dict(elements.elements)}
 
@@ -1324,7 +1361,6 @@ async def get_session_variables(session_id: str, http_request: Request = None): 
 )
 async def get_elements(
     session_id: str,
-    http_request: Request = None,  # type: ignore[assignment]
     filter_config: Optional[List[str]] = Query(None, description="Filter types: all, interactive, buttons, inputs, images, text"),
     compact: bool = Query(False, description="Return only actionable elements (folded labels) plus read-only text, as a compact token-lean list (Appium and Playwright sources)")
 ):
@@ -1352,7 +1388,7 @@ async def get_elements(
         params[PARAM_FILTER_CONFIG] = filter_config
     if compact:
         params["compact"] = "true"
-    return await run_keyword_endpoint(session_id, "get_interactive_elements", http_request, params or None)
+    return await run_keyword_endpoint(session_id, "get_interactive_elements", params or None)
 
 @app.get(
     "/v1/sessions/{session_id}/source",
@@ -1363,12 +1399,12 @@ async def get_elements(
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def get_pagesource(session_id: str, http_request: Request = None):  # type: ignore[assignment]
+async def get_pagesource(session_id: str):
     """
     Capture the page source from the current session.
     Returns the page source result.
     """
-    return await run_keyword_endpoint(session_id, "capture_pagesource", http_request)
+    return await run_keyword_endpoint(session_id, "capture_pagesource")
 
 @app.get(
     "/v1/sessions/{session_id}/screen_elements",
@@ -1379,12 +1415,12 @@ async def get_pagesource(session_id: str, http_request: Request = None):  # type
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
-async def screen_elements(session_id: str, http_request: Request = None):  # type: ignore[assignment]
+async def screen_elements(session_id: str):
     """
     Capture and get screen elements from the current session.
     Returns the screen elements result.
     """
-    return await run_keyword_endpoint(session_id, "get_screen_elements", http_request)
+    return await run_keyword_endpoint(session_id, "get_screen_elements")
 
 @app.get(
     "/v1/sessions/{session_id}/events",
@@ -1393,13 +1429,13 @@ async def screen_elements(session_id: str, http_request: Request = None):  # typ
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def stream_events(session_id: str, http_request: Request = None):  # type: ignore[assignment]
+async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     internal_logger.info(f"Starting event stream for session {session_id}")
-    return EventSourceResponse(event_generator(session))
+    return EventSourceResponse(_active_stream(session, event_generator(session)))
 
 @app.get(
     "/v1/sessions/{session_id}/workspace/stream",
@@ -1407,7 +1443,6 @@ async def stream_events(session_id: str, http_request: Request = None):  # type:
 )
 async def stream_workspace(
     session_id: str,
-    http_request: Request = None,  # type: ignore[assignment]
     interval_ms: int = Query(2000, description="Polling interval in milliseconds (minimum 500ms)"),
     include_source: bool = Query(False, description="Include page source in workspace data"),
     filter_config: Optional[List[str]] = Query(None, description="Filter types for elements: all, interactive, buttons, inputs, images, text")
@@ -1416,13 +1451,13 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
 
     # Enforce minimum interval to prevent tight loops
     interval_seconds = max(0.5, interval_ms / 1000.0)
 
     internal_logger.info(f"Starting workspace stream for session {session_id}, interval={interval_seconds}s, include_source={include_source}")
-    return EventSourceResponse(workspace_generator(session, interval_seconds, include_source, filter_config))
+    return EventSourceResponse(_active_stream(session, workspace_generator(session, interval_seconds, include_source, filter_config)))
 
 @app.get("/v1/keywords", response_model=List[KeywordInfo])
 async def list_keywords():
@@ -1628,12 +1663,12 @@ async def event_generator(session: Session):
         404: {"description": SESSION_NOT_FOUND},
     },
 )
-async def delete_session(session_id: str, http_request: Request = None):  # type: ignore[assignment]
+async def delete_session(session_id: str):
     """
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
-    session = _get_owned_session(session_id, http_request)
+    session = _get_owned_session(session_id)
     kill_request = ExecuteRequest(
         mode=MODE_KEYWORD,
         keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
