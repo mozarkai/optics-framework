@@ -1,6 +1,7 @@
 """Shared helpers for network response keywords and assertions."""
 
 import json
+import math
 from typing import Any, Callable, Optional
 
 from jsonpath_ng import parse as jsonpath_parse
@@ -13,51 +14,81 @@ from optics_framework.common.logging_config import mask_secrets
 
 
 def parse_timeout(timeout: str | float | int) -> float:
-    """Parse and validate a positive timeout in seconds."""
+    """Parse and validate a finite, strictly positive timeout in seconds."""
+    if isinstance(timeout, bool):
+        raise OpticsError(Code.E0403, message=f"timeout must be a number, not '{timeout}'")
     try:
         value = float(timeout)
-    except (TypeError, ValueError) as e:
+    except (OverflowError, TypeError, ValueError) as e:
         raise OpticsError(Code.E0403, message=f"timeout must be a number, not '{timeout}'") from e
-    if value <= 0:
-        raise OpticsError(Code.E0403, message=f"timeout must be positive, not '{timeout}'")
+    if not math.isfinite(value) or value <= 0:
+        raise OpticsError(Code.E0403, message=f"timeout must be a finite positive number, not '{timeout}'")
     return value
 
 
-def parse_optional_status(expected_status: Optional[str | int]) -> Optional[int]:
-    """Parse an optional HTTP status code."""
+def parse_optional_status(expected_status: Optional[str | int | float]) -> Optional[int]:
+    """Parse an optional HTTP status code (100-599), rejecting booleans and non-integral floats."""
     if expected_status is None or str(expected_status).strip() == "":
         return None
+    if isinstance(expected_status, bool):
+        raise OpticsError(Code.E0403, message=f"expected_status must be an integer, not '{expected_status}'")
+    if isinstance(expected_status, float) and (not math.isfinite(expected_status) or not expected_status.is_integer()):
+        raise OpticsError(Code.E0403, message=f"expected_status must be an integer, not '{expected_status}'")
     try:
-        return int(expected_status)
-    except (TypeError, ValueError) as e:
+        status = int(expected_status)
+    except (OverflowError, TypeError, ValueError) as e:
         raise OpticsError(
             Code.E0403, message=f"expected_status must be an integer, not '{expected_status}'"
         ) from e
+    if not 100 <= status <= 599:
+        raise OpticsError(
+            Code.E0403,
+            message=f"expected_status must be a valid HTTP status code (100-599), not '{expected_status}'",
+        )
+    return status
 
 
 def parse_optional_since(since: Optional[str | float | int]) -> Optional[float]:
-    """Parse an optional freshness timestamp boundary."""
+    """Parse an optional finite freshness timestamp boundary."""
     if since is None or str(since).strip() == "":
         return None
+    if isinstance(since, bool):
+        raise OpticsError(Code.E0403, message=f"since must be a number, not '{since}'")
     try:
-        return float(since)
-    except (TypeError, ValueError) as e:
+        value = float(since)
+    except (OverflowError, TypeError, ValueError) as e:
         raise OpticsError(Code.E0403, message=f"since must be a number, not '{since}'") from e
+    if not math.isfinite(value):
+        raise OpticsError(Code.E0403, message=f"since must be a finite number, not '{since}'")
+    return value
 
 
 def call_network_driver(driver: InstanceFallback, capability: str, fn: Callable[[], Any]) -> Any:
-    """Invoke a network capability, preserving E0105 when the active or all drivers lack support."""
+    """Invoke a network capability across capable drivers, preferring ``current_instance`` if capable."""
     instances = getattr(driver, "instances", None) or []
-    if instances and not any(d.supports(capability) for d in instances):
+    if not instances:
+        return fn()
+    capable = [d for d in instances if d.supports(capability)]
+    if not capable:
         raise OpticsError(
             Code.E0105,
             message=f"'{capability}' is not supported by the configured driver.",
         )
     current = getattr(driver, "current_instance", None)
-    if current is not None and not current.supports(capability):
-        with driver.routed_to(current):
-            return fn()
-    return fn()
+    ordered = [current, *(d for d in capable if d is not current)] if any(d is current for d in capable) else capable
+    last_error: Optional[Exception] = None
+    for candidate in ordered:
+        try:
+            with driver.routed_to(candidate):
+                return fn()
+        except OpticsError as e:
+            if e.code not in (Code.E0102, Code.E0105):
+                raise
+            if not (isinstance(last_error, OpticsError) and last_error.code == Code.E0105 and e.code == Code.E0102):
+                last_error = e
+    if last_error is not None:
+        raise last_error
+    raise OpticsError(Code.E0105, message=f"'{capability}' is not supported by the configured driver.")
 
 
 def serialize_captured_response(record: CapturedNetworkResponse) -> dict[str, Any]:

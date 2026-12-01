@@ -303,3 +303,235 @@ def test_optics_sdk_facade_exposes_network_methods(monkeypatch):
         assert caught.value.code == Code.E0401
     finally:
         cleanup()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_code"),
+    [
+        pytest.param({"url_pattern": "/api", "timeout": "nan"}, Code.E0403, id="timeout-nan"),
+        pytest.param({"url_pattern": "/api", "timeout": "inf"}, Code.E0403, id="timeout-inf"),
+        pytest.param({"url_pattern": "/api", "timeout": "-inf"}, Code.E0403, id="timeout-neg-inf"),
+        pytest.param({"url_pattern": "/api", "timeout": True}, Code.E0403, id="timeout-bool"),
+        pytest.param({"url_pattern": "/api", "timeout": 10**400}, Code.E0403, id="timeout-overflow"),
+        pytest.param({"url_pattern": "/api", "since": "nan"}, Code.E0403, id="since-nan"),
+        pytest.param({"url_pattern": "/api", "since": "inf"}, Code.E0403, id="since-inf"),
+        pytest.param({"url_pattern": "/api", "since": "-inf"}, Code.E0403, id="since-neg-inf"),
+        pytest.param({"url_pattern": "/api", "since": True}, Code.E0403, id="since-bool"),
+        pytest.param({"url_pattern": "/api", "since": 10**400}, Code.E0403, id="since-overflow"),
+        pytest.param({"url_pattern": "/api", "expected_status": "99"}, Code.E0403, id="status-below-100"),
+        pytest.param({"url_pattern": "/api", "expected_status": "600"}, Code.E0403, id="status-above-599"),
+        pytest.param({"url_pattern": "/api", "expected_status": "-200"}, Code.E0403, id="status-negative"),
+        pytest.param({"url_pattern": "/api", "expected_status": "200.5"}, Code.E0403, id="status-float-str"),
+        pytest.param({"url_pattern": "/api", "expected_status": 200.5}, Code.E0403, id="status-float"),
+        pytest.param({"url_pattern": "/api", "expected_status": float("inf")}, Code.E0403, id="status-inf"),
+        pytest.param({"url_pattern": "/api", "expected_status": float("-inf")}, Code.E0403, id="status-neg-inf"),
+        pytest.param({"url_pattern": "/api", "expected_status": float("nan")}, Code.E0403, id="status-nan"),
+        pytest.param({"url_pattern": "/api", "expected_status": True}, Code.E0403, id="status-bool"),
+    ],
+)
+def test_numeric_parameter_boundaries_raise_e0403(monkeypatch, kwargs, expected_code):
+    _session, _page, _driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        with pytest.raises(OpticsError) as caught:
+            keywords.action_keyword.wait_for_network_response(**kwargs)
+        assert caught.value.code == expected_code
+    finally:
+        cleanup()
+
+
+@pytest.mark.parametrize("status_val", ["100", "200", 200, 200.0, "599"])
+def test_valid_http_status_boundaries_accepted(monkeypatch, status_val):
+    _session, page, driver, keywords, cleanup = _playwright_session(monkeypatch)
+    try:
+        driver.run(
+            page.emit_async("response", FakeResponse("https://shop.test/api/bound", status=int(status_val), body="ok"))
+        )
+        res = keywords.action_keyword.wait_for_network_response("/api/bound", expected_status=status_val, timeout="1")
+        assert res["status"] == int(status_val)
+    finally:
+        cleanup()
+
+
+def test_multidriver_fallback_routing_and_usability(monkeypatch):
+    from optics_framework.api import _network
+
+    class UnsupportedDriver:
+        def supports(self, _cap: str) -> bool:
+            return False
+
+        def wait_for_network_response(self, **_kwargs):
+            raise OpticsError(Code.E0105, message="unsupported")
+
+    pw = Playwright({})
+    page = FakePage()
+    pw.page = page
+    pw._watch(page)
+    pw.run(page.emit_async("response", FakeResponse("https://shop.test/api/fb1", body='{"n": 1}')))
+    pw.run(page.emit_async("response", FakeResponse("https://shop.test/api/fb2", body='{"n": 2}')))
+
+    unsupported = UnsupportedDriver()
+    fallback = InstanceFallback([unsupported, pw])
+    # Active driver is unsupported, second driver is Playwright.
+    fallback.current_instance = unsupported
+    res = _network.call_network_driver(
+        fallback,
+        "wait_for_network_response",
+        lambda: fallback.wait_for_network_response(url_pattern="/api/fb1", timeout_s=1.0),
+    )
+    assert res.body == '{"n": 1}'
+    # Configured driver list is not mutated and Playwright remains usable.
+    assert fallback.instances == [unsupported, pw]
+    res2 = _network.call_network_driver(
+        fallback,
+        "wait_for_network_response",
+        lambda: fallback.wait_for_network_response(url_pattern="/api/fb2", timeout_s=1.0),
+    )
+    assert res2.body == '{"n": 2}'
+
+
+@pytest.mark.parametrize("failure_code", [Code.E0102, Code.E0105])
+def test_multidriver_all_capable_falls_back_on_driver_unavailable(failure_code):
+    from optics_framework.api import _network
+    from optics_framework.common.driver_interface import CapturedNetworkResponse
+
+    class UnavailableCapable:
+        def supports(self, _cap: str) -> bool:
+            return True
+
+        def wait_for_network_response(self, **_kwargs):
+            raise OpticsError(failure_code, message="driver unavailable")
+
+    class WorkingCapable:
+        def supports(self, _cap: str) -> bool:
+            return True
+
+        def wait_for_network_response(self, **_kwargs):
+            return CapturedNetworkResponse(url="https://shop.test/ok", method="GET", status=200, body="ok")
+
+    d1, d2 = UnavailableCapable(), WorkingCapable()
+    fallback = InstanceFallback([d1, d2])
+    fallback.current_instance = d1
+    res = _network.call_network_driver(
+        fallback,
+        "wait_for_network_response",
+        lambda: fallback.wait_for_network_response(url_pattern="/ok", timeout_s=1.0),
+    )
+    assert res.body == "ok"
+    assert fallback.instances == [d1, d2]
+    assert fallback.current_instance is d2
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        pytest.param(OpticsError(Code.E0401, message="timed out"), id="genuine-timeout-e0401"),
+        pytest.param(AssertionError("status mismatch"), id="assertion-failure"),
+    ],
+)
+def test_multidriver_does_not_swallow_functional_failures(exc):
+    from optics_framework.api import _network
+
+    class FailingDriver:
+        def supports(self, _cap: str) -> bool:
+            return True
+
+        def wait_for_network_response(self, **_kwargs):
+            raise exc
+
+    class SecondDriver:
+        def __init__(self):
+            self.called = False
+
+        def supports(self, _cap: str) -> bool:
+            return True
+
+        def wait_for_network_response(self, **_kwargs):
+            self.called = True
+            return None
+
+    d1, d2 = FailingDriver(), SecondDriver()
+    fallback = InstanceFallback([d1, d2])
+    fallback.current_instance = d1
+    with pytest.raises(type(exc)) as caught:
+        _network.call_network_driver(
+            fallback,
+            "wait_for_network_response",
+            lambda: fallback.wait_for_network_response(url_pattern="/ok", timeout_s=1.0),
+        )
+    assert caught.value is exc
+    assert d2.called is False
+    assert fallback.instances == [d1, d2]
+
+
+def test_multidriver_preserves_e0105_over_subsequent_e0102():
+    from optics_framework.api import _network
+
+    class RefusesCapability:
+        def supports(self, _cap: str) -> bool:
+            return True
+
+        def wait_for_network_response(self, **_kwargs):
+            raise OpticsError(Code.E0105, message="refused")
+
+    class UninitializedDriver:
+        def supports(self, _cap: str) -> bool:
+            return True
+
+        def wait_for_network_response(self, **_kwargs):
+            raise OpticsError(Code.E0102, message="not started")
+
+    d1, d2 = RefusesCapability(), UninitializedDriver()
+    fallback = InstanceFallback([d1, d2])
+    with pytest.raises(OpticsError) as caught:
+        _network.call_network_driver(
+            fallback,
+            "wait_for_network_response",
+            lambda: fallback.wait_for_network_response(url_pattern="/ok", timeout_s=1.0),
+        )
+    assert caught.value.code == Code.E0105
+    assert fallback.instances == [d1, d2]
+
+
+def test_multidriver_prefers_current_instance_by_identity():
+    from optics_framework.api import _network
+    from optics_framework.common.driver_interface import CapturedNetworkResponse
+
+    class EqualButDistinctDriver:
+        def __init__(self, tag: str):
+            self.tag = tag
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, EqualButDistinctDriver)
+
+        def supports(self, _cap: str) -> bool:
+            return True
+
+        def wait_for_network_response(self, **_kwargs):
+            return CapturedNetworkResponse(url=f"https://shop.test/{self.tag}", method="GET", status=200, body=self.tag)
+
+    d1, d2 = EqualButDistinctDriver("first"), EqualButDistinctDriver("second")
+    fallback = InstanceFallback([d1, d2])
+    fallback.current_instance = d2
+    res = _network.call_network_driver(
+        fallback,
+        "wait_for_network_response",
+        lambda: fallback.wait_for_network_response(url_pattern="/", timeout_s=1.0),
+    )
+    assert res.body == "second"
+
+
+def test_multidriver_no_capable_driver_raises_e0105():
+    from optics_framework.api import _network
+
+    class UnsupportedDriver:
+        def supports(self, _cap: str) -> bool:
+            return False
+
+    fallback = InstanceFallback([UnsupportedDriver(), UnsupportedDriver()])
+    with pytest.raises(OpticsError) as caught:
+        _network.call_network_driver(
+            fallback,
+            "wait_for_network_response",
+            lambda: fallback.wait_for_network_response(url_pattern="/ok", timeout_s=1.0),
+        )
+    assert caught.value.code == Code.E0105
