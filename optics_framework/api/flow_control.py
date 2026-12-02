@@ -1059,8 +1059,13 @@ class FlowControl:
             "status_code": response.status_code,
             "headers": dict(response.headers),
             "body": self._response_body(response),
-            "elapsed_ms": round(response.elapsed.total_seconds() * 1000, 3),
+            "elapsed_ms": self._elapsed_ms(response),
         }
+
+    @staticmethod
+    def _elapsed_ms(response: requests.Response) -> float:
+        """Milliseconds from sending the request until the response headers were parsed."""
+        return round(response.elapsed.total_seconds() * 1000, 3)
 
     def _response_body(self, response: requests.Response) -> Any:
         """Parsed JSON body, or the raw text when the response is not JSON."""
@@ -1251,6 +1256,10 @@ class FlowControl:
             raise AssertionError(
                 f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}."
             )
+
+        max_ms = api_def.expected_result.max_ms
+        if max_ms is not None and (elapsed_ms := self._elapsed_ms(response)) > max_ms:
+            raise AssertionError(f"API '{api_def.name}' answered in {elapsed_ms:g} ms, over its max_ms of {max_ms:g} ms.")
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)

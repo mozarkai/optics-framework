@@ -265,6 +265,7 @@ class RequestDefinition(BaseModel):
 
 class ExpectedResultDefinition(BaseModel):
     expected_status: Optional[int] = None
+    max_ms: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
     json_schema: Optional[Dict[str, Any]] = None
     jsonpath_assertions: Optional[List[Dict[str, Any]]] = None
     extract: Optional[Dict[str, str]] = None
