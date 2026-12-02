@@ -51,14 +51,18 @@ class TestPressElement:
 
 
 class TestDetectAndPress:
-    @pytest.mark.parametrize(("element", "taps"), [
-        pytest.param("Pay", [(60, 80)], id="one locator, shown"),
-        pytest.param("Pay|Cancel", [(60, 80)], id="the first of a list shown"),
-        pytest.param("Cancel|Pay", [(60, 80)], id="a later one of a list shown"),
-        pytest.param("Cancel|Back", [], id="none of a list shown"),
+    PAY, CANCEL = Node("Pay", (60, 80)), Node("Cancel", (20, 80))
+
+    @pytest.mark.parametrize(("shown", "element", "taps"), [
+        pytest.param([PAY], "Pay", [(60, 80)], id="one locator, shown"),
+        pytest.param([PAY], "Pay|Cancel", [(60, 80)], id="the first of a list shown"),
+        pytest.param([PAY], "Cancel|Pay", [(60, 80)], id="a later one of a list shown"),
+        pytest.param([PAY], "Cancel|Back", [], id="none of a list shown"),
+        pytest.param([PAY, CANCEL], "Pay|Cancel", [(60, 80)], id="both shown, the first listed pressed"),
+        pytest.param([PAY, CANCEL], "Cancel|Pay", [(20, 80)], id="both shown, the other order"),
     ])
-    def test_it_presses_the_locator_on_the_screen_or_nothing(self, keywords, element, taps):
-        phone, action = keywords(Node("Pay", (60, 80)))
+    def test_it_presses_the_locator_on_the_screen_or_nothing(self, keywords, shown, element, taps):
+        phone, action = keywords(*shown)
         action.detect_and_press(element, "0")
         assert phone.taps == taps
 
