@@ -1018,7 +1018,8 @@ def test_the_body_readiness_marker_is_not_exposed_on_a_pending_record():
         try:
             # The record is handed out while its body read is still pending, and carries no marker.
             records = driver.network_responses("stream")
-            assert records and records[0]["body"] is None
+            assert records
+            assert records[0]["body"] is None
             assert all("_body_ready" not in record for record in records)
         finally:
             response.release.set()
