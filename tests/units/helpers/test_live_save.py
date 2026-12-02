@@ -45,7 +45,12 @@ def test_duplicate_test_case_name_raises_conflict(c):
 
 @pytest.mark.parametrize(
     "test_case,module,message",
-    [("!!!", "mod", "Invalid test case"), ("TC", "@@@", "Invalid module")],
+    [
+        ("!!!", "mod", "Invalid name"),
+        ("TC", "@@@", "Invalid name"),
+        ("Pay Now!", "mod", "Invalid name"),
+        ("TC", "Café Login", "Invalid name"),
+    ],
 )
 def test_invalid_names_are_refused(c, test_case, module, message):
     c.recorded = [("launch_app", [])]
@@ -54,6 +59,30 @@ def test_invalid_names_are_refused(c, test_case, module, message):
     assert exc.value.code == Code.E0501
     assert message in str(exc.value)
 
+
+@pytest.mark.parametrize(
+    "raw",
+    ["Pay Now!", "Pay Now?", "Café Login", "login/button"],
+)
+def test_sanitize_name_refuses_characters_it_would_have_dropped(raw):
+    with pytest.raises(OpticsError) as exc:
+        LiveController._sanitize_name(raw)
+    assert exc.value.code == Code.E0501
+    assert "will not silently drop" in str(exc.value)
+
+
+@pytest.mark.parametrize("raw", ["Pay Now", "login_button", "A-B", "  spaced  "])
+def test_sanitize_name_keeps_allowed_names(raw):
+    assert LiveController._sanitize_name(raw) == raw.strip()
+
+
+def test_pay_now_bang_and_question_no_longer_share_one_module_name():
+    """Regression for #1211: distinct typed names must not collapse before save."""
+    with pytest.raises(OpticsError):
+        LiveController._sanitize_name("Pay Now!")
+    with pytest.raises(OpticsError):
+        LiveController._sanitize_name("Pay Now?")
+    assert LiveController._sanitize_name("Pay Now") == "Pay Now"
 
 def _seed_elements_csv(tmp_path, content: str) -> str:
     """Create the scaffold-convention ``test_data/elements.csv``; returns its path."""
