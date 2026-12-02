@@ -4,10 +4,12 @@ import time
 import re
 import atexit
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+import json
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
+from urllib.parse import parse_qsl, unquote_plus, urlsplit, urlunsplit
 from rich.console import Console
 from rich.logging import RichHandler
 from pydantic import BaseModel
@@ -109,6 +111,11 @@ class LoggingManager:
         self.junit_handler = None
 
 SECRET_NAME_WORDS = frozenset({"pass", "password", "passwd", "passcode", "pwd", "pin", "otp", "secret", "token", "key", "apikey", "auth", "authorization", "bearer", "credential"})
+_HTTP_SECRET_WORDS = SECRET_NAME_WORDS | frozenset({
+    "cookie", "cookies", "sig", "signature", "sas",
+    "tokens", "secrets", "keys", "passwords", "credentials",
+})
+_MASK = "****"
 # Shorter values, like otp_length=6, would mask digits all over the log.
 MIN_SECRET_LENGTH = 4
 _active_secrets: ContextVar[set[str] | None] = ContextVar("_active_secrets", default=None)
@@ -120,6 +127,7 @@ _MAX_UNSCOPED_SECRETS = 256
 _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
+_URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+")
 # The name excludes every delimiter a match can start at, so a failed match never rescans.
 _QUERY_PARAM = re.compile(r"([?&;]([^=&;?\s'\"<>]+)=)([^&\s'\"<>#]+)")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
@@ -129,13 +137,21 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _WORD_BOUNDARY = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 
 
-def is_secret_name(name: str | None) -> bool:
+def _name_words(name: str | None) -> list[str]:
     if not name:
-        return False
+        return []
     # Splits camelCase, acronym runs (APIToken) and letters from digits (password1).
     split = re.sub(_WORD_BOUNDARY, "_", name)
-    words = re.split(r"[^a-z0-9]+", split.lower())
-    return any(word in SECRET_NAME_WORDS for word in words)
+    return re.split(r"[^a-z0-9]+", split.lower())
+
+
+def is_secret_name(name: str | None) -> bool:
+    return any(word in SECRET_NAME_WORDS for word in _name_words(name))
+
+
+def is_http_secret_name(name: str | None) -> bool:
+    """Whether an HTTP header, query param, or JSON field name holds credentials."""
+    return any(word in _HTTP_SECRET_WORDS for word in _name_words(name))
 
 
 def use_secrets(secrets: set[str]) -> None:
@@ -228,12 +244,105 @@ def escape_control(text: str) -> str:
 def mask_secret_values(value: Any) -> Any:
     """``value`` with every string in it, including those nested in dicts and lists, passed through ``mask_secrets``."""
     if isinstance(value, str):
-        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
+        return f"{SENSITIVE_PREFIX}{_MASK}" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
     if isinstance(value, dict):
         return {key: mask_secret_values(item) for key, item in value.items()}
     if isinstance(value, list):
         return [mask_secret_values(item) for item in value]
     return value
+
+
+def _sanitize_userinfo(netloc: str) -> str:
+    if "@" not in netloc:
+        return netloc
+    userinfo, hostport = netloc.rsplit("@", 1)
+    if ":" in userinfo:
+        user, _, _ = userinfo.partition(":")
+        return f"{mask_secrets(user)}:{_MASK}@{hostport}"
+    return f"{_MASK}@{hostport}"
+
+
+def _sanitize_query_string(query: str) -> str:
+    if not query:
+        return query
+    parts = re.split(r"([&;])", query)
+    sanitized: list[str] = []
+    for part in parts:
+        if part in ("&", ";") or not part:
+            sanitized.append(part)
+        elif "=" in part:
+            key, eq, val = part.partition("=")
+            if is_http_secret_name(unquote_plus(key)):
+                sanitized.append(f"{key}{eq}{_MASK}")
+            else:
+                sanitized.append(f"{key}{eq}{mask_secrets(val)}")
+        else:
+            sanitized.append(mask_secrets(part))
+    return "".join(sanitized)
+
+
+def sanitize_url(url: str) -> str:
+    """Return ``url`` with userinfo passwords, sensitive query values, and registered secrets masked, keeping path and port."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<unparsable url>"
+    fragment = _sanitize_query_string(parts.fragment) if "=" in parts.fragment else mask_secrets(parts.fragment)
+    return urlunsplit((
+        parts.scheme,
+        _sanitize_userinfo(parts.netloc),
+        mask_secrets(parts.path),
+        _sanitize_query_string(parts.query),
+        fragment,
+    ))
+
+
+def sanitize_query_pairs(query: str) -> list[dict[str, str]]:
+    """Parse ``query`` into HAR-shaped ``{name, value}`` dicts with sensitive parameters masked."""
+    return [
+        {"name": key, "value": _MASK if is_http_secret_name(key) else mask_secrets(val)}
+        for key, val in parse_qsl(query, keep_blank_values=True)
+    ]
+
+
+def redact_http_headers(headers: Mapping[str, Any]) -> dict[str, str]:
+    """Return a copy of ``headers`` with credential-bearing header values masked."""
+    return {
+        str(key): _MASK if is_http_secret_name(str(key)) else mask_secrets(str(val))
+        for key, val in headers.items()
+    }
+
+
+def redact_http_value(value: Any, name: str = "") -> Any:
+    """Recursively mask HTTP JSON/scalar payloads by secret field name and registered secrets."""
+    if isinstance(value, Mapping):
+        return {key: redact_http_value(item, str(key)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_http_value(item, name) for item in value]
+    if value is not None and not name.endswith("_env") and is_http_secret_name(name):
+        return _MASK
+    if isinstance(value, str):
+        return f"{SENSITIVE_PREFIX}{_MASK}" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
+    return value
+
+
+def sanitize_http_text(text: str) -> str:
+    """Sanitize embedded HTTP URLs and registered secrets in an error or log string."""
+    url_sanitized = _URL_IN_TEXT.sub(lambda match: sanitize_url(match.group(0)), text)
+    return mask_secrets(url_sanitized)
+
+
+def redact_har_body(raw_text: str) -> str:
+    """Redact secrets inside an HTTP body string (structured JSON or plain text)."""
+    if not raw_text:
+        return ""
+    try:
+        parsed = json.loads(raw_text)
+    except (ValueError, TypeError):
+        return mask_secrets(raw_text)
+    if isinstance(parsed, (dict, list)):
+        return json.dumps(redact_http_value(parsed))
+    return mask_secrets(raw_text)
 
 
 def _mask_secret_param(param: re.Match[str]) -> str:

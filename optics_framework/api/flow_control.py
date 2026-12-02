@@ -3,7 +3,7 @@ import ast
 import itertools
 import operator
 import re
-from urllib.parse import urlparse, parse_qsl
+from urllib.parse import urlparse
 import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -14,6 +14,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
+from optics_framework.common import logging_config
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
@@ -1050,7 +1051,11 @@ class FlowControl:
         internal_logger.debug(f"[INVOKE_API] Retrieved API definition: {api_name}")
 
         url, headers, body = self._prepare_request_details(collection, api_def)
-        internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
+        internal_logger.debug(
+            f"[INVOKE_API] Prepared request details: url={logging_config.sanitize_url(url)}, "
+            f"headers={logging_config.redact_http_headers(headers)}, body={logging_config.redact_http_value(body)}, "
+            f"method={api_def.request.method}"
+        )
         response = self._execute_request(url, headers, body, api_def.request.method)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         self._process_response(response, api_def)
@@ -1160,19 +1165,22 @@ class FlowControl:
 
             return response
         except requests.RequestException as e:
-            internal_logger.error(f"API request to {url} failed: {e}")
-            raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
+            safe_url = logging_config.sanitize_url(url)
+            safe_reason = logging_config.sanitize_http_text(plain(e))
+            internal_logger.error(f"API request to {safe_url} failed: {safe_reason}")
+            raise OpticsError(Code.E0401, message=f"API request to {safe_url} failed: {safe_reason}") from None
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
+        response_body = self._response_body(response)
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
-            "url": url,
-            "headers": headers,
-            "body": body,
+            "url": logging_config.sanitize_url(url),
+            "headers": logging_config.redact_http_headers(headers),
+            "body": logging_config.redact_http_value(body),
             "status_code": response.status_code,
-            "response_body": self._response_body(response),
+            "response_body": logging_config.redact_http_value(response_body),
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")
@@ -1190,24 +1198,23 @@ class FlowControl:
     ):
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
+        query_string = logging_config.sanitize_query_pairs(parsed_url.query)
 
         post_data = None
         request_body_size = 0
         if body:
-            request_body_text = json.dumps(body)
-            request_body_size = len(request_body_text.encode("utf-8"))
-            post_data = {"mimeType": "application/json", "text": request_body_text}
+            request_body_size = len(json.dumps(body).encode("utf-8"))
+            post_data = {"mimeType": "application/json", "text": json.dumps(logging_config.redact_http_value(body))}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
             "request": {
                 "method": method,
-                "url": url,
+                "url": logging_config.sanitize_url(url),
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [{"name": k, "value": v} for k, v in headers.items()],
+                "headers": [{"name": k, "value": v} for k, v in logging_config.redact_http_headers(headers).items()],
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
@@ -1219,14 +1226,14 @@ class FlowControl:
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [
-                    {"name": k, "value": v} for k, v in response.headers.items()
+                    {"name": k, "value": v} for k, v in logging_config.redact_http_headers(response.headers).items()
                 ],
                 "content": {
                     "size": len(response.content),
                     "mimeType": response.headers.get("Content-Type", ""),
-                    "text": response.text,
+                    "text": logging_config.redact_har_body(response.text),
                 },
-                "redirectURL": response.headers.get("Location", ""),
+                "redirectURL": logging_config.sanitize_url(response.headers.get("Location", "")),
                 "headersSize": -1,
                 "bodySize": len(response.content),
             },
@@ -1292,8 +1299,9 @@ class FlowControl:
         for element_name, path in extract_paths.items():
             self._extract_and_store_single_value(response_data, element_name, path)
 
+        elements = getattr(self.session.elements, "elements", self.session.elements)
         internal_logger.debug(
-            f"Current session elements after extraction: {self.session.elements}"
+            f"Current session elements after extraction: {logging_config.redact_http_value(elements)}"
         )
 
     def _extract_and_store_single_value(self, response_data, element_name: str, path: str):
@@ -1301,10 +1309,11 @@ class FlowControl:
         value = self._extract_from_json(response_data, path)
         if value is not None:
             runner_elements = self._get_or_create_session_elements()
+            register_secret(runner_elements.secrets, element_name, value)
             runner_elements.remove_element(element_name)
             runner_elements.add_element(element_name, value)
             internal_logger.debug(
-                f"Extracted '{element_name}' = '{value}' from response."
+                f"Extracted '{element_name}' = '{logging_config.redact_http_value(value, element_name)}' from response."
             )
         else:
             internal_logger.warning(

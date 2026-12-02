@@ -1,8 +1,10 @@
 import json
+import logging
 
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
@@ -113,6 +115,31 @@ class TestYAMLDataReader:
         existing = self.reader.read_api_data(first)
         merged = self.reader.read_api_data(second, existing_api_data=existing)
         assert set(merged.collections) == {"c1", "c2"}
+
+    def test_read_api_data_redacts_secrets_in_debug_logs(self, tmp_path, internal_log):
+        path = _write(
+            tmp_path,
+            "secret_api.yaml",
+            "api:\n  collections:\n    c1:\n      name: C1\n"
+            "      base_url: https://u:SYNTH_YPASS@api.example.test\n"
+            "      global_headers:\n        Authorization: Bearer SYNTH_YAUTH\n"
+            "      apis:\n        a1:\n          name: A1\n"
+            "          endpoint: /tok?sig=SYNTH_YSIG&page=1\n"
+            "          request:\n            method: POST\n"
+            "            body:\n              username: alice\n              password: SYNTH_YPWD\n",
+        )
+        orig_level = internal_logger.level
+        internal_logger.setLevel(logging.DEBUG)
+        try:
+            parsed = self.reader.read_api_data(path)
+            assert parsed.collections["c1"].global_headers["Authorization"] == "Bearer SYNTH_YAUTH"
+            debug_text = "\n".join(msg for _, msg in internal_log)
+            for secret in ("SYNTH_YPASS", "SYNTH_YAUTH", "SYNTH_YSIG", "SYNTH_YPWD"):
+                assert secret not in debug_text
+            assert "alice" in debug_text
+            assert "page=1" in debug_text
+        finally:
+            internal_logger.setLevel(orig_level)
 
 
 class TestMergeDicts:

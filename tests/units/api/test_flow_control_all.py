@@ -1,11 +1,15 @@
 import json
+import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from optics_framework.api.flow_control import FlowControl
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, explain
 from optics_framework.common.expression import MAX_CHARS
+from optics_framework.common.logging_config import internal_logger, mask_secrets, register_secret
 from optics_framework.common.models import (
     ApiCollection,
     ApiData,
@@ -167,6 +171,201 @@ class TestInvokeApi:
              resp=fake_response(json_data=None, text="not json", content_type="text/plain"))
         with pytest.raises(OpticsError, match="API response is not valid JSON"):
             flow_control.invoke_api("testcol.bar")
+
+    def test_redacts_secrets_in_api_log_and_har_without_mutating_wire_request(
+        self, flow_control, monkeypatch, fake_response
+    ):
+        register_secret(flow_control.session.elements.secrets, "token", "SYNTH_REG_SECRET_999")
+        sent = []
+        resp_payload = {"access_token": "SYNTH_JWT_RESP", "status": "ok", "note": "uses SYNTH_REG_SECRET_999"}
+        resp = fake_response(
+            json_data=resp_payload,
+            text=json.dumps(resp_payload),
+        )
+        resp.headers["Set-Cookie"] = "sid=SYNTH_SET_COOKIE; HttpOnly"
+        resp.headers["X-Trace-Id"] = "trace-77"
+        resp.headers["Location"] = "https://auth.example.test/cb?code=1234&token=SYNTH_LOC_TOK&step=done"
+
+        def capture_request(method, url, headers=None, json=None, timeout=None):
+            sent.append((method, url, dict(headers or {}), json))
+            return resp
+
+        monkeypatch.setattr(requests, "request", capture_request)
+
+        api_def = ApiDefinition(
+            name="login",
+            endpoint="/v1/auth?api_key=SYNTH_QKEY&sig=SYNTH_QSIG&page=2",
+            request=RequestDefinition(
+                method="POST",
+                headers={
+                    "Authorization": "Bearer SYNTH_BEARER_12345",
+                    "X-Signature": "SYNTH_HSIG",
+                    "X-Correlation-Id": "corr-001",
+                },
+                body={
+                    "username": "alice",
+                    "password": "SYNTH_PASSWORD",
+                    "oauth": {"client_secret": "SYNTH_CLIENT_SECRET", "grant_type": "password"},
+                },
+            ),
+            expected_result=ExpectedResultDefinition(expected_status=200),
+        )
+        flow_control.session.apis.collections["testcol"] = ApiCollection(
+            name="testcol",
+            base_url="https://svc:SYNTH_URL_PASS@api.example.test:8443",
+            global_headers={"Cookie": "sess=SYNTH_REQ_COOKIE", "X-API-Key": "SYNTH_GLOBAL_KEY"},
+            apis={"login": api_def},
+        )
+
+        result = flow_control.invoke_api("testcol.login")
+        # Run a second call to verify sequential HAR append integrity
+        flow_control.invoke_api("testcol.login")
+
+        out_dir = Path(flow_control.session.config_handler.config.execution_output_path)
+        log_lines = (out_dir / "api_details.log").read_text(encoding="utf-8").splitlines()
+        har_text = (out_dir / "api_details.har").read_text(encoding="utf-8")
+        har_doc = json.loads(har_text)
+
+        secrets = (
+            "SYNTH_BEARER_12345", "SYNTH_HSIG", "SYNTH_REQ_COOKIE", "SYNTH_GLOBAL_KEY",
+            "SYNTH_QKEY", "SYNTH_QSIG", "SYNTH_URL_PASS", "SYNTH_PASSWORD",
+            "SYNTH_CLIENT_SECRET", "SYNTH_SET_COOKIE", "SYNTH_JWT_RESP",
+            "SYNTH_REG_SECRET_999", "SYNTH_LOC_TOK",
+        )
+        for secret in secrets:
+            assert secret not in "\n".join(log_lines)
+            assert secret not in har_text
+
+        # Non-sensitive diagnostics and return value remain intact
+        log_entry = json.loads(log_lines[0])
+        assert log_entry["url"] == "https://svc:****@api.example.test:8443/v1/auth?api_key=****&sig=****&page=2"
+        assert log_entry["headers"]["X-Correlation-Id"] == "corr-001"
+        assert log_entry["body"]["username"] == "alice"
+        assert log_entry["response_body"]["status"] == "ok"
+
+        assert har_doc["log"]["version"] == "1.2"
+        assert len(har_doc["log"]["entries"]) == 2
+        entry = har_doc["log"]["entries"][0]
+        assert entry["request"]["url"] == log_entry["url"]
+        assert {"name": "page", "value": "2"} in entry["request"]["queryString"]
+        assert {"name": "api_key", "value": "****"} in entry["request"]["queryString"]
+        assert {"name": "sig", "value": "****"} in entry["request"]["queryString"]
+        assert {"name": "Set-Cookie", "value": "****"} in entry["response"]["headers"]
+        assert {"name": "X-Trace-Id", "value": "trace-77"} in entry["response"]["headers"]
+        assert entry["response"]["redirectURL"] == "https://auth.example.test/cb?code=1234&token=****&step=done"
+        assert json.loads(entry["request"]["postData"]["text"])["oauth"] == {
+            "client_secret": "****", "grant_type": "password",
+        }
+        assert json.loads(entry["response"]["content"]["text"]) == {
+            "access_token": "****", "status": "ok", "note": "uses ****",
+        }
+
+        # Wire HTTP call and invoke_api return contract keep original values
+        assert sent[0] == (
+            "POST",
+            "https://svc:SYNTH_URL_PASS@api.example.test:8443/v1/auth?api_key=SYNTH_QKEY&sig=SYNTH_QSIG&page=2",
+            {
+                "Cookie": "sess=SYNTH_REQ_COOKIE",
+                "X-API-Key": "SYNTH_GLOBAL_KEY",
+                "Authorization": "Bearer SYNTH_BEARER_12345",
+                "X-Signature": "SYNTH_HSIG",
+                "X-Correlation-Id": "corr-001",
+            },
+            {
+                "username": "alice",
+                "password": "SYNTH_PASSWORD",
+                "oauth": {"client_secret": "SYNTH_CLIENT_SECRET", "grant_type": "password"},
+            },
+        )
+        assert result["headers"]["Set-Cookie"] == "sid=SYNTH_SET_COOKIE; HttpOnly"
+        assert result["body"]["access_token"] == "SYNTH_JWT_RESP"
+
+    def test_redacts_plain_text_response_in_log_and_har(self, flow_control, monkeypatch, fake_response):
+        register_secret(flow_control.session.elements.secrets, "token", "SYNTH_PLAIN_TOK")
+        _api(
+            flow_control,
+            monkeypatch,
+            fake_response,
+            resp=fake_response(json_data=None, text="issued token=SYNTH_PLAIN_TOK ok", content_type="text/plain"),
+        )
+        flow_control.session.apis.collections["testcol"].apis["bar"].expected_result = None
+        result = flow_control.invoke_api("testcol.bar")
+        assert result["body"] == "issued token=SYNTH_PLAIN_TOK ok"
+
+        out_dir = Path(flow_control.session.config_handler.config.execution_output_path)
+        log_entry = json.loads((out_dir / "api_details.log").read_text(encoding="utf-8").splitlines()[0])
+        har_doc = json.loads((out_dir / "api_details.har").read_text(encoding="utf-8"))
+        assert log_entry["response_body"] == "issued token=**** ok"
+        assert har_doc["log"]["entries"][0]["response"]["content"]["text"] == "issued token=**** ok"
+
+    def test_redacts_secrets_in_debug_logs_and_request_exceptions(
+        self, flow_control, monkeypatch, fake_response, internal_log
+    ):
+        orig_level = internal_logger.level
+        internal_logger.setLevel(logging.DEBUG)
+        try:
+            _api(
+                flow_control,
+                monkeypatch,
+                fake_response,
+                resp=fake_response(json_data={"ok": True}),
+            )
+            col = flow_control.session.apis.collections["testcol"]
+            col.base_url = "https://svc:SYNTH_ERR_PASS@api.example.test:8443"
+            api_def = col.apis["bar"]
+            api_def.endpoint = "/v1/login?api_key=SYNTH_ERR_KEY&sig=SYNTH_ERR_SIG&page=2"
+            api_def.request.method = "POST"
+            api_def.request.headers = {"Authorization": "Bearer SYNTH_DBG_BEARER", "X-Correlation-Id": "corr-9"}
+            api_def.request.body = {"username": "bob", "password": "SYNTH_DBG_PASSWORD"}
+            api_def.expected_result = None
+
+            flow_control.invoke_api("testcol.bar")
+            debug_text = "\n".join(msg for _, msg in internal_log)
+            for secret in ("SYNTH_ERR_PASS", "SYNTH_ERR_KEY", "SYNTH_ERR_SIG", "SYNTH_DBG_BEARER", "SYNTH_DBG_PASSWORD"):
+                assert secret not in debug_text
+            assert "X-Correlation-Id" in debug_text
+            assert "corr-9" in debug_text
+
+            internal_log.clear()
+
+            def fail_request(method, url, headers=None, json=None, timeout=None):
+                raise requests.exceptions.ConnectionError(f"Dial failed for {url}")
+
+            monkeypatch.setattr(requests, "request", fail_request)
+            with pytest.raises(OpticsError) as caught:
+                flow_control.invoke_api("testcol.bar")
+
+            err = caught.value
+            full_error = f"{err}\n{explain(err)}\n" + "\n".join(msg for _, msg in internal_log)
+            for secret in ("SYNTH_ERR_PASS", "SYNTH_ERR_KEY", "SYNTH_ERR_SIG"):
+                assert secret not in full_error
+            assert "https://svc:****@api.example.test:8443/v1/login?api_key=****&sig=****&page=2" in err.message
+        finally:
+            internal_logger.setLevel(orig_level)
+
+    def test_extracted_secret_is_registered_and_masked_in_extraction_logs(
+        self, flow_control, monkeypatch, fake_response, internal_log
+    ):
+        orig_level = internal_logger.level
+        internal_logger.setLevel(logging.DEBUG)
+        try:
+            _api(
+                flow_control,
+                monkeypatch,
+                fake_response,
+                extract={"access_token": "access_token", "userId": "userId"},
+                resp=fake_response(json_data={"access_token": "SYNTH_EXTRACTED_JWT", "userId": "usr-42"}),
+            )
+            flow_control.invoke_api("testcol.bar")
+
+            assert flow_control.session.elements.get_first("access_token") == "SYNTH_EXTRACTED_JWT"
+            assert "SYNTH_EXTRACTED_JWT" in flow_control.session.elements.secrets
+            assert mask_secrets("Authorization: Bearer SYNTH_EXTRACTED_JWT") == "Authorization: Bearer ****"
+            log_text = "\n".join(msg for _, msg in internal_log)
+            assert "SYNTH_EXTRACTED_JWT" not in log_text
+            assert "usr-42" in log_text
+        finally:
+            internal_logger.setLevel(orig_level)
 
 
 class TestExpressionCondition:

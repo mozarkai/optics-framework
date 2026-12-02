@@ -8,7 +8,7 @@ from functools import lru_cache
 from typing import Iterable, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import internal_logger, redact_http_value, sanitize_url
 from optics_framework.common.models import (
     ApiData,
     ApiDefinition,
@@ -588,6 +588,17 @@ class YAMLDataReader(DataReader):
                 elements[name] = values
         return elements
 
+    @staticmethod
+    def _redacted_api_json(api_data: ApiData) -> str:
+        dumped = redact_http_value(api_data.model_dump())
+        for collection in dumped.get("collections", {}).values():
+            if isinstance(collection.get("base_url"), str):
+                collection["base_url"] = sanitize_url(collection["base_url"])
+            for api in collection.get("apis", {}).values():
+                if isinstance(api.get("endpoint"), str):
+                    api["endpoint"] = sanitize_url(api["endpoint"])
+        return json.dumps(dumped, indent=2)
+
     def read_api_data(self, file_path: str, existing_api_data: Optional[ApiData] = None) -> ApiData:
         """
         Reads a YAML file containing API definitions and merges it with existing ApiData.
@@ -604,16 +615,16 @@ class YAMLDataReader(DataReader):
         try:
             new_api_data = ApiData(**api_data_content)
             internal_logger.debug(
-                f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
+                f"YAMLDataReader: New API data parsed: {self._redacted_api_json(new_api_data)}"
             )
             if existing_api_data:
                 internal_logger.debug(
-                    f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
+                    f"YAMLDataReader: Existing API data before merge: {self._redacted_api_json(existing_api_data)}"
                 )
                 self._merge_global_defaults(existing_api_data, new_api_data)
                 self._merge_collections(existing_api_data, new_api_data)
                 internal_logger.debug(
-                    f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
+                    f"YAMLDataReader: Existing API data after merge: {self._redacted_api_json(existing_api_data)}"
                 )
                 return existing_api_data
             return new_api_data
