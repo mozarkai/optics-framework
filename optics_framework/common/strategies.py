@@ -1537,7 +1537,10 @@ class StrategyManager:
         act_res = _action_resources(result.strategy)
         return [
             lane for lid, lane in state.lanes.items()
-            if lid != lane_id and not lane.idle_event.is_set() and _resources_conflict(lane.quiescence_resources, act_res)
+            if lid != lane_id
+            and not lane.done_event.is_set()
+            and not (lane.pause_event.is_set() and lane.idle_event.is_set())
+            and _resources_conflict(lane.quiescence_resources, act_res)
         ]
 
     def _await_quiescence(
@@ -1551,9 +1554,15 @@ class StrategyManager:
         self._drain_available_events(state, effective_element, text_only)
         return True
 
+    @staticmethod
+    def _resume_quiesced(lanes: list[_LocateLane], state: _ConcurrentState, exclude_lane_id: int = -1) -> None:
+        pending_hit_lanes = {lid for _, lid, _ in state.ready_hits}
+        for lane in lanes:
+            if lane.lane_id != exclude_lane_id and lane.lane_id not in pending_hit_lanes:
+                lane.resume()
+
     def _revalidate_stale_vision(
         self,
-        rank: int,
         lane_id: int,
         result: LocateResult,
         state: _ConcurrentState,
@@ -1564,15 +1573,18 @@ class StrategyManager:
         aoi_width: Optional[float],
         aoi_height: Optional[float],
         index: int,
-    ) -> Optional[LocateResult]:
+    ) -> tuple[Optional[LocateResult], list[_LocateLane]]:
         strategy = result.strategy
         src_res = _source_driver_resources(strategy.element_source)
         quiesce = [
             lane for lid, lane in state.lanes.items()
-            if lid != lane_id and not lane.idle_event.is_set() and _resources_conflict(lane.quiescence_resources, src_res)
+            if lid != lane_id
+            and not lane.done_event.is_set()
+            and not (lane.pause_event.is_set() and lane.idle_event.is_set())
+            and _resources_conflict(lane.quiescence_resources, src_res)
         ]
         if quiesce and not self._await_quiescence(quiesce, state, effective_element, False):
-            return None
+            return None, quiesce
         try:
             with changing_screen():
                 status, fresh = self._evaluate_strategy_locate(
@@ -1584,13 +1596,15 @@ class StrategyManager:
             state.last_error = exc
             if _is_blind(exc):
                 state.blind = exc
-            return None
+            self._resume_quiesced(quiesce, state, exclude_lane_id=lane_id)
+            return None, []
         if status == "hit" and fresh is not None:
             execution_tracer.log_attempt(strategy, effective_element, "success")
-            return fresh
+            return fresh, quiesce
         if status == "outside_aoi":
             execution_tracer.log_attempt(strategy, effective_element, "fail", error="match outside AOI")
-        return None
+        self._resume_quiesced(quiesce, state, exclude_lane_id=lane_id)
+        return None, []
 
     def _next_safe_hit(
         self,
@@ -1609,12 +1623,15 @@ class StrategyManager:
             rank, lane_id, result = state.ready_hits[0]
             if state.screen_epoch > 0 and _is_vision(result.strategy):
                 heapq.heappop(state.ready_hits)
-                fresh = self._revalidate_stale_vision(
-                    rank, lane_id, result, state, effective_element,
+                fresh, quiesced = self._revalidate_stale_vision(
+                    lane_id, result, state, effective_element,
                     use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
                 )
                 if fresh is None:
+                    if state.timed_out:
+                        return None
                     continue
+                paused_for_quiescence.extend(quiesced)
                 heapq.heappush(state.ready_hits, (rank, lane_id, fresh))
                 result = fresh
             conflicting = self._conflicting_lanes(lane_id, result, state)
@@ -1624,6 +1641,8 @@ class StrategyManager:
             paused_for_quiescence.extend(conflicting)
             if not self._await_quiescence(conflicting, state, effective_element, text_only):
                 return None
+        if not state.timed_out:
+            self._resume_quiesced(paused_for_quiescence, state)
         return None
 
     def _raise_locate_timeout(
@@ -1763,17 +1782,16 @@ class StrategyManager:
                 state, effective_element, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
             )
             if picked is None:
-                return
+                if state.timed_out:
+                    return
+                continue
             lane_id, result, paused_for_quiescence = picked
             state.yielded = True
             yield result
             state.screen_epoch += 1
             self._drain_available_events(state, effective_element, text_only)
             state.lanes[lane_id].resume()
-            pending_hit_lanes = {lid for _, lid, _ in state.ready_hits}
-            for lane in paused_for_quiescence:
-                if lane.lane_id != lane_id and lane.lane_id not in pending_hit_lanes:
-                    lane.resume()
+            self._resume_quiesced(paused_for_quiescence, state, exclude_lane_id=lane_id)
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""

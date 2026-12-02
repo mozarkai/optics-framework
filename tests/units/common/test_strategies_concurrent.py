@@ -1075,10 +1075,12 @@ class TestParkedWorkerCancellation:
         first = next(gen)
         assert first.value == "first-in-lane"
         parked_lane = next(lane for lane in captured_lanes if len(lane.entries) == 2)
+        other_lane = next(lane for lane in captured_lanes if len(lane.entries) == 1)
         assert parked_lane.idle_event.wait(timeout=5.0)
         assert not parked_lane.done_event.is_set()
 
         allow_dead.set()
+        assert other_lane.done_event.wait(timeout=5.0)
         with pytest.raises(OpticsError) as caught:
             next(gen)
         assert caught.value.code == Code.E0106
@@ -1353,42 +1355,52 @@ class TestCodeRabbitRegressions:
         assert src_a.capture_calls == 1
         assert not overlap_detected.is_set()
 
-    def test_queued_ninth_conflicting_lane_does_not_deadlock_quiescence(self):
-        # 8 independent lanes win and park; 9th queued lane shares driver with lane 0's action.
+    def test_queued_ninth_conflicting_lane_does_not_deadlock_quiescence(self, monkeypatch):
+        captured_lanes: list[Any] = []
+        real_partition = strategies_mod._partition_lanes
+
+        def spy_partition(ranked, pre_captured_ids):
+            lanes = real_partition(ranked, pre_captured_ids)
+            captured_lanes[:] = lanes
+            return lanes
+
+        monkeypatch.setattr(strategies_mod, "_partition_lanes", spy_partition)
+
         drivers = [_AuditedDriver() for _ in range(8)]
-        sources = []
-        for i in range(8):
-            sources.append(_LocateOnlySource(driver=drivers[i], locate_fn=lambda el, idx, tag=i: f"hit-{tag}"))
-            sources.append(_LocateOnlySource(driver=drivers[i], locate_fn=lambda el, idx, tag=i: f"hit2-{tag}"))
         ninth_started = threading.Event()
-        # Extra source sharing driver[0] is partitioned into lane 0? No, give it a distinct driver?
-        # To make a 9th lane that conflicts with lane 0's action: use THREAD_SAFE_LOCATE on driver[0]
-        #Wait: THREAD_SAFE_LOCATE on driver[0] shares driver[0]'s shared_read_tokens, and ordinary source on driver[0]
-        # holds exclusive tokens so they merge. Instead, use an unknown driver for the 9th lane? Unknown merges too!
-        # How can a 9th lane exist separately and conflict with an action?
-        # 8 pre-captured vision lanes (or 8 independent audited drivers) + 9th lane on driver[0] with THREAD_SAFE_LOCATE
-        # where lane 0 is a pre-captured vision source on driver[0]!
-        # Let's build that exact scenario: 8 independent fast drivers + 1 THREAD_SAFE_LOCATE on drivers[0] + 1 vision on drivers[0]!
-        sources.clear()
+        # 1 two-entry precaptured vision lane + 7 two-entry native lanes occupy all 8 workers,
+        # leaving ninth_ts queued as the 9th lane conflicting with vision_0's action on drivers[0].
         vision_0 = _CaptureOnlySource(driver=drivers[0])
-        sources.append(vision_0)
+        vision_0b = _CaptureOnlySource(driver=drivers[0])
+        sources: list[ElementSourceInterface] = [vision_0, vision_0b]
         for i in range(1, 8):
             sources.append(_LocateOnlySource(driver=drivers[i], locate_fn=lambda el, idx, tag=i: f"hit-{tag}"))
             sources.append(_LocateOnlySource(driver=drivers[i], locate_fn=lambda el, idx, tag=i: f"hit2-{tag}"))
-        ninth_ts = _LocateOnlySource(
-            driver=drivers[0],
-            locate_fn=lambda el, idx: (ninth_started.set(), None)[1],
-            thread_safe=True,
+        sources.append(
+            _LocateOnlySource(
+                driver=drivers[0],
+                locate_fn=lambda el, idx: (ninth_started.set(), "late-ninth")[1],
+                thread_safe=True,
+            )
         )
-        sources.append(ninth_ts)
 
-        manager = _manager(sources, text_detection=_StubOCR(lambda frame: _ocr_hit("Submit", 10, 12)), parallel_locate=True, locate_timeout=2.0)
-        gen = manager.locate("Submit")
-        try:
-            first = next(gen)
-            assert first.value == (10, 12)
-        finally:
-            gen.close()
+        manager = _manager(
+            sources,
+            text_detection=_StubOCR(lambda frame: _ocr_hit("Submit", 10, 12)),
+            parallel_locate=True,
+            locate_timeout=2.0,
+        )
+        with one_capture_per_source():
+            strategies_mod.screen_of(vision_0)
+            strategies_mod.screen_of(vision_0b)
+            gen = manager.locate("Submit")
+            try:
+                first = next(gen)
+                assert len(captured_lanes) > strategies_mod._MAX_LOCATE_WORKERS
+                assert first.value == (10, 12)
+                assert not ninth_started.is_set()
+            finally:
+                gen.close()
 
     def test_thread_safe_and_ordinary_lookup_on_same_driver_serialize(self):
         shared_driver = _AuditedDriver()
@@ -1577,3 +1589,124 @@ class TestCodeRabbitRegressions:
         frame = manager.capture_screenshot()
         assert frame.shape == (16, 16, 3)
         assert not overlap_detected.is_set()
+
+    def test_idle_conflicting_lane_paused_before_yield_cannot_run_during_action(self, monkeypatch):
+        shared_driver = _AuditedDriver()
+        step1_done = threading.Event()
+        allow_step2_begin = threading.Event()
+        step2_started = threading.Event()
+        orig_begin = strategies_mod._LocateLane.begin_step
+
+        def gated_begin(self, cancel_event, result_queue, deadline):
+            if len(self.entries) == 2 and step1_done.is_set():
+                allow_step2_begin.wait(timeout=5.0)
+            return orig_begin(self, cancel_event, result_queue, deadline)
+
+        monkeypatch.setattr(strategies_mod._LocateLane, "begin_step", gated_begin)
+
+        s1 = _LocateOnlySource(driver=shared_driver, locate_fn=lambda el, idx: (step1_done.set(), None)[1])
+        s2 = _LocateOnlySource(driver=shared_driver, locate_fn=lambda el, idx: (step2_started.set(), "step2-hit")[1])
+        vision_src = _CaptureOnlySource(driver=shared_driver)
+        manager = _manager(
+            [s1, s2, vision_src],
+            text_detection=_StubOCR(lambda frame: (step1_done.wait(timeout=5.0), _ocr_hit("Submit", 10, 12))[1]),
+            parallel_locate=True,
+        )
+        gen = manager.locate("Submit")
+        try:
+            first = next(gen)
+            assert first.value == (10, 12)
+            allow_step2_begin.set()
+            # Even once the idle native lane reaches begin_step, it must stay paused during the caller's action.
+            assert not step2_started.is_set()
+            second = next(gen)
+            assert second.value == "step2-hit"
+        finally:
+            allow_step2_begin.set()
+            gen.close()
+
+    def test_revalidation_resumes_paused_native_lane_after_yield_and_on_drop(self):
+        shared_driver = _AuditedDriver()
+        native_s1_started = threading.Event()
+        release_native_s1 = threading.Event()
+        vision_queued = threading.Event()
+        screen_state = {"present": True}
+
+        def native_s1_miss(el, idx):
+            native_s1_started.set()
+            release_native_s1.wait(timeout=5.0)
+            return None
+
+        def ocr_fn(frame):
+            vision_queued.set()
+            if screen_state["present"]:
+                return _ocr_hit("Submit", 10, 12)
+            return "", []
+
+        first_winner = _LocateOnlySource(driver=_AuditedDriver(), locate_fn=lambda el, idx: "first-hit", thread_safe=True)
+        native_s1 = _LocateOnlySource(driver=shared_driver, locate_fn=native_s1_miss)
+        native_s2 = _LocateOnlySource(driver=shared_driver, locate_fn=lambda el, idx: "native-s2-fallback")
+        vision_src = _CaptureOnlySource(
+            driver=shared_driver,
+            capture_fn=lambda: np.full((16, 16, 3), 1 if screen_state["present"] else 2, dtype=np.uint8),
+        )
+        manager = _manager(
+            [first_winner, native_s1, native_s2, vision_src],
+            text_detection=_StubOCR(ocr_fn),
+            parallel_locate=True,
+            locate_timeout=3.0,
+        )
+        gen = manager.locate("Submit")
+        try:
+            assert next(gen).value == "first-hit"
+            assert native_s1_started.wait(timeout=5.0)
+            assert vision_queued.wait(timeout=5.0)
+            # Drop the queued vision hit during revalidation while native_s1 is active; native_s2 must still run.
+            screen_state["present"] = False
+            release_native_s1.set()
+            second = next(gen)
+            assert second.value == "native-s2-fallback"
+        finally:
+            release_native_s1.set()
+            gen.close()
+
+    def test_dropped_stale_vision_hit_does_not_cancel_remaining_active_lanes(self):
+        screen_state = {"present": True}
+        slow_entered = threading.Event()
+        release_slow = threading.Event()
+        vision_done = threading.Event()
+
+        def ocr_fn(frame):
+            vision_done.set()
+            if int(frame[0, 0, 0]) == 1:
+                return _ocr_hit("Submit", 10, 12)
+            return "", []
+
+        def slow_native_hit(el, idx):
+            slow_entered.set()
+            release_slow.wait(timeout=5.0)
+            return "slow-native-hit"
+
+        fast_src = _LocateOnlySource(driver=_AuditedDriver(), locate_fn=lambda el, idx: "fast-hit", thread_safe=True)
+        vision_src = _CaptureOnlySource(
+            driver=_AuditedDriver(),
+            capture_fn=lambda: np.full((16, 16, 3), 1 if screen_state["present"] else 2, dtype=np.uint8),
+        )
+        slow_src = _LocateOnlySource(driver=_AuditedDriver(), locate_fn=slow_native_hit, thread_safe=True)
+        manager = _manager(
+            [fast_src, vision_src, slow_src],
+            text_detection=_StubOCR(ocr_fn),
+            parallel_locate=True,
+            locate_timeout=3.0,
+        )
+        gen = manager.locate("Submit")
+        try:
+            assert next(gen).value == "fast-hit"
+            assert vision_done.wait(timeout=5.0)
+            assert slow_entered.wait(timeout=5.0)
+            screen_state["present"] = False
+            release_slow.set()
+            assert next(gen).value == "slow-native-hit"
+        finally:
+            release_slow.set()
+            gen.close()
