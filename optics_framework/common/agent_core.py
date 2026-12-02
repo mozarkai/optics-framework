@@ -14,6 +14,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from optics_framework.common import utils
+from optics_framework.common.agent_tracing import (
+    AgentTracer,
+    GenAIAttributes,
+    OpticsAttributes,
+    SpanNames,
+    resolve_agent_tracer,
+)
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
@@ -798,10 +805,11 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, tracer: AgentTracer | None = None,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
         self.loop_limit = loop_limit
+        self.tracer = resolve_agent_tracer(tracer)
         self.refs = RefTable()
         self.steps: list[Step] = []
         self.recorder = Recorder(keywords, elements)
@@ -916,29 +924,79 @@ class AgentSession:
             checks = list(judge(snap)) if snap is not None else []
         return snap, checks
 
+    def _finish_exc_trace(self, handle: Any, exc: BaseException) -> None:
+        exc_code = exc.code if isinstance(exc, (Fail, OpticsError)) else error_parts(exc)[0]
+        exc_type = exc.kind if isinstance(exc, Fail) else type(exc).__name__
+        exc_desc = f"{exc_type}: {exc_code}" if exc_code else exc_type
+        self.tracer.finish_operation(
+            handle,
+            ok=False,
+            error_type=exc_type,
+            error_code=exc_code,
+            error_description=exc_desc,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+
     async def act(self, action: Action) -> Step:
         """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
-        before = self.refs.latest or await self._read()
-        p = prepare(action, self.refs, self.keywords, self.elements)
-        key = self._guard_loop(p)
-        named = None
-        if p.tried:
-            named = (p.row, before, ("",) if p.row else p.tried)
-        into = self._focus.into(named, lambda: before)
-        secret = self._mask_if_secret(p, into)
-        result, strategy, error = await self._run_calls(p)
-        typed = _value(p.calls, TYPED_VALUE_PARAMS)
-        ok = error is None
+        trace_handle = self.tracer.start_operation(
+            "act",
+            SpanNames.for_act(action.verb),
+            {
+                GenAIAttributes.OPERATION_NAME: "execute_tool",
+                GenAIAttributes.TOOL_NAME: action.keyword or action.verb,
+                GenAIAttributes.SYSTEM: "optics",
+                OpticsAttributes.OPERATION: "act",
+                OpticsAttributes.VERB: action.verb,
+            },
+        )
+        try:
+            before = self.refs.latest or await self._read()
+            p = prepare(action, self.refs, self.keywords, self.elements)
+            key = self._guard_loop(p)
+            named = None
+            if p.tried:
+                named = (p.row, before, ("",) if p.row else p.tried)
+            into = self._focus.into(named, lambda: before)
+            secret = self._mask_if_secret(p, into)
+            result, strategy, error = await self._run_calls(p)
+            typed = _value(p.calls, TYPED_VALUE_PARAMS)
+            ok = error is None
 
-        def judge(snap: Snapshot | None) -> Verdict:
-            return verify(ok, before, snap, action.present, action.absent, typed=typed, strategy=strategy, exact=p.exact)
+            def judge(snap: Snapshot | None) -> Verdict:
+                return verify(ok, before, snap, action.present, action.absent, typed=typed, strategy=strategy, exact=p.exact)
 
-        after, verdict, error = await self._judged(action, p, typed, error, before, judge)
-        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret)
-        if ok:
-            self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
-            self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
-        self.steps.append(step)
+            after, verdict, error = await self._judged(action, p, typed, error, before, judge)
+            step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret)
+            if ok:
+                self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
+                self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
+            self.steps.append(step)
+        except BaseException as exc:
+            self._finish_exc_trace(trace_handle, exc)
+            raise
+        kw_name = p.calls[-1].keyword if p.calls else action.keyword
+        err_type = step.error.kind if step.error is not None else (None if step.ok else "step_failed")
+        err_code = step.error.code if step.error is not None else None
+        err_desc = (
+            (f"{err_type}: {err_code}" if err_code else err_type)
+            if step.error is not None
+            else (None if step.ok else "step failed")
+        )
+        self.tracer.finish_operation(
+            trace_handle,
+            ok=step.ok,
+            final_attrs={
+                GenAIAttributes.TOOL_NAME: kw_name or action.verb,
+                OpticsAttributes.KEYWORD: kw_name,
+                OpticsAttributes.STRATEGY: step.strategy,
+                OpticsAttributes.VERIFIED: step.verdict.verified,
+                OpticsAttributes.STEP_INDEX: len(self.steps),
+            },
+            error_type=err_type,
+            error_code=err_code,
+            error_description=err_desc,
+        )
         return step
 
     async def _judged(
@@ -980,26 +1038,51 @@ class AgentSession:
         self, present: Sequence[str], absent: Sequence[str] = (), timeout_s: float = 5, record: bool = True,
     ) -> Step:
         """Poll texts and refs until all are met or ``timeout_s`` passes, then give each locator one look."""
-        present = [p.strip() for p in present if p.strip()]
-        absent = [a.strip() for a in absent if a.strip()]
-        if not present and not absent:
-            raise _invalid(_NO_CHECK)
-        bad = next((a for a in absent if _is_locator(a)), None)
-        if bad:
-            raise _invalid(f'absent "{bad}" is a locator; use visible text or a ref')
-        texts = [p.removeprefix("text=") for p in present if not _is_locator(p)]
-        deadline = time.monotonic() + timeout_s
-        last = self.refs.latest
-        snap, checks = await self._poll(lambda s: verify(True, last, s, texts, absent).checks, deadline)
-        if snap is None:
-            raise Fail("other", UNREADABLE)
-        checks += await self._look(list(filter(_is_locator, present)), deadline)
-        passed = all(c.met for c in checks)
-        verdict = Verdict("pass" if passed else "fail", tuple(checks), (), None, False)
-        step = Step(Action("check", present=tuple(present), absent=tuple(absent)), passed, verdict, after=snap)
-        if record:
-            if passed:
-                self.recorder.add_check(len(self.steps) + 1, present, absent, snap)
-            self.steps.append(step)
-        self._fresh = len(self.steps)
+        trace_handle = self.tracer.start_operation(
+            "check",
+            SpanNames.CHECK,
+            {
+                GenAIAttributes.OPERATION_NAME: "check",
+                GenAIAttributes.TOOL_NAME: "check",
+                GenAIAttributes.SYSTEM: "optics",
+                OpticsAttributes.OPERATION: "check",
+                OpticsAttributes.VERB: "check",
+            },
+        )
+        try:
+            present = [p.strip() for p in present if p.strip()]
+            absent = [a.strip() for a in absent if a.strip()]
+            if not present and not absent:
+                raise _invalid(_NO_CHECK)
+            bad = next((a for a in absent if _is_locator(a)), None)
+            if bad:
+                raise _invalid(f'absent "{bad}" is a locator; use visible text or a ref')
+            texts = [p.removeprefix("text=") for p in present if not _is_locator(p)]
+            deadline = time.monotonic() + timeout_s
+            last = self.refs.latest
+            snap, checks = await self._poll(lambda s: verify(True, last, s, texts, absent).checks, deadline)
+            if snap is None:
+                raise Fail("other", UNREADABLE)
+            checks += await self._look(list(filter(_is_locator, present)), deadline)
+            passed = all(c.met for c in checks)
+            verdict = Verdict("pass" if passed else "fail", tuple(checks), (), None, False)
+            step = Step(Action("check", present=tuple(present), absent=tuple(absent)), passed, verdict, after=snap)
+            if record:
+                if passed:
+                    self.recorder.add_check(len(self.steps) + 1, present, absent, snap)
+                self.steps.append(step)
+            self._fresh = len(self.steps)
+        except BaseException as exc:
+            self._finish_exc_trace(trace_handle, exc)
+            raise
+        self.tracer.finish_operation(
+            trace_handle,
+            ok=step.ok,
+            final_attrs={
+                OpticsAttributes.VERIFIED: step.verdict.verified,
+                OpticsAttributes.STEP_INDEX: len(self.steps) if record else None,
+            },
+            error_type=None if step.ok else "check_failed",
+            error_description=None if step.ok else "check failed",
+        )
         return step

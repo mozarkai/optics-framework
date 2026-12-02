@@ -652,6 +652,13 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
                 return await work(sid, slot)
             except (Fail, HTTPException, OpticsError) as exc:
                 fail = as_fail(exc)
+            except TimeoutError:
+                raise
+            except Exception as exc:
+                internal_logger.error(
+                    f"MCP tool call failed for session {sid} with unexpected {type(exc).__name__}"
+                )
+                fail = Fail("other", f"Unexpected {type(exc).__name__} while executing tool.")
             finally:
                 slot.last_used = time.monotonic()
                 _record(sid, slot)
