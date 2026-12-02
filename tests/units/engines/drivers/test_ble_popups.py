@@ -208,3 +208,16 @@ def test_screen_rows_filter_noise_but_propagate_real_ocr_errors(rig, rows):
             ocr.screen_elements()
     else:
         assert screen.get_interactive_elements() == []
+
+
+@pytest.mark.parametrize("failure_at", ["search", "opened"])
+def test_failed_ocr_during_checked_launch_tries_the_next_method(rig, fake_time, monkeypatch, failure_at):
+    monkeypatch.setattr(ble, "time", fake_time)
+    home = [text("Home", 100, 500)]
+    search = [text("Search", 100, 200)]
+    results = [text("Settings", 30, 60), text("Settings", 100, 500)]
+    failed = [ValueError("OCR failed")] if failure_at == "search" else [results, ValueError("OCR failed")]
+    device = rig(home, search, *failed, [text("Settings", 100, 500)], [text("Wi-Fi", 100, 500)])
+    device.driver.launch_app("Settings")
+    assert device.driver._opens_with == "home_icon"
+    device.dongle.tap.assert_called_once()
