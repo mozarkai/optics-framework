@@ -2611,3 +2611,6 @@ class Appium(DriverInterface):
         if not app:
             return records
         return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+
+    def why_no_value(self, script: str) -> Optional[str]:
+        return utils.missing_return(script, "Appium")

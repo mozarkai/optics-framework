@@ -217,10 +217,10 @@ def require_store_name(name: str) -> None:
         raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
 
 
-def store_result(elements: ElementStore, name: str, result: Any) -> str:
+def store_result(elements: ElementStore, name: str, result: Any, why_none: Callable[[], str]) -> str:
     require_store_name(name)
     if result is None:
-        raise OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
+        raise OpticsError(Code.E0403, message=f"Cannot store '{name}': {why_none()}.")
     value = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
     register_secret(elements.secrets, name, value)
     elements.store(name, value)
@@ -233,7 +233,7 @@ def call_and_store(elements: ElementStore, method: Callable, args: list, kwargs:
         returned = method(*args, **kwargs)
         if store_as is None:
             return returned, {}
-        return returned, {store_as: mask_secrets(store_result(elements, store_as, returned))}
+        return returned, {store_as: mask_secrets(store_result(elements, store_as, returned, lambda: _why_no_value(method, args, kwargs)))}
 
 
 # (start x, start y, end x, end y) as fractions of the screen; "down" brings later content into view.
@@ -1712,3 +1712,29 @@ def walk_project(folder_path: str):
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
         yield root, dirs, files
+
+
+def explains_no_value(explain: Callable[..., str | None]) -> Callable[[Callable], Callable]:
+    """Lets ``explain``, called with the keyword's own arguments, say why ``store_as`` got no value from it."""
+    def mark(func: Callable) -> Callable:
+        func._explains_no_value = explain  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return mark
+
+
+def _why_no_value(method: Callable, args: list, kwargs: dict) -> str:
+    explain = getattr(method, "_explains_no_value", None)
+    reason = explain(method.__self__, *args, **kwargs) if explain else None  # type: ignore[attr-defined]
+    return reason or "the keyword returned no value"
+
+
+_RETURN = re.compile(r"\breturn\b")
+# "mobile: deepLink" and the like name a command for the server; they are not JavaScript.
+_SERVER_COMMAND = re.compile(r"\s*\w+:\s*\w+\s*")
+
+
+def missing_return(script: str, driver: str) -> str | None:
+    """Why a WebDriver ``script`` gave no value, when it is JavaScript without a ``return``."""
+    if _RETURN.search(script) or _SERVER_COMMAND.fullmatch(script):
+        return None
+    return f"the script returned no value; on {driver}, start it with `return`"
