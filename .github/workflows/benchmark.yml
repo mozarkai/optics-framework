@@ -25,16 +25,16 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
           persist-credentials: false
-      - name: Check out head
+      - name: Check out proposed merge
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: head
+          ref: ${{ github.sha }}
+          path: candidate
           persist-credentials: false
       - name: Check for a shared dependency environment
         id: dependency-files
         run: |
-          if cmp -s base/poetry.lock head/poetry.lock && cmp -s base/pyproject.toml head/pyproject.toml; then
+          if cmp -s base/poetry.lock candidate/poetry.lock && cmp -s base/pyproject.toml candidate/pyproject.toml; then
             echo "match=true" >> "$GITHUB_OUTPUT"
           else
             echo "Dry-run comparison skipped because dependency files differ between revisions." >> "$GITHUB_STEP_SUMMARY"
@@ -54,4 +54,6 @@ jobs:
       - name: Compare both revisions
         if: steps.dependency-files.outputs.match == 'true'
         working-directory: base
-        run: poetry run python ../head/scripts/benchmark_dry_run.py . ../head --summary "$GITHUB_STEP_SUMMARY"
+        run: |
+          printf 'Comparing the base commit to the proposed merge.\n\n' >> "$GITHUB_STEP_SUMMARY"
+          poetry run python ../candidate/scripts/benchmark_dry_run.py . ../candidate --summary "$GITHUB_STEP_SUMMARY"
