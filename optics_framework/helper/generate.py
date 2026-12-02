@@ -422,7 +422,7 @@ class RobotGenerator(TestFrameworkGenerator):
             lines.append("")
         if not test_cases:
             # Robot refuses a suite without tests, and the runner still runs the suite wrappers of such a project.
-            lines.extend(["Suite Lifecycle", "    [Setup]    NONE", "    [Teardown]    NONE", "    No Operation", ""])
+            lines.extend(["Suite Lifecycle", "    [Setup]    NONE", "    [Teardown]    NONE", "    BuiltIn.No Operation", ""])
         return "\n".join(lines)
 
     def _resolve_params(self, params: list[str], keys: dict[str, str], method_name: str) -> list[str]:
@@ -493,7 +493,8 @@ def _wrapper_cell(module_names: List[str]) -> str:
     # A setting reads a lone NONE, in any case, as "no setup", so that module goes through Run Keywords too.
     if len(cells) == 1 and cells[0].upper() != "NONE":
         return cells[0]
-    return "Run Keywords    " + "    AND    ".join(cells)
+    # Named in full: a module may be called Run Keywords, and Robot would run that one instead.
+    return "BuiltIn.Run Keywords    " + "    AND    ".join(cells)
 
 
 class FileWriter:

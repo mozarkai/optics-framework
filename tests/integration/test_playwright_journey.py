@@ -75,12 +75,13 @@ def _require_chromium():
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
-def _project(tmp_path, steps, config=CONFIG, test_cases=None):
+def _project(tmp_path, steps, config=CONFIG, test_cases=None, modules=()):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
         *(f"Journey,{step}" for step in steps),
         "Close Store,Close And Terminate App",
+        *modules,
     ]
     files = {
         "config.yaml": config,
@@ -149,33 +150,41 @@ def _cases(*rows):
     return "test_case,test_step\n" + "".join(f"{row}\n" for row in rows)
 
 
-@pytest.mark.parametrize(("test_cases", "steps", "statuses"), [
+@pytest.mark.parametrize(("test_cases", "steps", "statuses", "modules"), [
     pytest.param(None, [
         "Enter Text,${email_field},ava@example.com",
         "Enter Text,${password_field},@:secret",
         "Press Element,${sign_in}",
         "Assert Presence,${welcome}",
-    ], {"Shop": "PASS"}, id="a test uses the session the suite setup opened"),
-    pytest.param(None, ["Press Element,#not-on-the-page"], {"Shop": "FAIL"}, id="a miss fails its test"),
+    ], {"Shop": "PASS"}, (), id="a test uses the session the suite setup opened"),
+    pytest.param(None, ["Press Element,#not-on-the-page"], {"Shop": "FAIL"}, (), id="a miss fails its test"),
     pytest.param(
         _cases("Setup,Open Store", "Setup,Journey", "First,Journey", "Second,Journey", "Teardown,Close Store"),
-        ["Assert Presence,Sign in,3"], {"First": "PASS", "Second": "PASS"},
+        ["Assert Presence,Sign in,3"], {"First": "PASS", "Second": "PASS"}, (),
         id="a setup of two modules and a teardown wrap each test",
     ),
     pytest.param(
         _cases("First,Open Store", "First,Journey", "Second,Journey"),
-        ["Assert Presence,Sign in,3"], {"First": "PASS", "Second": "PASS"},
+        ["Assert Presence,Sign in,3"], {"First": "PASS", "Second": "PASS"}, (),
         id="a test goes on in the session of the test before it",
     ),
     pytest.param(
         _cases("Suite Setup,Open Store", "Suite Setup,Journey", "Suite Teardown,Close Store"),
-        ["Assert Presence,Sign in,3"], {"Suite Lifecycle": "PASS"},
+        ["Assert Presence,Sign in,3"], {"Suite Lifecycle": "PASS"}, (),
         id="suite wrappers run without a test",
     ),
+    pytest.param(
+        _cases("Setup,None", "First,Journey", "Teardown,AND", "Teardown,Close Store"),
+        ["Assert Presence,Sign in,3"], {"First": "PASS"},
+        (f"None,Launch App,{STORE_URL}", "AND,Assert Presence,Sign in,3"),
+        id="modules named None and AND run as the setup and in the teardown",
+    ),
 ])
-def test_a_generated_robot_suite_runs_the_setup_and_teardown_cases_around_its_tests(tmp_path, test_cases, steps, statuses):
+def test_a_generated_robot_suite_runs_the_setup_and_teardown_cases_around_its_tests(
+    tmp_path, test_cases, steps, statuses, modules,
+):
     robot_api = pytest.importorskip("robot.api")
-    project = _project(tmp_path, steps, test_cases=test_cases)
+    project = _project(tmp_path, steps, test_cases=test_cases, modules=modules)
     generated = subprocess.run(
         [sys.executable, "-m", "optics_framework.helper.cli", "generate", project, "--framework", "robot",
          "--output", "store.robot"],
