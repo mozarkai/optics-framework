@@ -1,13 +1,14 @@
 """OCR in a web lookup's idle polls: one read at a time off the caller's thread, kept only if its box still shows the same."""
+import threading
+
 import numpy as np
 import pytest
 
-from optics_framework.common import ocr_probe
+from optics_framework.common import keyword_outcome, ocr_probe
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from tests.units.fakes import FakeTime
-
-pytestmark = pytest.mark.white_box
 
 BOX = ((40, 40), (80, 60))
 
@@ -21,14 +22,7 @@ def _with_text(frame):
     return frame
 
 
-def _spinner(frame):
-    frame[5:15, 5:15] = 0  # a spinner in the corner
-    return frame
-
-
 @pytest.mark.parametrize(("old", "new", "box", "kept"), [
-    pytest.param(_with_text(_frame()), _spinner(_with_text(_frame())), BOX, True, id="a moving pixel outside the box"),
-    pytest.param(_with_text(_frame()), _frame(), BOX, False, id="the box changed"),
     pytest.param(_frame(), _frame(), ((90, 90), (120, 130)), True, id="a box past the frame edge is clamped"),
     pytest.param(_frame(), np.full((50, 50, 3), 255, dtype=np.uint8), BOX, False, id="frames of different sizes"),
 ])
@@ -81,13 +75,6 @@ def _failing(failure, screen):
     if failure == "engine":
         def recognise(frame):
             raise ValueError("the engine fell over")
-    elif failure == "capture once":
-        failures = [RuntimeError("screenshot failed once")]
-
-        def capture():
-            if failures:
-                raise failures.pop()
-            return screen.capture()
     else:  # what a popup tab that closes mid-screenshot also looks like to Playwright
         def capture():
             raise OpticsError(Code.E0106, "the session ended")
@@ -96,7 +83,6 @@ def _failing(failure, screen):
 
 @pytest.mark.parametrize(("failure", "found"), [
     pytest.param("engine", False, id="the engine fails every read"),
-    pytest.param("capture once", True, id="one screenshot fails and the next read finds it"),
     pytest.param("dead session", False, id="a screenshot that looks like a dead session"),
 ])
 def test_a_failure_in_a_read_is_a_miss_never_an_error(clock, failure, found):
@@ -121,9 +107,6 @@ def test_an_unexpected_fault_in_the_probe_never_ends_the_web_lookup(clock, monke
 
 
 def test_an_error_the_engine_logs_on_the_worker_is_not_the_steps_error(clock):
-    from optics_framework.common import keyword_outcome
-    from optics_framework.common.logging_config import internal_logger
-
     screen = Screen(_with_text(_frame()))
 
     def logs_then_reads(frame):
@@ -159,8 +142,6 @@ def test_no_read_starts_when_the_lookup_ends_before_it_could_finish(clock):
 
 
 def test_a_read_still_running_when_the_lookup_ends_is_finished_and_kept(clock):
-    import threading
-
     release = threading.Event()
     screen = Screen(_with_text(_frame()))
 

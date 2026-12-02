@@ -8,9 +8,6 @@ from optics_framework.common import poll_wait
 from optics_framework.engines.drivers import playwright_locator, selenium_locator
 from tests.units.fakes import FakeTime
 
-pytestmark = pytest.mark.white_box
-
-
 @pytest.fixture
 def clock(monkeypatch):
     fake = FakeTime()
@@ -45,13 +42,11 @@ def _playwright(page, monkeypatch):
 @pytest.fixture(params=["selenium", "playwright"])
 def web(request, clock, monkeypatch):
     page = Page()
-    if request.param == "selenium":  # one look tries each query a text may mean
-        return page, _selenium(page), len(selenium_locator._queries("Pay", False))
-    return page, _playwright(page, monkeypatch), 1
+    return page, _selenium(page) if request.param == "selenium" else _playwright(page, monkeypatch)
 
 
 def test_a_page_element_that_appears_while_the_screen_is_read_still_wins(web):
-    page, find, _ = web
+    page, find = web
 
     def read_finds_it(pause, left):
         page.button = "the Pay button"  # it appeared while OCR was reading
@@ -62,9 +57,14 @@ def test_a_page_element_that_appears_while_the_screen_is_read_still_wins(web):
 
 
 def test_when_the_screen_read_found_it_and_the_page_has_nothing_the_lookup_ends_after_one_more_look(web):
-    page, find, queries_per_look = web
+    page, find = web
+    first_look = []
 
-    with poll_wait.during(lambda pause, left: True):
+    def read_finds_it(pause, left):
+        first_look.append(page.queries)
+        return True
+
+    with poll_wait.during(read_finds_it):
         assert find() is None
 
-    assert page.queries == 2 * queries_per_look  # the first look, then one more after the read
+    assert page.queries == 2 * first_look[0]  # the first look, then exactly one more after the read

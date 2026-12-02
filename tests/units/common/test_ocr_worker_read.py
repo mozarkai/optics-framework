@@ -1,13 +1,9 @@
 """TextDetectionStrategy.read on the OCR worker: it must not change state the caller's thread shares."""
 import numpy as np
-import pytest
 
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.strategies import TextDetectionStrategy
 from optics_framework.common.text_interface import TextInterface
-
-pytestmark = pytest.mark.white_box
-
 
 class Broken(TextInterface):
     def detect_text(self, input_data):

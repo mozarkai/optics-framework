@@ -4,9 +4,6 @@ import pytest
 from optics_framework.common import poll_wait
 from tests.units.fakes import FakeTime
 
-pytestmark = pytest.mark.white_box
-
-
 @pytest.fixture
 def clock(monkeypatch):
     fake = FakeTime()

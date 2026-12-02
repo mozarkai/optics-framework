@@ -18,7 +18,6 @@ _RECT_SCRIPT = """els => {
 
 class PlaywrightFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "playwright"
-    # locate polls until the element timeout, so OCR may read the screen in its idle polls
     polls_for_element = True
 
     def __init__(self, driver: Optional[Any] = None):

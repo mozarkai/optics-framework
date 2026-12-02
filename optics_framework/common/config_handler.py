@@ -246,8 +246,6 @@ class Config(BaseModel):
     halt_duration: float = 0.1
     ai_self_heal: bool = False
     strict_element_match: bool = False
-    # Read text by OCR while a web lookup waits for its element, so text only OCR sees is not held up by the element
-    # timeout (#843). Off by default.
     ocr_while_waiting: bool = False
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)

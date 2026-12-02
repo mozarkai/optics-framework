@@ -260,7 +260,7 @@ class TextDetectionStrategy(LocatorStrategy):
         hit = self.read(screen_of(self.element_source), element, index)
         return self.located(hit) if hit is not None else None
 
-    def read(self, screenshot: Any, element: str, index: int = 0, on_worker: bool = False) -> Optional[ScreenHit]:
+    def read(self, screenshot: Any, element: str, index: int = 0, on_worker: bool = False) -> ScreenHit | None:
         """Where OCR finds ``element`` in ``screenshot``. Only the engine runs, so a worker thread may call it, with
         ``on_worker``: it then fails over on its own copy of the engines, so the caller's ``current_instance`` stays."""
         engines = self.text_detection
@@ -989,7 +989,7 @@ class StrategyManager:
 
     def _poll_while_reading(
         self, poller: "LocatorStrategy", ocr: "TextDetectionStrategy", element: str, element_type: str, index: int
-    ) -> tuple[Optional[LocateResult], Optional[ScreenHit]]:
+    ) -> tuple[LocateResult | None, ScreenHit | None]:
         """The web lookup, with OCR reading the screen in its idle polls; a checked OCR hit ends the lookup early."""
         probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index, on_worker=True))
         try:
@@ -1397,8 +1397,8 @@ def _ocr_while_waiting(source: Any) -> bool:
         return False
 
 
-def _missed(error: Exception, strategy: Any, text_only: bool, last: Optional[Exception], blind: Optional[Exception]
-            ) -> tuple[Optional[Exception], Optional[Exception]]:
+def _missed(error: Exception, strategy: Any, text_only: bool, last: Exception | None, blind: Exception | None
+            ) -> tuple[Exception | None, Exception | None]:
     """The miss to report and the blind-camera error to raise, after ``strategy`` failed with ``error``."""
     # A missing OCR engine explains nothing when a native lookup also ran.
     if text_only or not _is_unconfigured_ocr(strategy):
@@ -1412,12 +1412,12 @@ class _ReadDuringPolls:
     def __init__(self, manager: "StrategyManager", strategies: list, element: str, element_type: str, index: int, use_aoi: bool):
         self._manager, self._element, self._element_type, self._index = manager, element, element_type, index
         self.poller, self.ocr = (None, None) if use_aoi else _ocr_during_polls(strategies, element_type, element)
-        self.hit: Optional[ScreenHit] = None
+        self.hit: ScreenHit | None = None
 
     def handles(self, strategy: Any) -> bool:
         return strategy is self.poller or (strategy is self.ocr and self.hit is not None)
 
-    def look(self, strategy: Any) -> Optional[LocateResult]:
+    def look(self, strategy: Any) -> LocateResult | None:
         if strategy is self.poller:
             found, self.hit = self._manager._poll_while_reading(self.poller, self.ocr, self._element, self._element_type, self._index)
             return found
