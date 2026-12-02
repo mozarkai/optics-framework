@@ -118,6 +118,57 @@ def _append_har_entry(path: str, entry: bytes) -> None:
         f.write(HAR_HEADER + entry + HAR_TRAILER)
 
 
+def _mask_record_values(value):
+    """Mask registered secret values before JSON serialization."""
+    if isinstance(value, dict):
+        return {
+            key: _mask_record_values(item)
+            for key, item in value.items()
+        }
+
+    if isinstance(value, list):
+        return [_mask_record_values(item) for item in value]
+
+    if isinstance(value, str):
+        return mask_secrets(value)
+
+    return value
+
+
+def _mask_embedded_har_text(value):
+    """Mask embedded JSON text while preserving valid JSON serialization."""
+    try:
+        embedded_json = json.loads(value)
+    except ValueError:
+        return mask_secrets(value)
+
+    return json.dumps(
+        _mask_record_values(embedded_json),
+        ensure_ascii=False,
+    )
+
+
+def _mask_har_entry_values(value):
+    """Mask HAR values while preserving valid embedded JSON text."""
+    if isinstance(value, dict):
+        return {
+            key: (
+                _mask_embedded_har_text(item)
+                if key == "text" and isinstance(item, str)
+                else _mask_har_entry_values(item)
+            )
+            for key, item in value.items()
+        }
+
+    if isinstance(value, list):
+        return [_mask_har_entry_values(item) for item in value]
+
+    if isinstance(value, str):
+        return mask_secrets(value)
+
+    return value
+
+
 class StepFailed(OpticsError):
     """A step inside a module failed; ``steps`` is the path from the outermost module down to that step."""
 
@@ -1174,8 +1225,10 @@ class FlowControl:
             "status_code": response.status_code,
             "response_body": redact_secret_values(self._response_body(response)),
         }
+        sanitized_record = _mask_record_values(record)
+
         with open(log_file_path, "a", encoding="utf-8") as f:
-            f.write(mask_secrets(json.dumps(record, ensure_ascii=False, default=str)) + "\n")
+            f.write(json.dumps(sanitized_record, ensure_ascii=False, default=str,) + "\n")
 
     def _write_api_har(
         self,
@@ -1236,7 +1289,9 @@ class FlowControl:
             },
         }
 
-        _append_har_entry(har_file_path, mask_secrets(json.dumps(har_entry, ensure_ascii=False)).encode("utf-8"))
+        sanitized_har_entry = _mask_har_entry_values(har_entry)
+
+        _append_har_entry(har_file_path, mask_secrets(json.dumps(sanitized_har_entry, ensure_ascii=False)).encode("utf-8"))
 
     @staticmethod
     def _masked_name_value_pairs(pairs) -> list[dict[str, str]]:
