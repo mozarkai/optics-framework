@@ -83,6 +83,95 @@ class TestSelectDropdownOption:
         assert phone.swipes == [(50, 60, "up", 5)]
 
 
+class TestDragElement:
+    def test_the_element_is_dropped_on_the_target(self, keywords):
+        phone, action = keywords(Node("Milk", (10, 10)), Node("Bread", (10, 50)))
+        action.drag_element("Milk", "Bread")
+        assert [(source.text, target.text) for source, target in phone.drags] == [("Milk", "Bread")]
+
+    def test_a_drag_with_no_drop_target(self, keywords):
+        phone, action = keywords(Node("Milk", (10, 20)))
+        with pytest.raises(OpticsError) as failure:
+            action.drag_element("Milk", "Bread")
+        # The drop target is located first, so a missing one fails the lookup itself.
+        assert failure.value.code == Code.E0201
+        assert phone.drags == []
+
+    def test_a_drag_on_a_web_page_uses_points(self, keywords):
+        phone, action = keywords(Node("Milk", (10, 20), web=True), Node("Bread", (80, 90), web=True))
+        action.drag_element("Milk", "Bread")
+        assert phone.drags == [((10, 20), (80, 90))]
+
+    def test_a_target_one_driver_found_never_reaches_another(self, tmp_path, fake_time):
+        from optics_framework.api.action_keyword import ActionKeyword
+        from optics_framework.common.config_handler import Config
+        from optics_framework.common.instance_fallback import InstanceFallback
+        from tests.units.fakes import PhoneBuilder, PhoneDriver, PhoneSource
+
+        app, web = Phone([Node("Bread", (10, 50))]), Phone([Node("Milk", (10, 10))])
+        drivers = [PhoneDriver(app), PhoneDriver(web)]
+        builder = PhoneBuilder(app, Config(execution_output_path=str(tmp_path)))
+        builder._driver = InstanceFallback(drivers)
+        builder._source = InstanceFallback([PhoneSource(phone, driver) for phone, driver in zip((app, web), drivers)])
+
+        action = ActionKeyword(builder)
+        with pytest.raises(OpticsError) as failed:
+            action.drag_element("Milk", "Bread")
+        assert (failed.value.code, app.drags, web.drags) == (Code.X0201, [], [])
+
+
+class TestLongPressElement:
+    def test_a_long_press_held_for_a_second_by_default(self, keywords):
+        phone, action = keywords(Node("Menu", (30, 40)))
+        action.long_press_element("Menu")
+        assert phone.long_presses == [((30, 40), 1000)]
+
+    def test_a_long_press_with_a_duration_and_an_event_name(self, keywords):
+        phone, action = keywords(Node("Menu", (30, 40)))
+        action.long_press_element("Menu", duration="2500", event_name="menu opened")
+        assert (phone.long_presses, phone.named) == ([((30, 40), 2500)], ["menu opened"])
+
+    @pytest.mark.parametrize("duration", ["abc", "0", "10001"])
+    def test_a_long_press_with_a_bad_duration_is_refused_before_it_touches_the_screen(self, keywords, duration):
+        phone, action = keywords(Node("Menu", (30, 40)))
+        with pytest.raises(OpticsError) as failure:
+            action.long_press_element("Menu", duration=duration)
+        assert failure.value.code == Code.E0403
+        assert phone.long_presses == []
+
+
+class TestPinchElement:
+    def test_a_pinch_out_reaches_the_driver_with_its_event_name(self, keywords):
+        phone, action = keywords(Node("Map", (60, 80)))
+        action.pinch_element("Map", event_name="zoomed")
+        assert (phone.pinches, phone.named) == ([((60, 80), "out", 50)], ["zoomed"])
+
+    def test_a_pinch_in_by_a_named_percent(self, keywords):
+        phone, action = keywords(Node("Photo", (50, 50)))
+        action.pinch_element("Photo", direction="in", percent="75")
+        assert phone.pinches == [((50, 50), "in", 75)]
+
+    def test_a_point_on_a_web_page_is_pinched_by_coordinates(self, keywords):
+        phone, action = keywords(Node("Map", (60, 80), web=True))
+        action.pinch_element("Map")
+        assert phone.pinches == [((60, 80), "out", 50)]
+
+    def test_a_direction_that_is_neither_in_nor_out(self, keywords):
+        phone, action = keywords(Node("Map", (60, 80)))
+        with pytest.raises(OpticsError) as caught:
+            action.pinch_element("Map", direction="sideways")
+        assert caught.value.code == Code.E0403
+        assert phone.pinches == []
+
+    @pytest.mark.parametrize("percent", ["101", "-1", "lots"])
+    def test_a_percent_outside_the_screen(self, keywords, percent):
+        phone, action = keywords(Node("Map", (60, 80)))
+        with pytest.raises(OpticsError) as caught:
+            action.pinch_element("Map", percent=percent)
+        assert caught.value.code == Code.E0403
+        assert phone.pinches == []
+
+
 class TestSwipeUntilElementAppears:
     def test_an_element_already_shown(self, keywords):
         phone, action = keywords(Node("Terms", (50, 50)))

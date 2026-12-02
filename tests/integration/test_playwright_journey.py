@@ -110,6 +110,7 @@ sign_in,#stale-sign-in-id,Sign in
 welcome,#welcome,
 orders_link,"role=link[name=""Orders""]",
 orders_heading,text=Your orders,
+bread,#stale-bread-id,Bread
 """
 
 
@@ -633,3 +634,28 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+GESTURES_URL = (FIXTURE / "gestures.html").as_uri()
+
+
+def test_a_journey_opens_a_menu_by_long_press_and_reorders_a_list_by_drag(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{GESTURES_URL}",
+        "Press Element,Hold me",
+        "Assert Presence,Tapped",
+        "Long Press Element,Hold me,800",
+        "Assert Presence,Menu opened",
+        "Drag Element,Milk,${bread}",
+        'Assert Presence,"Order: Eggs, Bread, Milk"',
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine,device", TOUCH_PROFILES)
+@pytest.mark.parametrize("step", ["Long Press Element,Hold me", "Drag Element,Milk,Bread"])
+def test_a_phone_profile_refuses_a_gesture_its_touchscreen_cannot_make(tmp_path, step, engine, device):
+    project = _project(tmp_path, [f"Launch App,{GESTURES_URL}", step], config=_browser_config(engine, device))
+    assert run_project(project, use_printer=False) is False
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert 'code="E0105"' in report

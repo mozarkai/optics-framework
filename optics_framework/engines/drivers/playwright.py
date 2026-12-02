@@ -40,6 +40,16 @@ _FUNCTION_BODY_JS = "args => (function () {{\n{}\n}}).apply(null, args)"
 _FUNCTION_SOURCE_RE = re.compile(r"^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)")
 _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
+# Each root clips and covers in turn: the document's hit is a shadow host, whose own root says which of its nodes is hit.
+_HIT_AT_JS = """(el, [x, y]) => {
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && !el.contains(hit)) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+    }
+    return !!hit && el.contains(hit);
+}"""
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
 # The only field in the nearest container that holds one; none when that container holds several.
@@ -995,6 +1005,154 @@ class Playwright(DriverInterface):
             delta
         )
 
+    # =====================================================
+    # DRAG / LONG PRESS / PINCH
+    # =====================================================
+    # A drag and a long press are mouse gestures: Playwright's touchscreen
+    # only taps, and mobile WebKit ignores mouse presses, so both refuse
+    # with E0105 on a touch profile. A pinch needs two fingers at once, so
+    # it is CDP-only (Chromium) and refuses with E0105 anywhere CDP is not
+    # available; its CDP session is detached in a finally, so a failed
+    # pinch cannot leak one.
+
+    _DRAG_STEP_MS = 20
+
+    def long_press(self, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        self._refuse_touch_gesture("long_press")
+        self.run(self._long_press_async(target, duration_ms), timeout_s=self._gesture_budget_s(duration_ms))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _long_press_async(self, target: Any, duration_ms: int) -> None:
+        (x, y), = await self._centres(target)
+        # The page that took the press: one that opens meanwhile becomes self.page and has its own mouse.
+        page = self.page
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        try:
+            await page.wait_for_timeout(duration_ms)
+        finally:
+            await page.mouse.up()
+
+    def drag(self, source: Any, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        self._refuse_touch_gesture("drag")
+        self.run(self._drag_async(source, target, duration_ms), timeout_s=self._gesture_budget_s(duration_ms))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _drag_async(self, source: Any, target: Any, duration_ms: int) -> None:
+        (x0, y0), (x1, y1) = await self._centres(source, target)
+        page = self.page
+        await page.mouse.move(x0, y0)
+        await page.mouse.down()
+        # Moved in steps over the duration: a page that reorders on pointer moves sees the path, not one jump.
+        steps = max(1, duration_ms // self._DRAG_STEP_MS)
+        try:
+            for step in range(1, steps + 1):
+                await page.mouse.move(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps)
+                await page.wait_for_timeout(duration_ms / steps)
+        finally:
+            await page.mouse.up()
+
+    async def _centres(self, *targets: Any) -> list[tuple[float, float]]:
+        """The centre of each target in viewport pixels. Elements are scrolled into view, the last first, before any
+        is measured; with a point among the targets nothing scrolls, since the point is where the screen showed it."""
+        timeout_ms = self.element_timeout_s() * 1000
+        locators = [None if isinstance(t, tuple) else self._as_locator(t) for t in targets]
+        has_point = None in locators
+        for locator in reversed(locators):
+            if locator is not None and not has_point:
+                await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+        viewport = await self._viewport()
+        centres = []
+        for target, locator in zip(targets, locators):
+            if locator is None:
+                centres.append((float(target[0]), float(target[1])))
+                continue
+            box = await locator.bounding_box(timeout=timeout_ms)
+            if box is None:
+                raise OpticsError(Code.E0401, message="The element has no box on the page to press.")
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            # Unscrolled, a box inside the window can still be clipped by a scrolling parent, so ask what the point hits.
+            reachable = await locator.evaluate(_HIT_AT_JS, [x, y]) if has_point else (
+                0 <= x < viewport["width"] and 0 <= y < viewport["height"])
+            if not reachable:
+                raise OpticsError(Code.E0401, message="The element is not shown at its centre, so the gesture cannot reach it.")
+            centres.append((x, y))
+        return centres
+
+    def _refuse_touch_gesture(self, capability: str) -> None:
+        # Playwright's touchscreen only taps, and mobile WebKit ignores mouse presses.
+        if self._touch:
+            self._unsupported(capability)
+
+    def _gesture_budget_s(self, duration_ms: int) -> float:
+        return self._call_budget_s(self.element_timeout_s() * 2 + duration_ms / 1000)
+
+    async def _cdp_session_async(self):
+        try:
+            return await self.page.context.new_cdp_session(self.page)
+        except Exception as e:
+            raise OpticsError(
+                Code.E0105, message="This browser does not offer CDP touch input.", cause=e
+            ) from e
+
+    async def _touch_points_async(self, session, kind: str, points: list[tuple[float, float]]) -> None:
+        await session.send("Input.dispatchTouchEvent", {
+            "type": kind,
+            "touchPoints": [{"x": x, "y": y, "id": i} for i, (x, y) in enumerate(points)],
+        })
+
+    async def _element_centre_async(self, element) -> tuple[float, float]:
+        locator = self._as_locator(element)
+        box = await locator.bounding_box(timeout=self.element_timeout_s() * 1000)
+        if box is None:
+            raise OpticsError(Code.E0201, message="Element has no visible box to drag from.")
+        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+    async def _pinch_async(self, centre: tuple[float, float], direction: str, percent: int, duration_ms: int) -> None:
+        if str(direction).lower() not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"'direction' must be 'in' or 'out', got '{direction}'")
+        # Two fingers, one CDP touch event each step, so they move together.
+        # ``percent`` is the pinch size as a percentage of the viewport's
+        # smaller side: "out" starts close and opens up (zoom in), "in"
+        # starts wide and closes onto the centre (zoom out).
+        viewport = await self._viewport()
+        side = min(viewport["width"], viewport["height"])
+        span = side * int(percent) / 100
+        start_gap, end_gap = (span, 0) if direction == "in" else (0, span)
+        session = await self._cdp_session_async()
+        try:
+            x, y = centre
+            start = [(x - start_gap, y), (x + start_gap, y)]
+            await self._touch_points_async(session, "touchStart", start)
+            steps = 10
+            for step in range(1, steps + 1):
+                gap = start_gap + (end_gap - start_gap) * step / steps
+                await self._touch_points_async(session, "touchMove", [(x - gap, y), (x + gap, y)])
+                await self.page.wait_for_timeout(duration_ms // steps)
+            await self._touch_points_async(session, "touchEnd", [])
+        finally:
+            await session.detach()
+
+    def pinch(self, x_coor: int, y_coor: int, direction: str, percent: int, event_name=None):
+        self.run(
+            self._pinch_async_wrapper((float(x_coor), float(y_coor)), direction, percent, event_name),
+            timeout_s=self._gesture_budget_s(500),
+        )
+
+    def pinch_element(self, element, direction: str, percent: int, event_name=None):
+        self.run(
+            self._pinch_async_wrapper(None, direction, percent, event_name, element=element),
+            timeout_s=self._gesture_budget_s(500),
+        )
+
+    async def _pinch_async_wrapper(self, centre, direction, percent, event_name, element=None) -> None:
+        if centre is None:
+            centre = await self._element_centre_async(element)
+        await self._pinch_async(centre, direction, percent, 500)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
         delta_x, delta_y = {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(

@@ -1401,6 +1401,133 @@ class Appium(DriverInterface):
                 f"Failed to perform TouchAction swipe from ({start_x}, {start_y}) to ({end_x}, {end_y}): {e}"
             )
 
+    # --- Drag, long press and pinch (roadmap gestures) -------------------
+    # Longer than the 0.5 s after which Android and iOS lists pick an item up to reorder it.
+    DRAG_HOLD_S = 0.8
+    DROP_SETTLE_S = 0.2
+
+    @supported_on(*MOBILE)
+    def long_press(self, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        x, y = self._gesture_point(target)
+        self._touch_gesture((x, y), duration_ms / 1000, None, event_name)
+
+    @supported_on(*MOBILE)
+    def drag(self, source: Any, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        start, end = self._gesture_point(source), self._gesture_point(target)
+        self._touch_gesture(start, self.DRAG_HOLD_S, (end, duration_ms), event_name)
+
+    def _gesture_point(self, target: Any) -> tuple[int, int]:
+        if isinstance(target, tuple):
+            return int(target[0]), int(target[1])
+        part = self._visible_part(target)
+        return part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
+
+    def _touch_gesture(
+        self, start: tuple[int, int], hold_s: float, move: Optional[tuple[tuple[int, int], int]], event_name: Optional[str]
+    ) -> None:
+        """One finger down at ``start`` for ``hold_s``, then, with ``move``, to its point over its milliseconds before lifting."""
+        driver = self._require_driver()
+        finger = PointerInput(interaction.POINTER_TOUCH, "finger")
+        actions = ActionBuilder(driver, mouse=finger)
+        finger.create_pointer_move(duration=0, x=start[0], y=start[1])
+        finger.create_pointer_down(button=0)
+        finger.create_pause(hold_s)
+        if move is not None:
+            (end_x, end_y), move_ms = move
+            finger.create_pointer_move(duration=move_ms, x=end_x, y=end_y)
+            # Lists animate the item into its new place; lifting at once can drop it before it settles.
+            finger.create_pause(self.DROP_SETTLE_S)
+        finger.create_pointer_up(button=0)
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions.perform()
+        except WebDriverException as e:
+            raise OpticsError(Code.E0401, message=f"The touch gesture at {start} failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    @supported_on(*MOBILE)
+    def pinch(
+        self,
+        x_coor: int,
+        y_coor: int,
+        direction: str,
+        percent: int,
+        event_name: Optional[str] = None
+    ) -> None:
+        area = self.app_area()
+        side = min(area["width"], area["height"])
+        left = min(max(area["x"], int(x_coor) - side // 2), area["x"] + area["width"] - side)
+        top = min(max(area["y"], int(y_coor) - side // 2), area["y"] + area["height"] - side)
+        rect = {"x": left, "y": top, "width": side, "height": side}
+        self._pinch_by_touch(direction, int(percent), event_name, rect=rect)
+
+    @supported_on(*MOBILE)
+    def pinch_element(
+        self,
+        element: Any,
+        direction: str,
+        percent: int,
+        event_name: Optional[str] = None
+    ) -> None:
+        self._pinch_by_touch(direction, int(percent), event_name, element=element)
+
+    def _pinch_by_touch(
+        self, direction: str, percent: int, event_name: Optional[str],
+        element: Any = None, rect: Optional[dict] = None
+    ) -> None:
+        driver = self._require_driver()
+        if direction not in ("in", "out"):
+            internal_logger.error(f"Unknown pinch direction: {direction}")
+            return
+
+        platform = (
+            self.capabilities.get(self.CAP_PLATFORM_NAME)
+            or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
+        )
+
+        timestamp = self.event_sdk.get_current_time_for_events()
+
+        try:
+            if str(platform).lower() == self.PLATFORM_IOS:
+                self._pinch_ios(driver, rect if rect is not None else self._visible_part(element), direction, percent)
+            else:
+                script = "mobile: pinchOpenGesture" if direction == "out" else "mobile: pinchCloseGesture"
+                args: Dict[str, Any] = {"percent": percent / 100}
+                if element is not None:
+                    args["elementId"] = element.id
+                else:
+                    args.update({
+                        "left": rect["x"], "top": rect["y"],
+                        "width": rect["width"], "height": rect["height"],
+                    })
+                internal_logger.debug(f"Android pinch ({script}) with {args}")
+                driver.execute_script(script, args)
+
+            if event_name:
+                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+        except Exception as e:
+            internal_logger.debug(f"Failed pinch ({direction}, {percent}%): {e}")
+
+    def _pinch_ios(self, driver: WebDriver, rect: dict, direction: str, percent: int) -> None:
+        cx, cy = rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2
+        spread = int(min(rect["width"], rect["height"]) * percent / 200)
+        near = max(1, spread // 5)
+        start, end = (near, spread) if direction == "out" else (spread, near)
+        internal_logger.debug(
+            f"iOS pinch ({direction}) around ({cx},{cy}), fingers {start}px -> {end}px from centre"
+        )
+        actions = ActionBuilder(driver)
+        for name, sign in (("finger1", -1), ("finger2", 1)):
+            finger = actions.add_pointer_input(interaction.POINTER_TOUCH, name)
+            finger.create_pointer_move(duration=0, x=cx + sign * start, y=cy)
+            finger.create_pointer_down(button=0)
+            finger.create_pause(0.4)   # Pausing before next action is important due to API latency
+            finger.create_pointer_move(duration=500, x=cx + sign * end, y=cy)
+            finger.create_pointer_up(0)
+        actions.perform()
+
     @supported_on(*POINTER)
     def scroll(
         self,

@@ -242,6 +242,28 @@ class DriverInterface(ABC):
         """
         pass
 
+    # Optional gesture capabilities: a driver implements only the gestures its
+    # platform can send, and the rest refuse with E0105 (see go_back above),
+    # so DriverInterface.supports() hides the keyword where it cannot run.
+    # Each method takes an element or an ``(x, y)`` point wherever a target
+    # is named, matching #836 (drag/long_press) and #856 (pinch).
+
+    def long_press(self, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        """Hold a press on ``target``, an element or an ``(x, y)`` point, for ``duration_ms``."""
+        self._unsupported("long_press")
+
+    def drag(self, source: Any, target: Any, duration_ms: int, event_name: Optional[str] = None) -> None:
+        """Press ``source``, move to ``target`` over ``duration_ms`` and release there; each is an element or an ``(x, y)`` point."""
+        self._unsupported("drag")
+
+    def pinch(self, x_coor: int, y_coor: int, direction: str, percent: int, event_name: Optional[str] = None) -> None:
+        """Pinch around the point (``x_coor``, ``y_coor``): ``direction`` ``"out"`` spreads the fingers apart (zoom in), ``"in"`` brings them together (zoom out); ``percent`` is the pinch size as a percentage of the screen's smaller side."""
+        self._unsupported("pinch")
+
+    def pinch_element(self, element: Any, direction: str, percent: int, event_name: Optional[str] = None) -> None:
+        """Pinch ``element``: ``direction`` ``"out"`` spreads the fingers apart (zoom in), ``"in"`` brings them together (zoom out); ``percent`` is the pinch size as a percentage of the element's smaller side."""
+        self._unsupported("pinch_element")
+
     @abstractmethod
     def get_text_element(self, element: str) -> str:
         """
