@@ -82,6 +82,24 @@ class TestGestures:
         action.drag_element("Item", "Slot")
         assert phone.drags == [((60, 80), (10, 5))]
 
+    def test_a_drag_picks_up_where_the_element_is_after_the_destination_is_found(self, keywords):
+        item, slot = Node("Item", (60, 80)), Node("Slot", (10, 20))
+        phone, action = keywords(item, slot)
+        find = phone.find
+        slot_lookups = []
+
+        def find_and_scroll(text, index=0):
+            found = find(text, index)
+            if text == "Slot":
+                slot_lookups.append(1)
+                if len(slot_lookups) == 2:
+                    item.at = (60, 30)
+            return found
+
+        phone.find = find_and_scroll
+        action.drag_element("Item", "Slot")
+        assert phone.drags == [((60, 30), (10, 20))]
+
     def test_a_drag_to_a_missing_destination_does_nothing(self, keywords):
         phone, action = keywords(Node("Item", (60, 80)))
         with pytest.raises(OpticsError) as missed:

@@ -849,20 +849,22 @@ class ActionKeyword:
         :param destination_index: Index of the destination if multiple matches are found.
         :param event_name: The event triggering the drag.
         """
-        def locate_destination():
+        def locate(target: str, target_index: str):
             def look():
-                return self._locate_and_act(destination, "drag_element", lambda located: located, index=destination_index)
+                return self._locate_and_act(target, "drag_element", lambda located: located, index=target_index)
 
-            # None means self-heal acted instead of locating; look again so a missing destination raises here.
+            # None means self-heal acted instead of locating; look again so a missing target raises here.
             return look() or look()
 
-        # Looked up first so a missing destination fails before anything is touched, and again once the source
-        # is located, because locating a web source can scroll the page and move the destination.
-        locate_destination()
-        self._locate_and_act(
-            element, "drag_element", lambda located: self.driver.drag(located, locate_destination(), event_name=event_name),
-            (destination,), index=index,
-        )
+        def drag(_located: Any) -> None:
+            # Locating a web element can scroll the page and move the other end, so press and drop on points read after
+            # the last lookup. shortcut: assumes both ends fit on screen (a second lookup then scrolls nothing).
+            drop_point = locate(destination, destination_index)
+            self.driver.drag(locate(element, index), drop_point, event_name=event_name)
+
+        # The destination is looked up first so a missing one fails before anything is touched.
+        locate(destination, destination_index)
+        self._locate_and_act(element, "drag_element", drag, (destination,), index=index)
 
     def upload_file(self, element: str, paths: str, index: str = "0", event_name: Optional[str] = None) -> None:
         """
