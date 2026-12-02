@@ -320,7 +320,13 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
     """
     try:
         with open(file_path, "r", encoding="utf-8-sig") as f:
-            header = f.readline().strip().split(",")
+            first_line = f.readline()
+            if "\x00" in first_line:
+                raise OpticsError(
+                    Code.E0501,
+                    message=f"Invalid CSV '{file_path}' at line 1: unexpected NUL (\\x00) byte.",
+                )
+            header = first_line.strip().split(",")
             return {h.strip().lower() for h in header}
     except (OSError, UnicodeDecodeError) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
