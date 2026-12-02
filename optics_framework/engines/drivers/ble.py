@@ -304,6 +304,13 @@ class BLEDriver(DriverInterface):
     def get_driver_session_id(self) -> Optional[str]:
         return self._dongle.identity
 
+    def locate_resource_tokens(self) -> frozenset[tuple[str, int]]:
+        resources: list[tuple[str, int]] = [("driver", id(self))]
+        dongle = getattr(self, "_dongle", None)
+        if dongle is not None:
+            resources.append(("dongle", id(dongle)))
+        return frozenset(resources)
+
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
         self._begin_action(event_name)
         with _mapped():

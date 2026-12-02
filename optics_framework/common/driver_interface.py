@@ -383,3 +383,11 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    def locate_resource_tokens(self) -> Optional[frozenset[tuple[str, int]]]:
+        """Mutable resource tokens owned by this driver for concurrent locate partitioning.
+
+        Returns ``None`` by default so unaudited or custom drivers fail closed and are
+        serialized conservatively rather than assumed independent.
+        """
+        return None

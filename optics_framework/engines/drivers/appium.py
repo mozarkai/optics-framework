@@ -2295,3 +2295,11 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    def locate_resource_tokens(self) -> frozenset[tuple[str, int]]:
+        resources: list[tuple[str, int]] = [("driver", id(self))]
+        for label, attr in (("raw_driver", "driver"), ("ui_helper", "ui_helper"), ("tv_app", "_tv_app")):
+            obj = getattr(self, attr, None)
+            if obj is not None:
+                resources.append((label, id(obj)))
+        return frozenset(resources)

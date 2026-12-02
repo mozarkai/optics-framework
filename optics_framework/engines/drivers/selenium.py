@@ -492,3 +492,9 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to execute script: {e}")
             raise
+
+    def locate_resource_tokens(self) -> frozenset[tuple[str, int]]:
+        resources: list[tuple[str, int]] = [("driver", id(self))]
+        if self.driver is not None:
+            resources.append(("raw_driver", id(self.driver)))
+        return frozenset(resources)

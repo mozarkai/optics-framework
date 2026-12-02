@@ -1128,3 +1128,16 @@ class Playwright(DriverInterface):
                 if "SyntaxError" not in str(e) or "return" not in str(e).lower():
                     raise
         return await self.page.evaluate(_FUNCTION_BODY_JS.format(script), list(args))
+
+    def locate_resource_tokens(self) -> frozenset[tuple[str, int]]:
+        resources: list[tuple[str, int]] = [("driver", id(self))]
+        for label, attr in (
+            ("page", "page"),
+            ("context", "_context"),
+            ("browser", "_browser"),
+            ("electron", "_electron"),
+        ):
+            obj = getattr(self, attr, None)
+            if obj is not None:
+                resources.append((label, id(obj)))
+        return frozenset(resources)

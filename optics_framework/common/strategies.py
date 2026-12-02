@@ -1,8 +1,12 @@
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import heapq
 import inspect
+import queue
+import threading
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
@@ -777,6 +781,11 @@ class ScreenshotFactory:
         return [cls(element_source, **args) for cls, args in self._registry if cls.supports(element_source)]
 
 
+_UNKNOWN_SHARED_RESOURCE = ("unknown_shared", 0)
+_MAX_LOCATE_WORKERS = 8
+_ResourceToken = tuple[str, int]
+
+
 class LocateResult:
     """Wrapper for location results from a strategy."""
 
@@ -792,17 +801,245 @@ class LocateResult:
         self.is_coordinates = isinstance(value, tuple)
 
 
+def _driver_resource_tokens(driver: Any) -> frozenset[_ResourceToken]:
+    """Audited resource tokens for ``driver``, failing closed to a shared token when unknown."""
+    if driver is None:
+        return frozenset({_UNKNOWN_SHARED_RESOURCE})
+    reader = getattr(driver, "locate_resource_tokens", None)
+    if not callable(reader):
+        return frozenset({_UNKNOWN_SHARED_RESOURCE})
+    tokens = reader()
+    if not tokens:
+        return frozenset({_UNKNOWN_SHARED_RESOURCE})
+    return frozenset(tokens)
+
+
+def _vision_engine_tokens(strategy: LocatorStrategy) -> frozenset[_ResourceToken]:
+    engine = (
+        getattr(strategy, "text_detection", None)
+        if isinstance(strategy, TextDetectionStrategy)
+        else getattr(strategy, "image_detection", None)
+    )
+    if engine is None:
+        return frozenset()
+    instances = engine.instances if isinstance(engine, InstanceFallback) else [engine]
+    return frozenset(("vision_engine", id(inst)) for inst in instances if inst is not None)
+
+
+def _source_hardware_tokens(source: Any) -> frozenset[_ResourceToken]:
+    tokens: list[_ResourceToken] = []
+    for label, attr in (("webcam", "webcam"), ("sock", "sock"), ("lens", "_lens")):
+        obj = getattr(source, attr, None)
+        if obj is not None:
+            tokens.append((label, id(obj)))
+    return frozenset(tokens)
+
+
+def _is_thread_safe_locate(source: Any) -> bool:
+    return getattr(source, "THREAD_SAFE_LOCATE", False) is True
+
+
+def _source_driver_resources(source: Any) -> frozenset[_ResourceToken]:
+    """Concrete source, driver, and hardware resources touched when a lookup accesses ``source``."""
+    return (
+        frozenset({("source", id(source))})
+        | _driver_resource_tokens(getattr(source, "driver", None))
+        | _source_hardware_tokens(source)
+    )
+
+
+def _locate_affinity_resources(
+    strategy: LocatorStrategy, rank: int, pre_captured_ids: set[int]
+) -> frozenset[_ResourceToken]:
+    """Resources determining whether two ``locate()`` calls may run concurrently."""
+    source = strategy.element_source
+    if _is_vision(strategy):
+        engine_tokens = _vision_engine_tokens(strategy)
+        if id(source) in pre_captured_ids:
+            return engine_tokens or frozenset({("vision_lane", rank)})
+        return engine_tokens | _source_driver_resources(source)
+    driver_tokens = _driver_resource_tokens(getattr(source, "driver", None))
+    if _is_thread_safe_locate(source):
+        # Unaudited drivers still fail closed even when a source opts into THREAD_SAFE_LOCATE.
+        if _UNKNOWN_SHARED_RESOURCE in driver_tokens:
+            return driver_tokens
+        return frozenset({("isolated", rank)})
+    return _source_driver_resources(source)
+
+
+def _quiescence_resources(strategy: LocatorStrategy, pre_captured_ids: set[int]) -> frozenset[_ResourceToken]:
+    """Resources held while ``strategy.locate()`` is in flight that must quiesce before an overlapping action.
+
+    Unlike ``_locate_affinity_resources``, ``THREAD_SAFE_LOCATE=True`` never strips driver identity
+    here because concurrent lookup safety does not imply driver actions are thread-safe.
+    """
+    source = strategy.element_source
+    if _is_vision(strategy) and id(source) in pre_captured_ids:
+        return frozenset()
+    return _source_driver_resources(source)
+
+
+def _action_resources(strategy: LocatorStrategy) -> frozenset[_ResourceToken]:
+    """Driver resources mutated when executing an action on a result from ``strategy``."""
+    return _driver_resource_tokens(getattr(strategy.element_source, "driver", None))
+
+
+def _resources_conflict(a: frozenset[_ResourceToken], b: frozenset[_ResourceToken]) -> bool:
+    """True when two resource sets may overlap; unknown ownership conflicts with any non-empty set."""
+    if not a or not b:
+        return False
+    if _UNKNOWN_SHARED_RESOURCE in a or _UNKNOWN_SHARED_RESOURCE in b:
+        return True
+    return bool(a & b)
+
+
+@dataclass
+class _LocateLane:
+    lane_id: int
+    entries: list[tuple[int, LocatorStrategy]]
+    quiescence_resources: frozenset[_ResourceToken]
+    state_lock: threading.Lock = field(default_factory=threading.Lock)
+    done_event: threading.Event = field(default_factory=threading.Event)
+    idle_event: threading.Event = field(default_factory=threading.Event)
+    pause_event: threading.Event = field(default_factory=threading.Event)
+    wake_event: threading.Event = field(default_factory=threading.Event)
+
+    def request_pause(self) -> None:
+        with self.state_lock:
+            if not self.done_event.is_set():
+                self.pause_event.set()
+
+    def park_if_paused(self, cancel_event: threading.Event, result_queue: queue.Queue["_LaneEvent"]) -> bool:
+        """Park while ``pause_event`` is set; return False when cancelled."""
+        while True:
+            with self.state_lock:
+                if cancel_event.is_set():
+                    return False
+                if not self.pause_event.is_set():
+                    self.idle_event.clear()
+                    return True
+                self.wake_event.clear()
+                self.idle_event.set()
+            result_queue.put(_LaneEvent(kind="lane_parked", lane_id=self.lane_id))
+            self.wake_event.wait()
+
+    def resume(self) -> None:
+        with self.state_lock:
+            if not self.done_event.is_set():
+                self.pause_event.clear()
+                self.idle_event.clear()
+                self.wake_event.set()
+
+    def cancel_wake(self) -> None:
+        with self.state_lock:
+            self.wake_event.set()
+
+    def finish(self) -> None:
+        with self.state_lock:
+            self.idle_event.set()
+            self.done_event.set()
+
+
+@dataclass(frozen=True)
+class _LaneEvent:
+    kind: str  # "hit" | "miss" | "outside_aoi" | "error" | "lane_parked" | "lane_done"
+    lane_id: int
+    rank: int = -1
+    strategy: Optional[LocatorStrategy] = None
+    result: Optional[LocateResult] = None
+    error: Optional[Exception] = None
+
+
+@dataclass
+class _ConcurrentState:
+    lanes: dict[int, _LocateLane]
+    active_lane_ids: set[int]
+    result_queue: queue.Queue[_LaneEvent]
+    cancel_event: threading.Event
+    deadline: Optional[float]
+    ready_hits: list[tuple[int, int, LocateResult]] = field(default_factory=list)
+    yielded: bool = False
+    last_error: Optional[Exception] = None
+    blind: Optional[Exception] = None
+    timed_out: bool = False
+
+    def remaining(self) -> Optional[float]:
+        if self.deadline is None:
+            return None
+        return max(0.0, self.deadline - time.monotonic())
+
+
+def _partition_lanes(ranked: list[tuple[int, LocatorStrategy]], pre_captured_ids: set[int]) -> list[_LocateLane]:
+    """Group strategies into connected components over locate-affinity resources."""
+    n = len(ranked)
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    token_owner: dict[_ResourceToken, int] = {}
+    unknown_indices: list[int] = []
+    non_precaptured_indices: list[int] = []
+    for idx, (rank, strategy) in enumerate(ranked):
+        affinity_tokens = _locate_affinity_resources(strategy, rank, pre_captured_ids)
+        if not (_is_vision(strategy) and id(strategy.element_source) in pre_captured_ids):
+            non_precaptured_indices.append(idx)
+        if _UNKNOWN_SHARED_RESOURCE in affinity_tokens:
+            unknown_indices.append(idx)
+        for token in affinity_tokens:
+            owner = token_owner.setdefault(token, idx)
+            union(owner, idx)
+
+    # Unknown ownership fails closed against every non-precaptured strategy, not just other unknowns.
+    if unknown_indices:
+        anchor = unknown_indices[0]
+        for idx in non_precaptured_indices:
+            union(anchor, idx)
+
+    groups: dict[int, list[int]] = {}
+    for idx in range(n):
+        groups.setdefault(find(idx), []).append(idx)
+
+    lanes: list[_LocateLane] = []
+    for lane_id, members in enumerate(groups.values()):
+        entries = [ranked[i] for i in members]
+        quiescence: set[_ResourceToken] = set()
+        for i in members:
+            _, strat = ranked[i]
+            quiescence.update(_quiescence_resources(strat, pre_captured_ids))
+        lanes.append(_LocateLane(lane_id=lane_id, entries=entries, quiescence_resources=frozenset(quiescence)))
+    return lanes
+
+
+def _copy_frame(frame: Any) -> Any:
+    return frame.copy() if isinstance(frame, np.ndarray) else frame
+
+
 class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
         annotate_assertions: bool = True,
+        parallel_locate: bool = False,
+        locate_timeout: Optional[float] = None,
     ):
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
             element_source = InstanceFallback([element_source])
+        if locate_timeout is not None and locate_timeout <= 0:
+            raise ValueError("locate_timeout must be positive when provided.")
         self.element_source = element_source
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
+        self.parallel_locate = bool(parallel_locate)
+        self.locate_timeout = locate_timeout
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
         self.screenshot_factory = ScreenshotFactory()
         self.pagesource_factory = PagesourceFactory()
@@ -895,6 +1132,33 @@ class StrategyManager:
             )
         return inside
 
+    def _evaluate_strategy_locate(
+        self,
+        strategy: "LocatorStrategy",
+        element: str,
+        use_aoi: bool,
+        aoi_x: Optional[float],
+        aoi_y: Optional[float],
+        aoi_width: Optional[float],
+        aoi_height: Optional[float],
+        index: int,
+    ) -> tuple[str, Optional[LocateResult]]:
+        """Run one strategy without tracer side effects; returns ``(status, result)``."""
+        locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
+        aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
+        result = _run_locate(strategy, element, index, aoi)
+        if result is None:
+            return "miss", None
+        value, annotated_frame = _value_and_frame(result)
+        # Strategy can't scope to the AOI itself (accessibility/XPath/web) — enforce
+        # it here so an out-of-AOI match falls through to an AOI-capable strategy.
+        if (
+            use_aoi and locate_with_aoi is None
+            and not self._within_aoi(strategy, value, aoi_x, aoi_y, aoi_width, aoi_height)
+        ):
+            return "outside_aoi", None
+        return "hit", LocateResult(value, strategy, annotated_frame=annotated_frame)
+
     def _try_strategy_locate(
         self,
         strategy: "LocatorStrategy",
@@ -911,22 +1175,16 @@ class StrategyManager:
         if not strategy.supports(element_type, strategy.element_source) or not strategy.can_assert(element):
             return None
         try:
-            locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
-            aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
-            result = _run_locate(strategy, element, index, aoi)
-            if result is None:
-                return None
-            value, annotated_frame = _value_and_frame(result)
-            # Strategy can't scope to the AOI itself (accessibility/XPath/web) — enforce
-            # it here so an out-of-AOI match falls through to an AOI-capable strategy.
-            if (
-                use_aoi and locate_with_aoi is None
-                and not self._within_aoi(strategy, value, aoi_x, aoi_y, aoi_width, aoi_height)
-            ):
+            status, locate_result = self._evaluate_strategy_locate(
+                strategy, element, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+            )
+            if status == "outside_aoi":
                 execution_tracer.log_attempt(strategy, element, "fail", error="match outside AOI")
                 return None
+            if locate_result is None:
+                return None
             execution_tracer.log_attempt(strategy, element, "success")
-            return LocateResult(value, strategy, annotated_frame=annotated_frame)
+            return locate_result
         except Exception as e:
             execution_tracer.log_attempt(strategy, element, "fail", error=str(e))
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
@@ -948,11 +1206,33 @@ class StrategyManager:
         element_type = utils.determine_element_type(element)
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
+        deadline = time.monotonic() + self.locate_timeout if self.locate_timeout is not None else None
 
+        if self.parallel_locate:
+            yield from self._locate_parallel(
+                element, effective_element, element_type, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+                deadline=deadline,
+            )
+            return
+
+        yield from self._locate_sequential(
+            element, effective_element, element_type, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+            deadline=deadline,
+        )
+
+    def _locate_sequential(
+        self, element: str, effective_element: str, element_type: str, text_only: bool,
+        use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
+        deadline: Optional[float] = None,
+    ) -> Generator[LocateResult, None, None]:
         yielded = False
+        timed_out = False
         last_error: Exception | None = None
         blind: Exception | None = None
         for strategy in self._locate_strategies(text_only):
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                break
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 locate_result = self._try_strategy_locate(
@@ -964,13 +1244,298 @@ class StrategyManager:
                 if text_only or not _is_unconfigured_ocr(strategy):
                     last_error = e
                 blind = e if _is_blind(e) else blind
+                if deadline is not None and time.monotonic() >= deadline:
+                    timed_out = True
+                    break
                 continue
             if locate_result:
                 yielded = True
                 yield locate_result
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                break
         if not yielded:
+            if timed_out:
+                self._raise_locate_timeout(element, effective_element, element_type, text_only, blind)
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    def _precapture_vision_frames(
+        self, ranked: list[tuple[int, LocatorStrategy]], deadline: Optional[float] = None
+    ) -> tuple[dict[int, Any], Optional[Exception], bool]:
+        frames: dict[int, Any] = {}
+        blind: Optional[Exception] = None
+        for _, strategy in ranked:
+            if not _is_vision(strategy) or _is_unconfigured_ocr(strategy):
+                continue
+            if isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None:
+                continue
+            source = strategy.element_source
+            sid = id(source)
+            if sid in frames:
+                continue
+            if deadline is not None and time.monotonic() >= deadline:
+                return frames, blind, True
+            try:
+                frame = screen_of(source)
+            except Exception as e:
+                raise_if_session_dead(e)
+                internal_logger.debug("Pre-capture failed for %s: %s", type(source).__name__, e)
+                if _is_blind(e):
+                    blind = e
+                if deadline is not None and time.monotonic() >= deadline:
+                    return frames, blind, True
+                continue
+            if frame is not None:
+                frames[sid] = frame
+            if deadline is not None and time.monotonic() >= deadline:
+                return frames, blind, True
+        return frames, blind, False
+
+    def _run_lane(
+        self,
+        lane: _LocateLane,
+        lane_frames: dict[int, Any],
+        effective_element: str,
+        use_aoi: bool,
+        aoi_x: Optional[float],
+        aoi_y: Optional[float],
+        aoi_width: Optional[float],
+        aoi_height: Optional[float],
+        index: int,
+        cancel_event: threading.Event,
+        result_queue: queue.Queue[_LaneEvent],
+    ) -> None:
+        token = _held_frames.set(lane_frames) if lane_frames else None
+        try:
+            for pos, (rank, strategy) in enumerate(lane.entries):
+                if not lane.park_if_paused(cancel_event, result_queue):
+                    return
+                hit = self._run_lane_step(
+                    lane, rank, strategy, effective_element, use_aoi,
+                    aoi_x, aoi_y, aoi_width, aoi_height, index, cancel_event, result_queue,
+                    park_after_hit=pos + 1 < len(lane.entries),
+                )
+                if hit and pos + 1 < len(lane.entries) and not lane.park_if_paused(cancel_event, result_queue):
+                    return
+        finally:
+            if token is not None:
+                _held_frames.reset(token)
+            lane.finish()
+            result_queue.put(_LaneEvent(kind="lane_done", lane_id=lane.lane_id))
+
+    def _run_lane_step(
+        self,
+        lane: _LocateLane,
+        rank: int,
+        strategy: LocatorStrategy,
+        effective_element: str,
+        use_aoi: bool,
+        aoi_x: Optional[float],
+        aoi_y: Optional[float],
+        aoi_width: Optional[float],
+        aoi_height: Optional[float],
+        index: int,
+        cancel_event: threading.Event,
+        result_queue: queue.Queue[_LaneEvent],
+        park_after_hit: bool = False,
+    ) -> bool:
+        try:
+            status, locate_result = self._evaluate_strategy_locate(
+                strategy, effective_element, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+            )
+        except Exception as exc:
+            if not cancel_event.is_set():
+                result_queue.put(_LaneEvent(kind="error", lane_id=lane.lane_id, rank=rank, strategy=strategy, error=exc))
+            else:
+                internal_logger.debug("Cancelled strategy %s raised: %s", type(strategy).__name__, exc)
+            return False
+        if cancel_event.is_set():
+            return False
+        if status == "hit" and park_after_hit:
+            lane.request_pause()
+        result_queue.put(_LaneEvent(kind=status, lane_id=lane.lane_id, rank=rank, strategy=strategy, result=locate_result))
+        return status == "hit"
+
+    def _consume_lane_event(
+        self, event: _LaneEvent, state: _ConcurrentState, effective_element: str, text_only: bool
+    ) -> None:
+        if event.kind == "lane_parked":
+            return
+        if event.kind == "lane_done":
+            state.active_lane_ids.discard(event.lane_id)
+            return
+        strategy = event.strategy
+        if event.kind == "hit" and event.result is not None:
+            execution_tracer.log_attempt(strategy, effective_element, "success")
+            heapq.heappush(state.ready_hits, (event.rank, event.lane_id, event.result))
+        elif event.kind == "outside_aoi":
+            execution_tracer.log_attempt(strategy, effective_element, "fail", error="match outside AOI")
+        elif event.kind == "error" and event.error is not None:
+            execution_tracer.log_attempt(strategy, effective_element, "fail", error=str(event.error))
+            internal_logger.debug("Strategy %s failed: %s", type(strategy).__name__, event.error)
+            raise_if_session_dead(event.error)
+            if text_only or not _is_unconfigured_ocr(strategy):
+                state.last_error = event.error
+            if _is_blind(event.error):
+                state.blind = event.error
+
+    def _drain_available_events(
+        self, state: _ConcurrentState, effective_element: str, text_only: bool
+    ) -> None:
+        while True:
+            try:
+                event = state.result_queue.get_nowait()
+            except queue.Empty:
+                return
+            self._consume_lane_event(event, state, effective_element, text_only)
+
+    def _wait_for_next_event(
+        self, state: _ConcurrentState, effective_element: str, text_only: bool
+    ) -> bool:
+        remaining = state.remaining()
+        if remaining is not None and remaining <= 0:
+            state.timed_out = True
+            return False
+        try:
+            event = state.result_queue.get(timeout=remaining)
+        except queue.Empty:
+            state.timed_out = True
+            return False
+        self._consume_lane_event(event, state, effective_element, text_only)
+        self._drain_available_events(state, effective_element, text_only)
+        return True
+
+    def _conflicting_lanes(self, lane_id: int, result: LocateResult, state: _ConcurrentState) -> list[_LocateLane]:
+        act_res = _action_resources(result.strategy)
+        return [
+            lane for lid, lane in state.lanes.items()
+            if lid != lane_id and not lane.idle_event.is_set() and _resources_conflict(lane.quiescence_resources, act_res)
+        ]
+
+    def _await_quiescence(
+        self, conflicting: list[_LocateLane], state: _ConcurrentState, effective_element: str, text_only: bool
+    ) -> bool:
+        for lane in conflicting:
+            lane.request_pause()
+        while any(not lane.idle_event.is_set() for lane in conflicting):
+            if not self._wait_for_next_event(state, effective_element, text_only):
+                return False
+        self._drain_available_events(state, effective_element, text_only)
+        return True
+
+    def _next_safe_hit(
+        self, state: _ConcurrentState, effective_element: str, text_only: bool
+    ) -> Optional[tuple[int, LocateResult, list[_LocateLane]]]:
+        paused_for_quiescence: list[_LocateLane] = []
+        while state.ready_hits:
+            _, lane_id, result = state.ready_hits[0]
+            conflicting = self._conflicting_lanes(lane_id, result, state)
+            if not conflicting:
+                heapq.heappop(state.ready_hits)
+                return lane_id, result, paused_for_quiescence
+            paused_for_quiescence.extend(conflicting)
+            if not self._await_quiescence(conflicting, state, effective_element, text_only):
+                return None
+        return None
+
+    def _raise_locate_timeout(
+        self, element: str, effective_element: str, element_type: str, text_only: bool, blind: Optional[Exception]
+    ) -> None:
+        cause = TimeoutError(f"Locate timed out after {self.locate_timeout:g}s")
+        hint = self._ocr_not_tried_hint(element_type, text_only)
+        raise blind or _not_found(element, effective_element, text_only, cause, hint)
+
+    def _locate_parallel(
+        self, element: str, effective_element: str, element_type: str, text_only: bool,
+        use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
+        deadline: Optional[float] = None,
+    ) -> Generator[LocateResult, None, None]:
+        ranked = [
+            (rank, strat)
+            for rank, strat in enumerate(self._locate_strategies(text_only))
+            if strat.supports(element_type, strat.element_source) and strat.can_assert(effective_element)
+        ]
+        if len(ranked) <= 1:
+            yield from self._locate_sequential(
+                element, effective_element, element_type, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+                deadline=deadline,
+            )
+            return
+
+        pre_captured, pre_blind, pre_timed_out = self._precapture_vision_frames(ranked, deadline)
+        if pre_timed_out or (deadline is not None and time.monotonic() >= deadline):
+            self._raise_locate_timeout(element, effective_element, element_type, text_only, pre_blind)
+
+        lanes = _partition_lanes(ranked, set(pre_captured))
+        if deadline is not None and time.monotonic() >= deadline:
+            self._raise_locate_timeout(element, effective_element, element_type, text_only, pre_blind)
+
+        if len(lanes) <= 1:
+            yield from self._locate_sequential(
+                element, effective_element, element_type, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+                deadline=deadline,
+            )
+            return
+
+        cancel_event = threading.Event()
+        result_queue: queue.Queue[_LaneEvent] = queue.Queue()
+        state = _ConcurrentState(
+            lanes={lane.lane_id: lane for lane in lanes},
+            active_lane_ids={lane.lane_id for lane in lanes},
+            result_queue=result_queue,
+            cancel_event=cancel_event,
+            deadline=deadline,
+            blind=pre_blind,
+        )
+        executor = ThreadPoolExecutor(max_workers=min(len(lanes), _MAX_LOCATE_WORKERS), thread_name_prefix="optics-locate")
+        futures = []
+        try:
+            for lane in lanes:
+                lane_frames = {
+                    id(strat.element_source): _copy_frame(pre_captured[id(strat.element_source)])
+                    for _, strat in lane.entries
+                    if _is_vision(strat) and id(strat.element_source) in pre_captured
+                }
+                futures.append(executor.submit(
+                    self._run_lane, lane, lane_frames, effective_element, use_aoi,
+                    aoi_x, aoi_y, aoi_width, aoi_height, index, cancel_event, result_queue,
+                ))
+            yield from self._stream_parallel_hits(state, effective_element, text_only)
+        finally:
+            cancel_event.set()
+            for lane in lanes:
+                lane.cancel_wake()
+            for fut in futures:
+                fut.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        if not state.yielded:
+            cause = TimeoutError(f"Locate timed out after {self.locate_timeout:g}s") if state.timed_out else state.last_error
+            hint = self._ocr_not_tried_hint(element_type, text_only)
+            raise state.blind or _not_found(element, effective_element, text_only, cause, hint)
+
+    def _stream_parallel_hits(
+        self, state: _ConcurrentState, effective_element: str, text_only: bool
+    ) -> Generator[LocateResult, None, None]:
+        while state.active_lane_ids or state.ready_hits:
+            self._drain_available_events(state, effective_element, text_only)
+            if not state.ready_hits:
+                if not state.active_lane_ids or not self._wait_for_next_event(state, effective_element, text_only):
+                    return
+                continue
+            picked = self._next_safe_hit(state, effective_element, text_only)
+            if picked is None:
+                return
+            lane_id, result, paused_for_quiescence = picked
+            state.yielded = True
+            yield result
+            self._drain_available_events(state, effective_element, text_only)
+            state.lanes[lane_id].resume()
+            pending_hit_lanes = {lid for _, lid, _ in state.ready_hits}
+            for lane in paused_for_quiescence:
+                if lane.lane_id != lane_id and lane.lane_id not in pending_hit_lanes:
+                    lane.resume()
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""

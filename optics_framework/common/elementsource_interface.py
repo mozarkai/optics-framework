@@ -39,6 +39,18 @@ class ElementSourceInterface(ABC):
     #: True when this source's elements sit inside another source's screen (a web page in an app) and add to it.
     SUPPLEMENTS_SCREEN_ELEMENTS: bool = False
 
+    #: Opt-in contract for ``StrategyManager(parallel_locate=True)``:
+    #: - Permits ``locate()`` on this source to overlap with other concurrent ``locate()`` calls
+    #:   (including other ``THREAD_SAFE_LOCATE`` lookups sharing the same audited driver).
+    #: - Requires ``locate()`` to be safe for simultaneous calls, read-only, and free of mutations
+    #:   to shared driver, session, or screen state.
+    #: - Does NOT declare driver actions, sessions, or vision engines thread-safe, and does NOT
+    #:   exempt this source from action-quiescence checks: no action on the same or potentially
+    #:   shared driver may start while an in-flight ``locate()`` on this source is still active.
+    #: - When the underlying driver does not expose audited ``locate_resource_tokens()``, both
+    #:   locate affinity and action quiescence fail closed conservatively.
+    THREAD_SAFE_LOCATE: bool = False
+
     @abstractmethod
     def capture(self) -> numpy.ndarray:
         """
