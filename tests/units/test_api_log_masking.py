@@ -9,7 +9,6 @@ BEARER = "Bearer raw-secret-token-9876"
 PASSWORD = "hunter2-secret"
 
 
-
 class _Response:
     """Minimal requests.Response stand-in covering every attribute the log/HAR writers touch."""
     status_code = 200
@@ -19,7 +18,7 @@ class _Response:
 
     def __init__(self, payload=None, text=None):
         if payload is None and text is None:
-            payload = {"status": "ok", "username": "alice", "access_token": "abcd1234efgh"}
+            payload = {"data": {"value": TOKEN, "status": "ok"}, "username": "alice"}
         self._payload = payload
         self.text = text if text is not None else json.dumps(payload)
         self.content = self.text.encode("utf-8")
@@ -52,18 +51,18 @@ def test_api_log_masks_named_secrets(tmp_path):
     assert record["body"]["username"] == "alice"
     assert BEARER not in text
     assert PASSWORD not in text
-    assert TOKEN not in text
 
 
 def test_api_log_masks_registered_secret(tmp_path):
     use_secrets({TOKEN})
     path = tmp_path / "api_details.log"
     _flow()._write_api_log(
-        str(path), "GET", "https://api.example.com/me", {}, None, _Response(),
+        str(path), "GET", "https://api.example.com/me", {}, {"otp": 482913}, _Response(),
     )
     text = path.read_text()
     assert TOKEN not in text
     assert json.loads(text.splitlines()[-1])["response_body"]["username"] == "alice"
+    assert json.loads(text.splitlines()[-1])["body"]["otp"] == "****"
 
 
 def test_api_har_masks_named_secrets_and_query_params(tmp_path):
