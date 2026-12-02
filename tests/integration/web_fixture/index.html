@@ -12,6 +12,8 @@
     <button type="submit">Sign in</button>
   </form>
   <script>
+    document.documentElement.dataset.userAgent = navigator.userAgent;
+
     function signIn() {
       const email = document.getElementById("email").value;
       const password = document.querySelector("[data-testid=password]").value;
