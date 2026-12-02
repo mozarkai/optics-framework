@@ -380,6 +380,7 @@ class FakeTime:
         return self.now
 
     time = monotonic
+    perf_counter = monotonic
 
     def sleep(self, seconds):
         self.slept.append(seconds)

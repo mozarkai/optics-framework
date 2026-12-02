@@ -1,5 +1,10 @@
 """StrategyManager on the fake phone: its element source, OCR engine and template matching are the ports."""
+import logging
+from types import SimpleNamespace
+
 import pytest
+
+import optics_framework.common.strategies as strategies_module
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -8,7 +13,7 @@ from optics_framework.engines.elementsources.appium_find_element import AppiumFi
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
 
 import optics_framework.engines.drivers.appium  # noqa: F401
-
+import optics_framework.engines.drivers.selenium  # noqa: F401
 
 def source_of(phone):
     return PhoneSource(phone, PhoneDriver(phone))
@@ -27,6 +32,138 @@ class TestLocate:
         phone = Phone([Node("Submit", (50, 50))])
         screen = phone_screen(phone, sources=[built["NoSourceFile"](phone, PhoneDriver(phone))])
         assert [r.value.text for r in screen.locate("Submit")] == ["Submit"]
+
+    def test_successful_locator_attempt_records_duration(self, monkeypatch, caplog):
+        ticks = iter((10.0, 10.25))
+        monkeypatch.setattr(
+            strategies_module, "time", SimpleNamespace(perf_counter=lambda: next(ticks))
+        )
+        caplog.set_level(logging.INFO, logger="optics.execution")
+        screen = phone_screen(Phone([Node("Submit", (50, 50))]))
+
+        assert [result.value.text for result in screen.locate("Submit")] == ["Submit"]
+        assert "SUCCESS, duration: 0.25s" in caplog.text
+
+    def test_missed_locator_attempt_records_duration(self, monkeypatch, caplog):
+        ticks = iter((20.0, 20.25))
+        monkeypatch.setattr(
+            strategies_module, "time", SimpleNamespace(perf_counter=lambda: next(ticks))
+        )
+        caplog.set_level(logging.INFO, logger="optics.execution")
+        screen = phone_screen(Phone([]))
+
+        with pytest.raises(OpticsError):
+            list(screen.locate("Missing"))
+
+        assert "MISS, duration: 0.25s" in caplog.text
+
+    def test_match_outside_aoi_is_logged_as_failure(self, monkeypatch, caplog):
+        ticks = iter((30.0, 30.25))
+        monkeypatch.setattr(
+            strategies_module, "time", SimpleNamespace(perf_counter=lambda: next(ticks))
+        )
+        caplog.set_level(logging.INFO, logger="optics.execution")
+        screen = phone_screen(Phone([Node("Submit", (10, 10))]))
+
+        with pytest.raises(OpticsError):
+            list(
+                screen.locate("Submit", aoi_x=50, aoi_y=50, aoi_width=20, aoi_height=20)
+            )
+
+        assert "FAIL (error: match outside AOI), duration: 0.25s" in caplog.text
+
+    def test_strategy_exception_logs_error_and_duration(self, monkeypatch, caplog):
+        ticks = iter((40.0, 40.25))
+        monkeypatch.setattr(
+            strategies_module, "time", SimpleNamespace(perf_counter=lambda: next(ticks))
+        )
+        caplog.set_level(logging.INFO, logger="optics.execution")
+        source = source_of(Phone([]))
+        monkeypatch.setattr(
+            source, "locate", _raises(RuntimeError("source unavailable"))
+        )
+        screen = phone_screen(None, sources=[source])
+
+        with pytest.raises(OpticsError):
+            list(screen.locate("Submit"))
+
+        assert "FAIL (error: source unavailable), duration: 0.25s" in caplog.text
+
+    def test_miss_falls_through_to_the_next_source_in_order(self, caplog):
+        caplog.set_level(logging.INFO, logger="optics.execution")
+        missing_phone = Phone([])
+        matching_phone = Phone([Node("Submit", (50, 50))])
+        screen = phone_screen(
+            None, sources=[source_of(missing_phone), source_of(matching_phone)]
+        )
+
+        assert [result.value.text for result in screen.locate("Submit")] == ["Submit"]
+        assert missing_phone.lookups == ["Submit"]
+        assert matching_phone.lookups == ["Submit"]
+        assert caplog.text.index("MISS") < caplog.text.index("SUCCESS")
+
+    def test_aoi_rejection_falls_through_to_an_aoi_eligible_strategy(self, caplog):
+        class FixedStrategy:
+            def __init__(self, element_source, result):
+                self.element_source = element_source
+                self.result = result
+                self.calls = []
+
+            def supports(self, element_type, element_source):
+                return element_type == "Text" and element_source is self.element_source
+
+            def can_assert(self, element):
+                return True
+
+            def locate(self, element, index=0):
+                self.calls.append("locate")
+                return self.result
+
+        class AoiStrategy(FixedStrategy):
+            def locate_with_aoi(
+                self, element, aoi_x, aoi_y, aoi_width, aoi_height, index=0
+            ):
+                self.calls.append((aoi_x, aoi_y, aoi_width, aoi_height))
+                return (60, 60)
+
+        caplog.set_level(logging.INFO, logger="optics.execution")
+        phone = Phone([Node("Submit", (10, 10))])
+        source = source_of(phone)
+        screen = phone_screen(None, sources=[source])
+        out_of_aoi = FixedStrategy(source, phone.app[0])
+        in_aoi = AoiStrategy(source, None)
+        screen.locator_strategies = [out_of_aoi, in_aoi]
+
+        results = list(
+            screen.locate("Submit", aoi_x=50, aoi_y=50, aoi_width=20, aoi_height=20)
+        )
+
+        assert len(results) == 1
+        assert results[0].value == (60, 60)
+        assert results[0].strategy is in_aoi
+        assert out_of_aoi.calls == ["locate"]
+        assert in_aoi.calls == [(50, 50, 20, 20)]
+        assert caplog.text.index("FAIL (error: match outside AOI)") < caplog.text.index(
+            "SUCCESS"
+        )
+
+    def test_ordinary_strategy_exception_falls_through_to_the_next_source(
+        self, caplog, monkeypatch
+    ):
+        caplog.set_level(logging.INFO, logger="optics.execution")
+        failing_source = source_of(Phone([]))
+        monkeypatch.setattr(
+            failing_source, "locate", _raises(RuntimeError("temporary source failure"))
+        )
+        matching_phone = Phone([Node("Submit", (50, 50))])
+        matching_source = source_of(matching_phone)
+        screen = phone_screen(None, sources=[failing_source, matching_source])
+
+        assert [result.value.text for result in screen.locate("Submit")] == ["Submit"]
+        assert matching_phone.lookups == ["Submit"]
+        assert caplog.text.index("FAIL (error: temporary source failure)") < caplog.text.index(
+            "SUCCESS"
+        )
 
 
 class TestAssertVisibility:
