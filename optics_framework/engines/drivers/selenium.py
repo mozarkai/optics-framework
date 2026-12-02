@@ -1,8 +1,9 @@
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, UnknownMethodException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
@@ -21,6 +22,9 @@ class SeleniumDriver(DriverInterface):
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
+    _CHROMIUM_BROWSERS = frozenset({"chrome", "chromium", "msedge", "microsoftedge"})
+    DRAG_STEP_MS = 50
+    MIN_DRAG_STEPS = 10
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
@@ -454,6 +458,90 @@ class SeleniumDriver(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
         self.driver.back()
+
+    def _browser_name(self) -> str:
+        caps = self.driver.capabilities if self.driver is not None else self.capabilities
+        return str(caps.get("browserName") or "").lower()
+
+    def supports(self, capability: str) -> bool:
+        if capability == "pinch_coordinates":
+            return self._browser_name() in self._CHROMIUM_BROWSERS
+        return super().supports(capability)
+
+    @staticmethod
+    def _is_unknown_command(exc: BaseException) -> bool:
+        if isinstance(exc, (KeyError, UnknownMethodException)):
+            return True
+        return isinstance(exc, WebDriverException) and "unknown command" in str(exc).lower()
+
+    def _perform_pointer(self, build, event_name: Optional[str], what: str) -> None:
+        builder = ActionBuilder(self.require_webdriver(), duration=0)
+        build(builder.pointer_action)
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            builder.perform()
+        except Exception as e:
+            try:
+                builder.clear_actions()
+            except Exception as release_error:
+                internal_logger.warning(f"Could not release the pointer after a failed {what}: {release_error}")
+            if self.is_dead_session_error(e):
+                raise
+            raise OpticsError(Code.E0401, message=f"Selenium {what} failed.", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        """Hold the mouse down at viewport coordinates for ``duration_ms``."""
+        def build(pointer):
+            pointer.move_to_location(x, y).pointer_down().pause(duration_ms / 1000).pointer_up()
+
+        self._perform_pointer(build, event_name, "long press")
+
+    def drag_coordinates(
+        self, start_x: int, start_y: int, end_x: int, end_y: int,
+        duration_ms: int = 800, hold_ms: int = 500, event_name: Optional[str] = None,
+    ) -> None:
+        """Press at the start, hold, move to the end over ``duration_ms`` and release."""
+        steps = max(self.MIN_DRAG_STEPS, round(duration_ms / self.DRAG_STEP_MS))
+
+        def build(pointer):
+            pointer.move_to_location(start_x, start_y).pointer_down()
+            if hold_ms > 0:
+                pointer.pause(hold_ms / 1000)
+            for step in range(1, steps + 1):
+                pointer.pause(duration_ms / steps / 1000)
+                pointer.move_to_location(
+                    start_x + (end_x - start_x) * step / steps,
+                    start_y + (end_y - start_y) * step / steps,
+                )
+            pointer.pointer_up()
+
+        self._perform_pointer(build, event_name, "drag")
+
+    def pinch_coordinates(
+        self, center_x: int, center_y: int, direction: str, scale: float,
+        spread: int | None = None, event_name: Optional[str] = None,
+    ) -> None:
+        """Pinch with Chromium's synthesized pinch gesture; ``spread`` is ignored."""
+        browser = self._browser_name()
+        if browser not in self._CHROMIUM_BROWSERS:
+            raise OpticsError(Code.E0105, message=f"Pinch is not supported on the '{browser}' browser; it needs a Chromium-based browser.")
+        driver = self.require_webdriver()
+        params = {"x": center_x, "y": center_y, "scaleFactor": scale, "gestureSourceType": "mouse"}
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            driver.execute("executeCdpCommand", {"cmd": "Input.synthesizePinchGesture", "params": params})
+        except Exception as e:
+            if self.is_dead_session_error(e):
+                raise
+            if self._is_unknown_command(e):
+                raise OpticsError(
+                    Code.E0105, message=f"The Selenium server for '{browser}' does not accept CDP commands, so pinch is unavailable.", cause=e,
+                ) from e
+            raise OpticsError(Code.E0401, message=f"Selenium pinch on '{browser}' failed.", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
