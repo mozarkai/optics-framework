@@ -184,10 +184,17 @@ class TestFrameworkGenerator(ABC):
         while first_named and kwargs[first_named - 1]:
             first_named -= 1
         return [
-            _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
+            _named(*kwarg, elements) if i >= first_named and kwarg
             else _positional(param, elements, looks_named=bool(kwarg) and accepted is not None)
             for i, (param, kwarg) in enumerate(zip(params, kwargs))
         ]
+
+
+def _named(name: str, value: str, elements: Mapping[str, Any]) -> _Arg:
+    """A named argument. A ``${name}`` of the project is read from ELEMENTS as a positional one is; any other is a value a step stores at run time."""
+    if value.startswith("${") and value.endswith("}") and value[2:-1] in elements:
+        return _Arg(value[2:-1], name=name, element=True)
+    return _Arg(value, name=name)
 
 
 def _positional(param: str, elements: Mapping[str, Any], looks_named: bool) -> _Arg:
@@ -300,11 +307,8 @@ class PytestGenerator(TestFrameworkGenerator):
 
     @staticmethod
     def _render(arg: _Arg) -> str:
-        if arg.element:
-            return f"ELEMENTS[{_python_literal(arg.value)}]"
-        if arg.name:
-            return f"{arg.name}={_python_literal(arg.value)}"
-        return _python_literal(arg.value)
+        value = f"ELEMENTS[{_python_literal(arg.value)}]" if arg.element else _python_literal(arg.value)
+        return f"{arg.name}={value}" if arg.name else value
 
     def _generate_module_function(
         self,
@@ -417,7 +421,8 @@ class RobotGenerator(TestFrameworkGenerator):
     @staticmethod
     def _render(arg: _Arg, keys: dict[str, str]) -> str:
         if arg.element:
-            return f"${{ELEMENTS}}[{keys[arg.value]}]"
+            cell = f"${{ELEMENTS}}[{keys[arg.value]}]"
+            return f"{arg.name}={cell}" if arg.name else cell
         if arg.name:
             return f"{arg.name}={_robot_cell(arg.value)}"
         cell = _robot_cell(arg.value)

@@ -129,6 +129,16 @@ class TestGenerateTestFile:
         assert "Verify Module" in code or "verify_module" in code
 
 
+    @pytest.mark.parametrize(("framework", "step"), [
+        ("pytest", "optics.swipe('50', '50', swipe_length=ELEMENTS['length'])"),
+        ("robot", "Swipe    50    50    swipe_length=${ELEMENTS}[length]"),
+    ])
+    def test_a_named_param_reads_its_element(self, csv_project, framework, step):
+        _write(csv_project, "modules.csv", CSV_MODULES + "Login Module,Swipe,50,50,,${length}\n")
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "length,30\n")
+        generate_test_file(str(csv_project), framework=framework)
+        assert step in _generated_output(csv_project, framework)
+
     def test_copies_input_templates(self, csv_project):
         templates = csv_project / "input_templates"
         templates.mkdir()
