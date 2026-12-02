@@ -1,8 +1,10 @@
-from typing import Optional, Any, Tuple, Callable, List
+from typing import Optional, Any, Tuple, Callable, List, NoReturn
 import ast
 import itertools
+import math
 import operator
 import re
+import time
 from urllib.parse import urlparse, parse_qsl
 import os.path
 from datetime import datetime, timedelta, timezone
@@ -14,7 +16,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
+from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret, mask_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
@@ -28,6 +30,19 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
+_API_POLL_S = 0.5
+_HTTP_TIMEOUT_S = 30.0
+_SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_NOT_READY = object()
+
+
+class _Gap:
+    """Why a response is not the one Assert API is waiting for, when it has no value to show."""
+
+    __slots__ = ("detail",)
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1055,12 +1070,222 @@ class FlowControl:
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         self._process_response(response, api_def)
         internal_logger.debug(f"[INVOKE_API] Finished processing response for API: {api_name}")
-        return {
+        return self._response_record(response)
+
+    def assert_api(self, api_identifier: str, path: str, condition: str, timeout: str = "30") -> dict[str, Any]:
+        """Re-send an API call until ``condition`` holds for the value at ``path``, or ``timeout`` seconds pass.
+
+        ``path`` is a JSONPath, or ``$`` for the whole response. ``condition`` is the same expression a
+        JSONPath assertion uses, and ``$`` in it is the value at ``path`` (``$ == 'shipped'``, ``len($) > 0``).
+        The call is sent again every half second. GET, HEAD and OPTIONS repeat. Any other method is refused,
+        unless its definition sets ``request.repeatable: true``, because repeating a create would store a new
+        row on every attempt. ``timeout`` of ``0`` tries once. While the status or the condition does not
+        match, the attempt is not a failure. A condition or a path that can never match fails at once.
+
+        :param api_identifier: API to call, in ``collection.api_name`` form.
+        :param path: JSONPath into the response, or ``$`` for the whole body.
+        :param condition: Expression for the value at ``path``. ``$`` stands for that value.
+        :param timeout: Seconds to wait. ``0`` tries once.
+        :return: ``status_code``, ``headers``, ``body``, ``elapsed_ms`` and ``attempts``.
+        :raises OpticsError: The API is unknown, the method must not be repeated, the condition or path is
+            not valid, the host never answered, or the response did not match before the timeout.
+
+        Example:
+
+            Assert API    shop.order    $.status    $ == 'shipped'    timeout=60
+        """
+        internal_logger.debug(f"[ASSERT_API] {api_identifier} path={path} condition={condition} timeout={timeout}")
+        self._ensure_session()
+        if self.session is None:
+            raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
+        collection_name, api_name = self._parse_api_identifier(api_identifier)
+        collection = self._get_api_collection(collection_name)
+        api_def = self._get_api_definition(collection, api_name)
+        seconds = self._poll_seconds(timeout)
+        self._require_repeatable(api_def)
+        self._check_path(path)
+        response, attempts = self._poll_api(collection, api_def, path, condition, seconds)
+        return self._response_record(response, attempts)
+
+    def _poll_seconds(self, timeout: str) -> float:
+        """The wait, in seconds. Zero is one attempt. A negative or non-numeric value is refused."""
+        try:
+            seconds = float(str(timeout).strip())
+        except (TypeError, ValueError) as e:
+            raise OpticsError(
+                Code.E0403, message=f"timeout must be a number of seconds, not '{timeout}'.",
+                hint="Write timeout=30, or timeout=0 to try once.",
+            ) from e
+        if not math.isfinite(seconds) or seconds < 0:
+            raise OpticsError(
+                Code.E0403, message=f"timeout must be zero or more seconds, not '{timeout}'.",
+                hint="Write timeout=30, or timeout=0 to try once.",
+            )
+        return seconds
+
+    def _check_path(self, path: str) -> None:
+        """Refuse a JSONPath that cannot be parsed, before a request is sent. ``$`` is the whole response."""
+        if path.strip() == "$":
+            return
+        try:
+            jsonpath_parse(path)
+        except Exception as e:  # noqa: BLE001 - the parser does not publish the error type it raises
+            raise OpticsError(
+                Code.E0403, message=f"JSONPath '{path}' is not valid: {plain(e)}",
+                hint="Use a JSONPath such as $.status, or $ for the whole response.",
+            ) from e
+
+    def _require_repeatable(self, api_def) -> None:
+        """Refuse to poll a method that would write a new row each time it is sent."""
+        method = api_def.request.method.strip().upper()
+        if method in _SAFE_HTTP_METHODS or api_def.request.repeatable:
+            return
+        raise OpticsError(
+            Code.E0403,
+            message=(
+                f"Assert API cannot repeat {method} '{api_def.name}'. "
+                "It repeats GET, HEAD and OPTIONS. Set request.repeatable: true when repeating this call is safe."
+            ),
+            hint="Use Invoke API for a request that must run once.",
+        )
+
+    def _poll_api(self, collection, api_def, path: str, condition: str, seconds: float) -> tuple[requests.Response, int]:
+        """Send the call until it matches or the deadline passes. Returns the matching response and the attempts."""
+        started = time.monotonic()
+        deadline = started + seconds
+        attempts = 0
+        last_value: Any = _NOT_READY
+        last_detail = ""
+        last_error: OpticsError | None = None
+        while True:
+            if attempts and time.monotonic() >= deadline:
+                break
+            attempts += 1
+            try:
+                response = self._send_api(collection, api_def, self._request_timeout(seconds, deadline))
+            except OpticsError as error:
+                last_error = error
+                last_value = _NOT_READY
+                last_detail = ""
+            else:
+                matched, last_value, last_detail = self._matches(response, api_def, path, condition)
+                if matched:
+                    self._process_response(response, api_def)
+                    return response, attempts
+                last_error = None
+            if self._wait_for_next_attempt(deadline):
+                break
+        self._raise_unmet(api_def, path, condition, attempts, started, last_value, last_detail, last_error)
+
+    def _request_timeout(self, seconds: float, deadline: float) -> float:
+        """One request must not outlive the wait. A single attempt keeps the normal request timeout."""
+        if seconds == 0:
+            return _HTTP_TIMEOUT_S
+        remaining = deadline - time.monotonic()
+        return min(_HTTP_TIMEOUT_S, max(remaining, 0.1))
+
+    def _wait_for_next_attempt(self, deadline: float) -> bool:
+        """Sleep until the next attempt. True when the deadline has already passed."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(_API_POLL_S, remaining))
+        return False
+
+    def _send_api(self, collection, api_def, timeout: float) -> requests.Response:
+        url, headers, body = self._prepare_request_details(collection, api_def)
+        return self._execute_request(url, headers, body, api_def.request.method, timeout)
+
+    def _matches(self, response: requests.Response, api_def, path: str, condition: str) -> tuple[bool, Any, str]:
+        """Whether this response is the one the step is waiting for, the value it saw, and a note when it has none."""
+        status = self._status_gap(response, api_def)
+        if status is not None:
+            return False, _NOT_READY, status
+        value = self._value_at(response, path)
+        if isinstance(value, _Gap):
+            return False, _NOT_READY, value.detail
+        if not expression.check_condition(condition, value):
+            return False, value, ""
+        return True, value, ""
+
+    def _status_gap(self, response: requests.Response, api_def) -> str | None:
+        """A note when the status is not the one the definition requires. None when it is acceptable."""
+        expected = api_def.expected_result.expected_status if api_def.expected_result else None
+        if expected is not None and response.status_code != expected:
+            return f"status {response.status_code}"
+        return None
+
+    def _value_at(self, response: requests.Response, path: str) -> Any:
+        """The value ``path`` picks. ``$`` is the whole body, text when the body is not JSON."""
+        if path.strip() == "$":
+            try:
+                return response.json()
+            except ValueError:
+                return response.text
+        try:
+            body = response.json()
+        except ValueError:
+            return _Gap("the response was not JSON")
+        return self._at_path(body, path)
+
+    def _at_path(self, body: Any, path: str) -> Any:
+        """The first JSONPath match, or a gap when the body does not have it yet. A path that cannot parse is refused."""
+        try:
+            compiled = jsonpath_parse(path)
+        except Exception as e:  # noqa: BLE001 - a path that does not parse can never match
+            raise OpticsError(Code.E0403, message=f"JSONPath '{path}' is not valid: {plain(e)}", cause=e) from e
+        try:
+            found = compiled.find(body)
+        except Exception:  # noqa: BLE001 - the body is not that shape yet so this attempt is not ready
+            return _Gap(f"{path} matched nothing")
+        if not found:
+            return _Gap(f"{path} matched nothing")
+        return found[0].value
+
+    def _raise_unmet(
+        self, api_def, path: str, condition: str, attempts: int, started: float,
+        last_value: Any, last_detail: str, last_error: OpticsError | None,
+    ) -> NoReturn:
+        """The wait ended without a match. The message names the last value, or the last reason there was none."""
+        noun = "attempt" if attempts == 1 else "attempts"
+        waited = time.monotonic() - started
+        shown_wait = f"{waited:.1f}s" if waited < 10 else f"{waited:.0f}s"
+        if last_error is not None and last_value is _NOT_READY and not last_detail:
+            raise OpticsError(
+                Code.E0401,
+                message=(
+                    f"API '{api_def.name}' could not be reached after {attempts} {noun} in {shown_wait}. "
+                    f"Last error: {mask_secrets(plain(last_error))}."
+                ),
+                hint="Check the base URL and that the host is up, or raise timeout=.",
+                cause=last_error,
+            )
+        raise OpticsError(
+            Code.X0401,
+            message=(
+                f"API '{api_def.name}' did not match {path} with {condition} "
+                f"after {attempts} {noun} in {shown_wait}. Last value: {self._last_seen(last_value, last_detail)}."
+            ),
+            hint="Raise timeout=, or change the condition to the value the API returns while it is not ready.",
+        )
+
+    def _last_seen(self, value: Any, detail: str) -> str:
+        if value is _NOT_READY:
+            return detail or "no response"
+        text = mask_secrets(repr(value))
+        return text if len(text) <= 200 else text[:197] + "..."
+
+    def _response_record(self, response: requests.Response, attempts: int | None = None) -> dict[str, Any]:
+        """What Invoke API and Assert API return. ``attempts`` is set only for a wait."""
+        record: dict[str, Any] = {
             "status_code": response.status_code,
             "headers": dict(response.headers),
             "body": self._response_body(response),
             "elapsed_ms": round(response.elapsed.total_seconds() * 1000, 3),
         }
+        if attempts is not None:
+            record["attempts"] = attempts
+        return record
 
     def _response_body(self, response: requests.Response) -> Any:
         """Parsed JSON body, or the raw text when the response is not JSON."""
@@ -1122,7 +1347,7 @@ class FlowControl:
         return data
 
     def _execute_request(
-    self, url: str, headers: dict, body: Optional[Any], method: str
+        self, url: str, headers: dict, body: Optional[Any], method: str, timeout: float | None = None,
     ) -> requests.Response:
         """Executes the HTTP request and returns the response."""
         try:
@@ -1139,7 +1364,8 @@ class FlowControl:
 
             start_time = datetime.now(timezone.utc)
             response = requests.request(
-                method, url, headers=headers, json=body, timeout=30
+                method, url, headers=headers, json=body,
+                timeout=_HTTP_TIMEOUT_S if timeout is None else timeout,
             )
             time_taken = response.elapsed.total_seconds() * 1000
 
