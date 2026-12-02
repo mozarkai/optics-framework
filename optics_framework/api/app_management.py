@@ -1,6 +1,5 @@
 import time
 from typing import Optional
-from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource
@@ -38,7 +37,6 @@ class AppManagement:
 
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
-        self.session = builder.session
         self._config = builder.session_config
         if self.driver is None:
             internal_logger.error("Driver could not be initialized due to not being provided.")
@@ -63,7 +61,6 @@ class AppManagement:
         """
         return
 
-    @utils.stores_result
     def launch_app(self, app_identifier: Optional[str] = None, app_activity: Optional[str] = None, event_name: Optional[str] = None) -> str:
         """
         Launches the specified application.
@@ -87,7 +84,6 @@ class AppManagement:
         """
         self.driver.launch_app(event_name=event_name)
 
-    @utils.stores_result
     def get_driver_session_id(self) -> Optional[str]:
         """Return the current driver session id, if available."""
         return self.driver.get_driver_session_id()
@@ -122,7 +118,6 @@ class AppManagement:
         """
         self.driver.force_terminate_app(app_name=app_name, event_name=event_name)
 
-    @utils.stores_result
     def get_app_version(self, app_package: Optional[str] = None) -> Optional[str]:
         """
         Gets the version of the application.
@@ -132,7 +127,6 @@ class AppManagement:
         """
         return self.driver.get_app_version(app_package=app_package) if app_package else self.driver.get_app_version()
 
-    @utils.stores_result
     def get_window_titles(self) -> list[str]:
         """
         Gets the titles of the app's windows, or of the browser's tabs, the one in use first.

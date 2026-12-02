@@ -52,7 +52,7 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates, written_raw
+from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, utils
@@ -216,22 +216,6 @@ def popup_event(popup: dict, session_id: str, keyword: str, keyword_id: str, mod
     )
 
 
-def run_step(name: str, method: Callable, candidates: List[List[Any]], elements: ElementData) -> dict[str, str]:
-    """Run one step through the fallback ladder; returns what it kept through ``store_as``, masked, for its report."""
-    def attempt(combo: Any) -> Any:
-        positional, keywords = step_arguments(method, combo, elements)
-        bind_params(name, method, positional, keywords)
-        return method(*positional, **keywords)
-
-    kept: dict[str, str] = {}
-    token = test_context.stored.set(kept)
-    try:
-        fallback.run(candidates, attempt, f"keyword '{name}'")
-    finally:
-        test_context.stored.reset(token)
-    return kept
-
-
 class TestRunner(Runner):
     def __init__(
         self,
@@ -244,7 +228,7 @@ class TestRunner(Runner):
         self.session_id = session.session_id
         self.test_cases = self.session.test_cases
         self.modules = self.session.modules
-        self.elements = self.session.elements
+        self.elements = self.session.elements if self.session.elements is not None else ElementData()
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
@@ -509,12 +493,14 @@ class TestRunner(Runner):
                 await self._handle_keyword_not_found(keyword_node, module_node, keyword_result, start_time, test_case_result)
                 return False
 
-            param_candidates = await self._build_param_candidates(keyword_node, method, keyword_node.params, module_node, keyword_result, start_time, test_case_result, capture_handler)
+            params, store_as = utils.split_store_as(keyword_node.params)
+            param_candidates = await self._build_param_candidates(keyword_node, method, params, module_node, keyword_result, start_time, test_case_result, capture_handler)
             if param_candidates is None:
                 return False
 
             result = await self._try_execute_with_fallback(
                 method, param_candidates, keyword_node, module_node, keyword_result, start_time, test_case_result, capture_handler,
+                store_as=store_as,
             )
             if result is not None:
                 return result
@@ -593,10 +579,16 @@ class TestRunner(Runner):
 
     async def _try_execute_with_fallback(
         self, method, param_candidates, keyword_node, module_node, keyword_result, start_time, test_case_result, capture_handler,
+        store_as=None,
     ):
+        def attempt(candidate_args):
+            positional, keywords = step_arguments(method, candidate_args, self.elements)
+            bind_params(keyword_node.name, method, positional, keywords)
+            return utils.call_and_store(self.elements, method, positional, keywords, store_as)[1]
+
         pop_heal(self.keyword_map)
         try:
-            stored = run_step(keyword_node.name, method, param_candidates, self.elements)
+            stored = fallback.run(param_candidates, attempt, f"keyword '{keyword_node.name}'")
         except Exception as exc:
             await self._handle_keyword_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler)
             return None if isinstance(exc, fallback.FallbackExhausted) else False
@@ -1001,11 +993,19 @@ class TestRunner(Runner):
 
     def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
-        written = keyword_node.params
+        written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
-        raw = written_raw(method, written)
-        params = utils.substitute_inline(method, written, self.elements, raw)
+        params = utils.substitute_inline(method, written, self.elements)
+        raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+        # Nothing runs here, so define the names a run would set.
+        if store_as is not None:
+            utils.require_store_name(store_as)
+            self.elements.store(store_as, f"<{store_as}>")
+        if getattr(method, "_defines_variable", False) and params:
+            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
+            self.elements.remove_element(defined)
+            self.elements.add_element(defined, f"<{defined}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
@@ -1015,12 +1015,9 @@ class TestRunner(Runner):
         self._check_params(keyword_node.name, method, written)
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too; define the name it would store."""
+        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
         positional, keywords = step_arguments(method, params, self.elements)
         bind_params(name, method, positional, keywords)
-        if keywords.get(utils.STORE_AS) is not None:
-            stored = utils.store_name(keywords[utils.STORE_AS])
-            self.elements.store(stored, f"<{stored}>")
 
     async def _dry_run_module(
         self,
@@ -1240,9 +1237,12 @@ class PytestRunner(Runner):
         if not method:
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
 
+        params, store_as = utils.split_store_as(params)
         param_candidates = self._build_param_candidates_pytest(method, params, keyword_id, keyword, module_id)
         try:
-            return self._try_execute_with_fallback_pytest(method, param_candidates, keyword, keyword_id, module_id)
+            return self._try_execute_with_fallback_pytest(
+                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as
+            )
         finally:
             for popup in self.popup_run.drain():
                 queue_event_sync(
@@ -1303,9 +1303,14 @@ class PytestRunner(Runner):
             failure = error
         self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
 
-    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id):
+    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id, store_as=None):
+        def attempt(candidate_args):
+            positional, keywords = step_arguments(method, candidate_args, self.elements)
+            bind_params(keyword, method, positional, keywords)
+            return utils.call_and_store(self.elements, method, positional, keywords, store_as)[1]
+
         try:
-            stored = run_step(keyword, method, param_candidates, self.elements)
+            stored = fallback.run(param_candidates, attempt, f"keyword '{keyword}'")
         except Exception as exc:
             failure = exc
         else:

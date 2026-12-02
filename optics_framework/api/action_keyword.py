@@ -297,7 +297,6 @@ class ActionKeyword:
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection
         )
-        self.session = builder.session
         session_config = builder.session_config
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
@@ -855,12 +854,10 @@ class ActionKeyword:
             raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
         self.driver.handle_dialogs(choice == "accept", text)
 
-    @utils.stores_result
     def get_dialog_message(self) -> Optional[str]:
         """The message of the last dialog that came, or None."""
         return self.driver.dialog_message()
 
-    @utils.stores_result
     def wait_for_download(self, file_name: Optional[str] = None, timeout: str = "30") -> str:
         """
         Wait for a download and save it in the execution output's downloads folder.
@@ -1423,7 +1420,6 @@ class ActionKeyword:
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 
-    @utils.stores_result
     def get_text(self, element: str, index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
                  aoi_width: str = "100", aoi_height: str = "100") -> Optional[str]:
         """
@@ -1496,7 +1492,6 @@ class ActionKeyword:
 
         return script, args
 
-    @utils.stores_result
     def execute_main_script(self, script: str) -> Any:
         """
         Run JavaScript in the main process of an Electron app that the Playwright driver started.
@@ -1507,7 +1502,6 @@ class ActionKeyword:
         refuse_server_read(self._config, "Execute Main Script")
         return self.driver.execute_main_script(script)
 
-    @utils.stores_result
     def execute_script(self, script_or_json: str, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript/script in the current context.

@@ -3,7 +3,7 @@ from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import utils
+from optics_framework.common import fallback, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -237,7 +237,6 @@ class Verifier:
         """Resolve a `${variable}` reference from session elements, returning its first value."""
         return resolve_scalar_param(self.session, param)
 
-    @utils.stores_result
     def assert_equality(self, output: Any, expression: Any, event_name: Optional[str] = None) -> bool:
         """
         Compares two values for equality. Both values are resolved from session
@@ -256,7 +255,6 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
         return True
 
-    @utils.stores_result
     def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts the presence of elements -- anywhere in the page/DOM, visible or not.
@@ -274,7 +272,6 @@ class Verifier:
         return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_presence"))
 
-    @utils.stores_result
     def assert_visibility(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts that elements are actually rendered/visible on screen right now -- distinct
@@ -298,7 +295,7 @@ class Verifier:
         try:
             return self._popup_step(keyword, elements, look)
         except OpticsError as e:
-            if str(fail).strip().lower() != "false" or not _is_miss(e):
+            if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
                 raise
             internal_logger.info(f"{keyword}: {e.summary}")
             return False
@@ -392,7 +389,6 @@ class Verifier:
             self.event_sdk.capture_event_with_time_input(event_name, earliest_timestamp)
 
 
-    @utils.stores_result
     def validate_screen(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None) -> bool:
         """
         Waits for elements and returns whether they appeared, without failing the step.
@@ -418,7 +414,6 @@ class Verifier:
             internal_logger.error(f"Failed to Validate Screen: {e}")
             return False
 
-    @utils.stores_result
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """
         Captures a screenshot of the current screen.
@@ -438,7 +433,6 @@ class Verifier:
         return screenshot
 
 
-    @utils.stores_result
     def capture_pagesource(self, event_name: Optional[str] = None) -> dict:
         """
         Captures the page source and timestamp of the current screen.
@@ -534,7 +528,6 @@ class Verifier:
         utils.scale_interactive_element_bounds(elements, self.element_source, screenshot_np)
         return elements
 
-    @utils.stores_result
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
         """
         Retrieves a list of interactive elements on the current screen.
@@ -560,7 +553,6 @@ class Verifier:
         utils.save_interactable_elements(elements, output_dir=self.capture_output_dir)
         return elements
 
-    @utils.stores_result
     def get_screen_elements(self) -> dict:
         """
         Captures a screenshot and retrieves interactive elements for API response.
