@@ -326,10 +326,15 @@ def redact_http_value(value: Any, name: str = "") -> Any:
     return value
 
 
+def _mask_http_secret_param(param: re.Match[str]) -> str:
+    return f"{param.group(1)}{_MASK}" if is_http_secret_name(unquote_plus(param.group(2))) else param.group(0)
+
+
 def sanitize_http_text(text: str) -> str:
-    """Sanitize embedded HTTP URLs and registered secrets in an error or log string."""
+    """Sanitize embedded HTTP URLs, relative query credentials, and registered secrets in an error or log string."""
     url_sanitized = _URL_IN_TEXT.sub(lambda match: sanitize_url(match.group(0)), text)
-    return mask_secrets(url_sanitized)
+    query_sanitized = _QUERY_PARAM.sub(_mask_http_secret_param, url_sanitized)
+    return mask_secrets(query_sanitized)
 
 
 def redact_har_body(raw_text: str) -> str:

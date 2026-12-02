@@ -99,6 +99,12 @@ def test_redact_har_body_handles_json_and_plaintext():
         )
         == "Connect failed: https://u:****@api.test/v1?sig=****&page=1 with ****"
     )
+    assert (
+        sanitize_http_text(
+            "HTTPSConnectionPool(host='api.test', port=8443): Max retries exceeded with url: /v1/auth?api_key=K1&sig=S1&page=1"
+        )
+        == "HTTPSConnectionPool(host='api.test', port=8443): Max retries exceeded with url: /v1/auth?api_key=****&sig=****&page=1"
+    )
 
 
 def test_sanitize_url_redacts_oauth_fragments_and_preserves_ordinary_fragments():

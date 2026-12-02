@@ -329,7 +329,11 @@ class TestInvokeApi:
             internal_log.clear()
 
             def fail_request(method, url, headers=None, json=None, timeout=None):
-                raise requests.exceptions.ConnectionError(f"Dial failed for {url}")
+                raise requests.exceptions.ConnectionError(
+                    f"HTTPSConnectionPool(host='api.example.test', port=8443): "
+                    f"Max retries exceeded with url: /v1/login?api_key=SYNTH_ERR_KEY&sig=SYNTH_ERR_SIG&page=2 "
+                    f"from {url}"
+                )
 
             monkeypatch.setattr(requests, "request", fail_request)
             with pytest.raises(OpticsError) as caught:
