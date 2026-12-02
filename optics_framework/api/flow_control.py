@@ -489,9 +489,6 @@ class FlowControl:
         except Exception as e:
             if isinstance(e, OpticsError) and e.code is Code.E0406:
                 raise
-            if invert:
-                internal_logger.debug(f"[_is_condition_true] Condition '{actual_cond}' failed, but inverting result to True.")
-                return True
             raise OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(e)}") from e
 
     def _module_succeeds(self, module: str) -> bool:

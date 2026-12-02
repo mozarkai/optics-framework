@@ -140,6 +140,22 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
+@pytest.mark.parametrize("condition", ['!${is_loged_in} == "yes"', "!${n} >> = 5"],
+                         ids=["misspelt-name", "bad-syntax"])
+def test_a_negated_condition_that_cannot_be_evaluated_fails_without_running_its_target(
+        run, device, tmp_path, condition):
+    results = run({"Target": [("Press Element", "#target")],
+                   "Other": [("Press Element", "#other")],
+                   "M": [("Condition", condition, "Target", "Other")]},
+                  {"TC": ["M"]}, elements={**ELEMENTS, "is_logged_in": "yes", "n": "3"})
+
+    assert results["TC"].status == "FAIL"
+    assert _reasons(results, "TC")[0].startswith(f"Cannot evaluate the condition '{condition}'")
+    failure = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find(".//testcase/failure")
+    assert failure.get("code") == "E0403"
+    assert [c for c in device.calls if c[0] == "press_element"] == []
+
+
 def test_an_unknown_name_in_an_evaluate_expression_gets_evaluates_own_error(run):
     results = run({"M": [("Evaluate", "${r}", "${never_stored} + 1")]}, {"TC": ["M"]})
 
