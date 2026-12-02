@@ -97,14 +97,22 @@ class EventManager:
         internal_logger.debug(f"EventManager initialized: {id(self)}")
 
     def start(self):
-        """Start the event processing loop."""
+        """Start the event processing loop on the running event loop."""
         if not self._running:
             self._running = True
-            loop = asyncio.get_event_loop()
-            internal_logger.debug(f"Event loop running: {loop.is_running()}")
+            self._rehome_queue()
             self._process_task = asyncio.create_task(self._process_events())
             internal_logger.debug(
                 f"EventManager started, process_task: {self._process_task}")
+
+    def _rehome_queue(self) -> None:
+        """Give the waiting events a queue of the running loop, since a queue bound to an earlier loop refuses every get."""
+        waiting: list[Event] = []
+        while not self.event_queue.empty():
+            waiting.append(self.event_queue.get_nowait())
+        self.event_queue = asyncio.Queue()
+        for event in waiting:
+            self.event_queue.put_nowait(event)
 
     def stop(self):
         """Stop the event processing loop."""
@@ -117,9 +125,19 @@ class EventManager:
     async def _process_events(self):
         """Background task to process events and notify subscribers."""
         internal_logger.debug("Starting event processing loop")
+        queue = self.event_queue
         while self._running:
             try:
-                event = await self.event_queue.get()
+                event = await queue.get()
+            except asyncio.CancelledError:
+                internal_logger.debug("Event processing loop cancelled")
+                raise
+            except Exception as e:
+                # the queue itself failed, so every retry would fail at once and never yield to the loop
+                internal_logger.exception(f"Event processing stopped, the event queue failed: {e}")
+                self._running = False
+                return
+            try:
                 internal_logger.debug(
                     f"Processing event: {event.model_dump()}")
                 for subscriber_id, subscriber in self.subscribers.items():
@@ -130,12 +148,13 @@ class EventManager:
                     except Exception as e:
                         internal_logger.exception(
                             f"Error in subscriber {subscriber_id}: {e}")
-                self.event_queue.task_done()
             except asyncio.CancelledError:
                 internal_logger.debug("Event processing loop cancelled")
                 raise
             except Exception as e:
                 internal_logger.exception(f"Error processing event: {e}")
+            finally:
+                queue.task_done()
         internal_logger.debug("Event processing loop stopped")
 
     async def publish_event(self, event: Event):
