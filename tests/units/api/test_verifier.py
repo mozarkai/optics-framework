@@ -46,6 +46,18 @@ class TestAssertVisibility:
 
 
 class TestAssertPresence:
+    def test_rule_all_fails_when_a_class_name_locator_is_missing(self, verifier):
+        check = verifier(Node("Sign in", SUBMIT))
+        assert check.assert_presence("Sign in|android.widget.EditText", "0", rule="all", fail=False) is False
+
+    def test_rule_all_passes_when_text_and_class_name_locators_are_present(self, verifier):
+        check = verifier(Node("Sign in", SUBMIT), Node("android.widget.EditText", (30, 40)))
+        assert check.assert_presence("Sign in|android.widget.EditText", "0", rule="all") is True
+
+    def test_rule_any_can_pass_when_a_class_name_locator_is_missing(self, verifier):
+        check = verifier(Node("Sign in", SUBMIT))
+        assert check.assert_presence("Sign in|android.widget.EditText", "0", rule="any") is True
+
     @pytest.mark.parametrize("locator", [
         pytest.param('//*[@text="Tom | Jerry"]', id="in double quotes"),
         pytest.param("//*[@text='Tom | Jerry']", id="in single quotes"),

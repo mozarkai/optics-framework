@@ -261,7 +261,7 @@ class Verifier:
         """
         Asserts the presence of elements -- anywhere in the page/DOM, visible or not.
 
-        :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
+        :param elements: Elements separated by "|" to check (text, class, CSS, XPath, or image locators);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
         :param timeout_str: The time to wait for the elements in seconds.
         :param rule: The rule for verification ("any" or "all").
@@ -280,7 +280,7 @@ class Verifier:
         from :meth:`assert_presence`, which reports found even for elements that exist in
         the page/DOM but are off-screen (e.g. not yet scrolled into view).
 
-        :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
+        :param elements: Elements separated by "|" to check (text, class, CSS, XPath, or image locators);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
         :param timeout_str: The time to wait for the elements to become visible, in seconds.
         :param rule: The rule for verification ("any" or "all").
@@ -321,11 +321,12 @@ class Verifier:
         return result
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+        """Group elements by their type so every requested locator contributes to the rule."""
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
+            'Class': [el for el in elements_list if types[el] == 'Class'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
         }
 
