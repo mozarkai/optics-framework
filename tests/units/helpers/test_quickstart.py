@@ -192,6 +192,8 @@ class TestQuickstartNonInteractive:
         [
             (["--yes", "--template", "nonexistent"], "not found"),
             (["--yes", "--platform", "web", "--template", "android"], "does not match"),
+            (["--yes", "--platform", "android", "--template", "ios"], "does not match"),
+            (["--yes", "--platform", "ios", "--template", "android"], "does not match"),
             (["--yes", "--name", "   "], "cannot be empty"),
         ],
     )

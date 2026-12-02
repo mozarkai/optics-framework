@@ -151,15 +151,22 @@ def _align_template_domain(
     template_domain = _TEMPLATE_DOMAINS.get(resolved_template) if resolved_template else None
     if template_domain is None:
         return domain, specific_platform
+    template_platform = _TEMPLATE_PLATFORMS.get(resolved_template)
     if domain is None:
-        return template_domain, _TEMPLATE_PLATFORMS.get(resolved_template)
-    if options.yes and template_domain != domain:
-        raise ValueError(
-            f"Template '{resolved_template}' targets '{template_domain}', "
-            f"which does not match --platform '{options.platform}'."
-        )
+        return template_domain, template_platform
+    if options.yes:
+        if template_domain != domain:
+            raise ValueError(
+                f"Template '{resolved_template}' targets '{template_domain}', "
+                f"which does not match --platform '{options.platform}'."
+            )
+        if domain == "mobile" and specific_platform and template_platform and template_platform != specific_platform:
+            raise ValueError(
+                f"Template '{resolved_template}' targets '{template_platform}', "
+                f"which does not match --platform '{options.platform}'."
+            )
     if template_domain == domain and specific_platform is None:
-        return domain, _TEMPLATE_PLATFORMS.get(resolved_template)
+        return domain, template_platform
     return domain, specific_platform
 
 
