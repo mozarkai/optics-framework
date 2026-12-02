@@ -135,6 +135,14 @@ def test_a_missing_element_fails_the_run(tmp_path, server_url):
     assert run_project(project, use_printer=False) is False
 
 
+def test_a_script_that_throws_fails_the_step_with_e0401(tmp_path, server_url):
+    project = _project(tmp_path, server_url, ["Execute Script,throw new Error('boom')"])
+
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    assert report.find(".//failure").get("code") == "E0401"
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
     project = _project(tmp_path, server_url, ["Press Element,#not-on-the-page"])
 
