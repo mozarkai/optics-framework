@@ -385,6 +385,7 @@ class LiveController:
         self._agent_elements: set[str] = set()
         self._secret_names: set[str] = set()
         self._nl_notes: List[str] = []
+        self._nl_has_assert: bool = False
         self._focus = Focus()
 
     # -- Logging ------------------------------------------------------------------
@@ -820,10 +821,11 @@ class LiveController:
             artifacts_path = destination
 
         notes = list(getattr(self, "_nl_notes", ()))
-        has_assert = any(kw.lower().replace(" ", "_") == "assert_presence" for kw, _ in self.recorded)
+        has_assert = bool(getattr(self, "_nl_has_assert", False))
         # One module per /save; clear the buffer for the next one.
         self.recorded = []
         self._nl_notes = []
+        self._nl_has_assert = False
         self.saved = True
         return SaveResult(
             modules_path=modules_path,
@@ -1353,6 +1355,8 @@ class LiveController:
         if steps:
             self.recorded.extend(steps)
             self.saved = False
+        last_kw = result.successful_steps[-1][0] if result.successful_steps else ""
+        self._nl_has_assert = last_kw.lower().replace(" ", "_") == "assert_presence"
         notes = getattr(self, "_nl_notes", None)
         if notes is None:
             notes = []

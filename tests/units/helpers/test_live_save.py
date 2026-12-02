@@ -9,6 +9,7 @@ from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.config_handler import Config, NLAgentConfig
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.common.step_curation import CURATION_SCHEMA
 from optics_framework.helper import live_tui
 from optics_framework.helper.live import LiveController, NLRunStatus, SaveConflictError
 
@@ -91,7 +92,9 @@ class _ScriptedLLM:
     def __init__(self, replies):
         self._replies = list(replies)
 
-    def generate_json(self, _prompt, _response_schema, images=None, system=None, temperature=None):
+    def generate_json(self, _prompt, response_schema, images=None, system=None, temperature=None):
+        if response_schema is CURATION_SCHEMA:
+            return {"keep": [], "reason": "keep all"}
         return self._replies.pop(0)
 
 
@@ -202,8 +205,10 @@ def test_nl_save_warns_when_no_check_could_be_recorded_and_clears_notes(tmp_path
 def test_tui_save_distinguishes_general_notes_when_assert_presence_present(tmp_path, monkeypatch):
     ctrl = _Controller(str(tmp_path))
     ctrl.recorded = [("press_element", ["${go_button}"]), ("assert_presence", ["Saved", "rule=all"])]
+    ctrl._nl_has_assert = True
     ctrl._nl_notes = [
-        "replace <redacted> for pin_value before running: write it as @:value or set it with Read Data,${pin_value},ENV:NAME"
+        "absent checks are not recordable as keywords",
+        "replace <redacted> for pin_value before running: write it as @:value or set it with Read Data,${pin_value},ENV:NAME",
     ]
 
     tui = live_tui.LiveTUI(ctrl)
@@ -211,6 +216,47 @@ def test_tui_save_distinguishes_general_notes_when_assert_presence_present(tmp_p
     tui._cmd_save("Auth LoginPin")
 
     warnings = [e.raw for e in tui.entries if e.raw.startswith("⚠")]
-    assert len(warnings) == 1
-    assert "No success check was added" not in warnings[0]
-    assert "<redacted>" in warnings[0]
+    assert len(warnings) == 2
+    assert all("No success check was added" not in w for w in warnings)
+    assert "absent checks" in warnings[0]
+    assert "<redacted>" in warnings[1]
+
+
+@pytest.mark.usefixtures("pt_app_session")
+def test_subsequent_nl_run_without_assertion_marks_save_unasserted_and_warns(
+    tmp_path, fake_time, monkeypatch,
+):
+    replies = [
+        {"last_step": "none", "thought": "Tap Go", "action": "tap", "target": "e1", "expect_present": ["Saved"]},
+        {"last_step": "pass", "thought": "Done", "action": "done", "expect_present": ["Saved"]},
+        {"last_step": "pass", "thought": "Done", "action": "done"},
+        {"last_step": "pass", "thought": "Done", "action": "done"},
+    ]
+    ctrl = _nl_save_controller(tmp_path, Config(), replies)
+    first = ctrl.run_natural_language("Tap Go until Saved", on_step=lambda _s: None)
+    second = ctrl.run_natural_language("Confirm ready", on_step=lambda _s: None)
+    assert first.status is NLRunStatus.PASS
+    assert second.status is NLRunStatus.UNVERIFIED
+
+    captured = []
+    real_save = ctrl.save
+
+    def _save(*args, **kwargs):
+        res = real_save(*args, **kwargs)
+        captured.append(res)
+        return res
+
+    monkeypatch.setattr(ctrl, "save", _save)
+
+    tui = live_tui.LiveTUI(ctrl)
+    monkeypatch.setattr(live_tui, "get_app", lambda: _FakeApp())
+    tui._cmd_save("Checkout MultiRun")
+
+    assert len(captured) == 1
+    assert captured[0].has_assert is False
+    assert any(
+        "⚠ No success check was added:" in e.raw
+        and "not recorded" in e.raw
+        and "Add an Assert Presence step by hand." in e.raw
+        for e in tui.entries
+    )

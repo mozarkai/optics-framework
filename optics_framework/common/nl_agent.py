@@ -460,10 +460,10 @@ class NaturalLanguageAgent:
         n = len(state.session.steps) + 1
         recorder = state.session.recorder
         if snap is None:
-            recorder.add_note(n, "screen snapshot unavailable, so no Assert Presence check was recorded")
+            recorder.add_note(n, "screen snapshot unavailable, so the Assert Presence check was not recorded")
             return
         if not (a.present or a.absent):
-            recorder.add_note(n, "done had no expectations, so no Assert Presence check was recorded")
+            recorder.add_note(n, "done had no expectations, so the Assert Presence check was not recorded")
             return
         after = check_step.after if check_step is not None else None
         recorder.add_check(

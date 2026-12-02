@@ -178,7 +178,7 @@ class TestAssertOnDone:
 
         assert result.status == expected_status
         assert result.successful_steps == expected_steps
-        assert any(expected_note in note for note in result.notes)
+        assert any(expected_note in note and "not record" in note for note in result.notes)
 
     def test_partial_row_expect_present_appends_when_not_strict_and_warns_when_strict(self, fake_time):
         replies = [
