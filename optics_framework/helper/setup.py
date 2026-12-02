@@ -14,6 +14,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pydantic import BaseModel
 
+from optics_framework.helper.console import write_safe
 from optics_framework.helper.environment import detect, plan_install
 
 
@@ -473,6 +474,7 @@ def print_install_next_steps() -> None:
 # Last N output lines a streamed command keeps buffered, quoted on failure so a
 # pip error excerpt survives without holding the whole (potentially huge) log.
 _TAIL_LINES = 15
+_SUBPROCESS_TEXT_KWARGS: dict[str, str] = {"encoding": "utf-8", "errors": "replace"}
 
 
 def _run_capture(cmd: List[str]) -> None:
@@ -480,7 +482,8 @@ def _run_capture(cmd: List[str]) -> None:
 
     Raises CalledProcessError carrying e.stderr/e.stdout on failure."""
     subprocess.run(  # nosec B603
-        cmd, capture_output=True, text=True, check=True, shell=False)
+        cmd, capture_output=True, text=True, check=True, shell=False,
+        **_SUBPROCESS_TEXT_KWARGS)
 
 
 def _run_streaming(cmd: List[str]) -> None:
@@ -492,11 +495,11 @@ def _run_streaming(cmd: List[str]) -> None:
     tail: Deque[str] = deque(maxlen=_TAIL_LINES)
     process = subprocess.Popen(  # nosec B603
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, shell=False)
+        text=True, bufsize=1, shell=False, **_SUBPROCESS_TEXT_KWARGS)
     for line in process.stdout:
         if line.lstrip().startswith("Requirement already satisfied"):
             continue
-        sys.stdout.write(line)
+        write_safe(line)
         sys.stdout.flush()
         tail.append(line.rstrip("\n"))
     process.stdout.close()

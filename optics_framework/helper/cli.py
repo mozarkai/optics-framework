@@ -27,6 +27,7 @@ try:
     from optics_framework.helper.live import live_main
     from optics_framework.helper.generate import generate_test_file as generate_framework_code
     from optics_framework.helper.setup import EngineInstallerApp, SetupError, list_engines, install_extras, resolve_engines, print_install_next_steps
+    from optics_framework.helper.console import write_safe
     from optics_framework.helper.serve import run_uvicorn_server
     from optics_framework.helper.autocompletion import update_shell_rc
     from optics_framework.helper.config_manager import configure as configure_project
@@ -586,7 +587,7 @@ class EngineInstaller(Command):
                 print("Use `optics setup --list` to see available engines")
                 sys.exit(1)
             success, message = install_extras(engines)
-            print(message)
+            write_safe(f"{message}\n")
             if not success:
                 sys.exit(1)
             print_install_next_steps()

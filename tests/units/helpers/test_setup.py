@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import re
 import sys
 from pathlib import Path
@@ -9,7 +10,7 @@ import tomllib
 from textual.widgets import Static
 
 from optics_framework.helper import setup
-from optics_framework.helper.environment import Environment, EnvKind
+from optics_framework.helper.environment import Environment, EnvKind, InstallPlan
 from optics_framework.helper.setup import (
     ALL_ENGINES,
     EngineInstallerApp,
@@ -107,3 +108,71 @@ def test_the_engine_list_names_every_extra_with_its_install_command(capsys):
     out = capsys.readouterr().out
     assert "optics setup --install <name>" in out
     assert {"appium", "playwright", "mcp"} <= {line.split()[0] for line in out.splitlines() if line.startswith("  ")}
+
+
+class _RestrictedStream(io.StringIO):
+    def __init__(self, encoding: str = "cp1252") -> None:
+        super().__init__()
+        self._encoding = encoding
+
+    @property
+    def encoding(self) -> str:
+        return self._encoding
+
+    def write(self, text: str) -> int:
+        text.encode(self._encoding)
+        return super().write(text)
+
+
+def _patch_child_command(monkeypatch, tmp_path: Path, raw_bytes: bytes, exit_code: int, *, to_stderr: bool = False) -> None:
+    env = Environment(kind=EnvKind.VENV, python=sys.executable, prefix=str(tmp_path), has_pip=True, writable=True)
+    target = "stderr" if to_stderr else "stdout"
+    script_path = tmp_path / "child.py"
+    script_path.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'Requirement already satisfied: already-here\\n')\n"
+        f"sys.{target}.buffer.write({raw_bytes!r})\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(setup, "detect", lambda: env)
+    monkeypatch.setattr(setup, "plan_install", lambda _env, _specs: InstallPlan([sys.executable, str(script_path)]))
+
+
+class TestSubprocessEncoding:
+    @pytest.mark.parametrize("stream", [True, False])
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    @pytest.mark.parametrize(
+        ("raw_bytes", "expected_in_message", "expected_in_stdout"),
+        [
+            pytest.param(
+                "Downloading ━━━ 🚀 café 東京\n".encode("utf-8"),
+                "Downloading ━━━ 🚀 café 東京",
+                "Downloading ??? ? café ??",
+                id="utf8-output",
+            ),
+            pytest.param(
+                b"bad bytes: \xff\xfe\xe9\n",
+                "bad bytes: \ufffd\ufffd\ufffd",
+                "bad bytes: ???",
+                id="invalid-utf8-bytes",
+            ),
+        ],
+    )
+    def test_install_extras_handles_utf8_and_invalid_bytes(
+        self, monkeypatch, tmp_path, stream, exit_code, raw_bytes, expected_in_message, expected_in_stdout
+    ):
+        _patch_child_command(monkeypatch, tmp_path, raw_bytes, exit_code, to_stderr=(not stream and exit_code == 1))
+        out_stream = _RestrictedStream("cp1252")
+        if stream:
+            monkeypatch.setattr(sys, "stdout", out_stream)
+        ok, message = install_extras(_reqs("Appium"), stream=stream)
+        assert ok is (exit_code == 0)
+        if stream:
+            printed = out_stream.getvalue()
+            assert "already-here" not in printed
+            assert expected_in_stdout in printed
+        if exit_code == 1:
+            assert message.startswith("Installation failed:")
+            assert "already-here" not in message
+            assert expected_in_message in message

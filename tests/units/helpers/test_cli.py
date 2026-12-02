@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from unittest.mock import patch
 
 import pytest
@@ -89,3 +90,30 @@ class TestCommandForwarding:
         with patch.object(cli, entry) as run:
             _run([command, "myproj", *flags])
         assert run.call_args.kwargs["output"] is expected
+
+
+class _Cp1252Stream(io.StringIO):
+    @property
+    def encoding(self) -> str:
+        return "cp1252"
+
+    def write(self, text: str) -> int:
+        text.encode("cp1252")
+        return super().write(text)
+
+
+class TestSetupInstallEncoding:
+    def test_setup_install_failure_writes_safely_and_keeps_extras_brackets(self, monkeypatch):
+        stream = _Cp1252Stream()
+        monkeypatch.setattr(cli.sys, "stdout", stream)
+        failure = (
+            "Installation failed: Command '['pip', 'install', 'optics-framework[appium]']' "
+            "returned non-zero exit status 1.\nDownloading ━━━ 🚀 東京 café"
+        )
+        monkeypatch.setattr(cli, "install_extras", lambda _engines: (False, failure))
+        with pytest.raises(SystemExit) as exc:
+            _run(["setup", "--install", "appium"])
+        assert exc.value.code == 1
+        out = stream.getvalue()
+        assert "optics-framework[appium]" in out
+        assert "Downloading ??? ? ?? café" in out
