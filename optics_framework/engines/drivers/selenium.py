@@ -11,7 +11,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, plain
 
 
 class SeleniumDriver(DriverInterface):
@@ -491,4 +491,4 @@ class SeleniumDriver(DriverInterface):
             return result
         except Exception as e:
             internal_logger.error(f"Failed to execute script: {e}")
-            raise
+            raise OpticsError(Code.E0401, message=f"Failed to execute script: {plain(e)}", cause=e) from e
