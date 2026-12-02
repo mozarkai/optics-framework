@@ -61,8 +61,37 @@ def _by_number_with_numbers(compare: Callable[[Any, Any], bool]) -> Callable[[st
     return method
 
 
+def _operand_number(value: Any) -> int | float | None:
+    """The number ``value`` reads as, or None for text and booleans."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    return _as_number(value) if isinstance(value, str) else None
+
+
+def _by_number(operation: Callable[[Any, Any], Any]) -> Callable[[str, Any], Any]:
+    def method(self: str, other: Any) -> Any:
+        left, right = _as_number(self), _operand_number(other)
+        if left is not None and right is not None:
+            return operation(left, right)
+        return operation(str(self), other)
+    return method
+
+
+def _by_number_reversed(operation: Callable[[Any, Any], Any]) -> Callable[[str, Any], Any]:
+    def method(self: str, other: Any) -> Any:
+        left, right = _operand_number(other), _as_number(self)
+        if left is not None and right is not None:
+            return operation(left, right)
+        return operation(other, str(self))
+    return method
+
+
 class _Stored(str):
-    """A session value in a condition: text, which compares with a number, or with another value that reads as one, as the number it reads as."""
+    """A session value in a condition: text, which compares and calculates as the number it reads as, or as text otherwise."""
+
+    _stored = True
 
     __hash__ = str.__hash__
     __eq__ = _by_number_with_numbers(operator.eq)
@@ -71,6 +100,38 @@ class _Stored(str):
     __le__ = _by_number_with_numbers(operator.le)
     __gt__ = _by_number_with_numbers(operator.gt)
     __ge__ = _by_number_with_numbers(operator.ge)
+    __add__ = _by_number(operator.add)
+    __sub__ = _by_number(operator.sub)
+    __mul__ = _by_number(operator.mul)
+    __truediv__ = _by_number(operator.truediv)
+    __floordiv__ = _by_number(operator.floordiv)
+    __pow__ = _by_number(operator.pow)
+    __radd__ = _by_number_reversed(operator.add)
+    __rsub__ = _by_number_reversed(operator.sub)
+    __rmul__ = _by_number_reversed(operator.mul)
+    __rtruediv__ = _by_number_reversed(operator.truediv)
+    __rfloordiv__ = _by_number_reversed(operator.floordiv)
+    __rpow__ = _by_number_reversed(operator.pow)
+
+    def __mod__(self, other: Any) -> Any:
+        left, right = _as_number(self), _operand_number(other)
+        if left is None or right is None:
+            raise OpticsError(Code.E0406, message="% formatting of stored text is not allowed.")
+        return operator.mod(left, right)
+
+    def __rmod__(self, other: Any) -> Any:
+        left, right = _operand_number(other), _as_number(self)
+        if left is None or right is None:
+            raise OpticsError(Code.E0406, message="% formatting of stored text is not allowed.")
+        return operator.mod(left, right)
+
+    def __bool__(self) -> bool:
+        number = _as_number(self)
+        return number != 0 if number is not None else str(self).strip().lower() not in ("", "false")
+
+    @property
+    def _number(self) -> int | float | None:
+        return _as_number(self)
 
 
 def reads_environment(file_path: Any) -> bool:

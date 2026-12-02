@@ -198,6 +198,52 @@ class TestExpressionCondition:
         flow_control.session.elements.add_element("code", "007")
         assert flow_control.condition(cond, "modA") == ["ran:modA"]
 
+    @pytest.mark.parametrize("cond", [
+        "not ${over}",
+        "${a} + ${b} == 3",
+        "${a} + 1 == 2",
+        "1 + ${a} == 2",
+        "${a} - 1 == 0",
+        "2 - ${a} == 1",
+        "${a} * 2 == 2",
+        "2 * ${a} == 2",
+        "${a} / 2 == 0.5",
+        "2 / ${a} == 2",
+        "${a} // 2 == 0",
+        "2 // ${a} == 2",
+        "${a} % 2 == 1",
+        "2 % ${a} == 0",
+        "${a} ** 2 == 1",
+        "2 ** ${a} == 2",
+    ])
+    def test_a_stored_value_keeps_its_meaning_inside_a_larger_condition(self, flow_control, cond):
+        run = _module_runner({"modA": ["ran:modA"]})
+        _register(flow_control, run)
+        flow_control.evaluate("${over}", "50 > 100")
+        flow_control.session.elements.add_element("a", "1")
+        flow_control.session.elements.add_element("b", "2")
+        assert flow_control.condition(cond, "modA") == ["ran:modA"]
+
+    @pytest.mark.parametrize("value, expected", [
+        ("0", False), ("0.0", False), ("False", False), ("false", False), ("", False),
+        ("1", True), ("-1", True), ("0.5", True), ("True", True), ("text", True), ("007", True),
+    ])
+    def test_a_stored_value_is_false_when_it_reads_as_false(self, flow_control, value, expected):
+        run = _module_runner({"modA": ["ran:modA"], "modElse": ["ran:modElse"]})
+        _register(flow_control, run, "modA", "modElse")
+        flow_control.session.elements.add_element("value", value)
+        assert flow_control.condition("${value}", "modA", "modElse") == (["ran:modA"] if expected else ["ran:modElse"])
+
+    def test_a_huge_power_of_a_stored_number_is_refused(self, flow_control):
+        run = _module_runner({"modA": ["ran:modA"]})
+        _register(flow_control, run)
+        flow_control.session.elements.add_element("a", "2")
+        with pytest.raises(OpticsError) as excinfo:
+            flow_control.condition("${a} ** 100000", "modA")
+        assert excinfo.value.code == Code.E0406
+        assert "power grows past" in excinfo.value.message
+        assert run.calls == []
+
     @pytest.mark.parametrize("terms, reason", [(MAX_CHARS // 2 + 1, "longer than"), (40_000, "nested too deeply")])
     def test_a_huge_condition_is_refused_by_the_evaluator(self, flow_control, terms, reason):
         run = _module_runner({"modA": ["ran:modA"]})

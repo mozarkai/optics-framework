@@ -162,6 +162,7 @@ class _Evaluator:
             raise _refuse(self.expression, reason)
 
     def _power_cost(self, base: Any, exponent: Any) -> str | None:
+        base = getattr(base, "_number", base)
         if isinstance(base, int) and isinstance(exponent, int) and exponent > 0 and abs(base) > 1 and base.bit_length() * exponent > MAX_INT_BITS:
             return f"the power grows past {MAX_INT_BITS} bits"
         return None
@@ -179,7 +180,8 @@ class _Evaluator:
 
     @staticmethod
     def _format_cost(left: Any, _right: Any) -> str | None:
-        return "% formatting of text is not allowed" if isinstance(left, (str, bytes)) else None
+        # A stored value does its own numeric % and refuses text formatting itself.
+        return "% formatting of text is not allowed" if isinstance(left, (str, bytes)) and not getattr(left, "_stored", False) else None
 
     def _bounded(self, value: Any) -> Any:
         if not isinstance(value, _SEQUENCES):
