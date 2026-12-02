@@ -12,13 +12,14 @@ TOKEN = "the-access-token"
 JWT = "the-json-web-token"
 COOKIE = "the-session-cookie"
 REFUSED_COOKIE = "sid-from-another-domain"
+QUOTED_COOKIE = "the-quoted-cookie"
 FORM_TOKEN = "the-form+encoded-token"
 ENCODED_FORM_TOKEN = "the-form%2Bencoded-token"
 FIRST_FORM_TOKEN = "the-first-of-two-tokens"
 CLIENT_SECRET = "cs-written-in-the-file"
 BEARER = "the-bearer-in-the-file"
 NESTED = "the-nested\\refresh-value"
-SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED)
+SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED)
 
 _CONFIG = """\
 driver_sources:
@@ -57,13 +58,13 @@ class _Backend(BaseHTTPRequestHandler):
         self.server.received.append((self.path, dict(self.headers), body))
         answer = {
             "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"jwt": JWT}, "user": {"id": 7},
-            "seen": BEARER, "renewal": {"value": NESTED},
+            "seen": BEARER, "renewal": {"value": NESTED}, "echo": QUOTED_COOKIE,
         }
-        self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com"))
+        self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/'))
 
     def do_GET(self):
         self.server.received.append((self.path, dict(self.headers), {}))
-        self._reply(f"access_token={FIRST_FORM_TOKEN}&access_token={ENCODED_FORM_TOKEN}&scope=repo", "Application/X-WWW-Form-Urlencoded")
+        self._reply(f"access_token={ENCODED_FORM_TOKEN}&access_token={FIRST_FORM_TOKEN}&scope=repo", "Application/X-WWW-Form-Urlencoded")
 
     def log_message(self, *args):
         pass
