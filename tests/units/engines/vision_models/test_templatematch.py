@@ -5,6 +5,8 @@ import pytest
 from optics_framework.common.models import TemplateData
 from optics_framework.engines.vision_models.image_models.templatematch import (
     TemplateMatchingHelper,
+    _Hit,
+    _INDEX_MISS,
 )
 
 
@@ -178,6 +180,43 @@ class TestConstantExactIndex:
 
         assert found is not None, "index=-1 fell through to SIFT instead of the exact copy"
         assert found[1] == (copy_x + 5, copy_y + 5)
+
+    def test_exact_mode_does_not_materialise_every_window(self, rng):
+        # A uniform 1920x1080 frame with a 10x10 constant template has ~2M
+        # matching windows; index=None must stop after the first verified hit.
+        template = np.full((10, 10, 3), 128, dtype=np.uint8)
+        frame = np.full((1080, 1920, 3), 128, dtype=np.uint8)
+
+        constructions = []
+
+        class CountingHit(_Hit):
+            def __new__(cls, *args, **kwargs):
+                constructions.append(None)
+                return super().__new__(cls)
+
+        import optics_framework.engines.vision_models.image_models.templatematch as tm
+
+        orig = tm._Hit
+        tm._Hit = CountingHit
+        try:
+            found = make_helper()._match_template_fast(frame, template, 1.0, None)
+        finally:
+            tm._Hit = orig
+
+        assert found is not None
+        assert len(constructions) < 100, f"too many _Hit constructions: {len(constructions)}"
+
+    def test_overlapping_windows_collapse_to_one_group(self, rng):
+        # One 11x11 constant patch holds four overlapping 10x10 windows.
+        # ``index`` counts visual groups: index=0 matches, index=1 is a miss.
+        patch = np.full((11, 11, 3), 128, dtype=np.uint8)
+        template = patch[:10, :10]
+        frame = noise(rng, 60, 60, 3)
+        frame_with(frame, patch, [(20, 20)])
+
+        helper = make_helper()
+        assert helper._match_template_fast(frame, template, 1.0, 0) is not None
+        assert helper._match_template_fast(frame, template, 1.0, 1) is _INDEX_MISS
 
     def test_isolated_exact_copy_index_zero_matches(self, rng):
         template = noise(rng, 16, 24, 3)

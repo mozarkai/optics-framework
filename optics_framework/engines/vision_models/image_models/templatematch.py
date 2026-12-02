@@ -356,7 +356,34 @@ class TemplateMatchingHelper(ImageInterface):
         )
         exact = window_sums == th * tw
         ey, ex = np.nonzero(exact)
-        hits = [_Hit(int(x), int(y), tw, th, 1.0) for x, y in zip(ex, ey)]
+
+        # Same suppression geometry as _distinct_peaks: half a template on each
+        # axis, so ``index`` counts visual groups, not every matching window.
+        dx, dy = max(1, tw // 2), max(1, th // 2)
+        blocked = np.zeros((fh, fw), dtype=bool)
+
+        # Visit candidates lazily in reading order and stop as soon as enough
+        # verified distinct hits exist. Only verified hits suppress others, so
+        # an unverified candidate can never hide a real copy.
+        hits: list[_Hit] = []
+        for x, y in zip(ex, ey):  # row-major: reading order
+            x = int(x)
+            y = int(y)
+            if blocked[y, x]:
+                continue
+            hit = _Hit(x, y, tw, th, 1.0)
+            if not _pixels_match(frame, template, hit):
+                continue
+            hits.append(hit)
+            blocked[
+                max(0, y - dy + 1) : min(fh, y + dy),
+                max(0, x - dx + 1) : min(fw, x + dx),
+            ] = True
+            if index is None:
+                break  # every score is 1.0, so the first verified hit is strongest
+            if index >= 0 and len(hits) > index:
+                break  # enough distinct hits to satisfy a non-negative index
+
         hit = _pick(hits, index)
         if not isinstance(hit, _Hit):
             return hit
