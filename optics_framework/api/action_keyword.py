@@ -788,9 +788,22 @@ class ActionKeyword:
     def _press_coordinates_repeated(
         self, x: int, y: int, count: int, event_name: Optional[str] = None
     ) -> None:
-        """Press at ``(x, y)`` ``count`` times, passing ``event_name`` on the final press."""
+        """Press at ``(x, y)`` ``count`` times, passing ``event_name`` on the final press.
+
+        If a later press fails after earlier presses already ran, stop with E0405 so
+        fallback strategies and self-heal do not replay completed presses.
+        """
         for i in range(count):
-            self.driver.press_coordinates(x, y, event_name=event_name if i == count - 1 else None)
+            try:
+                self.driver.press_coordinates(x, y, event_name=event_name if i == count - 1 else None)
+            except Exception as exc:
+                if i == 0 or (isinstance(exc, OpticsError) and exc.code in (Code.E0405, Code.E0106)):
+                    raise
+                raise OpticsError(
+                    Code.E0405,
+                    message=f"Press failed after {i} of {count} taps",
+                    cause=exc,
+                ) from exc
 
     # Click actions
     def press_element(

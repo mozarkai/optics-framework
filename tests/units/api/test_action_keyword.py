@@ -31,6 +31,20 @@ class TestPressElement:
         action.press_element("Pay", repeat="3", event_name="paid")
         assert (phone.taps, phone.named) == ([(60, 80)] * 3, ["paid"])
 
+    def test_partial_repeat_failure_stops_without_replaying_on_fallback(self, keywords, monkeypatch):
+        phone, action = keywords(Node("Pay", (60, 80), web=True), ocr=True)
+        real_tap = phone.tap
+
+        def fail_on_second_tap(x, y):
+            if phone.taps:
+                raise OpticsError(Code.E0401, "dongle error")
+            real_tap(x, y)
+
+        monkeypatch.setattr(phone, "tap", fail_on_second_tap)
+        with pytest.raises(OpticsError) as failure:
+            action.press_element("Pay", repeat="3")
+        assert (failure.value.code, phone.taps) == (Code.E0405, [(60, 80)])
+
     def test_a_session_that_ends_during_the_lookup_stops_the_step_as_a_dead_session(self, keywords):
         phone, action = keywords(Node("Pay", (60, 80)))
         phone.gone = True
