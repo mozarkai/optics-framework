@@ -84,6 +84,8 @@ _TEMPLATE_PLATFORMS = {
 
 # The config editor cannot write TV or mobile-browser capabilities (webOS/Tizen, browserName: Chrome).
 _CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "mobile_web"}
+# Only the generic browser sample can switch from its shipped Playwright config to Selenium.
+_SELENIUM_COMPATIBLE_TEMPLATES = {"browser"}
 
 
 @dataclass(frozen=True)
@@ -152,7 +154,9 @@ def _template_conflict(template: str | None, domain: str, specific_platform: str
     if template_domain is not None and template_domain != domain:
         return template_domain
     template_platform = _TEMPLATE_PLATFORMS.get(template)
-    if domain == "mobile" and specific_platform and template_platform and template_platform != specific_platform:
+    if specific_platform and template_platform and template_platform != specific_platform:
+        if specific_platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES:
+            return None
         return template_platform
     return None
 
@@ -440,10 +444,10 @@ def _should_keep_template_config(
     # Under --yes no custom answers are typed, so keep the sample's working config
     # unless the user explicitly asked for Selenium over the Playwright browser sample.
     if yes:
-        return platform != "web-selenium"
+        return not (platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES)
     # Interactively, a device or desktop sample pins one machine's app and server, so
     # default to overwriting with the user's own answers; the browser sample runs as shipped.
-    overwrite_default = domain != "web" or platform == "web-selenium"
+    overwrite_default = domain != "web" or (platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES)
     onboarding.blank_line()
     return not Confirm.ask(
         f"'{template}' ships its own working config.yaml. Overwrite it "

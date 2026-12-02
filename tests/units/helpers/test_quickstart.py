@@ -214,6 +214,8 @@ class TestQuickstartNonInteractive:
             (["--yes", "--platform", "ios", "--template", "lg_tv"], "does not match"),
             (["--yes", "--platform", "android", "--template", "samsung_tv"], "does not match"),
             (["--yes", "--platform", "ios", "--template", "mobile_web"], "does not match"),
+            (["--yes", "--platform", "web-selenium", "--template", "electron"], "does not match"),
+            (["--yes", "--platform", "web-selenium", "--template", "browser_profile"], "does not match"),
             (["--yes", "--name", "   "], "cannot be empty"),
         ],
     )
