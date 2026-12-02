@@ -2266,9 +2266,10 @@ async def import_session(state: SessionState):
 async def migrate_session(session_id: str):
     """Detach a migratable session from this instance so another instance can rehydrate it."""
     try:
-        current = await asyncio.to_thread(session_manager.export_state, session_id)
-        _require_token_for_credentials(current)
-        return await asyncio.to_thread(session_manager.migrate_session, session_id)
+        async with _session_mutation_lock(session_id):
+            current = await asyncio.to_thread(session_manager.export_state, session_id)
+            _require_token_for_credentials(current)
+            return await asyncio.to_thread(session_manager.migrate_session, session_id)
     except SessionOwnedElsewhere as e:
         raise HTTPException(status_code=409, detail=plain(e)) from e
     except OpticsError as e:

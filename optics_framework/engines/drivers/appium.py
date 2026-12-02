@@ -794,8 +794,10 @@ class Appium(DriverInterface):
             resp = driver.execute(MobileCommand.GET_SESSION, None)
             if not isinstance(resp, dict):
                 return False
-            value = resp.get(self.RESPONSE_VALUE, {})
-            capabilities = value.get(self.RESPONSE_CAPABILITIES, value) if isinstance(value, dict) else {}
+            value = resp.get(self.RESPONSE_VALUE)
+            if not isinstance(value, dict):
+                return False
+            capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
             if not isinstance(capabilities, dict):
                 return False
             live = {name.removeprefix("appium:") for name in capabilities}
@@ -804,7 +806,10 @@ class Appium(DriverInterface):
             if hasattr(driver, "caps"):
                 driver.caps = capabilities
             if hasattr(driver, "capabilities"):
-                driver.capabilities = capabilities
+                try:
+                    driver.capabilities = capabilities
+                except AttributeError:
+                    pass
             return True
         except Exception as e:
             if raise_on_dead and self.is_dead_session_error(e):

@@ -549,6 +549,7 @@ class Session:
         if state is not None:
             self.state = state.model_copy(deep=True)
             self.state.status = SessionStatus.ACTIVE
+            self.state.busy = False
             self.state.driver_binding = binding
         else:
             self.state = SessionState(
@@ -687,9 +688,9 @@ class SessionManager(SessionHandler):
             active_local = current is not None and current.state.status == SessionStatus.ACTIVE
             if state.status == SessionStatus.ACTIVE and not active_local:
                 raise OpticsError(Code.E0601, message=f"Session {state.session_id} is no longer active locally.")
-        if not self.store.renew_lease(state.session_id, self.instance_id, self.lease_ttl):
-            raise SessionOwnedElsewhere(state.session_id)
-        self.store.save_state(state)
+            if not self.store.renew_lease(state.session_id, self.instance_id, self.lease_ttl):
+                raise SessionOwnedElsewhere(state.session_id)
+            self.store.save_state(state)
 
     def create_session(
         self,
@@ -915,6 +916,8 @@ class SessionManager(SessionHandler):
         state = self.store.get_state(session_id)
         if state is None:
             raise OpticsError(Code.E0601, message=f"Session {session_id} not found.")
+        if state.status == SessionStatus.ACTIVE and state.owner_instance_id not in (None, self.instance_id):
+            raise SessionOwnedElsewhere(session_id)
         if state.status == SessionStatus.ACTIVE and state.busy:
             raise OpticsError(Code.E0601, message=f"Cannot detach busy session {session_id}.")
         return state
@@ -960,26 +963,27 @@ class SessionManager(SessionHandler):
 
     def migrate_session(self, session_id: str) -> SessionState:
         """Prepare a migratable session for handoff to another instance via detach."""
-        with self._runtime_lock:
-            session = self._local_runtimes.get(session_id)
-        if session is not None:
-            binding = resolve_driver_binding(session.config, session.driver)
-            session.state.driver_binding = binding
-            if not binding.migratable:
-                raise OpticsError(
-                    Code.E0105,
-                    message=f"Session {session_id} is sticky and does not support live migration.",
-                )
-        else:
-            state = self.store.get_state(session_id)
-            if state is None:
-                raise OpticsError(Code.E0601, message=f"Session {session_id} not found.")
-            if not state.driver_binding.migratable:
-                raise OpticsError(
-                    Code.E0105,
-                    message=f"Session {session_id} is sticky and does not support live migration.",
-                )
-        return self.detach_session(session_id)
+        with self._session_op_lock(session_id):
+            with self._runtime_lock:
+                session = self._local_runtimes.get(session_id)
+            if session is not None:
+                binding = resolve_driver_binding(session.config, session.driver)
+                session.state.driver_binding = binding
+                if not binding.migratable:
+                    raise OpticsError(
+                        Code.E0105,
+                        message=f"Session {session_id} is sticky and does not support live migration.",
+                    )
+            else:
+                state = self.store.get_state(session_id)
+                if state is None:
+                    raise OpticsError(Code.E0601, message=f"Session {session_id} not found.")
+                if not state.driver_binding.migratable:
+                    raise OpticsError(
+                        Code.E0105,
+                        message=f"Session {session_id} is sticky and does not support live migration.",
+                    )
+            return self.detach_session(session_id)
 
     def _cleanup_detached_backend(self, session_id: str, state: SessionState) -> None:
         reconstructed: Optional[Session] = None

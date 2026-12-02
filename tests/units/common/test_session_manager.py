@@ -1456,6 +1456,8 @@ def test_foreign_owner_conflict_routes_and_concurrent_override_isolation(tmp_pat
 
     with pytest.raises(SessionOwnedElsewhere):
         peer_mgr.terminate_session(sid)
+    with pytest.raises(SessionOwnedElsewhere):
+        peer_mgr.detach_session(sid)
     assert store.get_state(sid) is not None
 
     monkeypatch.setattr(expose_api, "session_manager", peer_mgr)
@@ -1558,3 +1560,16 @@ def test_foreign_owner_conflict_routes_and_concurrent_override_isolation(tmp_pat
     assert while_b_waiting == ["tpl_a"]
     assert observed_overrides == [("tpl_a", raw_png), ("tpl_b", raw_png)]
     assert action_session.request_template_overrides == {}
+
+    stale_busy_store = InMemorySessionStore()
+    stale_state = SessionState(
+        session_id="sid-stale-busy",
+        status=SessionStatus.DETACHED,
+        busy=True,
+        config=Config(driver_sources=[], execution_output_path=str(tmp_path / "out-stale")).model_dump(),
+    )
+    stale_busy_store.save_state(stale_state)
+    rehydrated_mgr = SessionManager(store=stale_busy_store, instance_id="inst-rehy")
+    rehydrated = rehydrated_mgr.get_or_rehydrate("sid-stale-busy")
+    assert rehydrated is not None
+    assert not rehydrated.is_busy()

@@ -201,3 +201,26 @@ def test_reattach_unrecognized_probe_failures_fail_closed_unless_get_session_con
     drv_ok = appium_driver(monkeypatch, verified_server, ANDROID_CAPS)
     drv_ok.reattach({"reattach_handle": "sess-1", "endpoint": "http://appium.test:4723"}, strict=True)
     assert drv_ok.get_driver_session_id() == "sess-1"
+
+    null_value_server = AppiumServer(
+        answers={
+            "getSession": {"value": None},
+            "get_window_size": WebDriverException("unknown command: window rect"),
+        }
+    )
+    drv_null = appium_driver(monkeypatch, null_value_server, ANDROID_CAPS)
+    with pytest.raises(OpticsError) as exc_null:
+        drv_null.reattach({"reattach_handle": "sess-1", "endpoint": "http://appium.test:4723"}, strict=True)
+    assert exc_null.value.code == Code.E0105
+
+    from optics_framework.engines.drivers import appium as appium_mod
+
+    class _ReadOnlyCapsRemote(type(drv_ok.driver)):
+        @property
+        def capabilities(self):
+            return self.caps
+
+    monkeypatch.setattr(appium_mod.webdriver, "Remote", _ReadOnlyCapsRemote)
+    drv_readonly = appium_driver(monkeypatch, verified_server, ANDROID_CAPS)
+    drv_readonly.reattach({"reattach_handle": "sess-1", "endpoint": "http://appium.test:4723"}, strict=True)
+    assert drv_readonly.get_driver_session_id() == "sess-1"
