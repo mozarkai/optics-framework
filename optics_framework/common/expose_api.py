@@ -2008,15 +2008,17 @@ def _sse(payload: dict) -> dict:
     return {KEY_DATA: json.dumps(payload)}
 
 
-async def _await_stream_event(session: Session, timeout: float) -> tuple[dict | None, bool]:
+async def _await_stream_event(session: Session) -> tuple[dict | None, bool]:
     """The next SSE frame, and whether the stream stops after it. No frame means stop now."""
+    heartbeat_s = 15
     try:
-        event = await asyncio.wait_for(session.event_queue.get(), timeout=timeout)
+        async with asyncio.timeout(heartbeat_s):
+            event = await session.event_queue.get()
         if not _stream_live(session) or event is None:
             return None, True
         internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
         return _sse(event), False
-    except asyncio.TimeoutError:
+    except TimeoutError:
         if not _stream_live(session):
             return None, True
         internal_logger.debug(f"Heartbeat for session {session.session_id}")
@@ -2038,10 +2040,9 @@ async def event_generator(session: Session):
     Generator for streaming execution events and heartbeats for a session.
     Yields events as SSE data.
     """
-    heartbeat_interval = 15  # seconds
     while _stream_live(session):
         try:
-            frame, stop = await _await_stream_event(session, heartbeat_interval)
+            frame, stop = await _await_stream_event(session)
             if frame is not None:
                 yield frame
             if stop:
