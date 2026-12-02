@@ -586,6 +586,7 @@ def compare_text(given_text, target_text, strict: bool = False):
 
     # 1. Exact Match (return immediately)
     if given_text == target_text:
+        internal_logger.debug(f"Exact match found: '{given_text}' == '{target_text}'")
         return True
 
     if strict:
@@ -593,10 +594,12 @@ def compare_text(given_text, target_text, strict: bool = False):
 
     # 2. Partial Match (substring, return immediately)
     if target_text in given_text:
+        internal_logger.debug(f"Partial match found: '{target_text}' in '{given_text}'")
         return True
 
     # 3. Fuzzy Match (only if exact and partial checks fail)
     fuzzy_match_score = fuzz.ratio(given_text, target_text)
+    internal_logger.debug(f"Fuzzy match score for '{given_text}' and '{target_text}': {fuzzy_match_score}")
     if fuzzy_match_score >= 80:  # Threshold for "close enough"
         return True
 

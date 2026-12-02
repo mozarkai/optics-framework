@@ -32,6 +32,7 @@ class JUnitHandlerRegistry:
             if session_id in self._handlers:
                 self._handlers[session_id].close()
                 del self._handlers[session_id]
+                internal_logger.debug(f"Cleaned up JUnit handler for session {session_id}")
 
             # Create session-specific output path
             junit_path = self._get_session_junit_path(session_id, config)
@@ -43,6 +44,7 @@ class JUnitHandlerRegistry:
             event_manager.subscribe("junit", handler)
 
             self._handlers[session_id] = handler
+            internal_logger.debug(f"Setup JUnit handler for session {session_id}: {junit_path}")
 
     def _get_session_junit_path(self, session_id: str, config: Config) -> Path:
         """Generate the canonical JUnit XML output path.
@@ -74,6 +76,7 @@ class JUnitHandlerRegistry:
             if session_id in self._handlers:
                 self._handlers[session_id].close()
                 del self._handlers[session_id]
+                internal_logger.debug(f"Cleaned up JUnit handler for session {session_id}")
 
     def get_handler(self, session_id: str) -> Optional["JUnitEventHandler"]:
         """Get the JUnit handler for a specific session."""
@@ -91,6 +94,7 @@ class JUnitHandlerRegistry:
             handler = self.get_handler(session_id)
             if handler:
                 handler.close()
+                internal_logger.debug(f"Flushed JUnit handler for session {session_id}")
 
 _junit_handler_registry = JUnitHandlerRegistry()
 on_shutdown(_junit_handler_registry.close_all)

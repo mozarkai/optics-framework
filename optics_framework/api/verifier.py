@@ -70,6 +70,8 @@ class Verifier:
         :param rule: The rule used for verification ("all" or "any").
         :param event_name: The name of the event associated with the verification, if any.
         """
+        internal_logger.debug(f"Validating element: {element}")
+        internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         seconds, rule = int(timeout), checked_rule(rule)
         self._popup_step("validate_element", element, lambda: self._assert_common(
             element, seconds, rule, event_name, True, method_name="assert_presence"))
@@ -400,6 +402,8 @@ class Verifier:
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the verification, if any.
         """
+        internal_logger.debug(f"Validating screen for elements: {elements}")
+        internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         try:
             seconds, rule = int(timeout), checked_rule(rule)
             self._popup_step("validate_screen", elements, lambda: self._assert_common(
@@ -443,6 +447,7 @@ class Verifier:
         result = self.strategy_manager.capture_pagesource()
         if result is not None:
             page_source, timestamp = result
+            internal_logger.debug(f"Page source captured at timestamp: {timestamp}")
             utils.save_page_source(page_source, timestamp, self.capture_output_dir)
             if event_name:
                 self.event_sdk.capture_event(event_name)

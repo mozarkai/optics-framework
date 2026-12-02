@@ -1487,6 +1487,8 @@ class ActionKeyword:
                 args = [args_value]
             else:
                 args = [args_value] if not isinstance(args_value, list) else args_value
+
+            internal_logger.debug(f'Parsed JSON: script="{script}", args={args}')
         except json.JSONDecodeError as e:
             internal_logger.debug(f'Not valid JSON, using as script directly: {e}')
 
@@ -1525,4 +1527,5 @@ class ActionKeyword:
             result = self.driver.execute_script(script, *args, event_name=event_name)
         else:
             result = self.driver.execute_script(script, event_name=event_name)
+        internal_logger.debug(f'Script execution result: {result}')
         return result

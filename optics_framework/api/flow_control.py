@@ -189,6 +189,7 @@ class FlowControl:
         """Execute keyword as a nested module; raise on self-call or execution error."""
         if keyword == parent_module:
             raise OpticsError(Code.E0401, message=f"Module '{parent_module}' contains a self-call to '{keyword}'.")
+        internal_logger.debug(f"Keyword '{keyword}' not found in keyword_map; invoking module '{keyword}'.")
         return self.execute_module(keyword)
 
     def _execute_keyword_method(
@@ -269,7 +270,8 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Expected an integer for loop count, got '{count_str}'.")
 
         results = []
-        for _ in range(iterations):
+        for i in range(iterations):
+            internal_logger.debug(f"[_LOOP_BY_COUNT] Iteration {i + 1} of {iterations} for target '{target}'")
             result = self.execute_module(target)
             results.append(result)
         return results
@@ -290,8 +292,10 @@ class FlowControl:
 
         results = []
         for i in range(min_length):
+            internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
             for var_name, iterable_values in zip(var_names, parsed_iterables):
                 value = iterable_values[i]
+                internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
                 runner_elements.remove_element(var_name)
                 runner_elements.add_element(var_name, value)
             result = self.execute_module(target)
@@ -415,7 +419,9 @@ class FlowControl:
                 if result is not None:
                     return result
         if else_target is not None:
+            internal_logger.debug(f"[_EVALUATE_CONDITIONS] No condition met. Executing ELSE block module '{else_target}'.")
             return self.execute_module(else_target)
+        internal_logger.debug("[_EVALUATE_CONDITIONS] No condition met and no ELSE target provided.")
         return None
 
     def _is_module_condition(self, cond_str: str) -> Optional[bool]:
@@ -451,7 +457,9 @@ class FlowControl:
     def _handle_expression_condition(self, cond_str: str, target: str) -> Optional[List[Any]]:
         """Handles evaluation and execution for expression-based conditions."""
         if self._is_condition_true(cond_str):
+            internal_logger.debug(f"[_EVALUATE_CONDITIONS] Expression condition '{cond_str}' is True. Executing target '{target}'.")
             return self.execute_module(target)
+        internal_logger.debug(f"[_EVALUATE_CONDITIONS] Expression condition '{cond_str}' is False.")
         return None
 
     def _is_condition_true(self, cond: str) -> bool:
@@ -462,6 +470,7 @@ class FlowControl:
             return self._module_succeeds(actual_cond) != invert
         try:
             resolved_cond, values = self._resolve_condition(actual_cond)
+            internal_logger.debug(f"[_is_condition_true] Evaluating {resolved_cond} with {values}")
             return bool(self._safe_eval(resolved_cond, values)) != invert
         except Exception as e:
             if isinstance(e, OpticsError) and e.code is Code.E0406:
@@ -492,6 +501,7 @@ class FlowControl:
         def replacer(ref: utils.VarRef) -> str:
             var_name = ref.name.strip()
             value = runner_elements.get_first(var_name)
+            internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found for condition resolution.")
             alias = next(aliases)
@@ -590,12 +600,14 @@ class FlowControl:
                 raise OpticsError(Code.E0501, message=f"Unexpected error while loading environment variable '{env_var}': {e}", cause=e)
 
         # Try CSV parsing
+        internal_logger.debug("[READ_DATA] Failed to parse environment variable as JSON, trying CSV.")
         try:
             df = pd.read_csv(StringIO(env_data), dtype=str, keep_default_na=False)
             if df.empty:
                 return pd.DataFrame(), str(env_data)
             return df, None
         except ValueError:
+            internal_logger.debug("[READ_DATA] Failed to parse environment variable as CSV, treating as direct value.")
             return pd.DataFrame(), str(env_data)
 
     def _normalize_json_data(self, json_data):
@@ -639,6 +651,7 @@ class FlowControl:
             project_path = getattr(config_handler.config, 'project_path', None)
             if project_path:
                 file_path = os.path.join(project_path, file_path)
+                internal_logger.debug(f"[READ_DATA] Resolved file path: {file_path}")
         return file_path
 
     def _get_file_extension(self, file_path):
@@ -687,6 +700,7 @@ class FlowControl:
         def replacer(ref: utils.VarRef) -> str:
             var_name = ref.name.strip()
             value = runner_elements.get_first(var_name)
+            internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
             if not isinstance(value, str):
@@ -999,7 +1013,9 @@ class FlowControl:
         api_def = self._get_api_definition(collection, api_name)
 
         url, headers, body = self._prepare_request_details(collection, api_def)
+        internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
         response = self._execute_request(url, headers, body, api_def.request.method)
+        internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         self._process_response(response, api_def)
         return {
             "status_code": response.status_code,
@@ -1233,6 +1249,9 @@ class FlowControl:
             runner_elements = self._get_or_create_session_elements()
             runner_elements.remove_element(element_name)
             runner_elements.add_element(element_name, value)
+            internal_logger.debug(
+                f"Extracted '{element_name}' = '{value}' from response."
+            )
         else:
             internal_logger.warning(
                 f"Could not extract '{element_name}' using path '{path}'."

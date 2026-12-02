@@ -100,6 +100,8 @@ class EventManager:
         if not self._running:
             self._running = True
             self._process_task = asyncio.create_task(self._process_events())
+            internal_logger.debug(
+                f"EventManager started, process_task: {self._process_task}")
 
     def stop(self):
         """Stop the event processing loop."""
@@ -107,6 +109,7 @@ class EventManager:
         if self._process_task:
             self._process_task.cancel()
             self._process_task = None
+        internal_logger.debug("EventManager stopped")
 
     async def _process_events(self):
         """Background task to process events and notify subscribers."""
@@ -143,10 +146,12 @@ class EventManager:
     def subscribe(self, subscriber_id: str, subscriber: EventSubscriber):
         """Register a subscriber to receive events."""
         self.subscribers[subscriber_id] = subscriber
+        internal_logger.debug(f"Subscribed {subscriber_id}: {subscriber}")
 
     def unsubscribe(self, subscriber_id: str):
         """Remove a subscriber."""
         self.subscribers.pop(subscriber_id, None)
+        internal_logger.debug(f"Unsubscribed {subscriber_id}")
 
     async def get_command(self) -> Optional[Command]:
         """Retrieve the next command from the queue, if available."""
@@ -183,6 +188,7 @@ class EventManagerRegistry:
         with self._lock:
             if session_id not in self._managers:
                 manager = EventManager()
+                internal_logger.debug(f"Created new EventManager for session {session_id}: {id(manager)}")
                 self._managers[session_id] = manager
             return self._managers[session_id]
 
@@ -192,6 +198,7 @@ class EventManagerRegistry:
             if session_id in self._managers:
                 manager = self._managers[session_id]
                 manager.stop()
+                internal_logger.debug(f"Removed EventManager for session {session_id}: {id(manager)}")
                 del self._managers[session_id]
 
     def get_active_sessions(self) -> list[str]:

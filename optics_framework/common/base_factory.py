@@ -104,6 +104,9 @@ class GenericFactory(Generic[T]):
                     kwargs[k] = v
         instance = implementation(**kwargs)
         cls._registry.instances[name] = instance
+        internal_logger.debug(
+            f"Instantiated {implementation.__name__} from {module_path}"
+        )
         return instance
 
     @classmethod

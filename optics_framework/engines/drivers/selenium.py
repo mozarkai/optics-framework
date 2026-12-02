@@ -77,6 +77,8 @@ class SeleniumDriver(DriverInterface):
             )
             if event_name:
                 self.event_sdk.capture_event(event_name)
+            internal_logger.debug(
+                f"Started Selenium session at {self.selenium_server_url} with browser: {browser_name_val}")
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
             raise
@@ -150,6 +152,7 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         try:
             self.driver.close()
+            internal_logger.debug(f"Forcefully terminated app: {app_name}")
             if event_name:
                 self.event_sdk.capture_event(event_name)
         except Exception as e:
@@ -173,6 +176,8 @@ class SeleniumDriver(DriverInterface):
             self.driver.get(self.browser_url)
             if event_name:
                 self.event_sdk.capture_event(event_name)
+            internal_logger.debug(
+                f"Launched web app at {self.browser_url} with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to launch app at {self.browser_url}: {e}")
             raise
@@ -184,6 +189,7 @@ class SeleniumDriver(DriverInterface):
             self.driver.get(app_name)
             if event_name:
                 self.event_sdk.capture_event(event_name)
+            internal_logger.debug(f"Launched other app at {app_name} with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to launch other app at {app_name}: {e}")
             raise RuntimeError(f"Selenium failed to launch other app: {e}")
@@ -461,7 +467,10 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
         try:
-            return self.driver.execute_script(script, *args)
+            result = self.driver.execute_script(script, *args)
+            internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
+            internal_logger.debug(f"Script execution result: {result}")
+            return result
         except Exception as e:
             internal_logger.error(f"Failed to execute script: {e}")
             raise

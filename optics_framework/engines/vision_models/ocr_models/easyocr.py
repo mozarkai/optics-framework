@@ -52,4 +52,5 @@ class EasyOCRHelper(TextInterface):
             ):
                 results.append((item[0], item[1], item[2]))
         detected_text = ' '.join(result[1] for result in results)
+        internal_logger.debug(f"Detected texts using easyocr: {detected_text}")
         return detected_text, results

@@ -506,6 +506,7 @@ class UIHelper:
                 if not value:
                     continue
                 if value == element:
+                    internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
                         "strategy": strategy_name,
                         "locator": value,
@@ -513,6 +514,7 @@ class UIHelper:
                         "timestamp": time_stamp,
                     }
                 if _suffix_match(strategy_name, value, element):
+                    internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
                         "strategy": strategy_name,
                         "locator": value,
@@ -561,9 +563,15 @@ class UIHelper:
                     best_candidate = (strategy_name, value, elem.attrib)
 
         if not best_candidate or best_score < 80:
+            internal_logger.debug(
+                f"No matching element found in any of the locator strategies for '{element}'."
+            )
             return None
 
         strategy_name, value, attributes = best_candidate
+        internal_logger.debug(
+            f"Fuzzy match selected (score={best_score}) using '{strategy_name}': '{value}'"
+        )
         return {
             "strategy": strategy_name,
             "locator": value,
@@ -578,9 +586,11 @@ class UIHelper:
             if strategy == "xpath":
                 return locator
             if strategy not in (*_LOCATOR_ATTRIBUTES, *dom_strategies(self.root)):
+                internal_logger.debug(f"Unsupported strategy: {strategy}")
                 return None
             elements = self._nodes_with(strategy, locator)
             if not elements:
+                internal_logger.debug(f"No element found for '{locator}' in the UI tree.")
                 return None
             if self._on_dom():
                 return self.tree.getpath(elements[0])

@@ -769,6 +769,8 @@ class Appium(DriverInterface):
 
         try:
             result = self._execute_script_with_args(driver, script, normalized_args)
+            internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
+            internal_logger.debug(f"Script execution result: {result}")
             return result
         except Exception as e:
             self._handle_script_execution_error(script, e)
@@ -1673,6 +1675,7 @@ class Appium(DriverInterface):
         if isinstance(text, SpecialKey):
             keycode = self.KEYCODE_MAP.get(text)
             if keycode:
+                internal_logger.debug(f"Pressing Detected SpecialKey: {text}. Keycode: {keycode}")
                 driver.press_keycode(keycode)
             else:
                 internal_logger.warning(f"Unknown special key: {text}")
@@ -1698,10 +1701,12 @@ class Appium(DriverInterface):
         driver = self._require_driver()
         if event_name:
             self.event_sdk.capture_event(event_name)
+        internal_logger.debug(f"Pressing keycode: {keycode}")
         profile = self._require_profile()
         if profile.keycode_strategy == KEYCODE_RC_NAMED:
             rc_key = profile.resolve_rc_key(utils.strip_sensitive_prefix(str(keycode)))
             payload = {"key": rc_key, **profile.rc_extra_payload}
+            internal_logger.debug(f"{profile.rc_command} -> {payload}")
             driver.execute_script(profile.rc_command, payload)
         elif profile.keycode_strategy == KEYCODE_CHORD:
             driver.execute_script(_XA11Y_CHORD, {"keys": utils.strip_sensitive_prefix(str(keycode))})
@@ -1712,6 +1717,7 @@ class Appium(DriverInterface):
         """Send a SpecialKey via keycode or mobile:type fallback."""
         keycode = self.KEYCODE_MAP.get(text)
         if keycode is not None:
+            internal_logger.debug(f"Pressing Detected SpecialKey: {text}. Keycode: {keycode}")
             driver.press_keycode(keycode)
             return
         internal_logger.warning(f"Unknown special key: {text}")
@@ -1865,9 +1871,12 @@ class Appium(DriverInterface):
         window_size = driver.get_window_size()
         screen_width = window_size["width"]
         screen_height = window_size["height"]
+        internal_logger.debug(f"Appium Window Size: {screen_width, screen_height}")
         screenshot_height, screenshot_width = screenshot.shape[:2]
+        internal_logger.debug(f"screenshot size: {screenshot_width, screen_height}")
         scaled_x = int(x * screen_width / screenshot_width)
         scaled_y = int(y * screen_height / screenshot_height)
+        internal_logger.debug(f"scaled values : {scaled_x, scaled_y}")
         return scaled_x, scaled_y
 
     # action keywords
@@ -2243,6 +2252,7 @@ class Appium(DriverInterface):
             driver.execute_script("mobile: deepLink", args)
         except WebDriverException as e:
             raise OpticsError(Code.E0401, message=f"Failed to open '{deeplink}': {e.msg}", cause=e) from e
+        internal_logger.debug(f"Android deep link launched: {deeplink}")
 
     def _open_ios_deeplink(
             self,
@@ -2256,6 +2266,7 @@ class Appium(DriverInterface):
         )
 
         driver.get(deeplink)
+        internal_logger.debug(f"iOS deep link launched: {deeplink}")
 
     def page_source(self) -> str:
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""

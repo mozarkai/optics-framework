@@ -326,6 +326,7 @@ class TestRunner(Runner):
         resolved_value = self.elements.get_first(var_name)
         if resolved_value is None:
             raise undefined_element(var_name)
+        internal_logger.debug(f"Resolved '{param}' to '{resolved_value}'")
         return resolved_value
 
     def _init_test_case(self, test_case: str) -> TestCaseResult:
@@ -743,6 +744,7 @@ class TestRunner(Runner):
         try:
             screenshot = strategy_manager.capture_screenshot()
             utils.save_screenshot(screenshot, "end_of_run", output_dir)
+            internal_logger.debug("End-of-run screenshot saved.")
         except Exception as e:
             internal_logger.warning("End-of-run screenshot skipped: %s", e)
 
@@ -758,6 +760,7 @@ class TestRunner(Runner):
                 return page_source, timestamp
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
             save(mask_secrets(page_source), timestamp, output_dir)
+            internal_logger.debug("End-of-run page source saved.")
             return page_source, timestamp
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
@@ -783,6 +786,7 @@ class TestRunner(Runner):
             out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
             with open(out_path, "w", encoding="utf-8") as f:
                 json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
+            internal_logger.debug("Detected errors written to %s", out_path)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
             self.result_printer.print_tree_log(detection)

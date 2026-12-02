@@ -59,7 +59,6 @@ class AppManagement:
         Not exposed on the Optics SDK because it currently performs no operation and doesn't
         delegate to the driver's own initialise_setup (e.g. AppiumDriver.initialise_setup).
         """
-        return
 
     def launch_app(self, app_identifier: Optional[str] = None, app_activity: Optional[str] = None, event_name: Optional[str] = None) -> str:
         """
