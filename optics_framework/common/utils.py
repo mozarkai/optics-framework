@@ -8,6 +8,7 @@ import json
 import base64
 import time
 import types
+import wave
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
@@ -685,6 +686,24 @@ def save_capture_text(text: str, name: str, output_dir: Optional[str]) -> Option
         internal_logger.debug(f"Could not write {filename}: {e}")
         return None
     return filename
+
+
+def save_capture_sound(samples: np.ndarray, rate: int, name: str, output_dir: Optional[str]) -> Optional[str]:
+    """Write mono ``samples`` in [-1, 1] as a timestamped ``<name>.wav`` in ``output_dir`` and return its file name; None when captures are off or the write fails."""
+    if output_dir is None:
+        return None
+    path = _capture_file_path(name, output_dir, "wav")
+    try:
+        # wave.open on a path that cannot be created leaves a half-built writer whose __del__ prints a traceback.
+        with open(path, "wb") as file, wave.open(file, "wb") as sound:
+            sound.setnchannels(1)
+            sound.setsampwidth(2)
+            sound.setframerate(rate)
+            sound.writeframes((np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes())
+    except (OSError, wave.Error) as e:
+        internal_logger.debug(f"Could not write {path}: {e}")
+        return None
+    return os.path.basename(path)
 
 
 def annotate(screenshot, bboxes):

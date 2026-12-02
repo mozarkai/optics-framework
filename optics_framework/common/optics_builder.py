@@ -6,13 +6,18 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.audio_interface import AudioSourceInterface, close_all
+from optics_framework.common.speech_interface import SpeechInterface
+from optics_framework.common.listener import Listener
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.factories import (
+    AudioSourceFactory,
     DeviceFactory,
     ElementSourceFactory,
     ImageFactory,
     TextFactory,
     LLMFactory,
+    SpeechFactory,
 )
 
 T = TypeVar("T")  # Generic type for the build method
@@ -26,6 +31,8 @@ class OpticsConfig(BaseModel):
     image_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
     text_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
     llm_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
+    audio_config: Optional[List[Dict[Any, Any]]] = None
+    speech_config: Optional[List[Dict[Any, Any]]] = None
 
 
 class OpticsBuilder:
@@ -110,6 +117,14 @@ class OpticsBuilder:
         self.config.llm_config = self.normalise_config(config)
         return self
 
+    def add_audio_source(self, config: str | List[str | Dict]) -> "OpticsBuilder":
+        self.config.audio_config = self.normalise_config(config)
+        return self
+
+    def add_speech(self, config: str | List[str | Dict]) -> "OpticsBuilder":
+        self.config.speech_config = self.normalise_config(config)
+        return self
+
     # Instantiation methods
     def instantiate_driver(self) -> InstanceFallback[DriverInterface]:
         if not self.config.driver_config:
@@ -171,6 +186,12 @@ class OpticsBuilder:
         self._instances["llm"] = llm
         return llm
 
+    def close_audio_sources(self) -> None:
+        """Stop listening, so the session no longer holds the audio input."""
+        self._instances.pop("listener", None)
+        listening = self._instances.pop("audio_source", None)
+        close_all(getattr(listening, "instances", []))
+
     # Retrieval methods
     def get_driver(self) -> InstanceFallback[DriverInterface]:
         if "driver" not in self._instances:
@@ -196,6 +217,29 @@ class OpticsBuilder:
         if "llm" not in self._instances:
             self.instantiate_llm()
         return self._instances.get("llm", None)
+
+    def get_audio_source(self) -> Optional[InstanceFallback[AudioSourceInterface]]:
+        """The session's audio sources, listening from the first call on; None when config.yaml enables none."""
+        if "audio_source" not in self._instances and self.config.audio_config:
+            self._instances["audio_source"] = AudioSourceFactory.get_driver(self.config.audio_config)
+        return self._instances.get("audio_source")
+
+    def get_speech(self) -> Optional[InstanceFallback[SpeechInterface]]:
+        if "speech" not in self._instances and self.config.speech_config:
+            self._instances["speech"] = SpeechFactory.get_driver(self.config.speech_config)
+        return self._instances.get("speech")
+
+    def get_listener(self) -> Listener:
+        """The session's one listener; E0501 when config.yaml enables no audio source or no speech engine."""
+        if "listener" not in self._instances:
+            source = self.get_audio_source()
+            if source is None:
+                raise OpticsError(Code.E0501, message="No audio source: enable an entry under audio_sources in config.yaml.")
+            speech = self.get_speech()
+            if speech is None:
+                raise OpticsError(Code.E0501, message="No speech engine: enable an entry under speech_to_text in config.yaml.")
+            self._instances["listener"] = Listener(source, speech)
+        return self._instances["listener"]
 
     def build(self, cls: Type[T]) -> T:
         """

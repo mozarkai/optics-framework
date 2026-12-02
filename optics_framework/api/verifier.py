@@ -11,6 +11,7 @@ from optics_framework.common.runner.step_params import resolve_scalar_param
 from optics_framework.common.strategies import LocateResult, StrategyManager, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.text_match import spoken_words
 
 # E0601: a popup rule names a module this session does not have, so the screen was never checked.
 _POPUP_ENDS = (*POPUP_STOPS, Code.E0601)
@@ -234,6 +235,38 @@ class Verifier:
             raise_if_session_dead(e)
             internal_logger.debug(f"Reading the text of '{element}' failed: {e}")
             return None, result, None
+
+    def assert_spoken_text(self, text: str, timeout: str = "10", event_name: Optional[str] = None) -> None:
+        """
+        Waits until the device says ``text``, failing the step if it is not said within the timeout.
+
+        The session listens from when it starts, through the ``audio_sources`` entry in config.yaml, and a
+        ``speech_to_text`` engine turns the sound into words on this computer. A check hears what was said
+        after the words that the previous check matched, so speech that began during an earlier step counts,
+        and a phrase said once passes one check. With captures on, the sound the check heard is saved as a
+        ``.wav`` file in the execution output.
+
+        :param text: The words to expect, in order. Case, punctuation and the spaces between words are ignored,
+            and only whole words count, so ``Pay`` does not match ``Payment``.
+        :param timeout: The time to wait for the words, in seconds.
+        :param event_name: The name of the event associated with the check, if any.
+        """
+        text, seconds = str(text).strip(), float(timeout)
+        if not spoken_words(text):
+            raise OpticsError(Code.E0403, message=f"Assert Spoken Text needs a word to listen for, got '{text}'.")
+        heard = self.session.optics.get_listener().wait_for(text, seconds)
+        recording = utils.save_capture_sound(heard.sound.samples, heard.sound.rate, "assert_spoken_text", self.capture_output_dir)
+        if not heard.found:
+            said = f"it said '{heard.text.rstrip('.!?')}'" if heard.words else "it said nothing"
+            kept = f" The sound is in {recording}." if recording else ""
+            if heard.sound.dropped:
+                times = "once" if heard.sound.dropped == 1 else f"{heard.sound.dropped} times"
+                kept += f" The input lost sound {times} while listening, so words may be missing."
+            message = f"The device did not say '{text}' within {timeout} seconds: {said}.{kept}"
+            raise OpticsError(Code.E0401, message=mask_secrets(message))
+        internal_logger.info(f"Heard '{heard.text}'")
+        if event_name:
+            self.event_sdk.capture_event(event_name)
 
     def _resolve_param(self, param: str) -> str:
         """Resolve a `${variable}` reference from session elements, returning its first value."""

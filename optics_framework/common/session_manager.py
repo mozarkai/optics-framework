@@ -124,8 +124,17 @@ class Session:
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
         except BaseException:
+            self.stop_listening()
             _release(session_id, self._session_dir)
             raise
+
+    def stop_listening(self) -> None:
+        """Close the session's audio input; a failure to close is logged, so it never hides an earlier error or stops a cleanup."""
+        try:
+            if hasattr(self, "optics"):
+                self.optics.close_audio_sources()
+        except Exception as e:
+            internal_logger.warning("Failed to close the audio sources: %s", e)
 
     def _open(self, config: Config,
               test_cases: Optional[TestCaseNode],
@@ -155,6 +164,8 @@ class Session:
         enabled_text_configs = _get_enabled_config_list(self.config, "text_detection")
         enabled_image_configs = _get_enabled_config_list(self.config, "image_detection")
         enabled_llm_configs = _get_enabled_config_list(self.config, "llm_models")
+        enabled_audio_configs = _get_enabled_config_list(self.config, "audio_sources")
+        enabled_speech_configs = _get_enabled_config_list(self.config, "speech_to_text")
 
         self.event_sdk = EventSDK(self.config_handler)
         self.optics = OpticsBuilder(self)
@@ -165,8 +176,12 @@ class Session:
             enabled_image_configs, self.config.project_path or "", self._template_resolver
         )
         self.optics.add_llm(enabled_llm_configs)
+        self.optics.add_audio_source(enabled_audio_configs)
+        self.optics.add_speech(enabled_speech_configs)
         _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
+        # Listening starts with the session, so a check also hears speech that began during an earlier step.
+        self.optics.get_audio_source()
         self.driver = self.optics.get_driver() if enabled_driver_configs else None
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
@@ -208,6 +223,7 @@ class SessionManager(SessionHandler):
                 session.optics.close_element_sources()
             except Exception as e:
                 internal_logger.warning("Failed to close the element sources: %s", e)
+            session.stop_listening()
             session.inline_templates.clear()
         _release(session_id, getattr(session, "_session_dir", None))
 

@@ -1,4 +1,4 @@
-"""Exact matching of a text locator against OCR detections, the same for every OCR engine."""
+"""Exact matching of text against what OCR engines read and speech engines hear, the same for every engine."""
 import unicodedata
 from collections.abc import Iterable, Sequence
 from itertools import accumulate
@@ -252,6 +252,43 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
             yield whole, words[0], TextMatch((round(x), round(y)), box)
         at = joined.find(wanted, at + 1)
+
+
+def spoken_words(text: str) -> list[str]:
+    """The words of ``text`` in lower case, with no punctuation inside or around them, so ``don’t`` is ``dont``.
+
+    A word is a run of letters and digits, or one character of a script written without spaces.
+    """
+    text = _normalized(text)
+    tokens = ("".join(filter(_spoken, text[start:end])) for start, end in _spans(text))
+    return [token.casefold() for token in tokens if token]
+
+
+def _spoken(char: str) -> bool:
+    """A letter, digit or mark; an underscore, which OCR keeps in a word, is not said."""
+    return char != "_" and _in_word(char)
+
+
+def find_spoken(words: Iterable[tuple[str, float]], text: str) -> float | None:
+    """When the first place that ``text`` was said ends, from ``(word, end)`` pairs in the order said, or None.
+
+    Case, punctuation and the spaces between words are ignored, since speech engines choose all three,
+    and only whole words count: ``Pay`` does not find ``Payment``, and ``e-mail`` finds ``email``.
+    """
+    wanted = "".join(spoken_words(text))
+    if not wanted:
+        return None
+    joined, ends = "", {0: 0.0}
+    for word, end in words:
+        for token in spoken_words(word):
+            joined += token
+            ends[len(joined)] = end
+    at = joined.find(wanted)
+    while at != -1:
+        if at in ends and at + len(wanted) in ends:
+            return ends[at + len(wanted)]
+        at = joined.find(wanted, at + 1)
+    return None
 
 
 def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
