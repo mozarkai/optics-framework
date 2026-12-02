@@ -1,6 +1,7 @@
 """HTTP guards for the servers that expose keywords: CORS allowlist, Host check, bearer token, exposure warning."""
 import hmac
 import ipaddress
+import json
 import os
 from typing import Any
 
@@ -10,12 +11,14 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_manager import validate_session_limits
+
 
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
 ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
 OPEN_PATHS = frozenset({"/", "/health"})
-
+ENV_API_TOKENS = "OPTICS_API_TOKENS"
 
 def _hostname(host: str) -> str:
     if host.startswith("["):
@@ -72,38 +75,118 @@ class HostGuard:
         return bool(server) and is_loopback(str(server[0]))
 
 
+
 def api_token() -> str:
-    """Token a request must send as ``Authorization: Bearer``, from ``OPTICS_API_TOKEN``; none by default."""
+    """Legacy shared token from OPTICS_API_TOKEN; none by default."""
     return os.environ.get(ENV_API_TOKEN, "").strip()
 
 
-class TokenGuard:
-    """Refuse a request without the ``OPTICS_API_TOKEN`` bearer token; the health check stays open for probes.
+def api_tokens() -> dict[str, str]:
+    """Caller tokens from OPTICS_API_TOKENS, formatted as a JSON token-to-caller mapping."""
+    raw = os.environ.get(ENV_API_TOKENS, "").strip()
+    if not raw:
+        return {}
 
-    The token is read on each request, so the guard is always installed and does nothing while the variable is unset.
-    """
+    try:
+        configured = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise OpticsError(
+            Code.E0501,
+            f"{ENV_API_TOKENS} must contain a valid JSON object",
+        ) from exc
+
+    if not isinstance(configured, dict):
+        raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} must be a JSON object")
+    if not configured:
+        raise OpticsError(
+            Code.E0501,
+            f"{ENV_API_TOKENS} must contain at least one token",
+        )
+
+    tokens = {}
+    for token, caller_id in configured.items():
+        if not isinstance(token, str) or not token.strip():
+            raise OpticsError(Code.E0501, "API tokens must be non-empty strings")
+        if not isinstance(caller_id, str) or not caller_id.strip():
+            raise OpticsError(Code.E0501, "API caller IDs must be non-empty strings")
+
+        normalized_token = token.strip()
+        if normalized_token in tokens:
+            raise OpticsError(Code.E0501, "Duplicate API tokens after whitespace normalization")
+
+        tokens[normalized_token] = caller_id.strip()
+
+    return tokens
+
+
+class TokenGuard:
+    """Authenticate requests using per-caller tokens or the legacy shared bearer token."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and self._refuses(scope):
-            response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        if scope["type"] != "http" or scope["path"] in OPEN_PATHS:
+            await self.app(scope, receive, send)
+            return
+
+        configured_tokens = api_tokens()
+        authenticated, caller_id = self._authenticate(scope, configured_tokens)
+
+        if not authenticated:
+            response = JSONResponse(
+                {"detail": "Not authenticated"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
             await response(scope, receive, send)
             return
+
+        # Starlette exposes this ASGI state through request.state.
+        scope.setdefault("state", {})["caller_id"] = caller_id
+        scope["state"]["multi_caller"] = bool(configured_tokens)
         await self.app(scope, receive, send)
 
     @staticmethod
-    def _refuses(scope: Any) -> bool:
-        token = api_token()
-        if not token or scope["path"] in OPEN_PATHS:
-            return False
+    def _authenticate(
+        scope: Any, configured_tokens: dict[str, str]
+    ) -> tuple[bool, str | None]:
+        # Multi-caller mode takes precedence over the legacy shared token.
         scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
-        return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
+        given = given.strip()
 
+        if configured_tokens:
+            if scheme.lower() != "bearer":
+                return False, None
+
+            matched_caller = None
+            for expected_token, caller_id in configured_tokens.items():
+                if hmac.compare_digest(given.encode(), expected_token.encode()):
+                    matched_caller = caller_id
+
+            if matched_caller is not None:
+                return True, matched_caller
+
+            return False, None
+
+        # Preserve unauthenticated mode when neither token configuration exists.
+        token = api_token()
+        if not token:
+            return True, None
+
+        if scheme.lower() != "bearer":
+            return False, None
+
+        if hmac.compare_digest(given.encode(), token.encode()):
+            return True, "default"
+
+        return False, None
 
 def add_http_guards(app: Any) -> None:
     """Add the bearer token, the CORS allowlist and the Host check to a Starlette/FastAPI app."""
+    # Validate token configuration at startup, not on the first request.
+    api_tokens()
+    validate_session_limits()
     # Added first, so it runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
     app.add_middleware(TokenGuard)
     origins = cors_origins()

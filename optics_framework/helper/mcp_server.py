@@ -692,7 +692,7 @@ async def _run(sid: str, keyword: str, params: dict[str, Value]) -> tuple[Any, s
     """Run one keyword; returns its result and the winning strategy, and raises E0401 for a silent error."""
     request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=keyword, params=params)
     with keyword_outcome.capture() as outcome:
-        response = await expose_api.execute_keyword(sid, request)
+        response = await expose_api._execute_keyword(sid, request)
     if outcome.silent:
         raise OpticsError(Code.E0401, message=outcome.silent)
     return _result(response), outcome.strategy
@@ -963,7 +963,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
                 slot.last_used = time.monotonic()
                 request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
                 try:
-                    response = await expose_api.execute_keyword(session_id, request)
+                    response = await expose_api._execute_keyword(session_id, request)
                 finally:
                     if not is_read_only(slug):
                         slot.session.refs.latest = None
@@ -989,8 +989,15 @@ async def _observe(session_id: str, keyword: str, params: dict[str, Any] | None 
     """Run a read-only observer keyword and return its unwrapped result."""
     if _owned(session_id) is None:
         raise ToolError(str(_unknown_session(session_id)))
+
+    request = expose_api.ExecuteRequest(
+        mode=expose_api.MODE_KEYWORD,
+        keyword=keyword,
+        params=_stringify_params(params or {}),
+    )
+
     try:
-        return _result(await expose_api.run_keyword_endpoint(session_id, keyword, params))
+        return _result(await expose_api._execute_keyword(session_id, request))
     except HTTPException as exc:
         raise _tool_error(exc) from exc
 

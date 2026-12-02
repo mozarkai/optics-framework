@@ -2,6 +2,7 @@ import shutil
 import os
 import tempfile
 import uuid
+import threading
 import asyncio
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
@@ -13,6 +14,32 @@ from optics_framework.common.models import TestCaseNode, ElementData, ApiData, M
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+
+ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS"
+ENV_MAX_SESSIONS_PER_CALLER = "OPTICS_MAX_SESSIONS_PER_CALLER"
+
+
+def _get_session_limit(env_name: str) -> Optional[int]:
+    """Read a session limit from the environment; None means unlimited."""
+    value = os.getenv(env_name)
+
+    if value is None or not value.strip():
+        return None
+
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise ValueError(f"{env_name} must be a non-negative integer") from exc
+
+    if limit < 0:
+        raise ValueError(f"{env_name} must be a non-negative integer")
+
+    return limit
+
+def validate_session_limits() -> None:
+    """Validate configured session limits during server startup."""
+    _get_session_limit(ENV_MAX_SESSIONS)
+    _get_session_limit(ENV_MAX_SESSIONS_PER_CALLER)
 
 
 def _to_dict_list(configs: list) -> list:
@@ -62,6 +89,8 @@ def _release(session_id: str, session_dir: Optional[str]) -> None:
             internal_logger.warning("Failed to remove session directory %s: %s", session_dir, e)
     get_event_manager_registry().remove_session(session_id)
 
+class SessionLimitError(Exception):
+    """Raised when a session creation limit has been reached."""
 
 class SessionHandler(ABC):
     """Abstract interface for session management."""
@@ -72,7 +101,8 @@ class SessionHandler(ABC):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner_id: Optional[str] = None) -> str:
         pass
 
     @abstractmethod
@@ -113,13 +143,15 @@ class Session:
     """Represents a single execution session with config and optics."""
 
     def __init__(self, session_id: str, config: Config,
-                 test_cases: Optional[TestCaseNode],
-                 modules: Optional[ModuleData],
-                 elements: Optional[ElementData],
-                 apis: Optional[ApiData],
-                 templates: Optional[TemplateData] = None,
-                 error_definitions: Optional[ErrorDefinitions] = None):
+                test_cases: Optional[TestCaseNode],
+                modules: Optional[ModuleData],
+                elements: Optional[ElementData],
+                apis: Optional[ApiData],
+                templates: Optional[TemplateData] = None,
+                error_definitions: Optional[ErrorDefinitions] = None,
+                owner_id: Optional[str] = None):
         self.session_id = session_id
+        self.owner_id = owner_id
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
@@ -177,26 +209,71 @@ class SessionManager(SessionHandler):
 
     def __init__(self):
         self.sessions: Dict[str, Session] = {}
+        self._lock = threading.Lock()
+        self._creation_lock = threading.Lock()
 
-    def create_session(self, config: Config,
-                       test_cases: Optional[TestCaseNode],
-                       modules: Optional[ModuleData],
-                       elements: Optional[ElementData],
-                       apis: Optional[ApiData],
-                       templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
-        """Creates a new session with a unique ID."""
-        session_id = str(uuid.uuid4())
-        self.sessions[session_id] = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
-        return session_id
+    def create_session(
+        self,
+        config: Config,
+        test_cases: Optional[TestCaseNode],
+        modules: Optional[ModuleData],
+        elements: Optional[ElementData],
+        apis: Optional[ApiData],
+        templates: Optional[TemplateData] = None,
+        error_definitions: Optional[ErrorDefinitions] = None,
+        owner_id: Optional[str] = None,
+    ) -> str:
+        """Creates a new session with a unique ID, enforcing configured limits."""
+        with self._creation_lock:
+            with self._lock:
+                max_sessions = _get_session_limit(ENV_MAX_SESSIONS)
+                max_sessions_per_caller = _get_session_limit(
+                    ENV_MAX_SESSIONS_PER_CALLER
+                )
+
+                if max_sessions is not None and len(self.sessions) >= max_sessions:
+                    raise SessionLimitError(
+                        "The maximum number of concurrent sessions has been reached."
+                    )
+
+                if owner_id is not None and max_sessions_per_caller is not None:
+                    caller_sessions = sum(
+                        session.owner_id == owner_id
+                        for session in self.sessions.values()
+                    )
+
+                    if caller_sessions >= max_sessions_per_caller:
+                        raise SessionLimitError(
+                            f"Caller '{owner_id}' has reached its concurrent session limit."
+                        )
+
+            session_id = str(uuid.uuid4())
+            session = Session(
+                session_id,
+                config,
+                test_cases,
+                modules,
+                elements,
+                apis,
+                templates,
+                error_definitions,
+                owner_id=owner_id,
+            )
+
+            with self._lock:
+                self.sessions[session_id] = session
+
+            return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
         """Retrieves a session by ID, or None if not found."""
-        return self.sessions.get(session_id)
+        with self._lock:
+            return self.sessions.get(session_id)
 
     def terminate_session(self, session_id: str) -> None:
         """Terminates a session and cleans up resources."""
-        session: Session | None = self.sessions.pop(session_id, None)
+        with self._lock:
+            session: Session | None = self.sessions.pop(session_id, None)
         if session:
             # Every fallback driver, not just the first that answers: a later one may have a browser open.
             for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
@@ -213,8 +290,14 @@ class SessionManager(SessionHandler):
 
     def terminate_all(self) -> None:
         """Terminates every session; one session failing to close does not spare the rest."""
-        for session_id in list(self.sessions):
-            try:
-                self.terminate_session(session_id)
-            except Exception as e:
-                internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+        with self._creation_lock:
+            with self._lock:
+                session_ids = list(self.sessions)
+
+            for session_id in session_ids:
+                try:
+                    self.terminate_session(session_id)
+                except Exception as e:
+                    internal_logger.warning(
+                        f"Failed to terminate session {session_id}: {e}"
+                    )
