@@ -2,6 +2,7 @@ import tempfile
 
 import pytest
 
+from optics_framework.api.keywords import build_keywords
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import mask_secrets, use_secrets
@@ -65,3 +66,21 @@ def test_another_manager_rebuilds_a_driverless_recipe_and_leaves_a_driver_where_
     assert SessionManager(store).get_session(session_id) is None
     assert store.get_state(session_id).driver_binding.driver_type == "appium"
     store.delete_state(session_id)
+
+
+def test_a_calculation_on_a_session_opened_without_elements_is_in_the_rebuilt_recipe(tmp_path):
+    store = InMemorySessionStore()
+    origin = SessionManager(store)
+    session_id = origin.create_session(
+        Config(execution_output_path=str(tmp_path / "output")), None, None, None, None,
+    )
+    build_keywords(origin.get_session(session_id), device=False).flow_control.evaluate("${saved}", "1 + 1")
+    recipe = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
+    origin.terminate_session(session_id)
+
+    store.put_state(recipe)
+    moved = SessionManager(store)
+    rebuilt = moved.get_session(session_id)
+    assert rebuilt is not None
+    assert rebuilt.elements.get_first("saved") == "2"
+    moved.terminate_session(session_id)

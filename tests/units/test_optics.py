@@ -4,7 +4,10 @@ import os
 import pytest
 import yaml
 
+from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.models import SessionState
+from optics_framework.common.session_manager import SessionManager
 from optics_framework.optics import Optics
 from tests.units.popup_helpers import rule, rule_dict
 
@@ -38,6 +41,42 @@ def test_setup_from_file_keeps_every_config_key(tmp_path):
     optics.setup_from_file(str(path))
     assert {key: getattr(optics.config, key) for key in FIELDS_BEYOND_THE_SOURCES} == FIELDS_BEYOND_THE_SOURCES
     optics.quit()
+
+
+def test_added_apis_rules_and_errors_are_in_the_rebuilt_recipe(tmp_path):
+    optics = Optics()
+    optics.session_manager = SessionManager()
+    optics.session_id = optics.session_manager.create_session(
+        Config(execution_output_path=str(tmp_path / "output")), None, None, None, None,
+    )
+    optics.add_api({
+        "collections": {
+            "mock": {
+                "name": "mock",
+                "base_url": "http://127.0.0.1:9",
+                "apis": {"ping": {"name": "ping", "endpoint": "/ping", "request": {"method": "GET"}}},
+            }
+        }
+    })
+    optics.add_popup_rules([rule_dict("Rate us")])
+    optics.add_error_definitions({"E1": {"match_string": "crash", "description": "it crashed", "severity": "high"}})
+    store = optics.session_manager.store
+    session_id = optics.session_id
+    recipe = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
+    optics.quit()
+
+    store.put_state(recipe)
+    moved = SessionManager(store)
+    session = moved.get_session(session_id)
+    assert session is not None
+    collection = session.apis.get_collection("mock")
+    assert collection is not None
+    api = collection.get_api("ping")
+    assert api is not None
+    assert api.endpoint == "/ping"
+    assert [rule.name for rule in session.config.popup_rules] == ["Rate us"]
+    assert session.error_definitions.get_all()["E1"]["match_string"] == "crash"
+    moved.terminate_session(session_id)
 
 
 def test_a_second_setup_ends_the_first_session(optics):

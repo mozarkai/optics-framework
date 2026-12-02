@@ -428,6 +428,7 @@ class Optics:
         else:
             raise ValueError("api_data must be a file path or a dictionary")
         session.apis = ApiData(**api_data_content)
+        self.session_manager.record_recipe(session)
 
     @keyword("Add Testcase")
     def add_testcase(self, testcase: Any) -> None:
@@ -492,14 +493,18 @@ class Optics:
                 description=meta.get("description", ""),
                 severity=meta.get("severity", ""),
             )
+        self.session_manager.record_recipe(session)
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
         """Add popup rules to the active session; a rule replaces the earlier one of the same name."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
-        config = self.session_manager.sessions[self.session_id].config
-        config.popup_rules = merge_popup_rules(config.popup_rules, parse_popup_rules(rules, "add_popup_rules"))
+        session = self.session_manager.sessions[self.session_id]
+        session.config.popup_rules = merge_popup_rules(
+            session.config.popup_rules, parse_popup_rules(rules, "add_popup_rules"),
+        )
+        self.session_manager.record_recipe(session)
 
     @keyword("Get Popup Events")
     def get_popup_events(self) -> List[Dict[str, Any]]:

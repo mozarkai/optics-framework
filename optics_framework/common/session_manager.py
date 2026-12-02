@@ -397,6 +397,8 @@ def _open_recorded(
     templates: Optional[TemplateData],
     error_definitions: Optional[ErrorDefinitions],
 ) -> Session:
+    # Evaluate and Invoke API create a store when this is missing, and that new object would not be the recipe's.
+    elements = elements if elements is not None else ElementData()
     now = time.time()
     state = SessionState.model_construct(
         session_id=session_id,
@@ -424,7 +426,6 @@ def _open_recorded(
     except BaseException:
         manager.store.delete_state(session_id)
         raise
-    # store_as writes into the session's element store after this returns.
     state.elements = session.elements
     manager.store.acquire_lease(session_id, manager.instance_id, _LEASE_TTL_S)
     state.status = SessionStatus.ACTIVE
@@ -434,12 +435,15 @@ def _open_recorded(
 
 
 def _session_from_state(session_id: str, state: SessionState) -> Session:
+    elements = _copied(state.elements)
+    if not isinstance(elements, ElementData):
+        elements = ElementData()
     return Session(
         session_id,
         Config.model_validate(state.config),
         None,
         _copied(state.modules),
-        _copied(state.elements),
+        elements,
         _copied(state.apis),
         _copied(state.templates),
         _copied(state.error_definitions),
