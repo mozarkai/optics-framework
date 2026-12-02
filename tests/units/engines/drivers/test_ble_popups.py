@@ -53,6 +53,8 @@ class OCR(TextInterface):
 
 @pytest.fixture
 def rig(monkeypatch):
+    if ble.airhand is None:
+        pytest.skip("the BLE popup path needs the optional ble extra")
     dongle = Mock(identity="test dongle")
     monkeypatch.setattr(ble.airhand, "Dongle", lambda *a, **kw: dongle)
 
@@ -137,6 +139,7 @@ def test_only_a_separated_top_banner_is_an_unknown_popup(rig, rows, unknown):
     ([ValueError("OCR unavailable")], Verdict.STOP, 2),
     ([[text("Dismiss", 300, 100, confidence=0.05)]], Verdict.HANDLED, 2),
     ([[text("Dismiss", 480, 100)]], Verdict.STOP, 2),
+    ([[text("New message", 480, 60), *BODY]], Verdict.STOP, 2),
     ([[]], Verdict.HANDLED, 2),
 ])
 def test_dismissal_polls_fresh_readable_frames(rig, after, verdict, reads):

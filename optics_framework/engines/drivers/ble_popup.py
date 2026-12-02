@@ -52,6 +52,8 @@ class OCRPopupScreen(BlankScreen):
             x1, y1, x2, y2 = (bounds[key] for key in ("x1", "y1", "x2", "y2"))
             if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height:
                 self._detections.append(([(x1, y1), (x2, y1), (x2, y2), (x1, y2)], text, None))
+            else:
+                self.readable = False
         self._detections.sort(key=lambda row: (row[0][0][1], row[0][0][0]))
         self.readable = self.readable and (not rows or bool(self._detections))
 
