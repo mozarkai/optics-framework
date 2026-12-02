@@ -279,9 +279,9 @@ def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, 
     project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
 
     assert run_project(project, use_printer=False) is True
-    identity = {name: value for request in received for name, value in request.items() if name in ("user-agent", "sec-ch-ua")}
-    assert set(identity) == {"user-agent", "sec-ch-ua"}
-    assert not [value for value in identity.values() if "headless" in value.lower()]
+    identity = [(name, value) for request in received for name, value in request.items() if name in ("user-agent", "sec-ch-ua")]
+    assert {name for name, _ in identity} == {"user-agent", "sec-ch-ua"}
+    assert not [value for _, value in identity if "headless" in value.lower()]
 
 
 def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cannot_start(tmp_path, monkeypatch, site_headers):
@@ -325,6 +325,8 @@ def remote_headless_chromium(tmp_path, full_chromium):
                     break
             time.sleep(0.1)
         else:
+            if os.environ.get("CI"):
+                pytest.fail("a headless Chromium would not open its debugging port")
             pytest.skip("a headless Chromium would not open its debugging port")
         yield f"http://127.0.0.1:{port}"
     finally:
