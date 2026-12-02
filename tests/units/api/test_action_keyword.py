@@ -66,6 +66,20 @@ class TestDetectAndPress:
         action.detect_and_press(element, "0")
         assert phone.taps == taps
 
+    def test_a_target_gone_before_the_press_is_not_pressed(self, keywords, monkeypatch):
+        phone, action = keywords(self.PAY)
+        find = phone.find
+
+        def gone_once_seen(text, index=0):
+            node = find(text, index)
+            if node is not None:
+                phone.app.clear()
+            return node
+
+        monkeypatch.setattr(phone, "find", gone_once_seen)
+        action.detect_and_press("Pay|Cancel", "0")
+        assert (phone.taps, phone.lookups.count("Pay")) == ([], 2)
+
 
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
