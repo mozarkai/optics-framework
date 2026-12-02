@@ -200,7 +200,7 @@ class RemoteImageDetection(ImageInterface):
         return False, annotated_frame
 
     def _prepare_encoded_templates(self, templates: list) -> Dict[str, Optional[str]]:
-        encoded: Dict[str, Optional[str]] = {}
+        encoded: dict[str, str | None] = {}
         for template in templates:
             try:
                 if template is None:
