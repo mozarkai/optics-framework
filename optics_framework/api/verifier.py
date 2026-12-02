@@ -26,7 +26,11 @@ def _one_line_ending(text: str) -> str:
 def _network_problem(response: NetworkResponse, expected_status: int, text: Optional[str]) -> Optional[str]:
     if response.status != expected_status:
         return f"The response from '{response.url}' has status {response.status}, expected {expected_status}."
-    if text is not None and text not in (response.body or ""):
+    if text is None:
+        return None
+    if response.body is None:
+        return f"The body of the response from '{response.url}' could not be read."
+    if text not in response.body:
         return f"The response from '{response.url}' does not contain '{text}'."
     return None
 
@@ -232,7 +236,7 @@ class Verifier:
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise OpticsError(Code.E0401, message=mask_secrets(problem))
+                raise OpticsError(Code.E0401, message=mask_secrets(problem), cause=response.body_error)
             time.sleep(min(self._TEXT_POLL_INTERVAL_S, remaining))
         if event_name:
             self.event_sdk.capture_event(event_name)

@@ -16,6 +16,7 @@ class NetworkResponse:
     url: str
     status: int
     body: Optional[str]
+    body_error: Optional[BaseException] = None
 
 
 @functools.cache

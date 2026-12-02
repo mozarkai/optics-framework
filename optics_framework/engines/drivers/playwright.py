@@ -21,7 +21,7 @@ from playwright.async_api import (
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, NetworkResponse
 from optics_framework.common.network_capture import (
-    CapturedResponse, ResponseStore, body_unfinished, body_unreadable, no_response,
+    CapturedResponse, ResponseStore, body_unfinished, no_response,
 )
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
@@ -671,8 +671,14 @@ class Playwright(DriverInterface):
                 await asyncio.sleep(self.SETTLE_POLL_S)
             elif not with_body:
                 return NetworkResponse(url=captured.url, status=captured.status, body=None)
-            elif (body := await self._read_body_unless_replaced(url_pattern, captured, deadline, timeout_s)) is not _REPLACED:
-                return NetworkResponse(url=captured.url, status=captured.status, body=body)
+            else:
+                try:
+                    body = await self._read_body_unless_replaced(url_pattern, captured, deadline, timeout_s)
+                except PlaywrightError as e:
+                    # A redirect has no body to read, and a page that navigates drops it; the caller keeps waiting.
+                    return NetworkResponse(url=captured.url, status=captured.status, body=None, body_error=e)
+                if body is not _REPLACED:
+                    return NetworkResponse(url=captured.url, status=captured.status, body=body)
 
     async def _read_body_unless_replaced(self, url_pattern: str, captured: CapturedResponse, deadline: float, timeout_s: float) -> Any:
         """The body of ``captured``, or ``_REPLACED`` when a newer response arrives first; a streamed body never ends, so it times out at the deadline."""
@@ -688,8 +694,6 @@ class Playwright(DriverInterface):
                 await asyncio.wait({read}, timeout=min(remaining, self.SETTLE_POLL_S))
             # The body can finish in the same turn that a newer response arrives.
             return _REPLACED if self._responses.latest(url_pattern) is not captured else read.result()
-        except PlaywrightError as e:
-            raise body_unreadable(captured.url, e) from e
         finally:
             if not read.done():
                 read.cancel()

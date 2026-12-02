@@ -19,6 +19,8 @@ PAGE = """<!doctype html>
 <button id="load-flaky" onclick="loadFlaky()">Load flaky</button>
 <button id="open-stream" onclick="fetch('/api/stream')">Open stream</button>
 <button id="release-flaky" onclick="fetch('/api/release-flaky')">Release flaky</button>
+<button id="load-moved" onclick="load('/api/moved')">Load moved</button>
+<button id="release-moved" onclick="fetch('/api/release-moved')">Release moved</button>
 <button id="open-mix" onclick="fetch('/api/mix/stream')">Open mix stream</button>
 <button id="load-mix" onclick="fetch('/api/mix/data')">Load mix data</button>
 <pre id="result"></pre>
@@ -41,6 +43,7 @@ ORDERS = '{"orders": [{"id": "Order #1042"}]}'
 
 STREAMS_OPEN = threading.Event()
 RETRY_RELEASED = threading.Event()
+MOVE_RELEASED = threading.Event()
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -62,6 +65,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, "application/json", ORDERS)
         elif self.path == "/api/release-flaky":
             RETRY_RELEASED.set()
+            self._send(200, "text/plain", "released")
+        elif self.path == "/api/moved":
+            self.send_response(302)
+            self.send_header("Location", "/api/moved/final")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/api/moved/final":
+            MOVE_RELEASED.wait(30)
+            self._send(200, "application/json", ORDERS)
+        elif self.path == "/api/release-moved":
+            MOVE_RELEASED.set()
             self._send(200, "text/plain", "released")
         else:
             self._send(404, "text/plain", "not found")
@@ -106,6 +120,7 @@ def site_url():
     yield f"http://127.0.0.1:{server.server_address[1]}/"
     STREAMS_OPEN.set()
     RETRY_RELEASED.set()
+    MOVE_RELEASED.set()
     server.shutdown()
     server.server_close()
 
@@ -154,6 +169,8 @@ load_orders,#load-orders
 load_broken,#load-broken
 load_flaky,#load-flaky
 release_flaky,#release-flaky
+load_moved,#load-moved
+release_moved,#release-moved
 open_stream,#open-stream
 open_mix,#open-mix
 load_mix,#load-mix
@@ -211,6 +228,19 @@ def test_an_assertion_waits_for_the_retry_that_succeeds(tmp_path, site_url):
         "Assert Network Response,/api/flaky,503,busy,5",
         "Press Element,${release_flaky}",
         "Assert Network Response,/api/flaky,200,Order #1042,10",
+    ]
+    assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is True
+
+
+def test_an_assertion_keeps_waiting_when_the_latest_response_has_no_body_to_read(tmp_path, site_url):
+    _Handler.flaky_calls = 0
+    MOVE_RELEASED.clear()
+    steps = [
+        "Capture Network Responses,/api/moved",
+        "Press Element,${load_moved}",
+        "Assert Network Response,/api/moved,302",
+        "Press Element,${release_moved}",
+        "Assert Network Response,/api/moved,200,Order #1042,10",
     ]
     assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is True
 

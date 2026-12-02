@@ -53,7 +53,3 @@ def no_response(url_pattern: str, timeout_s: float) -> OpticsError:
 
 def body_unfinished(url: str, timeout_s: float) -> OpticsError:
     return OpticsError(Code.E0401, message=f"The body of the response from '{url}' did not finish within {timeout_s:g}s.")
-
-
-def body_unreadable(url: str, reason: object) -> OpticsError:
-    return OpticsError(Code.E0401, message=f"The body of the response from '{url}' could not be read: {reason}")
