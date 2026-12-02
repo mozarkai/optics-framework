@@ -149,3 +149,23 @@ def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
     assert resp.status_code == 200
     assert resp.json()["variables"] == {}
+
+
+@pytest.mark.parametrize("field", ["driver_sources", "elements_sources", "text_detection", "image_detection"])
+@pytest.mark.parametrize("entry", [{}, {"playwright": {}, "selenium": {}}], ids=["empty", "multiple"])
+def test_normalize_sources_rejects_entries_without_a_single_source_key(field, entry):
+    config = expose_api.SessionConfig(**{field: [entry]})
+    with pytest.raises(OpticsError) as err:
+        config.normalize_sources()
+    assert err.value.code == Code.E0501
+    assert field in str(err.value)
+    assert str(list(entry.keys())) in str(err.value)
+
+
+@pytest.mark.parametrize("entry", [{}, {"playwright": {}, "selenium": {}}], ids=["empty", "multiple"])
+def test_start_session_returns_400_for_invalid_source_entry(client, entry):
+    resp = client.post("/v1/sessions/start", json={"driver_sources": [entry]})
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["code"] == "E0501"
+    assert "driver_sources" in detail["message"]
