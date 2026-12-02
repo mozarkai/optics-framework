@@ -31,6 +31,9 @@ jobs:
           language: python
           github-token: ${{ secrets.GITHUB_TOKEN }}
           sanitizer: address
+          # Skip the step that lists every artifact in the repo to find old coverage; on a
+          # busy repo it pages for the whole job time limit. Both targets run every time.
+          keep-unaffected-fuzz-targets: true
       - name: Run the fuzz targets
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
