@@ -1,9 +1,11 @@
 import json
 import math
 import time
+from decimal import Decimal
 from typing import Callable, Optional, Any, List, Tuple
 
 from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng.jsonpath import Index as JsonPathIndex
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found, plain
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
@@ -43,6 +45,8 @@ def _comparable(value: Any) -> bool:
         return True
     if isinstance(value, float):
         return math.isfinite(value)
+    if isinstance(value, Decimal):
+        return value.is_finite()
     if isinstance(value, list):
         return all(_comparable(item) for item in value)
     return False
@@ -63,16 +67,33 @@ def _typed_equal(expected: Any, actual: Any) -> bool:
     return not isinstance(expected, list) and not isinstance(actual, list) and expected == actual
 
 
+def _index_step_on_non_array(match: Any) -> bool:
+    """Whether ``match`` was reached by indexing a string or object with ``[n]``.
+
+    jsonpath-ng before 1.11 subscripts any sequence-like value for ``a[n]``, so an index on a string
+    yields one of its characters and an index on a nonempty object raises ``KeyError``. Neither is the
+    index of an array, so a match taking that step is dropped rather than trusted.
+    """
+    node = match
+    while node.context is not None:
+        if isinstance(node.path, JsonPathIndex) and not isinstance(node.context.value, (list, tuple)):
+            return True
+        node = node.context
+    return False
+
+
 def _matches_expected(expected: str, actual: Any) -> bool:
     """Whether a JSONPath match ``actual`` equals the expected text ``expected``.
 
     The expected text is read as JSON when it reads as one and compared to the match as that JSON
     value, so ``42`` holds for the number 42 but not for the string "42" -- write ``"42"``, quoted,
-    for the string. ``true``/``false``/``null`` likewise hold only for the boolean and null. Text
-    that is not valid JSON, and JSON this comparison cannot hold (an object), is compared as text.
+    for the string. ``true``/``false``/``null`` likewise hold only for the boolean and null. Fractional
+    numbers are read as ``Decimal`` on both sides, so two decimals that differ only beyond a float's
+    precision (0.1 and 0.10000000000000001) stay distinct. Text that is not valid JSON, and JSON this
+    comparison cannot hold (an object), is compared as text.
     """
     try:
-        value = json.loads(expected)
+        value = json.loads(expected, parse_float=Decimal)
     except (TypeError, ValueError):
         return str(actual) == expected
     return _typed_equal(value, actual) if _comparable(value) else str(actual) == expected
@@ -415,15 +436,32 @@ class Verifier:
 
     def _assert_json_value(self, record: dict, compiled, json_path: str, expected: Optional[str], shown: str) -> None:
         """Assert that ``expected`` holds at ``json_path`` in the record's JSON body."""
+        body = record.get("body")
+        if body is None:
+            # No text body was captured (an event source, a binary body, or a read that failed), which is
+            # a different failure from a body that was read but is not JSON; say so rather than claim it is
+            # not valid JSON.
+            raise OpticsError(
+                Code.E0403,
+                message=f"The response from '{shown}' has no readable body, so '{json_path}' cannot be read.",
+            )
         try:
-            data = json.loads(record.get("body"))
+            data = json.loads(body, parse_float=Decimal)
         except (TypeError, ValueError) as e:
             raise OpticsError(
                 Code.E0403,
                 message=f"The response from '{shown}' is not valid JSON, so '{json_path}' cannot be read: {plain(e)}",
                 cause=e,
             ) from e
-        matches = compiled.find(data)
+        try:
+            found = compiled.find(data)
+        except (KeyError, TypeError):
+            # jsonpath-ng before 1.11 subscripts a non-array for an index path, so an index into an object
+            # raises here. No index step matches there, so it is no match rather than an error.
+            found = []
+        # An index on a string subscripts one of its characters in jsonpath-ng before 1.11, which would
+        # match text that is not the array element asked for; drop those matches.
+        matches = [m for m in found if not _index_step_on_non_array(m)]
         if not matches:
             raise OpticsError(Code.E0401, message=f"JSONPath '{json_path}' found no match in the response from '{shown}'.")
         if not _matches_expected(str(expected), matches[0].value):

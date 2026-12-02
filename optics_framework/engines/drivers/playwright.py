@@ -459,7 +459,11 @@ class Playwright(DriverInterface):
     @classmethod
     def _is_text_body(cls, headers: dict) -> bool:
         content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
-        return any(kind in content_type.lower() for kind in cls._TEXT_CONTENT_TYPES)
+        # Match the media type alone, without its parameters: a parameter can spell a text family
+        # (application/octet-stream; name="context.bin" contains "text"), and routing a binary body
+        # through response.text() would then read it as text. text/plain; charset=utf-8 stays a text body.
+        media_type = content_type.split(";", 1)[0].strip().lower()
+        return any(kind in media_type for kind in cls._TEXT_CONTENT_TYPES)
 
     @staticmethod
     async def _response_body_text(response) -> Optional[str]:
@@ -768,7 +772,14 @@ class Playwright(DriverInterface):
             self._capture_generation += 1
             self._network_responses.clear()
             self._capturing = True
-        self._cancel_pending_body_reads()
+            # Detach the reads of the discarded generation in the same critical section that moves the
+            # capture on. A response handled once the new generation began registers its read under that
+            # generation, so sweeping only this detached set afterwards cannot cancel a fresh record's read
+            # and leave it without a body for the rest of the capture.
+            tasks = list(self._pending_body_reads)
+            self._pending_body_reads.clear()
+        for task in tasks:
+            _cancel_task(task)
 
     def stop_network_capture(self) -> None:
         """Stop recording network responses, keeping the ones already recorded."""

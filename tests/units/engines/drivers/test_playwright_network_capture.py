@@ -140,6 +140,11 @@ async def drain_body_reads(driver):
         await asyncio.gather(*list(driver._pending_body_reads), return_exceptions=True)
 
 
+async def body_read_started(response, timeout=5):
+    """Wait, bounded, for a fake body read to begin, so a read that never starts fails the test instead of hanging."""
+    await asyncio.wait_for(response.started.wait(), timeout=timeout)
+
+
 def capture(driver, *responses):
     """Feed responses to the handler the way Playwright's event loop delivers them, then let the body reads finish."""
     async def feed():
@@ -362,7 +367,7 @@ def test_a_body_read_across_a_capture_restart_does_not_leak_into_the_new_capture
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         # A new capture begins while the handler is still awaiting the body of the old one.
         driver.start_network_capture()
         response.release.set()
@@ -380,7 +385,7 @@ def test_a_body_read_stopped_by_a_stop_leaves_the_record_without_a_body():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         driver.stop_network_capture()
         response.release.set()
         await handler
@@ -400,7 +405,7 @@ def test_a_body_read_within_one_capture_is_still_recorded():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         response.release.set()
         await handler
         await drain_body_reads(driver)
@@ -694,7 +699,7 @@ def test_a_streaming_response_is_visible_before_its_body_completes():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         try:
             # The status and headers are readable while the body read is still blocked.
             records = driver.network_responses("stream")
@@ -718,7 +723,7 @@ def test_a_status_only_wait_succeeds_while_a_stream_body_stays_open():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         try:
             # With the body blocked, a wait for the body would time out; the status-only wait returns it.
             return await driver._wait_for_network_response_async("stream", 1, body_ready=False)
@@ -739,7 +744,7 @@ def test_a_body_wait_returns_only_once_the_body_is_read():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         waiter = asyncio.ensure_future(driver._wait_for_network_response_async("orders", 5, body_ready=True))
         # Let the waiter observe the record while its body is still pending: it must not return yet.
         await asyncio.sleep(0)
@@ -762,7 +767,7 @@ def test_a_chunked_text_plain_stream_is_visible_before_its_body_completes():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         try:
             # Not content-type-specific: a chunked text/plain response is served by the same path.
             records = driver.network_responses("feed")
@@ -795,7 +800,7 @@ def test_a_body_that_never_arrives_is_cancelled_and_leaves_metadata_usable():
 
     async def scenario():
         await driver._on_response(response)
-        await response.started.wait()
+        await body_read_started(response)
         # The response is usable by its status while its body read is still blocked.
         record = await driver._wait_for_network_response_async("hang", 1, body_ready=False)
         assert record["status"] == 200
@@ -902,7 +907,7 @@ def test_a_wait_for_the_body_times_out_distinctly_when_the_body_never_arrives():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         try:
             with pytest.raises(OpticsError) as caught:
                 await driver._wait_for_network_response_async("hang", 0.2, body_ready=True)
@@ -948,25 +953,35 @@ def test_a_response_arriving_after_the_deadline_is_never_returned():
 
 
 def test_a_response_arriving_before_the_deadline_is_accepted_when_observed_late():
-    """A response stamped before the deadline stays eligible even though the poll reads a later time.
+    """A response stamped before the deadline stays eligible when a later poll, running past it, finds it.
 
-    The clock makes the record arrive one read before the wait sets its deadline, while the poll that
-    finds it reads a time well past that deadline. A loop that tested the deadline before matching would
-    reject it here; the match rests on the arrival stamp, not the poll timing.
+    The buffer starts empty, so the first poll finds nothing and the wait sleeps; the response is then
+    delivered, stamped before the deadline, and a later poll that runs past the deadline finds it. A loop
+    that tested the deadline before matching would reject it here; the match rests on the arrival stamp,
+    not the poll timing.
     """
     driver = capturing_driver()
 
     async def scenario():
         loop = asyncio.get_running_loop()
         loop.time = _StepClock()
-        # Arrived one read before the wait reads the clock for its deadline, so before it.
-        arrived_at = loop.time()
-        driver._network_responses.append({
+        # Stamped before the wait reads the clock for its deadline, so before it.
+        on_time = {
             "url": "https://api.test/orders", "method": "GET", "status": 200,
             "resource_type": "fetch", "headers": {}, "body": '{"ok":true}',
-            "_body_ready": True, "_arrived_at": arrived_at,
-        })
-        return await driver._wait_for_network_response_async("orders", 1, body_ready=True)
+            "_body_ready": True, "_arrived_at": loop.time(),
+        }
+
+        async def deliver():
+            # Let the wait take its first poll -- empty, so it sleeps -- then deliver the response well
+            # before that sleep ends. The next poll finds it, a step past the deadline.
+            await asyncio.sleep(0)
+            driver._network_responses.append(on_time)
+
+        asyncio.ensure_future(deliver())
+        # A timeout a little over one clock step lets the first poll sleep while the next step the finding
+        # poll would read is already past the deadline.
+        return await driver._wait_for_network_response_async("orders", 15, body_ready=True)
 
     found = asyncio.run(scenario())
 
@@ -999,7 +1014,7 @@ def test_the_body_readiness_marker_is_not_exposed_on_a_pending_record():
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(response))
-        await response.started.wait()
+        await body_read_started(response)
         try:
             # The record is handed out while its body read is still pending, and carries no marker.
             records = driver.network_responses("stream")
@@ -1019,7 +1034,7 @@ def test_a_stale_body_from_a_restarted_capture_never_reaches_the_new_generation(
 
     async def scenario():
         handler = asyncio.ensure_future(driver._on_response(stale))
-        await stale.started.wait()
+        await body_read_started(stale)
         driver.start_network_capture()
         # The restart discarded the old record and cancelled its read, so this body has nowhere to land.
         stale.release.set()

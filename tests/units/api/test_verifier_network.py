@@ -166,6 +166,48 @@ class TestJsonPath:
         assert driver.calls == []
 
 
+class TestArrayIndexSelector:
+    """An index selector ``a[n]`` matches only an array, whatever jsonpath-ng version is installed.
+
+    jsonpath-ng before 1.11 subscripts any sequence-like value, so ``items[0]`` reads a character of a
+    string (a false pass) or raises on an object; the emulation below restores that behaviour.
+    """
+
+    @pytest.fixture
+    def legacy_index(self, monkeypatch):
+        """Restore the pre-1.11 Index that subscripts any sequence-like value."""
+        from jsonpath_ng.jsonpath import DatumInContext, Index
+
+        def _find_base(self, datum, create=False):
+            datum = DatumInContext.wrap(datum)
+            return [
+                DatumInContext(datum.value[index], path=Index(index), context=datum)
+                for index in self.indices
+                if datum.value and -len(datum.value) <= index < len(datum.value)
+            ]
+
+        monkeypatch.setattr(Index, "_find_base", _find_base)
+
+    def test_an_index_on_a_string_is_not_a_match(self, network, legacy_index):
+        # Without the guard, the index reads "p" from "paid" and would satisfy expected='"p"'.
+        _, check = network(record={**RECORD, "body": json.dumps({"items": "paid"})})
+
+        expect_failure(lambda: check.assert_network_response("orders", json_path="items[0]", expected='"p"'),
+                       Code.E0401, f"JSONPath 'items[0]' found no match in the response from '{SHOWN}'.")
+
+    def test_an_index_on_an_object_is_not_a_match(self, network, legacy_index):
+        # Without the guard, indexing a nonempty object raises KeyError out of the assertion.
+        _, check = network(record={**RECORD, "body": json.dumps({"items": {"a": 1}})})
+
+        expect_failure(lambda: check.assert_network_response("orders", json_path="items[0]", expected="1"),
+                       Code.E0401, f"JSONPath 'items[0]' found no match in the response from '{SHOWN}'.")
+
+    def test_an_index_on_an_array_still_matches(self, network, legacy_index):
+        _, check = network(record={**RECORD, "body": json.dumps({"items": ["p"]})})
+
+        assert check.assert_network_response("orders", json_path="items[0]", expected='"p"') is True
+
+
 class TestExpectedTypeFidelity:
     """Expected text that reads as JSON matches only that JSON type; quotes name the string form."""
 
@@ -259,6 +301,14 @@ class TestExpectedTypeFidelity:
         assert check.assert_network_response("orders", json_path="nums", expected="[1,0]") is True
         assert check.assert_network_response("orders", json_path="flags", expected="[true,0]") is True
 
+    def test_two_decimals_differing_beyond_float_precision_stay_distinct(self, network):
+        # 0.1 and 0.10000000000000001 are the same float, so the comparison reads both as Decimal.
+        _, check = network(record={**RECORD, "body": '{"a": 0.1, "b": 0.10000000000000001}'})
+
+        assert check.assert_network_response("orders", json_path="a", expected="0.1") is True
+        expect_failure(lambda: check.assert_network_response("orders", json_path="b", expected="0.1"),
+                       Code.E0401, value_failure("b", "0.1"))
+
 
 class TestExpectedTextSafety:
     """An expected value is data, not code: it is compared, never parsed as an expression."""
@@ -310,7 +360,8 @@ class TestBody:
             check.assert_network_response("orders", json_path="ok", expected="true")
 
         assert caught.value.code == Code.E0403
-        assert "is not valid JSON" in caught.value.message
+        # An absent body is reported as unavailable, not as JSON that failed to parse.
+        assert "has no readable body" in caught.value.message
 
     def test_a_scalar_body_is_valid_json(self, network):
         _, check = network(record={**RECORD, "body": "42"})
