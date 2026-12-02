@@ -2298,8 +2298,11 @@ class Appium(DriverInterface):
 
     def locate_resource_tokens(self) -> frozenset[tuple[str, int]]:
         resources: list[tuple[str, int]] = [("driver", id(self))]
-        for label, attr in (("raw_driver", "driver"), ("ui_helper", "ui_helper"), ("tv_app", "_tv_app")):
+        for label, attr in (("raw_driver", "driver"), ("ui_helper", "ui_helper")):
             obj = getattr(self, attr, None)
             if obj is not None:
                 resources.append((label, id(obj)))
+        tv = getattr(self, "_tv", None)
+        if isinstance(tv, tuple) and len(tv) >= 2 and tv[1] is not None:
+            resources.append(("tv_app", id(tv[1])))
         return frozenset(resources)

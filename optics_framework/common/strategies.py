@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 import heapq
 import inspect
+import math
 import queue
 import threading
 import time
@@ -783,6 +784,7 @@ class ScreenshotFactory:
 
 _UNKNOWN_SHARED_RESOURCE = ("unknown_shared", 0)
 _MAX_LOCATE_WORKERS = 8
+_ABANDONED_WAIT_S = 5.0
 _ResourceToken = tuple[str, int]
 
 
@@ -848,23 +850,37 @@ def _source_driver_resources(source: Any) -> frozenset[_ResourceToken]:
     )
 
 
+def _is_precapturable_vision(strategy: LocatorStrategy) -> bool:
+    if not _is_vision(strategy) or _is_unconfigured_ocr(strategy):
+        return False
+    if isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None:
+        return False
+    # Appium vision lookups still invoke driver.get_window_size() inside locate().
+    return not utils.is_appium_source(strategy.element_source)
+
+
 def _locate_affinity_resources(
     strategy: LocatorStrategy, rank: int, pre_captured_ids: set[int]
-) -> frozenset[_ResourceToken]:
-    """Resources determining whether two ``locate()`` calls may run concurrently."""
+) -> tuple[frozenset[_ResourceToken], frozenset[_ResourceToken]]:
+    """Return ``(exclusive_tokens, shared_read_tokens)`` for concurrent locate partitioning.
+
+    Two strategies may overlap only when neither holds an exclusive token touched by the other.
+    Two audited ``THREAD_SAFE_LOCATE`` lookups on the same driver share only ``shared_read_tokens``
+    and may overlap; an ordinary lookup on that driver holds exclusive tokens and serializes with them.
+    """
     source = strategy.element_source
     if _is_vision(strategy):
         engine_tokens = _vision_engine_tokens(strategy)
-        if id(source) in pre_captured_ids:
-            return engine_tokens or frozenset({("vision_lane", rank)})
-        return engine_tokens | _source_driver_resources(source)
+        if id(source) in pre_captured_ids and not utils.is_appium_source(source):
+            return engine_tokens or frozenset({("vision_lane", rank)}), frozenset()
+        return engine_tokens | _source_driver_resources(source), frozenset()
     driver_tokens = _driver_resource_tokens(getattr(source, "driver", None))
     if _is_thread_safe_locate(source):
-        # Unaudited drivers still fail closed even when a source opts into THREAD_SAFE_LOCATE.
+        # Unaudited drivers fail closed as exclusive even when a source opts into THREAD_SAFE_LOCATE.
         if _UNKNOWN_SHARED_RESOURCE in driver_tokens:
-            return driver_tokens
-        return frozenset({("isolated", rank)})
-    return _source_driver_resources(source)
+            return driver_tokens, frozenset()
+        return frozenset(), driver_tokens | _source_hardware_tokens(source)
+    return _source_driver_resources(source), frozenset()
 
 
 def _quiescence_resources(strategy: LocatorStrategy, pre_captured_ids: set[int]) -> frozenset[_ResourceToken]:
@@ -872,9 +888,11 @@ def _quiescence_resources(strategy: LocatorStrategy, pre_captured_ids: set[int])
 
     Unlike ``_locate_affinity_resources``, ``THREAD_SAFE_LOCATE=True`` never strips driver identity
     here because concurrent lookup safety does not imply driver actions are thread-safe.
+    Appium vision sources also retain driver resources because ``screenshot_point_to_window``
+    calls ``driver.get_window_size()`` during ``locate()``.
     """
     source = strategy.element_source
-    if _is_vision(strategy) and id(source) in pre_captured_ids:
+    if _is_vision(strategy) and id(source) in pre_captured_ids and not utils.is_appium_source(source):
         return frozenset()
     return _source_driver_resources(source)
 
@@ -904,19 +922,58 @@ class _LocateLane:
     pause_event: threading.Event = field(default_factory=threading.Event)
     wake_event: threading.Event = field(default_factory=threading.Event)
 
+    def __post_init__(self) -> None:
+        # A queued lane is idle until a worker actually starts a lookup step.
+        self.idle_event.set()
+
     def request_pause(self) -> None:
         with self.state_lock:
             if not self.done_event.is_set():
                 self.pause_event.set()
 
-    def park_if_paused(self, cancel_event: threading.Event, result_queue: queue.Queue["_LaneEvent"]) -> bool:
-        """Park while ``pause_event`` is set; return False when cancelled."""
+    def begin_step(
+        self,
+        cancel_event: threading.Event,
+        result_queue: queue.Queue["_LaneEvent"],
+        deadline: Optional[float],
+    ) -> bool:
+        """Wait while paused, then mark this lane active; return False when cancelled or expired."""
         while True:
             with self.state_lock:
-                if cancel_event.is_set():
+                if cancel_event.is_set() or (deadline is not None and time.monotonic() >= deadline):
+                    self.idle_event.set()
                     return False
                 if not self.pause_event.is_set():
                     self.idle_event.clear()
+                    return True
+                self.wake_event.clear()
+                was_busy = not self.idle_event.is_set()
+                self.idle_event.set()
+            if was_busy:
+                result_queue.put(_LaneEvent(kind="lane_parked", lane_id=self.lane_id))
+            self.wake_event.wait()
+
+    def end_step(self, result_queue: queue.Queue["_LaneEvent"]) -> None:
+        """Mark the current lookup finished and notify the caller if a pause was requested."""
+        with self.state_lock:
+            self.idle_event.set()
+            paused = self.pause_event.is_set()
+        if paused:
+            result_queue.put(_LaneEvent(kind="lane_parked", lane_id=self.lane_id))
+
+    def park_if_paused(
+        self,
+        cancel_event: threading.Event,
+        result_queue: queue.Queue["_LaneEvent"],
+        deadline: Optional[float],
+    ) -> bool:
+        """Park while ``pause_event`` is set; return False when cancelled or expired."""
+        while True:
+            with self.state_lock:
+                if cancel_event.is_set() or (deadline is not None and time.monotonic() >= deadline):
+                    self.idle_event.set()
+                    return False
+                if not self.pause_event.is_set():
                     return True
                 self.wake_event.clear()
                 self.idle_event.set()
@@ -927,7 +984,6 @@ class _LocateLane:
         with self.state_lock:
             if not self.done_event.is_set():
                 self.pause_event.clear()
-                self.idle_event.clear()
                 self.wake_event.set()
 
     def cancel_wake(self) -> None:
@@ -948,6 +1004,7 @@ class _LaneEvent:
     strategy: Optional[LocatorStrategy] = None
     result: Optional[LocateResult] = None
     error: Optional[Exception] = None
+    epoch: int = 0
 
 
 @dataclass
@@ -958,6 +1015,8 @@ class _ConcurrentState:
     cancel_event: threading.Event
     deadline: Optional[float]
     ready_hits: list[tuple[int, int, LocateResult]] = field(default_factory=list)
+    stale_vision: list[tuple[int, LocatorStrategy]] = field(default_factory=list)
+    screen_epoch: int = 0
     yielded: bool = False
     last_error: Optional[Exception] = None
     blind: Optional[Exception] = None
@@ -985,18 +1044,25 @@ def _partition_lanes(ranked: list[tuple[int, LocatorStrategy]], pre_captured_ids
         if ra != rb:
             parent[rb] = ra
 
-    token_owner: dict[_ResourceToken, int] = {}
+    exclusive_owner: dict[_ResourceToken, int] = {}
+    shared_readers: dict[_ResourceToken, list[int]] = {}
     unknown_indices: list[int] = []
     non_precaptured_indices: list[int] = []
     for idx, (rank, strategy) in enumerate(ranked):
-        affinity_tokens = _locate_affinity_resources(strategy, rank, pre_captured_ids)
-        if not (_is_vision(strategy) and id(strategy.element_source) in pre_captured_ids):
+        exclusive_tokens, shared_tokens = _locate_affinity_resources(strategy, rank, pre_captured_ids)
+        if not (_is_vision(strategy) and id(strategy.element_source) in pre_captured_ids and not utils.is_appium_source(strategy.element_source)):
             non_precaptured_indices.append(idx)
-        if _UNKNOWN_SHARED_RESOURCE in affinity_tokens:
+        if _UNKNOWN_SHARED_RESOURCE in exclusive_tokens:
             unknown_indices.append(idx)
-        for token in affinity_tokens:
-            owner = token_owner.setdefault(token, idx)
+        for token in exclusive_tokens:
+            owner = exclusive_owner.setdefault(token, idx)
             union(owner, idx)
+            for reader_idx in shared_readers.get(token, ()):
+                union(idx, reader_idx)
+        for token in shared_tokens:
+            shared_readers.setdefault(token, []).append(idx)
+            if token in exclusive_owner:
+                union(idx, exclusive_owner[token])
 
     # Unknown ownership fails closed against every non-precaptured strategy, not just other unknowns.
     if unknown_indices:
@@ -1033,13 +1099,21 @@ class StrategyManager:
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
             element_source = InstanceFallback([element_source])
-        if locate_timeout is not None and locate_timeout <= 0:
-            raise ValueError("locate_timeout must be positive when provided.")
+        if locate_timeout is not None and (
+            isinstance(locate_timeout, bool)
+            or not isinstance(locate_timeout, (int, float))
+            or not math.isfinite(locate_timeout)
+            or locate_timeout <= 0
+        ):
+            raise ValueError("locate_timeout must be a finite positive number when provided.")
         self.element_source = element_source
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
         self.parallel_locate = bool(parallel_locate)
-        self.locate_timeout = locate_timeout
+        self.locate_timeout = float(locate_timeout) if locate_timeout is not None else None
+        self._inflight_lock = threading.Lock()
+        self._inflight_cond = threading.Condition(self._inflight_lock)
+        self._inflight_lanes: list[tuple[frozenset[_ResourceToken], threading.Event]] = []
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
         self.screenshot_factory = ScreenshotFactory()
         self.pagesource_factory = PagesourceFactory()
@@ -1233,6 +1307,9 @@ class StrategyManager:
             if deadline is not None and time.monotonic() >= deadline:
                 timed_out = True
                 break
+            if not self._await_reserved_resources(_source_driver_resources(strategy.element_source), deadline):
+                timed_out = True
+                break
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 locate_result = self._try_strategy_locate(
@@ -1260,21 +1337,56 @@ class StrategyManager:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
 
+    def _register_inflight_lane(self, lane: _LocateLane) -> None:
+        if not lane.quiescence_resources:
+            return
+        with self._inflight_lock:
+            self._inflight_lanes = [
+                (res, evt) for res, evt in self._inflight_lanes if not evt.is_set()
+            ]
+            self._inflight_lanes.append((lane.quiescence_resources, lane.done_event))
+
+    def _release_inflight_lane(self, lane: _LocateLane) -> None:
+        with self._inflight_lock:
+            self._inflight_lanes = [
+                (res, evt) for res, evt in self._inflight_lanes if evt is not lane.done_event and not evt.is_set()
+            ]
+            self._inflight_cond.notify_all()
+
+    def _await_reserved_resources(
+        self, required: frozenset[_ResourceToken], deadline: Optional[float] = None
+    ) -> bool:
+        """Wait until no abandoned locate lane holds resources conflicting with ``required``."""
+        effective_deadline = deadline if deadline is not None else time.monotonic() + _ABANDONED_WAIT_S
+        with self._inflight_cond:
+            while True:
+                self._inflight_lanes = [
+                    (res, evt) for res, evt in self._inflight_lanes if not evt.is_set()
+                ]
+                if not any(_resources_conflict(res, required) for res, _ in self._inflight_lanes):
+                    return True
+                remaining = effective_deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._inflight_cond.wait(timeout=remaining)
+
     def _precapture_vision_frames(
-        self, ranked: list[tuple[int, LocatorStrategy]], deadline: Optional[float] = None
+        self, ranked: list[tuple[int, LocatorStrategy]], target_source_ids: set[int], deadline: Optional[float] = None
     ) -> tuple[dict[int, Any], Optional[Exception], bool]:
         frames: dict[int, Any] = {}
         blind: Optional[Exception] = None
+        if not target_source_ids:
+            return frames, blind, False
         for _, strategy in ranked:
-            if not _is_vision(strategy) or _is_unconfigured_ocr(strategy):
-                continue
-            if isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None:
+            if not _is_precapturable_vision(strategy):
                 continue
             source = strategy.element_source
             sid = id(source)
-            if sid in frames:
+            if sid not in target_source_ids or sid in frames:
                 continue
             if deadline is not None and time.monotonic() >= deadline:
+                return frames, blind, True
+            if not self._await_reserved_resources(_source_driver_resources(source), deadline):
                 return frames, blind, True
             try:
                 frame = screen_of(source)
@@ -1305,28 +1417,29 @@ class StrategyManager:
         index: int,
         cancel_event: threading.Event,
         result_queue: queue.Queue[_LaneEvent],
+        deadline: Optional[float] = None,
     ) -> None:
-        token = _held_frames.set(lane_frames) if lane_frames else None
         try:
             for pos, (rank, strategy) in enumerate(lane.entries):
-                if not lane.park_if_paused(cancel_event, result_queue):
+                if not lane.begin_step(cancel_event, result_queue, deadline):
                     return
                 hit = self._run_lane_step(
-                    lane, rank, strategy, effective_element, use_aoi,
+                    lane, lane_frames, rank, strategy, effective_element, use_aoi,
                     aoi_x, aoi_y, aoi_width, aoi_height, index, cancel_event, result_queue,
                     park_after_hit=pos + 1 < len(lane.entries),
                 )
-                if hit and pos + 1 < len(lane.entries) and not lane.park_if_paused(cancel_event, result_queue):
+                lane.end_step(result_queue)
+                if hit and pos + 1 < len(lane.entries) and not lane.park_if_paused(cancel_event, result_queue, deadline):
                     return
         finally:
-            if token is not None:
-                _held_frames.reset(token)
             lane.finish()
+            self._release_inflight_lane(lane)
             result_queue.put(_LaneEvent(kind="lane_done", lane_id=lane.lane_id))
 
     def _run_lane_step(
         self,
         lane: _LocateLane,
+        lane_frames: dict[int, Any],
         rank: int,
         strategy: LocatorStrategy,
         effective_element: str,
@@ -1340,7 +1453,18 @@ class StrategyManager:
         result_queue: queue.Queue[_LaneEvent],
         park_after_hit: bool = False,
     ) -> bool:
+        # Bind an isolated per-step frame map so changing_screen() in another step cannot drop it,
+        # and capture lazily inside the lane for vision sources not pre-captured on the caller thread.
+        sid = id(strategy.element_source)
+        step_token = None
         try:
+            if _is_vision(strategy) and _is_precapturable_vision(strategy):
+                if sid not in lane_frames:
+                    captured = strategy.element_source.capture()
+                    if captured is not None:
+                        lane_frames[sid] = _copy_frame(captured)
+                if sid in lane_frames:
+                    step_token = _held_frames.set({sid: _copy_frame(lane_frames[sid])})
             status, locate_result = self._evaluate_strategy_locate(
                 strategy, effective_element, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
             )
@@ -1350,6 +1474,9 @@ class StrategyManager:
             else:
                 internal_logger.debug("Cancelled strategy %s raised: %s", type(strategy).__name__, exc)
             return False
+        finally:
+            if step_token is not None:
+                _held_frames.reset(step_token)
         if cancel_event.is_set():
             return False
         if status == "hit" and park_after_hit:
@@ -1424,12 +1551,72 @@ class StrategyManager:
         self._drain_available_events(state, effective_element, text_only)
         return True
 
+    def _revalidate_stale_vision(
+        self,
+        rank: int,
+        lane_id: int,
+        result: LocateResult,
+        state: _ConcurrentState,
+        effective_element: str,
+        use_aoi: bool,
+        aoi_x: Optional[float],
+        aoi_y: Optional[float],
+        aoi_width: Optional[float],
+        aoi_height: Optional[float],
+        index: int,
+    ) -> Optional[LocateResult]:
+        strategy = result.strategy
+        src_res = _source_driver_resources(strategy.element_source)
+        quiesce = [
+            lane for lid, lane in state.lanes.items()
+            if lid != lane_id and not lane.idle_event.is_set() and _resources_conflict(lane.quiescence_resources, src_res)
+        ]
+        if quiesce and not self._await_quiescence(quiesce, state, effective_element, False):
+            return None
+        try:
+            with changing_screen():
+                status, fresh = self._evaluate_strategy_locate(
+                    strategy, effective_element, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+                )
+        except Exception as exc:
+            execution_tracer.log_attempt(strategy, effective_element, "fail", error=str(exc))
+            raise_if_session_dead(exc)
+            state.last_error = exc
+            if _is_blind(exc):
+                state.blind = exc
+            return None
+        if status == "hit" and fresh is not None:
+            execution_tracer.log_attempt(strategy, effective_element, "success")
+            return fresh
+        if status == "outside_aoi":
+            execution_tracer.log_attempt(strategy, effective_element, "fail", error="match outside AOI")
+        return None
+
     def _next_safe_hit(
-        self, state: _ConcurrentState, effective_element: str, text_only: bool
+        self,
+        state: _ConcurrentState,
+        effective_element: str,
+        text_only: bool,
+        use_aoi: bool,
+        aoi_x: Optional[float],
+        aoi_y: Optional[float],
+        aoi_width: Optional[float],
+        aoi_height: Optional[float],
+        index: int,
     ) -> Optional[tuple[int, LocateResult, list[_LocateLane]]]:
         paused_for_quiescence: list[_LocateLane] = []
         while state.ready_hits:
-            _, lane_id, result = state.ready_hits[0]
+            rank, lane_id, result = state.ready_hits[0]
+            if state.screen_epoch > 0 and _is_vision(result.strategy):
+                heapq.heappop(state.ready_hits)
+                fresh = self._revalidate_stale_vision(
+                    rank, lane_id, result, state, effective_element,
+                    use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+                )
+                if fresh is None:
+                    continue
+                heapq.heappush(state.ready_hits, (rank, lane_id, fresh))
+                result = fresh
             conflicting = self._conflicting_lanes(lane_id, result, state)
             if not conflicting:
                 heapq.heappop(state.ready_hits)
@@ -1442,7 +1629,8 @@ class StrategyManager:
     def _raise_locate_timeout(
         self, element: str, effective_element: str, element_type: str, text_only: bool, blind: Optional[Exception]
     ) -> None:
-        cause = TimeoutError(f"Locate timed out after {self.locate_timeout:g}s")
+        timeout_label = f"{self.locate_timeout:g}s" if self.locate_timeout is not None else f"{_ABANDONED_WAIT_S:g}s"
+        cause = TimeoutError(f"Locate timed out after {timeout_label}")
         hint = self._ocr_not_tried_hint(element_type, text_only)
         raise blind or _not_found(element, effective_element, text_only, cause, hint)
 
@@ -1463,11 +1651,46 @@ class StrategyManager:
             )
             return
 
-        pre_captured, pre_blind, pre_timed_out = self._precapture_vision_frames(ranked, deadline)
+        # Pre-capture synchronously only when a frame is already cached in _held_frames or when a
+        # vision source shares driver resources with a higher-priority non-vision lookup (needed so
+        # both can run concurrently on that driver). Independent vision sources capture in their
+        # own worker lane so a slow capture cannot consume the deadline before native lookups run.
+        outer_held = _held_frames.get() or {}
+        precapture_targets: set[int] = set()
+        for rank, strat in ranked:
+            if not _is_precapturable_vision(strat):
+                continue
+            sid = id(strat.element_source)
+            if sid in outer_held:
+                precapture_targets.add(sid)
+                continue
+            vis_res = _source_driver_resources(strat.element_source)
+            if any(
+                not _is_vision(other)
+                and _resources_conflict(vis_res, _source_driver_resources(other.element_source))
+                for other_rank, other in ranked
+                if other_rank < rank
+            ):
+                precapture_targets.add(sid)
+
+        preliminary_lanes = _partition_lanes(ranked, precapture_targets)
+        if len(preliminary_lanes) <= 1:
+            yield from self._locate_sequential(
+                element, effective_element, element_type, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+                deadline=deadline,
+            )
+            return
+
+        pre_captured, pre_blind, pre_timed_out = self._precapture_vision_frames(
+            ranked, precapture_targets, deadline
+        )
         if pre_timed_out or (deadline is not None and time.monotonic() >= deadline):
             self._raise_locate_timeout(element, effective_element, element_type, text_only, pre_blind)
 
-        lanes = _partition_lanes(ranked, set(pre_captured))
+        if set(pre_captured) == precapture_targets:
+            lanes = preliminary_lanes
+        else:
+            lanes = _partition_lanes(ranked, set(pre_captured))
         if deadline is not None and time.monotonic() >= deadline:
             self._raise_locate_timeout(element, effective_element, element_type, text_only, pre_blind)
 
@@ -1497,11 +1720,14 @@ class StrategyManager:
                     for _, strat in lane.entries
                     if _is_vision(strat) and id(strat.element_source) in pre_captured
                 }
+                self._register_inflight_lane(lane)
                 futures.append(executor.submit(
                     self._run_lane, lane, lane_frames, effective_element, use_aoi,
-                    aoi_x, aoi_y, aoi_width, aoi_height, index, cancel_event, result_queue,
+                    aoi_x, aoi_y, aoi_width, aoi_height, index, cancel_event, result_queue, deadline,
                 ))
-            yield from self._stream_parallel_hits(state, effective_element, text_only)
+            yield from self._stream_parallel_hits(
+                state, effective_element, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+            )
         finally:
             cancel_event.set()
             for lane in lanes:
@@ -1516,7 +1742,16 @@ class StrategyManager:
             raise state.blind or _not_found(element, effective_element, text_only, cause, hint)
 
     def _stream_parallel_hits(
-        self, state: _ConcurrentState, effective_element: str, text_only: bool
+        self,
+        state: _ConcurrentState,
+        effective_element: str,
+        text_only: bool,
+        use_aoi: bool,
+        aoi_x: Optional[float],
+        aoi_y: Optional[float],
+        aoi_width: Optional[float],
+        aoi_height: Optional[float],
+        index: int,
     ) -> Generator[LocateResult, None, None]:
         while state.active_lane_ids or state.ready_hits:
             self._drain_available_events(state, effective_element, text_only)
@@ -1524,12 +1759,15 @@ class StrategyManager:
                 if not state.active_lane_ids or not self._wait_for_next_event(state, effective_element, text_only):
                     return
                 continue
-            picked = self._next_safe_hit(state, effective_element, text_only)
+            picked = self._next_safe_hit(
+                state, effective_element, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+            )
             if picked is None:
                 return
             lane_id, result, paused_for_quiescence = picked
             state.yielded = True
             yield result
+            state.screen_epoch += 1
             self._drain_available_events(state, effective_element, text_only)
             state.lanes[lane_id].resume()
             pending_hit_lanes = {lid for _, lid, _ in state.ready_hits}
@@ -1723,6 +1961,8 @@ class StrategyManager:
         blind: Exception | None = None
         for strategy in self.screenshot_strategies:
             try:
+                if not self._await_reserved_resources(_source_driver_resources(strategy.element_source)):
+                    raise OpticsError(Code.E0303, message="Driver busy with an abandoned locate operation")
                 img = strategy.capture()
                 execution_tracer.log_attempt(strategy, "screenshot", "success")
                 return img
@@ -1749,6 +1989,8 @@ class StrategyManager:
         for strategy in self.screenshot_strategies:
             source = strategy.element_source
             try:
+                if not self._await_reserved_resources(_source_driver_resources(source)):
+                    raise OpticsError(Code.E0303, message="Driver busy with an abandoned locate operation")
                 data = source.capture_screenshot_bytes()
                 if data:
                     execution_tracer.log_attempt(strategy, "screenshot_bytes", "success")
