@@ -39,7 +39,16 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 `OPTICS_ALLOWED_HOSTS` lists the host names the server answers besides loopback names. Inside a container the server binds `0.0.0.0`, so without it a web page that rebinds its domain to `127.0.0.1` can reach the API.
 
-To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
+To share the server with one shared secret, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>` or `X-API-Key: <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
+
+To share one `optics serve` across a team with isolated sessions and per-caller limits:
+
+- `OPTICS_API_TOKENS="alice:tok_a,bob:tok_b"` — per-caller credentials (`<caller>:<token>` pairs). Each caller sees and controls only its own sessions (`GET /v1/sessions` and `/v1/sessions/{id}/...`; accessing another caller's session returns `404`).
+- `OPTICS_PROXY_USER_HEADER` & `OPTICS_TRUSTED_PROXIES` — trust an authenticating reverse proxy/gateway header (such as `X-Forwarded-User`) only when the peer IP matches `OPTICS_TRUSTED_PROXIES` (or presents a configured gateway token).
+- `OPTICS_MAX_SESSIONS_PER_CALLER` — maximum concurrent active sessions per caller (`429` when exceeded).
+- `OPTICS_SESSION_IDLE_S` — idle timeout in seconds before inactive sessions are terminated and their slots freed.
+- `OPTICS_RATE_LIMIT_RPM` — sliding-window requests per minute per caller (`429` with `Retry-After`).
+- `OPTICS_MAX_REQUEST_BYTES` — maximum request body size in bytes (`413` when exceeded).
 
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
