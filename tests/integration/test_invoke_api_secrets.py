@@ -1,5 +1,7 @@
 import json
+import socket
 import threading
+import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,13 +15,19 @@ JWT = "the-json-web-token"
 COOKIE = "the-session-cookie"
 REFUSED_COOKIE = "sid-from-another-domain"
 QUOTED_COOKIE = "the-quoted-cookie"
+FOLDED_COOKIE = "the-second-folded-cookie"
+PIN = 12345678
+OTP = 987654321
+USER_TOKEN = "pässwort-of-asha"
+ENCODED_USER_TOKEN = "p%C3%A4sswort-of-asha"
 FORM_TOKEN = "the-form+encoded-token"
 ENCODED_FORM_TOKEN = "the-form%2Bencoded-token"
 FIRST_FORM_TOKEN = "the-first-of-two-tokens"
 CLIENT_SECRET = "cs-written-in-the-file"
 BEARER = "the-bearer-in-the-file"
 NESTED = "the-nested\\refresh-value"
-SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED)
+SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED,
+           FOLDED_COOKIE, str(PIN), str(OTP), USER_TOKEN, ENCODED_USER_TOKEN)
 
 _CONFIG = """\
 driver_sources:
@@ -58,9 +66,10 @@ class _Backend(BaseHTTPRequestHandler):
         self.server.received.append((self.path, dict(self.headers), body))
         answer = {
             "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"jwt": JWT}, "user": {"id": 7},
-            "seen": BEARER, "renewal": {"value": NESTED}, "echo": QUOTED_COOKIE,
+            "seen": BEARER, "renewal": {"value": NESTED}, "echo": QUOTED_COOKIE, "otp": OTP,
         }
-        self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/'))
+        self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/',
+                                                       f"fold=the-first-folded-cookie; Expires=Wed, 21 Oct 2037 07:28:00 GMT, refold={FOLDED_COOKIE}; Path=/"))
 
     def do_GET(self):
         self.server.received.append((self.path, dict(self.headers), {}))
@@ -87,7 +96,7 @@ def _project(tmp_path, port: int) -> None:
             "request": {
                 "method": "POST",
                 "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}"},
-                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer"},
+                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN},
             },
             "expected_result": {
                 "expected_status": 200,
@@ -97,27 +106,42 @@ def _project(tmp_path, port: int) -> None:
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
     }
     collection = {"name": "Demo", "base_url": f"http://127.0.0.1:{port}", "apis": apis}
+    # A call that cannot connect: its error names the URL as requests encoded it.
+    gone = {"name": "Old host", "base_url": f"http://127.0.0.1:{_closed_port()}",
+            "apis": {"profile": {"name": "Profile", "endpoint": "/users/${user_token}/profile", "request": {"method": "GET"}}}}
     (tmp_path / "test_cases").mkdir()
     (tmp_path / "modules").mkdir()
     (tmp_path / "config.yaml").write_text(_CONFIG)
-    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"demo": collection}}}))
-    (tmp_path / "elements.csv").write_text(f"Element_Name,Element_ID\napi_password,{PASSWORD}\n")
+    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"demo": collection, "gone": gone}}}))
+    (tmp_path / "elements.csv").write_text(f"Element_Name,Element_ID\napi_password,{PASSWORD}\nuser_token,{USER_TOKEN}\n")
     (tmp_path / "modules" / "modules.csv").write_text(
         "module_name,module_step,param_1,param_2\n"
         "Sign In,Invoke API,demo.login,store_as=login_response\n"
         "Sign In,Invoke API,demo.oauth,store_as=oauth_response\n"
+        "Read Profile,Invoke API,gone.profile\n"
     )
-    (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nSign in,Sign In\n")
+    (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nSign in,Sign In\nOld host,Read Profile\n")
+
+
+def _closed_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(tmp_path, backend):
     _project(tmp_path, backend.server_port)
 
-    assert run_project(str(tmp_path), use_printer=False) is True
+    run_project(str(tmp_path), use_printer=False)
+
+    suite = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
+    assert suite is not None
+    outcomes = {case.get("name"): (case.find("failure") is not None and case.find("failure").get("code")) for case in suite.findall("testcase")}
+    assert outcomes == {"Sign in": False, "Old host": "E0401"}
 
     (login_path, login_headers, login_body), (oauth_path, oauth_headers, _) = backend.received
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
-        "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer"})
+        "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
     written = {

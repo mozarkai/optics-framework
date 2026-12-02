@@ -1178,7 +1178,9 @@ class FlowControl:
 
     @staticmethod
     def _secret_texts(value: Any, secret: bool = False) -> set[str]:
-        """Each text under a secret-looking name or parent; a ``Bearer <token>`` also yields the token alone."""
+        """Each text or number under a secret-looking name or parent; a ``Bearer <token>`` also yields the token alone."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = str(value)
         if isinstance(value, dict):
             return {text for key, item in value.items() for text in FlowControl._secret_texts(item, secret or is_secret_name(str(key)))}
         if isinstance(value, list):
@@ -1216,7 +1218,8 @@ class FlowControl:
         for answer in (*getattr(response, "history", ()), response):
             raw = getattr(getattr(answer, "raw", None), "headers", None)
             set_cookies = raw.getlist("Set-Cookie") if hasattr(raw, "getlist") else [answer.headers.get("Set-Cookie", "")]
-            cookies.update(text for header in set_cookies for text in self._cookie_value(header.split(";", 1)[0]))
+            # A folded line holds several cookies; an Expires date's comma yields a piece with no value.
+            cookies.update(text for header in set_cookies for piece in header.split(",") for text in self._cookie_value(piece.split(";", 1)[0]))
         return {*self._secret_texts(dict(response.headers)), *self._secret_texts(body), *cookies}
 
     @staticmethod
@@ -1228,11 +1231,11 @@ class FlowControl:
             return []
 
     def _remember_secrets(self, values: set[str], min_length: int) -> None:
-        """Mask each value of at least ``min_length`` in later logs, also as Python and JSON escape it."""
+        """Mask each value of at least ``min_length`` in later logs, also as Python and JSON escape it and as a URL carries it."""
         elements = self._get_or_create_session_elements()
         for value in values:
             if len(value) >= min_length:
-                elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1]})
+                elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1], requests.utils.requote_uri(value)})
         use_secrets(elements.secrets)
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
