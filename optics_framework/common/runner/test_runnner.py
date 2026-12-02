@@ -1307,7 +1307,7 @@ class PytestRunner(Runner):
             self.event_manager
         )
 
-    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None):
+    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, lookups=None):
         self._note_failure(message, code, hint=hint)
         queue_event_sync(
             Event(
@@ -1318,7 +1318,11 @@ class PytestRunner(Runner):
                 message=message,
                 code=code,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, message)},
+                extra={
+                    "session_id": self.session.session_id,
+                    **self._hint_extra(EventStatus.FAIL, message),
+                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                },
             ),
             self.event_manager
         )
@@ -1337,16 +1341,18 @@ class PytestRunner(Runner):
             return utils.call_and_store(self.elements, method, positional, keywords, store_as)[1]
 
         try:
-            stored = fallback.run(param_candidates, attempt, f"keyword '{keyword}'")
+            with keyword_outcome.capture() as outcome:
+                stored = fallback.run(param_candidates, attempt, f"keyword '{keyword}'")
         except Exception as exc:
             failure = exc
+            lookups = outcome.lookup_s
         else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored)
+            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored, outcome.lookup_s)
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, lookups)
 
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None):
+    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1354,14 +1360,18 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.PASS,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **({"stored": json.dumps(stored)} if stored else {})},
+                extra={
+                    "session_id": self.session.session_id,
+                    **({"stored": json.dumps(stored)} if stored else {}),
+                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                },
             ),
             self.event_manager
         )
 
-    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException):
+    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, lookups=None):
         explanation = explain(error)
-        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint)
+        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, lookups)
         _fail(explanation.summary)
 
     def _process_module(
