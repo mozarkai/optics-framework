@@ -992,8 +992,11 @@ class Playwright(DriverInterface):
             # hover waits until the element can take the pointer, as a click does, and leaves the mouse on it.
             await self._as_locator(target).hover(timeout=self.element_timeout_s() * 1000)
         await page.mouse.down()
-        await page.wait_for_timeout(seconds * 1000)
-        await page.mouse.up()
+        try:
+            await page.wait_for_timeout(seconds * 1000)
+        finally:
+            if not page.is_closed():
+                await page.mouse.up()
 
     def drag(self, source: Any, target: Any, event_name=None):
         self._refuse_touch("drag")
@@ -1011,8 +1014,11 @@ class Playwright(DriverInterface):
         start, end = await self._point_in_view(source), await self._point_in_view(target)
         await page.mouse.move(*start)
         await page.mouse.down()
-        await page.mouse.move(*end, steps=_DRAG_STEPS)
-        await page.mouse.up()
+        try:
+            await page.mouse.move(*end, steps=_DRAG_STEPS)
+        finally:
+            if not page.is_closed():
+                await page.mouse.up()
 
     async def _point_in_view(self, located: Any) -> tuple[float, float]:
         if isinstance(located, tuple):
