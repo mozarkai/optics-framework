@@ -137,7 +137,6 @@ class Session:
         if config.remote_caller:
             # A remote caller must not choose where the server writes, so its outputs die with the session.
             config.execution_output_path = os.path.join(self._session_dir, "output")
-            os.makedirs(config.execution_output_path)
         self.config_handler = ConfigHandler(config)
         self.config = self.config_handler.config
         self.test_cases = test_cases

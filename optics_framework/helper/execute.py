@@ -13,7 +13,7 @@ import yaml
 from pydantic import BaseModel, field_validator
 from pathlib import Path
 from optics_framework.api import ActionKeyword, AppManagement, Verifier
-from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, resolve_config_file
+from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, prepare_execution_output, resolve_config_file
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
@@ -770,8 +770,8 @@ class BaseRunner:
         # Load templates after config is set
         self._load_templates()
 
-        # Ensure logging is configured before any test execution
-        initialize_handlers(self.config)
+        # Setup errors can be logged before a session exists.
+        _initialize_project_logging(self.config)
 
         self._filter_and_build_execution_queue()
         self._setup_session()
@@ -1100,3 +1100,14 @@ def dryrun_main(
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
     if _has_failed_results(results):
         sys.exit(1)
+
+
+def _initialize_project_logging(config: Config) -> None:
+    try:
+        if config.file_log and config.execution_output_path is not None:
+            prepare_execution_output(config)
+        initialize_handlers(config)
+    except OpticsError as error:
+        abort_with_panel([error.summary], error.code.value)
+    except OSError as error:
+        abort_with_panel([f"Could not initialize file logging: {error}"], Code.E0501.value)

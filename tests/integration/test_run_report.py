@@ -242,3 +242,82 @@ def test_run_project_on_a_run_that_cannot_start_returns_false_with_its_report(tm
     assert run_project(str(tmp_path), use_printer=False) is False
     cases, _ = _report(tmp_path)
     assert cases["TC One"].find("error").get("code") == "E0102"
+
+
+@pytest.mark.parametrize("file_log", ["false", "true"])
+def test_execute_rejects_a_file_as_its_configured_output_directory(tmp_path, monkeypatch, cli, file_log):
+    monkeypatch.setenv("COLUMNS", "300")
+    output = tmp_path / "results"
+    output.write_text("existing file", encoding="utf-8")
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + f"execution_output_path: ./results\nfile_log: {file_log}\n")
+
+    result = cli("execute", str(tmp_path), "--output", "plain")
+
+    assert result.returncode == 1
+    assert "Cannot start: E0501" in result.stderr
+    assert str(output) in result.stderr
+    assert output.read_text(encoding="utf-8") == "existing file"
+
+
+@pytest.mark.parametrize("file_log", ["false", "true"])
+def test_execute_reports_a_malformed_output_path_safely(tmp_path, cli, file_log):
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + (
+        'execution_output_path: "bad\\0path"\n' + f"file_log: {file_log}\n"
+    ))
+
+    result = cli("execute", str(tmp_path), "--output", "plain")
+
+    assert result.returncode == 1
+    assert "Cannot start: E0501" in result.stderr
+    assert r"bad\x00path" in result.stderr
+    assert "\0" not in result.stderr
+
+
+@pytest.mark.parametrize(("log_setting", "log_file"), [
+    ("execution_output_path: ./results/startup\n", "results/startup/internal_logs.log"),
+    ("log_path: ./logs/startup.log\n", "logs/startup.log"),
+])
+@pytest.mark.parametrize("command", ["execute", "dry_run"])
+def test_logs_an_invalid_selection_before_session_start(tmp_path, monkeypatch, cli, command, log_setting, log_file):
+    monkeypatch.chdir(tmp_path)
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + (
+        f"{log_setting}file_log: true\nlog_level: DEBUG\n"
+    ))
+
+    result = cli(command, str(tmp_path), "--output", "plain", "--include", "Unknown")
+
+    assert result.returncode == 3
+    assert "Cannot start: E0702" in result.stderr
+    log = (tmp_path / log_file).read_text(encoding="utf-8")
+    assert "include 'Unknown' matches no test case" in log
+    assert not (tmp_path / "execution_output").exists()
+
+
+def test_execute_reports_an_unusable_startup_log_directory(tmp_path, monkeypatch, cli):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COLUMNS", "300")
+    log_dir = tmp_path / "logs"
+    log_dir.write_text("existing file", encoding="utf-8")
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + "file_log: true\n")
+
+    result = cli("execute", str(tmp_path), "--output", "plain")
+
+    assert result.returncode == 1
+    assert "Cannot start: E0501" in result.stderr
+    assert repr(str(log_dir)) in result.stderr
+    assert log_dir.read_text(encoding="utf-8") == "existing file"
+
+
+def test_execute_reports_to_an_existing_configured_output_directory(tmp_path, cli):
+    output = tmp_path / "results"
+    output.mkdir()
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + (
+        "execution_output_path: ./results\nfile_log: true\nlog_level: DEBUG\n"
+    ))
+
+    result = cli("execute", str(tmp_path), "--output", "plain")
+
+    assert result.returncode == 0, result.stderr
+    report = ET.parse(output / "junit_output.xml")  # nosec B314
+    assert [(case.get("name"), case.get("status")) for case in report.iter("testcase")] == [("TC One", "PASS")]
+    assert "Executing with runner_type" in (output / "internal_logs.log").read_text(encoding="utf-8")

@@ -345,6 +345,20 @@ def deep_merge(c1: Config, c2: Config) -> Config:
     return Config(**merged_dict)
 
 
+def prepare_execution_output(config: Config) -> str:
+    """Create the configured or default output directory and return its path."""
+    path = config.execution_output_path
+    if path is None:
+        base_dir = config.project_path if config.project_path is not None else os.getcwd()
+        path = os.path.join(base_dir, "execution_output")
+    try:
+        os.makedirs(path, exist_ok=True)
+    except (OSError, ValueError) as error:
+        display_path = f"'{path}'" if path.isprintable() else repr(path)
+        raise OpticsError(Code.E0501, message=f"Could not create execution_output_path {display_path}.") from error
+    return path
+
+
 class ConfigHandler:
     """Holds a project's resolved configuration.
 
@@ -364,16 +378,7 @@ class ConfigHandler:
 
     def __init__(self, config: Config):
         self.project_name: Optional[str] = None
-        if config.execution_output_path is None:
-            if config.project_path is not None:
-                config.execution_output_path = os.path.join(
-                    config.project_path, "execution_output"
-                )
-            else:
-                config.execution_output_path = os.path.join(
-                    os.getcwd(), "execution_output"
-                )
-            os.makedirs(config.execution_output_path, exist_ok=True)
+        config.execution_output_path = prepare_execution_output(config)
 
         self.config: Config = config
         self._enabled_configs: Dict[str, List[str]] = {}
