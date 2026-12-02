@@ -378,7 +378,7 @@ class RobotGenerator(TestFrameworkGenerator):
     @staticmethod
     def _fixture_setting(label: str, calls: list[str]) -> str:
         cells = [r"\AND" if call == "AND" else _robot_cell(call) for call in calls]
-        if len(cells) > 1:
+        if cells:
             cells.insert(0, "BuiltIn.Run Keywords")
         return "    ".join([label, *cells])
 
