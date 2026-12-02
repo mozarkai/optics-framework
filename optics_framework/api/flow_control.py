@@ -14,7 +14,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, holding_logs_for_secret, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
@@ -1109,17 +1109,24 @@ class FlowControl:
         resolved_headers = self._resolve_placeholders(headers)
 
         body = self._resolve_placeholders(api_def.request.body)
+        self._remember_secrets(self._sent_secrets(resolved_headers, body), MIN_SECRET_LENGTH)
         return full_url, resolved_headers, body
 
     def _resolve_placeholders(self, data: Any) -> Any:
         """Recursively resolves ${...} placeholders in strings, dicts, or lists."""
         if isinstance(data, str):
-            return utils.substitute_vars(data, lambda ref: self._resolve_param(f"${{{ref.name}}}"))
+            return utils.substitute_vars(data, self._placeholder_value)
         if isinstance(data, dict):
             return {k: self._resolve_placeholders(v) for k, v in data.items()}
         if isinstance(data, list):
             return [self._resolve_placeholders(i) for i in data]
         return data
+
+    def _placeholder_value(self, ref: utils.VarRef) -> str:
+        """The value of ``${name}``, masked from now on when ``name`` reads as a secret, whatever field it fills."""
+        value = self._resolve_param(f"${{{ref.name}}}")
+        register_secret(self._get_or_create_session_elements().secrets, ref.name, value)
+        return value
 
     def _execute_request(
     self, url: str, headers: dict, body: Optional[Any], method: str
@@ -1142,6 +1149,7 @@ class FlowControl:
                 method, url, headers=headers, json=body, timeout=30
             )
             time_taken = response.elapsed.total_seconds() * 1000
+            self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
 
             if api_log_dir and api_log_file_path is not None:
                 self._write_api_log(
@@ -1162,6 +1170,46 @@ class FlowControl:
         except requests.RequestException as e:
             internal_logger.error(f"API request to {url} failed: {e}")
             raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
+
+    # A value the server chooses must be this long to be masked everywhere, so "Bearer" or "true" under a secret-looking key stays readable.
+    LEARNED_SECRET_MIN_LENGTH = 8
+
+    @staticmethod
+    def _secret_texts(value: Any, secret: bool = False) -> set[str]:
+        """Each text in ``value`` under a secret-looking name, or under a parent with one. A number stays out: masking ``3600`` everywhere would hide too much."""
+        if isinstance(value, dict):
+            return {text for key, item in value.items() for text in FlowControl._secret_texts(item, secret or is_secret_name(str(key)))}
+        if isinstance(value, list):
+            return {text for item in value for text in FlowControl._secret_texts(item, secret)}
+        return {value} if secret and isinstance(value, str) else set()
+
+    @staticmethod
+    def _sent_secrets(headers: dict, body: Any) -> set[str]:
+        """What a request sends under a secret-looking name, and its cookies: a cookie is a session whatever its name."""
+        cookies = (pair.partition("=")[2].strip() for name, value in headers.items() if name.lower() == "cookie" for pair in str(value).split(";"))
+        return {*FlowControl._secret_texts(headers), *FlowControl._secret_texts(body), *cookies}
+
+    def _received_secrets(self, response: requests.Response) -> set[str]:
+        """What a response holds under a secret-looking header or field, at any depth, and each cookie it sets.
+
+        Cookies come from the raw ``Set-Cookie`` headers, redirects included, since the cookie jar
+        drops a cookie it refuses (a ``Domain`` that does not match) while its header still reaches the logs.
+        """
+        body = self._response_body(response)
+        if isinstance(body, str) and "x-www-form-urlencoded" in response.headers.get("Content-Type", ""):
+            body = dict(parse_qsl(body))
+        cookies = set()
+        for answer in (*getattr(response, "history", ()), response):
+            raw = getattr(getattr(answer, "raw", None), "headers", None)
+            set_cookies = raw.getlist("Set-Cookie") if hasattr(raw, "getlist") else [answer.headers.get("Set-Cookie", "")]
+            cookies.update(header.split(";", 1)[0].partition("=")[2].strip() for header in set_cookies)
+        return {*self._secret_texts(dict(response.headers)), *self._secret_texts(body), *cookies}
+
+    def _remember_secrets(self, values: set[str], min_length: int) -> None:
+        """Mask each of ``values`` at least ``min_length`` long in every later log and report of this session."""
+        elements = self._get_or_create_session_elements()
+        elements.secrets.update(value for value in values if len(value) >= min_length)
+        use_secrets(elements.secrets)
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
@@ -1289,12 +1337,13 @@ class FlowControl:
 
     def _extract_values_from_response(self, response_data, extract_paths):
         """Extracts values from response data using specified paths."""
+        elements = self._get_or_create_session_elements()
         for element_name, path in extract_paths.items():
-            self._extract_and_store_single_value(response_data, element_name, path)
-
-        internal_logger.debug(
-            f"Current session elements after extraction: {self.session.elements}"
-        )
+            # A token is logged as it is stored; hold those lines until it is a known secret.
+            with holding_logs_for_secret(element_name):
+                self._extract_and_store_single_value(response_data, element_name, path)
+                for value in elements.get_element(element_name) or ():
+                    register_secret(elements.secrets, element_name, value)
 
     def _extract_and_store_single_value(self, response_data, element_name: str, path: str):
         """Extracts a single value and stores it in session elements."""
