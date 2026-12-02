@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import functools
+import importlib
 import json
 import os
 import pathlib
@@ -241,7 +242,10 @@ def _ocr_engines():
 
 @pytest.mark.parametrize("engine, module", _ocr_engines())
 def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, engine, module):
-    pytest.importorskip(module)
+    if os.environ.get("CI"):
+        importlib.import_module(module)
+    else:
+        pytest.importorskip(module)
     config = CONFIG + f"text_detection:\n  - {engine}:\n      enabled: true\n"
     canvas = (FIXTURE / "canvas.html").as_uri()
     drawn = _project(tmp_path / "drawn", [
