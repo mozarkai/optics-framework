@@ -416,9 +416,8 @@ class Verifier:
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         try:
             seconds, rule = int(timeout), checked_rule(rule)
-            self._popup_step("validate_screen", elements, lambda: self._assert_common(
-                elements, seconds, rule, event_name, False, method_name="assert_presence"))
-            return True
+            return bool(self._popup_step("validate_screen", elements, lambda: self._assert_common(
+                elements, seconds, rule, event_name, False, method_name="assert_presence")))
         except OpticsError as e:
             if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
                 raise
