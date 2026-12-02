@@ -510,7 +510,9 @@ def test_zoomed_iphone_waits_for_a_sliding_button_to_settle(tmp_path):
     driver = Playwright({"capabilities": {"browser": "webkit", "device": "iPhone 15", "headless": True}})
     try:
         driver.launch_app(page.as_uri())
-        driver.execute_script("() => { document.getElementById('slide').style.left = '220px'; }")
+        driver.execute_script(
+            "() => { const el = document.getElementById('slide'); getComputedStyle(el).left; el.style.left = '220px'; }"
+        )
         button = driver.page.locator("#slide")
         driver.press_element(button)
         assert driver.get_text_element(button) == "Tapped settled"
