@@ -1238,7 +1238,7 @@ class Optics:
         )
 
     @keyword("Get Interactive Elements")
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
+    def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> List:
         """
         Get interactive elements on the screen.
 
@@ -1249,7 +1249,7 @@ class Optics:
             - "inputs": Only input/text field elements
             - "images": Only image elements
             - "text": Only text elements
-            Can be combined: ["buttons", "inputs"]
+            Can be combined: ["buttons", "inputs"], or as one string: "buttons,inputs"
         :param compact: When True, return only actionable elements (folded labels,
             with an ``act`` list) plus read-only text, as
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}``.

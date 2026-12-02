@@ -536,7 +536,7 @@ class Verifier:
         utils.scale_interactive_element_bounds(elements, self.element_source, screenshot_np)
         return elements
 
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
+    def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> list:
         """
         Retrieves a list of interactive elements on the current screen.
 
