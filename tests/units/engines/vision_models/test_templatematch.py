@@ -240,6 +240,7 @@ class TestTemplateCache:
         for name, pos, shape in [
             ("a.png", (10, 10), (20, 20, 3)),
             ("b.png", (10, 60), (20, 20, 3)),
+            ("grows.png", (60, 60), (24, 24, 3)),  # 1728 BGR -> 2304 w/ gray (> 2000)
             ("huge.png", (60, 10), (30, 30, 3)),  # 2700 BGR bytes > 2000 budget
         ]:
             tpl = noise(rng, *shape)
@@ -269,3 +270,8 @@ class TestTemplateCache:
 
         helper.find_element(frame, "huge.png")
         assert loads["huge.png"] == 2  # Never cached.
+
+        # 1728 BGR bytes fits initially, then grows to 2304 bytes with gray and is reconciled.
+        assert helper.find_element(frame, "grows.png") is not None
+        helper.find_element(frame, "grows.png")
+        assert loads["grows.png"] == 2
