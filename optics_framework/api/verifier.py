@@ -9,6 +9,7 @@ from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
 from optics_framework.common.runner.step_params import resolve_scalar_param
 from optics_framework.common.strategies import LocateResult, StrategyManager, checked_rule
+from optics_framework.common.text_match import normalized
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -20,6 +21,11 @@ _GONE_POLL_S = 0.5
 def _one_line_ending(text: str) -> str:
     """A Windows field reports CRLF where a suite writes \\n."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _comparable(text: str) -> str:
+    """Text as ``Assert Text`` compares it: normalized as a text locator matches, so a page's ``&nbsp;`` equals a typed space."""
+    return normalized(_one_line_ending(text))
 
 
 def _is_miss(error: OpticsError) -> bool:
@@ -174,7 +180,8 @@ class Verifier:
         Waits until the element's text, or a field's value, equals ``expected``, failing the step if it never does.
 
         :param element: The element to read (Text, XPath or CSS locator).
-        :param expected: The text to expect. Surrounding spaces are ignored on both sides; with an ``@:``
+        :param expected: The text to expect. Surrounding spaces are ignored on both sides, and both texts
+            are NFKC-normalized as a text locator's are, so a non-breaking space matches a space; with an ``@:``
             prefix it is compared without the prefix and both texts are masked in the error.
         :param timeout: The time to wait for the text in seconds.
         :param event_name: The name of the event associated with the check, if any.
@@ -187,11 +194,11 @@ class Verifier:
     def _wait_for_text(self, element: str, expected: str, timeout: float) -> None:
         sensitive = expected.startswith(SENSITIVE_PREFIX)
         written = utils.strip_sensitive_prefix(expected).strip()
-        want = _one_line_ending(written)
+        want = _comparable(written)
         deadline = time.monotonic() + timeout
         while True:
             actual, result, miss = self._read_text(element, max(deadline - time.monotonic(), self._TEXT_MIN_LOOKUP_S))
-            if actual is not None and _one_line_ending(actual.strip()) == want:
+            if actual is not None and _comparable(actual) == want:
                 return
             if time.monotonic() >= deadline:
                 raise self._text_failure(element, written, sensitive, actual, result, miss)

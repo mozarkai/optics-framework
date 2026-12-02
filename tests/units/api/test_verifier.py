@@ -113,6 +113,17 @@ class TestAssertText:
     def test_text_that_does_not_match(self, verifier, expected, message):
         expect_failure(lambda: verifier(Node("PIN", SUBMIT, value="4321")).assert_text("PIN", expected, timeout="0"), Code.E0401, message)
 
+    @pytest.mark.parametrize(("shown", "expected"), [
+        pytest.param("Price:\xa0₹1,299.00", "Price: ₹1,299.00", id="a non-breaking space"),
+        pytest.param("Order ４２", "Order 42", id="full-width digits"),
+    ])
+    def test_text_a_locator_would_match(self, verifier, shown, expected):
+        verifier(Node("Price", SUBMIT, value=shown)).assert_text("Price", expected, timeout="0")
+
+    def test_text_that_does_not_match_shows_the_element_text_as_it_is(self, verifier):
+        expect_failure(lambda: verifier(Node("Price", SUBMIT, value="Price:\xa0₹1")).assert_text("Price", "Price: ₹2", timeout="0"),
+              Code.E0401, "Element 'Price' shows 'Price:\xa0₹1' but expected 'Price: ₹2'.")
+
     def test_text_only_ocr_reads(self, verifier):
         expect_failure(lambda: verifier(Node("DELHI", SUBMIT, ocr=True), ocr=True).assert_text("DELHI", "DELHI", timeout="0"),
               Code.E0401, "Cannot read the text of 'DELHI': it was found only by OCR or image.")
