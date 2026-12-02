@@ -689,21 +689,26 @@ def _schedule(work) -> None:
         hook()
 
 
-async def _finish_start_cleanups(timeout: float | None = None) -> None:
+async def _finish_start_cleanups() -> None:
     """Wait for cancelled starts' workers to finish. Nothing to do returns at once.
 
-    The wait is bounded by ``timeout`` or ``OPTICS_START_CLEANUP_TIMEOUT_S`` (30 seconds). That
-    bounds the lifespan wait, not process exit. Tasks still running are left running: cancelling
-    one would not stop its worker, and the worker still closes what it built. Shutdown then closes
-    every session already in the registry.
+    The wait is bounded by ``OPTICS_START_CLEANUP_TIMEOUT_S`` (30 seconds). That bounds the
+    lifespan wait, not process exit. Tasks still running are left running: cancelling one would
+    not stop its worker, and the worker still closes what it built. Shutdown then closes every
+    session already in the registry.
     """
     tasks = {task for task in _cleanup_tasks if not task.done()}
     if not tasks:
         return
     if _on_shutdown_waiting is not None:
         _on_shutdown_waiting()
-    limit = _cleanup_timeout_s() if timeout is None else timeout
-    done, pending = await asyncio.wait(tasks, timeout=limit)
+    limit = _cleanup_timeout_s()
+    try:
+        async with asyncio.timeout(limit):
+            done, pending = await asyncio.wait(tasks)
+    except TimeoutError:
+        done = {task for task in tasks if task.done()}
+        pending = tasks - done
     for task in done:
         if task.cancelled():
             continue
@@ -928,31 +933,30 @@ class StartOperation:
         if not self._claim_worker():
             return
         try:
-            with session_owner(caller):
-                with publishing(self.allow):
-                    try:
-                        session_id = session_manager.create_session(
-                            session_config,
-                            test_cases=None,
-                            modules=modules,
-                            elements=elements,
-                            apis=apis,
-                            templates=templates,
-                        )
-                    except StartNotKept as rejected:
-                        self._session = rejected.session
-                        self._session_id = rejected.session.session_id
-                        self._published = rejected.published
-                        self._close()
-                        self._finish_cleanup()
-                        self._deliver(None)
-                        return
-                    except SessionNotPublished as exc:
-                        self._fail(exc)
-                        return
-                    except Exception as exc:
-                        self._fail(exc)
-                        return
+            with session_owner(caller), publishing(self.allow):
+                try:
+                    session_id = session_manager.create_session(
+                        session_config,
+                        test_cases=None,
+                        modules=modules,
+                        elements=elements,
+                        apis=apis,
+                        templates=templates,
+                    )
+                except StartNotKept as rejected:
+                    self._session = rejected.session
+                    self._session_id = rejected.session.session_id
+                    self._published = rejected.published
+                    self._close()
+                    self._finish_cleanup()
+                    self._deliver(None)
+                    return
+                except SessionNotPublished as exc:
+                    self._fail(exc)
+                    return
+                except Exception as exc:
+                    self._fail(exc)
+                    return
             if self._take_back_now(session_id):
                 self._close()
                 self._finish_cleanup()
@@ -2176,7 +2180,8 @@ def _sessions_for(caller: str) -> int:
 
 def finish_revocation_cleanup() -> None:
     """Wait for driver teardown that revocation already removed from the registry."""
-    for thread in list(_revoke_threads):
+    # Joined threads are discarded, so this walks a snapshot rather than the live set.
+    for thread in [*_revoke_threads]:
         thread.join(5)
         if not thread.is_alive():
             _revoke_threads.discard(thread)
@@ -2207,7 +2212,8 @@ def _close_revoked_later(taken: list[Session]) -> None:
 
 def _end_revoked(callers: set[str], drop_unowned: bool) -> None:
     taken: list[Session] = []
-    for session in list(session_manager.sessions.values()):
+    # take() removes from the registry, so this walks a snapshot rather than the live map.
+    for session in [*session_manager.sessions.values()]:
         owner = getattr(session, "caller_id", None)
         if owner in callers or (drop_unowned and not owner):
             session.mark_revoked()

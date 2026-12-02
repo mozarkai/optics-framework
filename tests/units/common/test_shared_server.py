@@ -1209,7 +1209,8 @@ async def test_a_cleanup_timeout_leaves_the_worker_running_and_keeps_the_reserva
         assert await asyncio.to_thread(entered.wait, 5)
         first.cancel()
         assert await asyncio.to_thread(scheduled.wait, 5)
-        await expose_api._finish_start_cleanups(timeout=0)
+        monkeypatch.setattr(expose_api, "_cleanup_timeout_s", lambda: 0)
+        await expose_api._finish_start_cleanups()
         task = next(iter(expose_api._cleanup_tasks))
         assert not task.done()
         assert task.cancelling() == 0

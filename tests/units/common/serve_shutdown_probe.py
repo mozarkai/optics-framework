@@ -65,10 +65,10 @@ def _install_timing() -> None:
 
     real_finish = expose_api._finish_start_cleanups
 
-    async def finish(timeout=None):
+    async def finish():
         mark("LIFESPAN_CLEANUP_START")
         try:
-            await real_finish(timeout)
+            await real_finish()
         finally:
             mark("LIFESPAN_CLEANUP_END")
 
