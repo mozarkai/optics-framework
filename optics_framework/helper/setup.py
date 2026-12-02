@@ -1,7 +1,9 @@
+import os
 import re
 import subprocess  # nosec B404
 import threading
 from collections import deque
+from collections.abc import Mapping
 import json
 from importlib.metadata import PackageNotFoundError, distribution, version
 from typing import Deque, Dict, List, Optional
@@ -477,16 +479,25 @@ _TAIL_LINES = 15
 _SUBPROCESS_TEXT_KWARGS: dict[str, str] = {"encoding": "utf-8", "errors": "replace"}
 
 
-def _run_capture(cmd: List[str]) -> None:
+def _subprocess_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Build a child environment preserving ``os.environ`` and caller overrides while forcing UTF-8 stdio."""
+    merged = dict(os.environ)
+    merged["PYTHONIOENCODING"] = "utf-8"
+    if env is not None:
+        merged.update(env)
+    return merged
+
+
+def _run_capture(cmd: List[str], *, env: Mapping[str, str] | None = None) -> None:
     """Run cmd capturing all output (TUI path, where printing is swallowed).
 
     Raises CalledProcessError carrying e.stderr/e.stdout on failure."""
     subprocess.run(  # nosec B603
         cmd, capture_output=True, text=True, check=True, shell=False,
-        **_SUBPROCESS_TEXT_KWARGS)
+        env=_subprocess_env(env), **_SUBPROCESS_TEXT_KWARGS)
 
 
-def _run_streaming(cmd: List[str]) -> None:
+def _run_streaming(cmd: List[str], *, env: Mapping[str, str] | None = None) -> None:
     """Run cmd echoing its merged output to the console live (CLI path), so long
     installs show pip's progress instead of minutes of silence.
 
@@ -495,7 +506,8 @@ def _run_streaming(cmd: List[str]) -> None:
     tail: Deque[str] = deque(maxlen=_TAIL_LINES)
     process = subprocess.Popen(  # nosec B603
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, shell=False, **_SUBPROCESS_TEXT_KWARGS)
+        text=True, bufsize=1, shell=False, env=_subprocess_env(env),
+        **_SUBPROCESS_TEXT_KWARGS)
     for line in process.stdout:
         if line.lstrip().startswith("Requirement already satisfied"):
             continue

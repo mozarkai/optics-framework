@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import io
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -176,3 +178,80 @@ class TestSubprocessEncoding:
             assert message.startswith("Installation failed:")
             assert "already-here" not in message
             assert expected_in_message in message
+
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_python_child_emits_utf8_and_preserves_env_without_utf8_mode(self, monkeypatch, tmp_path, stream):
+        monkeypatch.delenv("PYTHONUTF8", raising=False)
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+        monkeypatch.setenv("OPTICS_TEST_PARENT_VAR", "inherited-value")
+
+        script_path = tmp_path / "utf8_child.py"
+        script_path.write_text(
+            "import os, sys\n"
+            "print(f'stdio={sys.stdout.encoding}|parent={os.environ.get(\"OPTICS_TEST_PARENT_VAR\")}|text=André')\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        env = Environment(kind=EnvKind.VENV, python=sys.executable, prefix=str(tmp_path), has_pip=True, writable=True)
+        monkeypatch.setattr(setup, "detect", lambda: env)
+        monkeypatch.setattr(
+            setup, "plan_install",
+            lambda _env, _specs: InstallPlan([sys.executable, "-X", "utf8=0", str(script_path)]),
+        )
+
+        out_stream = _RestrictedStream("cp1252")
+        if stream:
+            monkeypatch.setattr(sys, "stdout", out_stream)
+
+        ok, message = install_extras(_reqs("Appium"), stream=stream)
+        expected = "stdio=utf-8|parent=inherited-value|text=André"
+        assert ok is False
+        assert expected in message
+        if stream:
+            assert expected in out_stream.getvalue()
+        assert os.environ.get("PYTHONIOENCODING") is None
+
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_subprocess_merges_explicit_env_for_capture_and_streaming(self, monkeypatch, tmp_path, stream):
+        monkeypatch.setenv("OPTICS_TEST_PARENT_VAR", "inherited-value")
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+
+        script_path = tmp_path / "env_child.py"
+        script_path.write_text(
+            "import os, sys\n"
+            "print(f'parent={os.environ.get(\"OPTICS_TEST_PARENT_VAR\")}|custom={os.environ.get(\"OPTICS_TEST_CUSTOM\")}|io={os.environ.get(\"PYTHONIOENCODING\")}')\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        if stream:
+            monkeypatch.setattr(sys, "stdout", _RestrictedStream("cp1252"))
+        runner = setup._run_streaming if stream else setup._run_capture
+        cmd = [sys.executable, str(script_path)]
+        custom_env = {"OPTICS_TEST_CUSTOM": "custom-value"}
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            runner(cmd, env=custom_env)
+        captured = (exc.value.stdout or "") + (exc.value.output or "")
+        assert "parent=inherited-value|custom=custom-value|io=utf-8" in captured
+        assert os.environ.get("PYTHONIOENCODING") is None
+
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_subprocess_preserves_explicit_pythonioencoding_override(self, monkeypatch, tmp_path, stream):
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+
+        script_path = tmp_path / "override_child.py"
+        script_path.write_text(
+            "import os, sys\n"
+            "print(f'io={os.environ.get(\"PYTHONIOENCODING\")}')\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        if stream:
+            monkeypatch.setattr(sys, "stdout", _RestrictedStream("cp1252"))
+        runner = setup._run_streaming if stream else setup._run_capture
+        cmd = [sys.executable, str(script_path)]
+        override_env = {"PYTHONIOENCODING": "ascii"}
+        with pytest.raises(subprocess.CalledProcessError) as exc:
+            runner(cmd, env=override_env)
+        captured = (exc.value.stdout or "") + (exc.value.output or "")
+        assert "io=ascii" in captured
+        assert os.environ.get("PYTHONIOENCODING") is None
