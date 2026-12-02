@@ -102,3 +102,14 @@ def test_a_text_locator_finds_android_field_by_hint(source, strict):
     src = source(strict=strict, page=hint_page)
     assert src.locate("Email address").rect == {"x": 10, "y": 20, "width": 490, "height": 80}
     assert src.check_elements(["Email address"]) == [True]
+
+
+def test_a_text_locator_finds_android_field_by_padded_hint(source):
+    padded_page = (
+        '<hierarchy rotation="0">'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint=" Email address " clickable="true" bounds="[10,20][500,100]"/>'
+        "</hierarchy>"
+    )
+    src = source(strict=True, page=padded_page)
+    assert src.locate("Email address").rect == {"x": 10, "y": 20, "width": 490, "height": 80}
