@@ -138,6 +138,8 @@ class Runner:
             strategy_manager = self._strategy_manager()
             if config.capture_dir is not None:
                 self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
+            if not self.session.error_definitions or not self.session.error_definitions.get_all():
+                return None
             page_source, timestamp, source = self._read_final_page_source(strategy_manager)
             return self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path, source)
         except Exception as e:
@@ -1171,21 +1173,27 @@ class TestRunner(Runner):
                 execution_logger.info(line)
         self.result_printer.stop_live()
 
-    def _read_final_page_source(
-        self, strategy_manager: StrategyManager,
-    ) -> tuple[Optional[str], Optional[str], Optional[ElementSourceInterface]]:
-        page_source, timestamp, source = super()._read_final_page_source(strategy_manager)
-        output_dir = self.session.config.capture_dir
-        if output_dir is None or page_source is None:
-            return page_source, timestamp, source
+    def _save_end_of_run_pagesource(
+        self, strategy_manager: StrategyManager, output_dir: str | None
+    ) -> tuple[Optional[str], Optional[str]]:
+        """The final page source for error detection, saved masked only when captures are on."""
+        if not strategy_manager.pagesource_strategies:
+            return None, None
         try:
+            page_source, timestamp = strategy_manager.capture_pagesource()
+            if output_dir is None:
+                return page_source, timestamp
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
             save(mask_secrets(page_source), timestamp, output_dir)
-        except OSError as error:
-            internal_logger.warning("End-of-run page source could not be saved: %s", error)
-        return page_source, timestamp, source
+            internal_logger.debug("End-of-run page source saved.")
+            return page_source, timestamp
+        except Exception as e:
+            internal_logger.warning("End-of-run page source skipped: %s", e)
+            return None, None
 
     async def _publish_final_screen(self) -> None:
+        if self._screen_readable() and self.session.config.capture_dir is not None:
+            self._save_end_of_run_pagesource(self._strategy_manager(), self.session.config.capture_dir)
         event = self._capture_end_of_run_artifacts()
         if event is not None:
             await queue_event(event, self.event_manager)
