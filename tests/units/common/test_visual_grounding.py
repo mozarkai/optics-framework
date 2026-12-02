@@ -179,6 +179,28 @@ class TestVisualGroundingStrategy:
             next(lookup)
         assert caught.value.code == Code.E0801
 
+    def test_visual_lookup_tries_a_later_source_after_capture_failure(self):
+        class FailingCaptureSource(PhoneSource):
+            def capture(self):
+                raise OpticsError(Code.E0303, message="first source cannot capture")
+
+        phone = Phone([])
+        first = FailingCaptureSource(phone, PhoneDriver(phone))
+        second = PhoneSource(phone, PhoneDriver(phone))
+        model = _GroundingModel(_match())
+        manager = StrategyManager(
+            InstanceFallback([first, second]),
+            text_detection=None,
+            image_detection=None,
+            llm_provider=lambda: model,
+        )
+
+        results = list(manager.locate("visual:the blue Pay button"))
+
+        assert len(results) == 1
+        assert results[0].value == (40, 40)
+        assert len(model.calls) == 1
+
     def test_regular_locators_do_not_call_the_visual_model(self):
         phone = Phone([Node("Submit", (50, 50))])
         manager, model, _ = _manager(_match(), phone=phone)
