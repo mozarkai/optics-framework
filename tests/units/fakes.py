@@ -18,6 +18,7 @@ from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common.text_interface import TextInterface
+from optics_framework.common import utils
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
 from optics_framework.helper.execute import build_linked_list
 
@@ -130,7 +131,10 @@ class Phone:
         self.lookups.append(text)
         if self.gone:
             raise SessionGone("the session was ended by the server")
-        matches = [node for node in self.shown() if node.text == text and not node.ocr]
+        if utils.determine_element_type(text) == "Class":
+            matches = [node for node in self.shown() if node.kind == text and not node.ocr]
+        else:
+            matches = [node for node in self.shown() if node.text == text and not node.ocr]
         return matches[index] if index < len(matches) else None
 
     def tap(self, x, y):
