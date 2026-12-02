@@ -12,7 +12,7 @@ from rich.table import Table
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common import screen_snapshot
 from optics_framework.common.config_handler import Config, config_from, load_project_yaml, resolve_config_file
-from optics_framework.common.error import Code, OpticsError, explain
+from optics_framework.common.error import Code, OpticsError, explain, plain
 from optics_framework.common.factories import TextFactory
 from optics_framework.common.logging_config import console_logs_to_stderr
 from optics_framework.common.image_decode import decode_image
@@ -48,8 +48,16 @@ def _project_config(folder: Path) -> Config:
     return config
 
 
-def _engines(config: Config) -> list[tuple[str, Any]]:
-    """Each enabled text_detection entry of the project, built on its own so each is scored apart."""
+def _build(name: str, details: Any) -> tuple[Any, str]:
+    """An engine and no error, or no engine and why it could not start."""
+    try:
+        return TextFactory.get_driver([{name: details.model_dump()}]).instances[0], ""
+    except Exception as exc:  # noqa: BLE001 - an engine that cannot start must not stop the others from being scored
+        return None, f"could not start: {plain(exc)}"
+
+
+def _engines(config: Config) -> list[tuple[str, Any, str]]:
+    """Each enabled text_detection entry of the project, built on its own so each is scored or fails apart."""
     entries = [(name, details) for item in config.text_detection for name, details in item.items() if details.enabled]
     if not entries:
         raise OpticsError(
@@ -58,9 +66,13 @@ def _engines(config: Config) -> list[tuple[str, Any]]:
             hint="Enable one or more OCR engines under text_detection, e.g. rapidocr (optics setup --install rapidocr).",
         )
     labels = [name if [n for n, _ in entries].count(name) == 1 else f"{name} ({i})" for i, (name, _) in enumerate(entries, 1)]
+    return [(label, *_build(name, details)) for label, (name, details) in zip(labels, entries)]
+
+
+def _score_all(engines: list[tuple[str, Any, str]], screens: list[LabelledScreen], strict: bool) -> list[EngineScore]:
     return [
-        (label, TextFactory.get_driver([{name: details.model_dump()}]).instances[0])
-        for label, (name, details) in zip(labels, entries)
+        score(label, engine, screens, strict) if engine is not None else EngineScore(label, error=error)
+        for label, engine, error in engines
     ]
 
 
@@ -198,7 +210,7 @@ def run_bench(folder: str | None, opens: list[str], screens_dir: str | None, out
             screens = capture_screens(config, opens)
             saved = _save(config, project, screens)
         _require_targets(screens)
-        data = report(screens, [score(name, engine, screens) for name, engine in engines])
+        data = report(screens, _score_all(engines, screens, config.strict_element_match))
         if saved is not None:
             write_text(saved / REPORT_FILE, json.dumps(data, indent=2, ensure_ascii=False))
     except OpticsError as exc:
