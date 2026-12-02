@@ -210,6 +210,14 @@ text_detection:
 
 `optics configure <folder>` writes this file from a few questions. See the [configuration reference](https://optics-framework.org/docs/reference/config?ref=readme) for every key, the AI engines and self-heal.
 
+Apple Vision OCR accepts `capabilities.timeout_s` (default `10` seconds) on its
+`apple_vision` entry under `text_detection`. It must be a finite positive number
+within the platform's threading timeout limit. A timeout raises `E0401`, allowing
+the locate ladder to try another strategy. The native call cannot be cancelled:
+each engine instance allows one daemon worker, and refuses new reads while a
+timed-out worker remains active. It can read again once that worker finishes.
+Recreating the engine can create another worker; it does not stop an old one.
+
 ## Use the keywords from code
 
 The same keywords work from each of these:
