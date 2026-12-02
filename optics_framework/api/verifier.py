@@ -26,8 +26,8 @@ def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
 
 
-def _has_visual_locator(elements: str) -> bool:
-    return any(utils.determine_element_type(element) == "Visual" for element in utils.split_locators(elements))
+def _is_visual_locator_error(error: OpticsError) -> bool:
+    return bool(getattr(error, "_visual_locator_error", False))
 
 
 class Verifier:
@@ -118,7 +118,7 @@ class Verifier:
             return self._popup_step("is_element", element, lambda: self._assert_common(
                 element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (_has_visual_locator(element) and not _is_miss(e)):
+            if e.code in _POPUP_ENDS or _is_visual_locator_error(e):
                 raise
             return False
 
@@ -352,6 +352,9 @@ class Verifier:
             try:
                 status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps)
             except OpticsError as e:
+                if elem_type == "Visual" and not _is_miss(e):
+                    e._visual_locator_error = True
+                    raise
                 if rule != "any" or not _is_miss(e):
                     raise
                 misses.append(e)
@@ -423,7 +426,7 @@ class Verifier:
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (_has_visual_locator(elements) and not _is_miss(e)):
+            if e.code in _POPUP_ENDS or _is_visual_locator_error(e):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False

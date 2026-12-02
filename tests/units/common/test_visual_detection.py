@@ -261,6 +261,18 @@ def test_nonvisual_visible_check_keeps_legacy_not_visible_result_after_lookup_er
     assert caught.value.code == Code.E0401
 
 
+def test_mixed_validate_screen_does_not_relabel_text_provider_errors_as_visual(tmp_path, monkeypatch):
+    verifier = phone_keywords(Phone([]), tmp_path).verifier
+
+    def fail_text_group(elements, element_type, *_args, **_kwargs):
+        assert element_type == "Text"
+        raise OpticsError(Code.E0801, message="text lookup failed")
+
+    monkeypatch.setattr(verifier, "_look_for_group", fail_text_group)
+
+    assert verifier.validate_screen("Submit|visual:the blue Pay button", timeout="1", rule="any") is False
+
+
 def test_visual_action_preserves_provider_errors(tmp_path):
     failure = OpticsError(Code.E0801, message="vision endpoint unavailable")
     model = FakeVisionModel(failure)
