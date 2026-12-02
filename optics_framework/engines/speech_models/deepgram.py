@@ -44,14 +44,15 @@ class DeepgramSpeech(SpeechInterface):
             self.params["language"] = str(caps["language"])
         internal_logger.debug("Deepgram speech engine at %s with model '%s'", self.base_url, self.params["model"])
 
-    def transcribe(self, wav: bytes) -> str:
+    def transcribe(self, wav: bytes, timeout_s: float | None = None) -> str:
         headers = {"Content-Type": "audio/wav"}
         if self.key:
             headers["Authorization"] = f"Token {self.key}"
+        limit = self.timeout_s if timeout_s is None else min(self.timeout_s, timeout_s)
         try:
             response = requests.post(
                 urljoin(self.base_url.rstrip("/") + "/", "v1/listen"),
-                params=self.params, headers=headers, data=wav, timeout=self.timeout_s,
+                params=self.params, headers=headers, data=wav, timeout=limit,
             )
             response.raise_for_status()
             alternatives = response.json()["results"]["channels"][0]["alternatives"]

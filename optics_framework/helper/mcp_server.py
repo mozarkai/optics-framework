@@ -1196,6 +1196,9 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         ))] = None,
         text_detection: Annotated[list[str] | None, Field(description="OCR engines; omit for the default.")] = None,
         image_detection: Annotated[list[str] | None, Field(description="Image engines; omit for the default.")] = None,
+        speech_to_text: Annotated[list[str | dict[str, dict[str, Any]]] | None, Field(
+            description='Speech engines for Assert Spoken Text, e.g. ["deepgram"].',
+        )] = None,
         project_path: Annotated[str, Field(description="Folder with image templates.")] = "",
         ai_self_heal: Annotated[bool | None, Field(description="Omit for the default.")] = None,
         llm_provider: Annotated[str, Field(description="Self-heal LLM engine.")] = "",
@@ -1205,7 +1208,8 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         capabilities = _session_caps(driver, app, capabilities)
         config = _session_config(
             driver, url, capabilities, elements_sources, text_detection=text_detection,
-            image_detection=image_detection, project_path=project_path or None, ai_self_heal=ai_self_heal,
+            image_detection=image_detection, speech_to_text=speech_to_text or [],
+            project_path=project_path or None, ai_self_heal=ai_self_heal,
             llm_provider=llm_provider or None, llm_model=llm_model or None, strict_element_match=strict_element_match,
         )
         return await _start(driver, app, config, _setup_lines(driver, capabilities))

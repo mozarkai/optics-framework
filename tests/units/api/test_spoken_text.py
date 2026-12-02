@@ -2,14 +2,17 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Phone, phone_keywords
+from tests.units.fakes import Phone, PhoneSpeech, phone_keywords
 
 
 @pytest.fixture
 def listening(tmp_path, fake_time):
-    """A verifier listening to a phone that says one more of ``says`` each time its recording is read."""
+    """A verifier listening to a phone that says one more of ``says`` each time its recording is read; ``speech`` is
+    True for an engine that hears it, an engine of its own, or False for none."""
     def build(*says, speech=True):
-        verifier = phone_keywords(Phone([], says=says), tmp_path, speech=speech).verifier
+        phone = Phone([], says=says)
+        engine = speech(phone) if callable(speech) else speech
+        verifier = phone_keywords(phone, tmp_path, speech=engine).verifier
         verifier.start_listening()
         return verifier
     return build
@@ -101,3 +104,34 @@ def test_refuses_params_that_cannot_be_checked(listening, expected, match, messa
     failure = failure_of(lambda: listening("Payment done").assert_spoken_text(expected, timeout="0", match=match))
 
     assert (failure.code, failure.message) == (Code.E0403, message)
+
+
+def test_each_transcription_gets_only_the_time_left_of_the_check(listening):
+    engines = []
+
+    def hearing(phone):
+        engines.append(PhoneSpeech(phone))
+        return engines[0]
+
+    failure_of(lambda: listening("Processing.", "Please wait.", "Still working.", speech=hearing).assert_spoken_text(
+        "Payment done", timeout="10"))
+
+    limits = engines[0].time_limits
+    assert len(limits) == 3
+    assert all(2.0 <= limit <= 10 for limit in limits)
+    assert limits == sorted(limits, reverse=True)
+
+
+def test_an_engine_that_fails_still_keeps_the_recording(listening, tmp_path):
+    refused = OpticsError(Code.E0801, message="Deepgram could not transcribe the recording.")
+
+    failure = failure_of(lambda: listening("Payment done", speech=lambda phone: PhoneSpeech(phone, fails=refused))
+                         .assert_spoken_text("Payment done", timeout="10"))
+
+    [recording] = tmp_path.glob("*-spoken_text.wav")
+    assert failure.code == Code.E0801
+    assert failure.message == (
+        f"Could not tell what the device said. Listen to it in {recording}; "
+        f"what was heard is in {recording.with_suffix('.txt')}."
+    )
+    assert failure.__cause__ is refused

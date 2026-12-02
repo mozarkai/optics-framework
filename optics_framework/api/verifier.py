@@ -56,6 +56,8 @@ class Verifier:
     # The assertion loop gives each strategy whole seconds, so a shorter lookup would check nothing.
     _TEXT_MIN_LOOKUP_S = 1.0
     _SPEECH_POLL_INTERVAL_S = 1.0
+    # A request needs some time even at the deadline; less would only fail on the network round trip.
+    _SPEECH_MIN_REQUEST_S = 2.0
 
     def __init__(self, builder: OpticsBuilder):
         self._builder = builder
@@ -300,7 +302,7 @@ class Verifier:
         while True:
             latest = self.driver.audio_captured()
             if len(latest) > len(wav):
-                wav, heard = latest, self._transcribe(latest)
+                wav, heard = latest, self._transcribe(latest, deadline)
                 if _says(_spoken_words(heard), want, rule):
                     break
             if time.monotonic() >= deadline:
@@ -322,7 +324,8 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
         return heard
 
-    def _transcribe(self, wav: bytes) -> str:
+    def _transcribe(self, wav: bytes, deadline: Optional[float] = None) -> str:
+        """What ``wav`` says; with a ``deadline``, the engine gets only the time left, so a check keeps to its timeout."""
         if not utils.has_samples(wav):
             return ""
         speech = self._builder.get_speech_to_text()
@@ -331,16 +334,26 @@ class Verifier:
                 Code.E0501,
                 message="Checking what the device says needs a speech_to_text engine. Enable one, such as deepgram, in config.yaml.",
             )
-        return str(speech.transcribe(wav) or "").strip()
+        timeout_s = None if deadline is None else max(deadline - time.monotonic(), self._SPEECH_MIN_REQUEST_S)
+        try:
+            return str(speech.transcribe(wav, timeout_s) or "").strip()
+        except OpticsError as e:
+            kept = self._keep_recording(wav, "")
+            if not kept:
+                raise
+            raise OpticsError(e.code, message=f"Could not tell what the device said.{kept}", cause=e) from e
+
+    def _keep_recording(self, wav: bytes, heard: str) -> str:
+        """A sentence that names where the recording and what was heard are saved, or "" when they are not."""
+        saved = utils.save_capture_audio(wav, heard, f"{utils.capture_time_stamp()}-spoken_text", self.capture_output_dir)
+        if not saved:
+            return ""
+        recording, transcript = saved
+        return f" Listen to it in {recording}; what was heard is in {transcript}."
 
     def _spoken_failure(self, expected: str, heard: str, wav: bytes) -> OpticsError:
         said = f"said '{heard}'" if heard else "said nothing"
-        message = f"The device {said} but expected '{expected}'."
-        saved = utils.save_capture_audio(wav, heard, f"{utils.capture_time_stamp()}-spoken_text", self.capture_output_dir)
-        if saved:
-            recording, transcript = saved
-            message += f" Listen to it in {recording}; what was heard is in {transcript}."
-        return OpticsError(Code.E0401, message=message)
+        return OpticsError(Code.E0401, message=f"The device {said} but expected '{expected}'.{self._keep_recording(wav, heard)}")
 
     def _resolve_param(self, param: str) -> str:
         """Resolve a `${variable}` reference from session elements, returning its first value."""

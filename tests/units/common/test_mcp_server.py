@@ -124,6 +124,23 @@ def test_a_session_that_cannot_start_says_what_to_do(args, shown):
     assert shown in reply.content[0].text
 
 
+def test_a_session_turns_on_the_speech_engine_it_names(monkeypatch):
+    started = []
+
+    async def start(driver, app, config, setup=()):
+        started.append(config.normalize_sources())
+        return "started"
+
+    monkeypatch.setattr(mcp_server, "_start", start)
+
+    async def go():
+        async with Client(mcp_server.build_server("core")) as client:
+            return await client.call_tool("start_session", {"driver": "appium", "speech_to_text": ["deepgram"]})
+
+    _run(go())
+    [entry] = started[0]["speech_to_text"]
+    assert entry["deepgram"].enabled is True
+
 S1 = "0b6f9c1e-6a8e-4d3b-9b8e-2f4c1a7d5e90"
 STEPS = f"optics://session/{S1}/steps"
 

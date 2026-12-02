@@ -339,12 +339,13 @@ class PhoneImages(ImageInterface):
 class PhoneSpeech(SpeechInterface):
     """A speech-to-text engine that hears, in a recording of ``phone``, what it said in that many frames."""
 
-    def __init__(self, phone):
-        self.phone = phone
+    def __init__(self, phone, fails=None):
+        self.phone, self.fails, self.time_limits = phone, fails, []
 
-    def transcribe(self, wav):
+    def transcribe(self, wav, timeout_s=None):
+        self.time_limits.append(timeout_s)
         with wave.open(io.BytesIO(wav), "rb") as recording:
-            return " ".join(self.phone.says[:recording.getnframes()])
+            return given(self.fails) if self.fails else " ".join(self.phone.says[:recording.getnframes()])
 
 
 class ScriptedModel(LLMInterface):
@@ -366,7 +367,8 @@ class PhoneBuilder:
 
     def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, speech=False):
         driver = PhoneDriver(phone)
-        self._speech = InstanceFallback([PhoneSpeech(phone)]) if speech else None
+        engine = speech if isinstance(speech, SpeechInterface) else PhoneSpeech(phone)
+        self._speech = InstanceFallback([engine]) if speech else None
         self.session_config, self.event_sdk, self.session = config, None, None
         self._driver, self._source = InstanceFallback([driver]), InstanceFallback([(PhoneCamera if camera else PhoneSource)(phone, driver)])
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from typing import Optional
 
 
 class SpeechInterface(ABC):
@@ -11,9 +12,10 @@ class SpeechInterface(ABC):
     """
 
     @abstractmethod
-    def transcribe(self, wav: bytes) -> str:
+    def transcribe(self, wav: bytes, timeout_s: Optional[float] = None) -> str:
         """
         Return the words spoken in ``wav``, an uncompressed WAV recording, or an empty string for silence.
 
         :param wav: The recording, header included.
+        :param timeout_s: The most time the engine may take, when the caller has a deadline; None for the engine's own.
         """

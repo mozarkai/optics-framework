@@ -17,8 +17,11 @@ class Deepgram(BaseHTTPRequestHandler):
 
     reply: tuple[int, dict] = (200, {})
     requests: list = []
+    delay_s = 0.0
 
     def do_POST(self):
+        if self.delay_s:
+            threading.Event().wait(self.delay_s)
         body = self.rfile.read(int(self.headers["Content-Length"]))
         url = urlsplit(self.path)
         type(self).requests.append({
@@ -43,7 +46,7 @@ def transcript(text):
 
 @pytest.fixture
 def server():
-    Deepgram.requests, Deepgram.reply = [], (200, transcript("Payment done."))
+    Deepgram.requests, Deepgram.reply, Deepgram.delay_s = [], (200, transcript("Payment done.")), 0.0
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Deepgram)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -112,3 +115,13 @@ def test_the_hosted_api_without_a_key_says_where_to_put_one(monkeypatch):
 
     assert failure.value.code == Code.E0501
     assert "DEEPGRAM_API_KEY" in failure.value.message
+
+
+def test_a_caller_with_a_deadline_waits_no_longer_than_it(server):
+    Deepgram.delay_s = 3.0
+    speech = engine(url=server, capabilities={"timeout_s": 60})
+
+    with pytest.raises(OpticsError) as failure:
+        speech.transcribe(WAV, timeout_s=0.5)
+
+    assert (failure.value.code, failure.value.message) == (Code.E0801, "Deepgram could not transcribe the recording.")
