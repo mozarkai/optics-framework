@@ -1,3 +1,5 @@
+from contextlib import suppress
+
 from selenium import webdriver
 from selenium.common.exceptions import InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
@@ -361,6 +363,9 @@ class SeleniumDriver(DriverInterface):
             actions.perform()
         except WebDriverException as e:
             raise_if_session_dead(e)
+            # The actions may have stopped after the press: let go of what the server still holds down.
+            with suppress(WebDriverException):
+                actions.clear_actions()
             raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)

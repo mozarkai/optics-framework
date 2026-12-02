@@ -186,3 +186,24 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
+    from selenium.webdriver.common.by import By
+
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    capabilities = {**CAPABILITIES, "browserURL": (FIXTURE / "grab.html").as_uri()}
+    driver = SeleniumDriver({"url": server_url, "capabilities": capabilities}, event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.launch_app()
+    try:
+        browser = driver.require_webdriver()
+        grab, zone = browser.find_element(By.ID, "grab"), browser.find_element(By.ID, "zone")
+        with pytest.raises(OpticsError) as failed:
+            driver.drag(grab, zone)
+        assert (failed.value.code, browser.find_element(By.ID, "buttons").text) == (Code.E0401, "down up")
+    finally:
+        driver.terminate()
