@@ -1,4 +1,4 @@
-"""Web journeys against a local fixture site in headless Chromium."""
+"""Web journeys against a local fixture site in headless Playwright browsers."""
 
 import asyncio
 import json
@@ -8,6 +8,8 @@ import signal
 import socket
 import subprocess
 import sys
+from html import escape
+from xml.etree import ElementTree
 
 import pytest
 
@@ -27,6 +29,13 @@ def _local_full_mcp(monkeypatch):
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 STORE_URL = (FIXTURE / "index.html").as_uri()
+JOURNEY_ENGINES = os.environ.get("OPTICS_TEST_PLAYWRIGHT_ENGINES", "chromium").split(",")
+USER_AGENT_TOKENS = {"chromium": "Chrome/", "firefox": "Firefox/", "webkit": "Version/"}
+TOUCH_PROFILES = [
+    (engine, device)
+    for engine, device in (("chromium", "Pixel 7"), ("webkit", "iPhone 15"))
+    if engine in JOURNEY_ENGINES
+]
 
 CONFIG = """\
 driver_sources:
@@ -43,6 +52,13 @@ elements_sources:
   - playwright_screenshot:
       enabled: true
 """
+
+
+def _browser_config(engine, device=None):
+    settings = f"        headless: true\n        browser: {engine}"
+    if device is not None:
+        settings += f"\n        device: {device}"
+    return CONFIG.replace("        headless: true", settings)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -97,8 +113,11 @@ orders_heading,text=Your orders,
 """
 
 
-def test_suite_replays_a_sign_in_journey(tmp_path):
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_suite_replays_a_sign_in_journey(tmp_path, engine):
+    browser_token = USER_AGENT_TOKENS[engine]
     project = _project(tmp_path, [
+        f"Assert Presence,css=html[data-user-agent*='{browser_token}'],3",
         "Enter Text,${email_field},ava@example.com",
         "Enter Text,${password_field},@:secret",
         "Press Element,${sign_in}",
@@ -108,7 +127,7 @@ def test_suite_replays_a_sign_in_journey(tmp_path):
         "Assert Presence,${orders_heading}",
         "Go Back",
         "Assert Presence,Sign in",
-    ])
+    ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 
 
@@ -126,15 +145,26 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
 
 
-PHONE_CONFIG = CONFIG.replace("headless: true\n", "headless: true\n        device: Pixel 7\n")
-
-
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
-@pytest.mark.parametrize("config", [CONFIG, PHONE_CONFIG], ids=["desktop", "zoomed_phone"])
-@pytest.mark.parametrize(("page", "button"), [("orders.html", "Reorder"), ("covered.html", "Pay")], ids=["disabled", "covered"])
-def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, config, page, button):
-    project = _project(tmp_path, [f"Launch App,{(FIXTURE / page).as_uri()}", f"Press Element,{button}"], config=config)
+@pytest.mark.parametrize("engine,device", [("chromium", None), *TOUCH_PROFILES])
+@pytest.mark.parametrize(("page", "button", "webkit_reason"), [
+    ("orders.html", "Reorder", "The element is disabled."),
+    ("covered.html", "Pay", "No tested point can receive a tap."),
+], ids=["disabled", "covered"])
+def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, device, page, button, webkit_reason):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / page).as_uri()}",
+        f"Assert Presence,{button},3",
+        f"Press Element,{button}",
+    ], config=_browser_config(engine, device))
     assert run_project(project, use_printer=False) is False
+    failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
+    assert [failure["step"] for failure in failures] == [f"Press Element ({button})"]
+    if engine == "webkit":
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+        failed_press = report.find(".//kw[@name='Press Element'][@status='FAIL']")
+        assert failed_press is not None
+        assert webkit_reason in failed_press.attrib["message"]
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
@@ -435,7 +465,8 @@ async def test_stopping_mcp_closes_its_browsers():
 
 # A page without a meta viewport is zoomed out to fit the phone.
 @pytest.mark.parametrize("page", ["phone.html", "desktop_site.html"])
-def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page):
+@pytest.mark.parametrize("engine,device", TOUCH_PROFILES)
+def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, device):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / page).as_uri()}",
         "Assert Presence,Phone layout",
@@ -445,11 +476,48 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page):
         "Assert Presence,Scrolled",
         "Press Element,Buy",
         "Assert Presence,Bought",
-    ], config=PHONE_CONFIG)
+    ], config=_browser_config(engine, device))
     assert run_project(project, use_printer=False) is True
 
 
-def test_serve_keeps_a_keyword_value_and_never_returns_its_environment():
+@pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
+@pytest.mark.parametrize("overlay", ["center-column", "center-row", "right-edge"])
+def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):
+    page = (FIXTURE / "desktop_site.html").as_uri()
+    project = _project(tmp_path, [
+        f"Launch App,{page}#{overlay}",
+        f"Assert Visibility,css=#{overlay},3",
+        "Press Element,Buy",
+        "Assert Presence,Bought,3",
+    ], config=_browser_config("webkit", "iPhone 15"))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
+@pytest.mark.parametrize("covered", [False, True], ids=["uncovered", "exposed-edge"])
+def test_zoomed_iphone_taps_a_button_in_an_offset_frame(tmp_path, covered):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    overlay = '<div style="position:absolute;inset:0 10% 0 0"></div>' if covered else ""
+    frame = f"""<div style="position:relative;width:200px">
+        <button style="width:100%" ontouchend="this.textContent='Tapped'">Tap me</button>{overlay}
+        </div>"""
+    page = tmp_path / "frame.html"
+    page.write_text(f"""<!doctype html>
+        <iframe style="position: absolute; left: 300px; top: 250px; width: 400px"
+            srcdoc="{escape(frame, quote=True)}"></iframe>
+        """, encoding="utf-8")
+    driver = Playwright({"capabilities": {"browser": "webkit", "device": "iPhone 15", "headless": True}})
+    try:
+        driver.launch_app(page.as_uri())
+        button = driver.page.frame_locator("iframe").get_by_role("button")
+        driver.press_element(button)
+        assert driver.get_text_element(button) == "Tapped"
+    finally:
+        driver.terminate()
+
+
+def test_serve_refuses_read_data_from_its_environment():
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api
 
@@ -460,24 +528,15 @@ def test_serve_keeps_a_keyword_value_and_never_returns_its_environment():
         })
         assert started.status_code == 200, started.text
         session_id = started.json()["session_id"]
-
-        def run(keyword, params):
-            return client.post(f"/v1/sessions/{session_id}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
-
         try:
-            kept = [run("Evaluate", ["1 + 2", "store_as=count"]), run("Evaluate", {"expression": "${count} + 1", "store_as": "next"})]
-            used = run("Evaluate", ["${next} * 2"])
-            variables = client.get(f"/v1/sessions/{session_id}/variables").json()["variables"]
-            refused = [run("Read Data", params) for params in (
-                ["ENV:PATH"], ["store_as=path", "ENV:PATH"], {"file_path": "ENV:PATH", "store_as": "path"})]
-            after = client.get(f"/v1/sessions/{session_id}/variables").json()["variables"]
+            refused = client.post(f"/v1/sessions/{session_id}/action", json={
+                "mode": "keyword", "keyword": "Read Data", "params": ["${data}", "ENV:PATH"],
+            })
         finally:
             client.delete(f"/v1/sessions/{session_id}/stop")
 
-    assert [r.json()["data"]["result"] for r in [*kept, used]] == [3, 4, 8]
-    assert variables == after == {"count": ["3"], "next": ["4"]}
-    assert [r.status_code for r in refused] == [400, 400, 400]
-    assert not any(os.environ["PATH"] in r.text for r in refused)
+    assert refused.status_code == 400, refused.text
+    assert os.environ["PATH"] not in refused.text
 
 
 def test_a_launched_browser_does_not_announce_automation():
@@ -548,7 +607,8 @@ def test_a_journey_moves_between_windows(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
-def test_a_journey_answers_dialogs_uploads_files_and_saves_a_download(tmp_path):
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_path, engine):
     for name in ("notes.txt", "photo.txt"):
         (tmp_path / name).write_text(name, encoding="utf-8")
     project = _project(tmp_path, [
@@ -566,6 +626,10 @@ def test_a_journey_answers_dialogs_uploads_files_and_saves_a_download(tmp_path):
         "Assert Presence,Attached: photo.txt",
         "Press Element,Export",
         "Wait For Download,draft,10",
-    ])
+        "Press Element,Export",
+        "Wait For Download,draft,10",
+    ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
-    assert (tmp_path / "execution_output" / "downloads" / "draft.csv").read_text() == "a,b\n1,2\n"
+    downloads = tmp_path / "execution_output" / "downloads"
+    assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
+    assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"

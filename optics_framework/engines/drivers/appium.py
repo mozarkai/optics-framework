@@ -41,7 +41,7 @@ from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
-from optics_framework.engines.drivers import appium_fields
+from optics_framework.engines.drivers import appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
 from optics_framework.engines.drivers.appium_platforms import (
@@ -2326,3 +2326,8 @@ class Appium(DriverInterface):
         internal_logger.debug(
             f"iOS deep link launched: {deeplink}"
         )
+
+    def page_source(self) -> str:
+        """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
+        driver = self._require_driver()
+        return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
