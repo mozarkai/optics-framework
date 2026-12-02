@@ -42,11 +42,6 @@ from optics_framework.engines.drivers.electron_app import ElectronApp
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
 
 
-_FIELD_SELECTOR = (
-    "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button])"
-    ":not([type=submit]):not([type=reset]):not([type=image]):not([type=file]),"
-    " textarea, [contenteditable=''], [contenteditable=true], [role=textbox], [role=searchbox]"
-)
 _IS_FIELD_JS = "(el, selector) => el.matches(selector)"
 # A WebDriver script is a function body that reads arguments[i]; evaluate() takes an expression.
 _FUNCTION_BODY_JS = "args => (function () {{\n{}\n}}).apply(null, args)"
@@ -56,14 +51,6 @@ _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
 _CONSOLE_LEVELS = {"error": "error", "assert": "error", "warning": "warning", "debug": "debug", "trace": "debug"}
-# The only field in the nearest container that holds one; none when that container holds several.
-_NEARBY_FIELD_JS = """(el, selector) => {
-    for (let node = el; node; node = node.parentElement) {
-        const fields = node.querySelectorAll(selector);
-        if (fields.length) return fields.length === 1 ? fields[0] : null;
-    }
-    return null;
-}"""
 # The mouse moves of a drag between its ends: some browsers fire an HTML5 dragover only on a second move.
 _DRAG_STEPS = 10
 
@@ -1117,7 +1104,7 @@ class Playwright(DriverInterface):
 
     async def _field_for(self, locator):
         """The field a located caption names, so a label or heading locator types into its input."""
-        if await locator.evaluate(_IS_FIELD_JS, _FIELD_SELECTOR):
+        if await locator.evaluate(_IS_FIELD_JS, utils.FIELD_SELECTOR):
             return locator
         control = (await locator.evaluate_handle(_LABEL_CONTROL_JS)).as_element()
         if control:
@@ -1136,7 +1123,7 @@ class Playwright(DriverInterface):
             if await labelled.count() == 1:
                 internal_logger.info(f"'{text}' is not a text field; using the field it labels.")
                 return labelled
-        nearby = (await locator.evaluate_handle(_NEARBY_FIELD_JS, _FIELD_SELECTOR)).as_element()
+        nearby = (await locator.evaluate_handle(utils.NEARBY_FIELD_JS, utils.FIELD_SELECTOR)).as_element()
         if nearby:
             internal_logger.info(f"'{text}' is not a text field; using the only field next to it.")
         return nearby or locator
