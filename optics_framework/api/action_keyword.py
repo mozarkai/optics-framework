@@ -907,7 +907,8 @@ class ActionKeyword:
         (it does not raise), so use it for optional taps such as dismissing a popup that may
         not show. Use ``press_element`` when the target must be present.
 
-        :param element: The element to be detected and pressed (Image template, OCR template, or XPath).
+        :param element: The element to be detected and pressed (Image template, OCR template, or XPath), or several
+            separated by "|", of which the first on the screen is pressed.
         :param timeout: Seconds to wait for the element to appear.
         :param event_name: The event triggering the press.
         """
@@ -917,11 +918,19 @@ class ActionKeyword:
         except Exception as e:
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False
-        if result:
-            internal_logger.info(f'Element {element} detected. Performing Press ... ')
-            self.press_element(element, event_name=event_name)
+        target = self._shown_locator(element) if result else None
+        if target is not None:
+            internal_logger.info(f'Element {target} detected. Performing Press ... ')
+            self.press_element(target, event_name=event_name)
         else:
             internal_logger.info(f'Element {element} not found. Press is not performed.')
+
+    def _shown_locator(self, element: str) -> Optional[str]:
+        """The first locator of a ``|`` list that is on the screen now, since Press Element takes only one."""
+        locators = utils.split_locators(element)
+        if len(locators) == 1:
+            return element
+        return next((locator for locator in locators if self.verifier.validate_screen(locator, "0")), None)
 
     def press_checkbox(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                        aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:

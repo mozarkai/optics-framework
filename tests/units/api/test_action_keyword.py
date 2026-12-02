@@ -50,6 +50,19 @@ class TestPressElement:
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
 
 
+class TestDetectAndPress:
+    @pytest.mark.parametrize(("element", "taps"), [
+        pytest.param("Pay", [(60, 80)], id="one locator, shown"),
+        pytest.param("Pay|Cancel", [(60, 80)], id="the first of a list shown"),
+        pytest.param("Cancel|Pay", [(60, 80)], id="a later one of a list shown"),
+        pytest.param("Cancel|Back", [], id="none of a list shown"),
+    ])
+    def test_it_presses_the_locator_on_the_screen_or_nothing(self, keywords, element, taps):
+        phone, action = keywords(Node("Pay", (60, 80)))
+        action.detect_and_press(element, "0")
+        assert phone.taps == taps
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 
