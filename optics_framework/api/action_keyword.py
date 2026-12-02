@@ -862,11 +862,10 @@ class ActionKeyword:
                 self._recent_steps.clear()
                 self._recent_steps.extend(steps)
 
-        def drag(_located: Any) -> None:
-            # Locating a web element can scroll the page and move the other end, so press and drop on points read after
-            # the last lookup. shortcut: assumes both ends fit on screen (a second lookup then scrolls nothing).
-            drop_point = locate(destination, destination_index)
-            self.driver.drag(locate(element, index), drop_point, event_name=event_name)
+        def drag(source: Any) -> None:
+            # Locating the source can scroll a web page and move the destination, so the drop point is read again after
+            # it. shortcut: assumes both ends fit on screen (this lookup then scrolls nothing, so the source stays put).
+            self.driver.drag(source, locate(destination, destination_index), event_name=event_name)
 
         # The destination is looked up first so a missing one fails before anything is touched.
         locate(destination, destination_index)

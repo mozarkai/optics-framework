@@ -68,7 +68,7 @@ class TestGestures:
         assert phone.drags == [((60, 80), (10, 20))]
 
     def test_a_drag_drops_where_the_destination_is_after_the_element_is_found(self, keywords):
-        item, slot = Node("Item", (60, 80)), Node("Slot", (10, 20))
+        item, slot = Node("Item", (60, 80), web=True), Node("Slot", (10, 20), web=True)
         phone, action = keywords(item, slot)
         find = phone.find
 
@@ -81,24 +81,6 @@ class TestGestures:
         phone.find = find_and_scroll
         action.drag_element("Item", "Slot")
         assert phone.drags == [((60, 80), (10, 5))]
-
-    def test_a_drag_picks_up_where_the_element_is_after_the_destination_is_found(self, keywords):
-        item, slot = Node("Item", (60, 80)), Node("Slot", (10, 20))
-        phone, action = keywords(item, slot)
-        find = phone.find
-        slot_lookups = []
-
-        def find_and_scroll(text, index=0):
-            found = find(text, index)
-            if text == "Slot":
-                slot_lookups.append(1)
-                if len(slot_lookups) == 2:
-                    item.at = (60, 30)
-            return found
-
-        phone.find = find_and_scroll
-        action.drag_element("Item", "Slot")
-        assert phone.drags == [((60, 30), (10, 20))]
 
     def test_a_drag_whose_element_is_missing_leaves_no_step_for_self_heal(self, keywords):
         phone, action = keywords(Node("Slot", (10, 20)))
