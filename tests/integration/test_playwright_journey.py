@@ -645,6 +645,11 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, label, shown):
     project = _project(tmp_path, [
         f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
+        f"Assert Presence,{label},2",
         f"Assert Visibility,{label},2",
     ])
     assert run_project(project, use_printer=False) is shown
+    if not shown:
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
