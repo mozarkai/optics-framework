@@ -5,6 +5,7 @@ import pathlib
 import socket
 import subprocess
 import time
+from xml.etree import ElementTree  # nosec B405
 
 import pytest
 
@@ -199,3 +200,23 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("label, shown", [
+    ("Fixed banner", True),
+    ("Escaped menu", True),
+    ("Clipped menu", False),
+    ("Clipped by transform", False),
+    ("Clipped by content visibility", False),
+])
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url, label, shown):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
+        f"Assert Presence,{label},2",
+        f"Assert Visibility,{label},2",
+    ])
+    assert run_project(project, use_printer=False) is shown
+    if not shown:
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
