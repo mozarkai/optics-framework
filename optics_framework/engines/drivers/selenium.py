@@ -125,10 +125,11 @@ class SeleniumDriver(DriverInterface):
             if name != "args":
                 options.add_experimental_option(name, value)
 
-    def require_webdriver(self) -> webdriver.Remote:
+    def require_webdriver(self, *, follow_windows: bool = True) -> webdriver.Remote:
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
-        self._follow_windows(self.driver)
+        if follow_windows:
+            self._follow_windows(self.driver)
         return self.driver
 
     def _follow_windows(self, driver: webdriver.Remote) -> None:
@@ -287,12 +288,12 @@ class SeleniumDriver(DriverInterface):
         return True
 
     def upload_files(self, element: Any, paths: list[str]) -> None:
-        field = None if isinstance(element, tuple) else self.require_webdriver().execute_script(
+        field = None if isinstance(element, tuple) else self.require_webdriver(follow_windows=False).execute_script(
             "const el = arguments[0]; return el.type === 'file' ? el : el.control || null;", element,
         )
         if field is None or field.get_attribute("type") != "file":
             raise OpticsError(Code.E0105, "Selenium cannot answer a file chooser: name the file field or its label")
-        driver = self.require_webdriver()
+        driver = self.require_webdriver(follow_windows=False)
         try:
             with driver.file_detector_context(LocalFileDetector):
                 field.send_keys("\n".join(paths))
@@ -313,7 +314,7 @@ class SeleniumDriver(DriverInterface):
                 event_name: Optional name of the event for logging
             """
         try:
-            driver = self.require_webdriver()
+            driver = self.require_webdriver(follow_windows=False)
             timestamp = None
             for _ in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
@@ -520,7 +521,7 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
         try:
-            driver = self.require_webdriver()
+            driver = self.require_webdriver(follow_windows=not args)
             result = driver.execute_script(script, *args)
             self._follow_windows(driver)
             internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars

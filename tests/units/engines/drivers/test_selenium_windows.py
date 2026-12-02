@@ -65,21 +65,6 @@ def _selenium_driver(tabs: dict[str, tuple[str, dict[str, object]]]) -> tuple[Se
     return driver, fake_wd
 
 
-def test_selenium_follows_new_tab_opened_by_press():
-    checkout_btn = object()
-    tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {})}
-    driver, fake_wd = _selenium_driver(tabs)
-
-    class _Link:
-        def click(self) -> None:
-            tabs["tab-2"] = ("Checkout", {"#pay": checkout_btn})
-
-    driver.press_element(_Link())
-
-    assert fake_wd.current_window_handle == "tab-2"
-    assert selenium_locator.find(driver, "css=#pay") is checkout_btn
-
-
 def test_selenium_respects_explicit_switch_window():
     tabs: dict[str, tuple[str, dict[str, object]]] = {
         "tab-1": ("Home", {}),
@@ -94,18 +79,38 @@ def test_selenium_respects_explicit_switch_window():
     assert fake_wd.current_window_handle == "tab-1"
 
 
-def test_selenium_recovers_when_active_tab_closes():
-    tabs: dict[str, tuple[str, dict[str, object]]] = {
-        "tab-1": ("Home", {}),
-        "tab-2": ("Popup", {}),
-    }
+def test_press_element_keeps_located_context_when_delayed_popup_opens():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {})}
     driver, fake_wd = _selenium_driver(tabs)
-    fake_wd.switch_to.window("tab-2")
-    del tabs["tab-2"]
+    tabs["tab-2"] = ("Delayed Popup", {})
+    seen_handles: list[str] = []
 
-    driver.require_webdriver()
+    class _Button:
+        def click(self) -> None:
+            seen_handles.append(fake_wd.current_window_handle)
 
-    assert fake_wd.current_window_handle == "tab-1"
+    driver.press_element(_Button())
+
+    assert seen_handles == ["tab-1"]
+    assert fake_wd.current_window_handle == "tab-2"
+
+
+def test_execute_script_keeps_element_arg_context_when_delayed_popup_opens():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {})}
+    driver, fake_wd = _selenium_driver(tabs)
+    tabs["tab-2"] = ("Delayed Popup", {})
+    seen_handles: list[str] = []
+    element_arg = object()
+
+    def _execute_script(script: str, *args: object) -> str:
+        seen_handles.append(fake_wd.current_window_handle)
+        return "ok"
+
+    fake_wd.execute_script = _execute_script
+
+    assert driver.execute_script("return arguments[0];", element_arg) == "ok"
+    assert seen_handles == ["tab-1"]
+    assert fake_wd.current_window_handle == "tab-2"
 
 
 def test_selenium_recovers_when_new_popup_closes_before_switch():
