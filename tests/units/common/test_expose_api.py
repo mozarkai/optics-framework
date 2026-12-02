@@ -107,7 +107,7 @@ def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, e
     ({"app_identifier": "None"}, "None"),
 ], ids=["an omitted app takes its default", "no params at all", "an app the caller named None"])
 def test_a_named_call_leaves_the_params_it_omits_unset(monkeypatch, params, activated):
-    server = AppiumServer({"current_package": "com.example.app"})
+    server = AppiumServer()
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
     appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
 
@@ -117,8 +117,6 @@ def test_a_named_call_leaves_the_params_it_omits_unset(monkeypatch, params, acti
         try:
             request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword="launch_app", params=params)
             await expose_api.execute_keyword(started.session_id, request)
-        except HTTPException:
-            pass
         finally:
             expose_api.session_manager.terminate_session(started.session_id)
     asyncio.run(launch())
