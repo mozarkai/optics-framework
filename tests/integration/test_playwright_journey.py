@@ -204,6 +204,34 @@ def test_runner_reports_errors_on_the_final_screen(tmp_path, close_browser, nati
         assert not (output / "page_sources_log.html").exists()
 
 
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_unreadable_final_screen_reports_an_incomplete_check(tmp_path, monkeypatch, runner):
+    from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
+    from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
+
+    def unreadable_text(self):
+        raise RuntimeError("The page navigated while reading its text")
+
+    monkeypatch.setattr(PlaywrightFindElement, "get_rendered_page_text", unreadable_text)
+    monkeypatch.setattr(PlaywrightPageSource, "get_rendered_page_text", unreadable_text)
+    page = tmp_path / "hidden-error.html"
+    page.write_text("<h1>Welcome</h1><p hidden>Session expired</p>", encoding="utf-8")
+    project = _project(tmp_path, [f"Launch App,{page.as_uri()}", "Assert Presence,Welcome,2"])
+    (tmp_path / "test_data/error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nEXPIRED,Session expired,Expired session,high\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, runner=runner, use_printer=False) is False
+    output = tmp_path / "execution_output"
+    report = ElementTree.parse(output / "junit_output.xml")
+    error = report.find(".//testcase[@name='on-screen-error-check-incomplete']/error")
+    assert error is not None
+    assert "Could not read the final screen" in error.get("message", "")
+    assert report.find(".//testcase[@name='on-screen-error-detection']") is None
+    assert not list(output.glob("detected_errors_*.json"))
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 

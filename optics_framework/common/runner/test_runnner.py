@@ -127,23 +127,24 @@ class Runner:
             if hasattr(driver, attr)
         )
 
-    def _capture_end_of_run_artifacts(self) -> Event | None:
+    def _capture_end_of_run_artifacts(self) -> list[Event]:
         if not self._screen_readable():
             internal_logger.debug(
                 "End-of-run artifact capture skipped: driver session unavailable."
             )
-            return
+            return []
         try:
             config = self.session.config
             strategy_manager = self._strategy_manager()
             if config.capture_dir is not None:
                 self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
             if not self.session.error_definitions or not self.session.error_definitions.get_all():
-                return None
+                return []
             page_source, timestamp, source = self._read_final_page_source(strategy_manager)
             return self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path, source)
         except Exception as e:
             internal_logger.warning("End-of-run artifact capture failed: %s", e)
+            return []
 
     def _strategy_manager(self) -> StrategyManager:
         return StrategyManager(
@@ -175,16 +176,31 @@ class Runner:
 
     def _run_end_of_run_detection(
         self, page_source: Optional[str], timestamp: Optional[str], output_dir: str, source: Optional[ElementSourceInterface]
-    ) -> Event | None:
+    ) -> list[Event]:
+        error_defs = self.session.error_definitions
+        if not (error_defs and page_source):
+            return []
         try:
-            error_defs = getattr(self.session, "error_definitions", None)
-            if not (error_defs and error_defs.get_all() and page_source):
-                return
             searchable = text_for_detection(page_source, source)
+        except Exception as error:
+            internal_logger.warning("Final-screen text could not be read: %s", error)
+            name = "on-screen-error-check-incomplete"
+            result = TestCaseResult(id=str(uuid.uuid4()), name=name, elapsed="0.00s", status="FAIL")
+            self.result_printer.test_state[name] = result
+            self.result_printer.print_tree_log(result)
+            start = Event(
+                entity_type=EntityType.TEST_CASE, entity_id=result.id, name=name,
+                status=EventStatus.RUNNING, extra={"session_id": self.session.session_id, "kind": CaseKind.TEST.value},
+            )
+            return [start, start.model_copy(update={
+                "status": EventStatus.ERROR,
+                "message": "Could not read the final screen to check for configured errors.",
+            })]
+        try:
             matched = detect_errors_in_text(searchable, error_defs.get_all(), context_label="end_of_run")
             if not matched:
                 internal_logger.debug("No user-defined errors detected in end-of-run page source.")
-                return
+                return []
             for m in matched:
                 execution_logger.warning(
                     "ON-SCREEN ERROR DETECTED — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
@@ -203,13 +219,14 @@ class Runner:
             handler = get_junit_handler_registry().get_handler(self.session.session_id)
             if handler:
                 handler.add_detected_errors(self.session.session_id, matched)
-            return Event(
+            return [Event(
                 entity_type=EntityType.TEST_CASE, entity_id=detection.id, name=ON_SCREEN_ERROR_CASE,
                 status=EventStatus.FAIL, extra={"session_id": self.session.session_id, "kind": CaseKind.TEST.value},
                 message="; ".join(describe_detected_error(m) for m in matched),
-            )
+            )]
         except Exception as e:
             internal_logger.warning("Error detection scan failed: %s", e)
+            return []
 
     def execute_test_case(self, test_case: str) -> Optional[TestCaseResult]:
         """Empty implementation to satisfy the interface contract.
@@ -1194,8 +1211,7 @@ class TestRunner(Runner):
     async def _publish_final_screen(self) -> None:
         if self._screen_readable() and self.session.config.capture_dir is not None:
             self._save_end_of_run_pagesource(self._strategy_manager(), self.session.config.capture_dir)
-        event = self._capture_end_of_run_artifacts()
-        if event is not None:
+        for event in self._capture_end_of_run_artifacts():
             await queue_event(event, self.event_manager)
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
@@ -1555,8 +1571,7 @@ class PytestRunner(Runner):
     def _capture_final_screen_once(self) -> None:
         if self._final_screen_pending:
             self._final_screen_pending = False
-            event = self._capture_end_of_run_artifacts()
-            if event is not None:
+            for event in self._capture_end_of_run_artifacts():
                 queue_event_sync(event, self.event_manager)
 
     def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
