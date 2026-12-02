@@ -641,12 +641,15 @@ def _signal_cleanup_done() -> None:
 def _finish_worker(task: asyncio.Task) -> None:
     """Retrieve the construction task's outcome. The worker thread has already finished."""
     _worker_tasks.discard(task)
+    operation = getattr(task, "optics_start", None)
     if task.cancelled():
         internal_logger.warning("Session start task was cancelled before the worker finished")
         return
     failure = task.exception()
     if failure is not None:
         internal_logger.warning("Session start task failed: %s", failure)
+        if operation is not None:
+            operation.abandon_unstarted(failure)
 
 
 _cleanup_tasks: set[asyncio.Task] = set()
@@ -786,12 +789,46 @@ class StartOperation:
         self._ready: asyncio.Future | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._worker: asyncio.Task | None = None
+        self._entered = False
 
     def retain_worker(self, task: asyncio.Task) -> None:
         """Hold the construction task until it finishes. Dropping it early lets the loop collect it."""
         self._worker = task
+        setattr(task, "optics_start", self)
         _worker_tasks.add(task)
         task.add_done_callback(_finish_worker)
+
+    def abandon_unstarted(self, exc: Exception, *, deliver: bool = True) -> None:
+        """The worker never began. Unblock the request and release its slot once.
+
+        A callable still queued in the executor finds the start already cleaned and does not publish.
+        ``deliver`` is false when the caller raises ``exc`` itself: nobody is waiting on ``ready``.
+        """
+        with self._lock:
+            if self._entered:
+                return
+            release = self._held
+            self._held = False
+            waiting = deliver and self._phase == _Phase.CONSTRUCTING
+            self._phase = _Phase.CLEANED
+            self.finished.set()
+        if release:
+            http_guard.release_reservation(self.caller)
+        _signal_cleanup_done()
+        if waiting:
+            self._deliver(None, exc)
+
+    def _claim_worker(self) -> bool:
+        """False when this start was already cleaned. A cancel while the worker was queued still finishes.
+
+        ``CLEANED`` means submission failed and ``abandon_unstarted`` already released the slot.
+        ``ABANDONED`` means the request left first: this worker still has to close and set ``finished``.
+        """
+        with self._lock:
+            if self._phase not in (_Phase.CONSTRUCTING, _Phase.ABANDONED):
+                return False
+            self._entered = True
+            return True
 
     def bind(self, loop: asyncio.AbstractEventLoop, ready: asyncio.Future) -> None:
         self._loop = loop
@@ -803,6 +840,8 @@ class StartOperation:
             self._session = session
             self._session_id = session.session_id
             self._published = published
+            if self._loop is not None:
+                session.note_stream_loop(self._loop)
             if self._phase in (_Phase.ABANDONED, _Phase.CLEANING):
                 self._phase = _Phase.CLEANING
                 return False
@@ -886,6 +925,8 @@ class StartOperation:
 
     def _construct(self, caller: str | None, session_config: Config, modules, elements, apis, templates) -> None:
         """Construct on this worker. Abandonment is applied here, including after the loop has closed."""
+        if not self._claim_worker():
+            return
         try:
             with session_owner(caller):
                 with publishing(self.allow):
@@ -1131,7 +1172,11 @@ async def create_session(config: SessionConfig):
     loop = asyncio.get_running_loop()
     ready: asyncio.Future = loop.create_future()
     operation.bind(loop, ready)
-    worker = asyncio.ensure_future(asyncio.to_thread(operation._construct, caller, *prepared[1:]))
+    try:
+        worker = asyncio.ensure_future(asyncio.to_thread(operation._construct, caller, *prepared[1:]))
+    except Exception as exc:
+        operation.abandon_unstarted(exc, deliver=False)
+        raise _fail_start(exc) from exc
     operation.retain_worker(worker)
     if _on_operation is not None:
         _on_operation(operation)
@@ -2000,8 +2045,24 @@ def _stream_live(session: Session) -> bool:
 
 
 def _wake_event_stream(session: Session) -> None:
-    """Unblock a stream waiting on the queue. ``None`` is not an event."""
-    session.event_queue.put_nowait(None)
+    """Unblock a stream waiting on the queue. ``None`` is not an event.
+
+    The queue belongs to the loop that serves the stream. Revocation can run on a worker thread.
+    """
+    def put() -> None:
+        session.event_queue.put_nowait(None)
+
+    loop = getattr(session, "_stream_loop", None)
+    if loop is None:
+        try:
+            put()
+        except RuntimeError:
+            return
+        return
+    try:
+        loop.call_soon_threadsafe(put)
+    except RuntimeError:
+        return
 
 
 def _sse(payload: dict) -> dict:
@@ -2150,11 +2211,12 @@ def _end_revoked(callers: set[str], drop_unowned: bool) -> None:
         owner = getattr(session, "caller_id", None)
         if owner in callers or (drop_unowned and not owner):
             session.mark_revoked()
-            _wake_event_stream(session)
             popped = session_manager.take(session.session_id)
             if popped is not None:
                 taken.append(popped)
                 workspace_hashes.pop(session.session_id, None)
+            # The session is already out of the registry. A closed loop must not skip its teardown.
+            _wake_event_stream(session)
     if taken:
         _close_revoked_later(taken)
 

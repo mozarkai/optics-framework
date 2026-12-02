@@ -33,10 +33,7 @@ def _wait(proc: subprocess.Popen, lines: queue.Queue, marks: dict, until: str) -
         remaining = deadline - time.perf_counter()
         if remaining <= 0:
             pytest.fail(f"no {until} within {_DEADLINE_S}s; process={proc.poll()}; saw {seen}")
-        try:
-            line = lines.get(timeout=remaining)
-        except queue.Empty:
-            pytest.fail(f"no {until} within {_DEADLINE_S}s; process={proc.poll()}; saw {seen}")
+        line = lines.get(timeout=remaining)
         if line is None:
             pytest.fail(f"probe exited {proc.poll()} before {until}; saw {seen}")
         text = line.rstrip()

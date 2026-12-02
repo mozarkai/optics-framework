@@ -179,8 +179,19 @@ class Session:
         _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
         self.driver = self.optics.get_driver() if enabled_driver_configs else None
+        # Routing swaps the wrapper's instances list. Teardown must keep the drivers configured here.
+        self._configured_drivers = _driver_roster(self.driver)
+        self._stream_loop: asyncio.AbstractEventLoop | None = None
+        try:
+            self._stream_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._stream_loop = None
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
+
+    def note_stream_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """The loop that reads this session's event stream. A worker thread must not touch that queue."""
+        self._stream_loop = loop
 
     def mark_revoked(self) -> None:
         """The caller's credential is gone. A start that has not answered yet must not return this id."""
@@ -292,6 +303,16 @@ class SessionManager(SessionHandler):
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
 
 
+def _driver_roster(driver: object) -> list:
+    """Every driver a session was given. Independent of a temporary routed subset."""
+    if driver is None:
+        return []
+    roster = getattr(driver, "instances", None)
+    if roster:
+        return list(roster)
+    return [driver]
+
+
 def _stop_session(session: Session) -> None:
     """Close the drivers and files a session holds. The caller has already taken it out of the map.
 
@@ -301,7 +322,10 @@ def _stop_session(session: Session) -> None:
         session.wait_closed()
         return
     try:
-        for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+        roster = getattr(session, "_configured_drivers", None)
+        if roster is None:
+            roster = _driver_roster(getattr(session, "driver", None))
+        for driver in roster:
             try:
                 driver.terminate()
             except Exception as e:

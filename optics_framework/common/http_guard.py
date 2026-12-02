@@ -516,8 +516,12 @@ def _adopt(material: _Material, generation: int) -> tuple[set[str], bool, _Mater
     The caller holds ``_publish_lock``. An older snapshot must not put a removed name back.
     """
     global _applied_generation, _applied_material
-    if generation <= _applied_generation:
+    if generation < _applied_generation:
         return set(), False, _applied_material
+    if generation == _applied_generation:
+        # The file did not change, but a key in it may have passed its expiry.
+        gone, drop = _note_callers(_applied_material)
+        return gone, drop, _applied_material
     gone, drop = _note_callers(material)
     _applied_generation = generation
     _applied_material = material
