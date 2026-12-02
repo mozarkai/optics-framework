@@ -136,10 +136,11 @@ def test_a_long_press_holds_the_point_for_its_duration(plugged):
     assert fake.commands == [("hold", "0.5000", "0.5000", "1500"), PARK]
 
 
+# The drag moves 0.4 of the screen's height, which takes 533 ms at MIN_DRAG_SPEED.
 @pytest.mark.parametrize(("platform", "sent"), [
-    pytest.param("android", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "1000", "1000")], id="Android holds first"),
-    pytest.param("ios", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "1000", "1000"), PARK], id="iOS holds first"),
-    pytest.param("linux", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "1000")], id="a computer moves at once"),
+    pytest.param("android", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533", "1000")], id="Android holds first"),
+    pytest.param("ios", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533", "1000"), PARK], id="iOS holds first"),
+    pytest.param("linux", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533")], id="a computer moves at once"),
 ])
 def test_a_drag_presses_one_point_and_releases_it_on_the_other(plugged, platform, sent):
     fake = plugged()
