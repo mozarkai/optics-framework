@@ -11,7 +11,7 @@ import shutil
 import sys
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, NoReturn, Optional, Any
+from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
@@ -199,9 +199,9 @@ class Runner:
         Subclasses must provide concrete logic for executing test cases."""
         pass
 
-    async def run_all(self) -> None:
+    async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
         """Empty implementation to satisfy the interface contract.
-        Subclasses must implement logic to run all test cases."""
+        Subclasses must implement logic to run all test cases, or with ``cases`` only those it yields."""
         pass
 
     async def dry_run_test_case(self, test_case: str) -> Optional[TestCaseResult]:
@@ -1110,14 +1110,14 @@ class TestRunner(Runner):
     async def dry_run_test_case(self, test_case: str) -> TestCaseResult:
         return await self._process_test_case(test_case, dry_run=True)
 
-    async def run_all(self) -> None:
-        self._start_run()
-        current = self.test_cases
+    async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
+        """Run the queue in order; with ``cases``, run the test cases it hands out instead, and report only those."""
+        self._start_run(planned=cases is None)
         captured = False
         guard = SetupGuard()
         popup_binding = test_context.popup_run.set(self.popup_run)
         try:
-            while current:
+            async for current in cases if cases is not None else self._queued():
                 # The suite teardown may close the app, so the final screen is read before it.
                 if current.kind is CaseKind.SUITE_TEARDOWN:
                     await self._capture_end_of_run_artifacts()
@@ -1130,7 +1130,6 @@ class TestRunner(Runner):
                     guard.record(current.kind, result.status == "PASS", self._last_failure_reason)
                     if self.popup_run.stop:
                         guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
-                current = current.next
             if not captured:
                 await self._capture_end_of_run_artifacts()
         finally:
@@ -1138,7 +1137,16 @@ class TestRunner(Runner):
             self._write_failed_steps_elements()
             for line in self.popup_run.summary_lines():
                 execution_logger.info(line)
+            if cases is not None:
+                state = self.result_printer.test_state
+                self.result_printer.test_state = {name: result for name, result in state.items() if result.status != "NOT_RUN"}
         self.result_printer.stop_live()
+
+    async def _queued(self) -> AsyncIterator[TestCaseNode]:
+        current = self.test_cases
+        while current:
+            yield current
+            current = current.next
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
         node.state = State.SKIPPED
@@ -1147,8 +1155,9 @@ class TestRunner(Runner):
         if result is not None:
             self._update_status(result, "SKIPPED", 0.0, node.name)
 
-    def _start_run(self) -> None:
-        _plan_report(self.session_id, self.test_cases)
+    def _start_run(self, planned: bool = True) -> None:
+        if planned:
+            _plan_report(self.session_id, self.test_cases)
         self.result_printer.start_run(len(self.result_printer.test_state))
         self.result_printer.start_live()
 
@@ -1481,7 +1490,9 @@ class PytestRunner(Runner):
     async def dry_run_test_case(self, test_case: str) -> TestCaseResult:
         return self.execute_test_case_sync(test_case, dry_run=True)
 
-    async def run_all(self) -> None:
+    async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
+        if cases is not None:
+            raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
         test_cases = [node.name for node in self._iter_test_cases()]
         result = self._run_pytest(test_cases, dry_run=False)
         if not result:

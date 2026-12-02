@@ -471,6 +471,14 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self._shared_store().add_element(name, value)
 
+    @keyword("Store Element")
+    def store_element(self, name: str, value: Any) -> Any:
+        """Store ``value`` under ``name`` (replacing any previous value), matching a runner step's ``store_as``."""
+        if not self.session_id or self.session_id not in self.session_manager.sessions:
+            raise ValueError(INVALID_SETUP)
+        utils.store_result(self._shared_store(), name, value)
+        return value
+
     @keyword("Get Element Value")
     def get_element_value(self, name: str) -> Any:
         """The values of an element, as the device in use reads them."""
@@ -1321,7 +1329,6 @@ class Optics:
         )
 
     @keyword("Get Interactive Elements")
-    @fallback_params
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
         """
         Get interactive elements on the screen.
@@ -1351,7 +1358,6 @@ class Optics:
         return self.verifier.capture_screenshot()
 
     @keyword("Capture Pagesource")
-    @fallback_params
     def capture_pagesource(self) -> dict:
         """Capture the page source and timestamp of the current screen."""
         if not self.verifier:
@@ -1359,7 +1365,6 @@ class Optics:
         return self.verifier.capture_pagesource()
 
     @keyword("Get Screen Elements")
-    @fallback_params
     def get_screen_elements(self) -> dict:
         """Capture a screenshot and retrieve interactive elements for API response."""
         if not self.verifier:
@@ -1399,6 +1404,20 @@ class Optics:
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
         return self.flow_control.condition(*args)
+
+    @keyword("Wait For Devices")
+    def wait_for_devices(self, point: str, timeout: str = "60") -> None:
+        """Wait until every device of a pool run reaches this point."""
+        if not self.flow_control:
+            raise ValueError(INVALID_SETUP)
+        self.flow_control.wait_for_devices(point, timeout)
+
+    @keyword("Check Across Devices")
+    def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
+        """Check a value from every device of a pool run against one rule."""
+        if not self.flow_control:
+            raise ValueError(INVALID_SETUP)
+        return self.flow_control.check_across_devices(value, rule, timeout)
 
     @keyword("Evaluate")
     def evaluate(self, param1: str, param2: str) -> Any:
