@@ -133,7 +133,7 @@ def _compare(base: Path, head: Path, rounds: int) -> dict:
     }
 
 
-def _write_summary(path: Path, report: dict) -> None:
+def _markdown_summary(report: dict) -> str:
     workload = report["workload"]
     lines = [
         "## Optics dry-run benchmark",
@@ -151,7 +151,7 @@ def _write_summary(path: Path, report: dict) -> None:
         samples = ", ".join(f"{sample:.3f}" for sample in revision["samples_seconds"])
         lines.append(
             f"| {label} | `{revision['commit'][:12]}`{suffix} | {revision['median_seconds']:.3f} s "
-            f"| {revision['min_seconds']:.3f}–{revision['max_seconds']:.3f} s | {samples} |"
+            f"| {revision['min_seconds']:.3f} to {revision['max_seconds']:.3f} s | {samples} |"
         )
     lines.extend([
         "",
@@ -160,8 +160,7 @@ def _write_summary(path: Path, report: dict) -> None:
         "Times include CLI startup and JSONL output. Compare the ranges when interpreting a small change.",
         "",
     ])
-    with path.open("a", encoding="utf-8") as summary:
-        summary.write("\n".join(lines))
+    return "\n".join(lines)
 
 
 def main() -> None:
@@ -169,17 +168,15 @@ def main() -> None:
     parser.add_argument("base", type=Path, help="Path to the baseline Git checkout")
     parser.add_argument("head", type=Path, help="Path to the candidate Git checkout")
     parser.add_argument("--rounds", type=int, default=5, help="Measured rounds per checkout (default: 5)")
-    parser.add_argument("--summary", type=Path, help="Append a Markdown report to this file")
+    parser.add_argument("--format", choices=("json", "markdown"), default="json", help="Output format (default: json)")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be at least 1")
     try:
         report = _compare(args.base.resolve(), args.head.resolve(), args.rounds)
-        if args.summary:
-            _write_summary(args.summary, report)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Benchmark aborted: {error}")
-    print(json.dumps(report, indent=2))
+    print(_markdown_summary(report) if args.format == "markdown" else json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

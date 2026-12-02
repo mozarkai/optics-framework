@@ -56,4 +56,4 @@ jobs:
         working-directory: base
         run: |
           printf 'Comparing the base commit to the proposed merge.\n\n' >> "$GITHUB_STEP_SUMMARY"
-          poetry run python ../candidate/scripts/benchmark_dry_run.py . ../candidate --summary "$GITHUB_STEP_SUMMARY"
+          poetry run python ../candidate/scripts/benchmark_dry_run.py . ../candidate --format markdown >> "$GITHUB_STEP_SUMMARY"
