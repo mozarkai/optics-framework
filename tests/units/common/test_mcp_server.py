@@ -429,3 +429,21 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+def test_screen_sources_rejects_multi_key_camera_entry_without_dropping_sources():
+    config = mcp_server._session_config(
+        "playwright", "", {}, [{"camera_screenshot": {}, "playwright": {}}],
+    )
+    with pytest.raises(OpticsError) as exc_info:
+        config.normalize_sources()
+    assert exc_info.value.code == Code.E0501
+    assert "elements_sources" in exc_info.value.message
+    assert "playwright" in exc_info.value.message
+
+    cfg = mcp_server._session_config(
+        "android", "", {"frame": {"width": 1080, "height": 1920}}, [{"camera_screenshot": {}}],
+    ).normalize_sources()
+    cam = cfg["elements_sources"][0]["camera_screenshot"]
+    assert cam.capabilities["out_width"] == 1080
+    assert cam.capabilities["out_height"] == 1920

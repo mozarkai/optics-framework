@@ -1136,7 +1136,8 @@ def _screen_sources(
         return ([camera] if camera else sources), camera is not None
     sources, image_only = [], False
     for entry in elements_sources:
-        name, settings = (entry, None) if isinstance(entry, str) else next(iter(entry.items()), ("", None))
+        single_map = entry if isinstance(entry, dict) and len(entry) == 1 else {}
+        name, settings = (entry, None) if isinstance(entry, str) else next(iter(single_map.items()), ("", None))
         image_only = image_only or name in ("camera_screenshot", "usb_screenshot")
         sources.append(_sized_camera(capabilities, settings) if name == "camera_screenshot" else entry)
     return sources, image_only
