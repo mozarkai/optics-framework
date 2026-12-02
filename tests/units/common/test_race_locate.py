@@ -1,3 +1,4 @@
+import threading
 import time
 from contextvars import ContextVar
 from unittest.mock import MagicMock
@@ -118,9 +119,9 @@ def test_race_mode_yields_fast_vision_before_slow_native_miss():
 def test_race_mode_serializes_native_strategies_on_same_driver():
     shared_driver = object()
     events: list = []
-    n1 = _FakeNativeStrategy(_FakeSource(shared_driver), delay_s=0.05, result=None, tracker=events)
-    n2 = _FakeNativeStrategy(_FakeSource(shared_driver), delay_s=0.05, result="native_hit", tracker=events)
-    vision = _FakeVisionStrategy(_FakeSource(shared_driver), delay_s=0.2, result=(10, 20))
+    n1 = _FakeNativeStrategy(_FakeSource(shared_driver), delay_s=0.02, result=None, tracker=events)
+    n2 = _FakeNativeStrategy(_FakeSource(shared_driver), delay_s=0.02, result="native_hit", tracker=events)
+    vision = _FakeVisionStrategy(_FakeSource(shared_driver), delay_s=0.01, result=None)
 
     sm = _make_manager([n1, n2, vision], locate_mode="race")
     gen = sm.locate("Submit")
@@ -220,7 +221,6 @@ def test_race_mode_fallback_retries_vision_that_initially_missed():
 
     def _dynamic_locate(element: str, index: int = 0):
         vision.calls += 1
-        time.sleep(0.01)
         return ((42, 84), None) if vision.calls >= 2 else None
 
     vision.locate = _dynamic_locate  # type: ignore[method-assign]
@@ -234,7 +234,17 @@ def test_race_mode_fallback_retries_vision_that_initially_missed():
 def test_race_mode_serializes_same_driver_native_lookups_across_invocations():
     shared_driver = object()
     events: list[tuple[str, int]] = []
-    native = _FakeNativeStrategy(_FakeSource(shared_driver), delay_s=0.12, result=None, tracker=events)
+    native_done = threading.Event()
+    native = _FakeNativeStrategy(_FakeSource(shared_driver), delay_s=0.08, result=None, tracker=events)
+    orig_locate = native.locate
+
+    def _tracked_locate(element: str, index: int = 0):
+        try:
+            return orig_locate(element, index)
+        finally:
+            native_done.set()
+
+    native.locate = _tracked_locate  # type: ignore[method-assign]
     vision = _FakeVisionStrategy(_FakeSource(shared_driver), delay_s=0.01, result=(9, 9))
 
     sm = _make_manager([native, vision], locate_mode="race")
@@ -248,8 +258,7 @@ def test_race_mode_serializes_same_driver_native_lookups_across_invocations():
     assert next(g2).value == (9, 9)
     g2.close()
 
-    # Wait briefly for any in-flight native calls to finish so we can inspect the full trace.
-    time.sleep(0.30)
+    assert native_done.wait(timeout=2.0)
     starts = [i for i, (ev, _) in enumerate(events) if ev == "start"]
     ends = [i for i, (ev, _) in enumerate(events) if ev == "end"]
     if len(starts) >= 2:
