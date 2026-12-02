@@ -983,6 +983,12 @@ class Playwright(DriverInterface):
             """(el, [x, y]) => {
                 let node = el;
                 while (node) {
+                    const root = node.ownerDocument.documentElement;
+                    if (x && (node === root || (node === node.ownerDocument.body &&
+                        getComputedStyle(root).overflowX === "visible" &&
+                        getComputedStyle(root).overflowY === "visible"))) {
+                        break;
+                    }
                     const scrollable = x
                         ? node.scrollWidth > node.clientWidth && !["visible", "clip"].includes(getComputedStyle(node).overflowX)
                         : node.scrollHeight > node.clientHeight;

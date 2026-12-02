@@ -483,16 +483,21 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, dev
 @pytest.mark.parametrize(("forward", "backward", "axis"), [
     ("right", "left", "scrollLeft"),
     ("down", "up", "scrollTop"),
+    ("right", "left", "scrollX"),
 ])
 def test_scroll_from_element_moves_its_scrollable_pane(tmp_path, forward, backward, axis):
     page = tmp_path / "pane.html"
-    page.write_text(
-        '<!doctype html><div id="pane" style="width:150px;height:100px;overflow:auto">'
-        '<div><div id="target" style="width:450px;height:400px">Scrollable content</div></div>'
-        '</div>',
-        encoding="utf-8",
-    )
-    read_offset = f"Execute Script,return document.getElementById('pane').{axis},store_as=offset"
+    if axis == "scrollX":
+        html = '<!doctype html><body style="overflow:auto"><div id="target" style="width:3000px">Wide content</div>'
+        offset = "window.scrollX"
+    else:
+        html = (
+            '<!doctype html><div id="pane" style="width:150px;height:100px;overflow:auto">'
+            '<div><div id="target" style="width:450px;height:400px">Scrollable content</div></div></div>'
+        )
+        offset = f"document.getElementById('pane').{axis}"
+    page.write_text(html, encoding="utf-8")
+    read_offset = f"Execute Script,return {offset},store_as=offset"
     project = _project(tmp_path, [
         f"Launch App,{page.as_uri()}",
         f"Scroll From Element,css=#target,{forward},80",
