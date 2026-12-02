@@ -113,6 +113,31 @@ orders_heading,text=Your orders,
 """
 
 
+def _case_statuses(project) -> dict[str, str]:
+    report = ElementTree.parse(pathlib.Path(project) / "execution_output" / "junit_output.xml")
+    return {case.get("name"): case.get("status") for case in report.getroot().iter("testcase")}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_the_pytest_runner_reports_the_same_journey(tmp_path, engine):
+    steps = [
+        "Enter Text,${email_field},ava@example.com",
+        "Enter Text,${password_field},@:secret",
+        "Press Element,${sign_in}",
+        "Assert Presence,${welcome}",
+        "Press Element,${orders_link}",
+        "Assert Presence,${orders_heading}",
+    ]
+    default = _project(tmp_path / "test_runner", steps, config=_browser_config(engine))
+    pytest_runner = _project(tmp_path / "pytest", steps, config=_browser_config(engine))
+
+    assert run_project(default, use_printer=False) is True
+    assert run_project(pytest_runner, runner="pytest", use_printer=False) is True
+    assert _case_statuses(default) == _case_statuses(pytest_runner) == {
+        "Suite Setup": "PASS", "Shop": "PASS", "Suite Teardown": "PASS",
+    }
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     browser_token = USER_AGENT_TOKENS[engine]
