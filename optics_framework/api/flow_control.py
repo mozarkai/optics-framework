@@ -1100,10 +1100,14 @@ class FlowControl:
         """Constructs the full request URL, headers, and body."""
         base_url = collection.base_url
         endpoint = self._resolve_placeholders(api_def.endpoint)
+
         if endpoint.startswith(("http://", "https://")):
             full_url = endpoint
+        elif endpoint.strip("/"):
+            full_url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
         else:
-            full_url = f"{base_url}{endpoint}"
+            full_url = base_url
+
 
         headers = {**collection.global_headers, **api_def.request.headers}
         resolved_headers = self._resolve_placeholders(headers)
@@ -1248,9 +1252,8 @@ class FlowControl:
 
         expected_status = api_def.expected_result.expected_status
         if expected_status is not None and response.status_code != expected_status:
-            raise AssertionError(
-                f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}."
-            )
+            raise OpticsError(Code.E0403, message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.")
+
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
@@ -1344,14 +1347,13 @@ class FlowControl:
 
                 if not match:
                     internal_logger.warning(f"[JSONPATH] JSONPath '{path}' found no match.")
-                    raise AssertionError(f"JSONPath '{path}' found no match.")
+                    raise OpticsError(Code.E0403, message=f"JSONPath '{path}' found no match.")
 
                 matched_value = match[0].value
                 if not expression.check_condition(condition, matched_value):
                     internal_logger.warning(f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.")
-                    raise AssertionError(
-                        f"JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'."
-                    )
+                    raise OpticsError(Code.E0403, message=f"JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.")
+
                 internal_logger.debug(
                     f"JSONPath assertion passed: Path '{path}', Condition '{condition}'."
                 )
