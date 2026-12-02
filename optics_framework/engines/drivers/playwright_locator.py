@@ -3,6 +3,7 @@
 import contextlib
 import json
 import math
+import sys
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -206,39 +207,49 @@ def find(
 
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
-    """How many visible nodes the first matching candidate of ``element`` has."""
-    return _first_in_frames(driver.page, element, exact, 0, True, False, driver.run)[1]
+    """How many visible nodes ``element`` has across the top document and its frames."""
+    # An index past every match counts them all.
+    return _first_in_frames(driver.page, element, exact, sys.maxsize, True, False, driver.run)[1]
 
 
-def _frames(page: Any, element: str) -> list[Any]:
-    """Where to look for ``element``: the top document, then every frame, unless ``frame=`` names one."""
+def _frames(page: Any, element: str, visible_only: bool, run: Callable) -> list[Any]:
+    """Where to look for ``element``: the top document, then each frame, unless ``frame=`` names one.
+
+    A visible match must have a rendered iframe, so frames whose iframe is hidden are left out of a visible lookup.
+    """
     if _frame_step(element.strip()):
         return [page]
     # An absent element costs a lookup per frame, so a page full of ad frames polls slower.
+    if visible_only:
+        return [page, *(shown.frame for shown in run(shown_frames(page)))]
     return [page, *(frame for frame in page.frames if frame is not page.main_frame and not frame.is_detached())]
 
 
 def _first_in_frames(
     page: Any, element: str, exact: bool, index: int, visible_only: bool, on_screen: bool, run: Callable,
 ) -> tuple[Any | None, int]:
-    count = 0
-    for scope in _frames(page, element):
+    """The ``index``-th match counted through the top document and then each frame, and the matches counted."""
+    seen = 0
+    for scope in _frames(page, element, visible_only, run):
         framed = scope is not page or _frame_step(element.strip()) is not None
-        match, count = _first_match(candidates(scope, element, exact=exact), index, visible_only, on_screen, run, framed)
+        options = candidates(scope, element, exact=exact)
+        match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed)
         if match is not None:
-            return match, count
-    return None, count
+            return match, seen + count
+        seen += count
+    return None, seen
 
 
 def _first_match(
     options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
 ) -> tuple[Any | None, int]:
-    count = 0
+    counted = 0
     for locator in options:
         match, count = _nth_match(locator, index, visible_only, on_screen, run, framed)
         if match is not None:
             return match, count
-    return None, count
+        counted = counted or count  # the most specific candidate that matches is what the document holds
+    return None, counted
 
 
 def is_present(driver: Playwright, element: str, *, exact: bool = False) -> bool:
