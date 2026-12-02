@@ -723,7 +723,7 @@ class LiveController:
     ) -> list[str]:
         """``params`` with a raw value typed into a secret field moved to a secret element."""
         bound, named, into = typing
-        self._focus.moved(func_name, named)
+        self._focus.moved(func_name, named, str(bound.get(TYPED_VALUE_PARAMS.get(func_name, ""), "")))
         if into is None or not secret:
             return params
         elements = self._session_elements().elements

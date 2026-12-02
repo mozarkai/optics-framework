@@ -365,7 +365,8 @@ def test_live_saves_a_typed_email_and_redacts_only_the_password(tmp_path):
     try:
         for step in (
             f"Launch App {STORE_URL}", "Enter Text Email ava@example.com", "Enter Text Password secret",
-            "Enter Text Passw hunter2",
+            "Enter Text Passw hunter2", "Enter Text Email ava@example.com",
+            "Enter Text Using Keyboard <tab>", "Enter Text Using Keyboard hunter5",
         ):
             assert live.run_keyword(step).status is ActionStatus.PASS, step
         saved = live.save("SignIn", "SignInFlow")
@@ -379,6 +380,7 @@ def test_live_saves_a_typed_email_and_redacts_only_the_password(tmp_path):
     assert "password_value,<redacted>" in elements
     assert "ava@example.com" not in elements
     assert "hunter2" not in modules + elements
+    assert "hunter5" not in modules + elements
 
 
 async def test_mcp_selects_an_option_of_a_native_list():
