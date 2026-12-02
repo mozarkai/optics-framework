@@ -15,6 +15,8 @@ from optics_framework.common.permissions import Permissions
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
+_SUITE_SECTIONS = frozenset({"Test Cases", "Modules", "Elements"})
+_GUESSED_TAGS = frozenset(f"tag:yaml.org,2002:{kind}" for kind in ("bool", "float", "int", "timestamp"))
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
 # Expanded by the driver at connect time, which also masks the referenced values out of its errors.
 _DRIVER_EXPANDED = {"playwright": frozenset({"url", "headers"})}
@@ -85,6 +87,30 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     if isinstance(node, yaml.MappingNode):
         return [item for pair in node.value for item in pair]
     return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def load_suite_yaml(path: str) -> Any:
+    """Parse a suite YAML file as ``load_project_yaml`` does; its test cases, modules and elements keep the text written."""
+    with open(path, encoding="utf-8") as stream:
+        loader = yaml.SafeLoader(stream)
+        try:
+            node = loader.get_single_node()
+            if node is None:
+                return None
+            _ExpandedSize(path).count(node)
+            for key, section in node.value if isinstance(node, yaml.MappingNode) else []:
+                if key.value in _SUITE_SECTIONS:
+                    _keep_text(section)
+            return loader.construct_document(node)
+        finally:
+            loader.dispose()
+
+
+def _keep_text(node: yaml.Node) -> None:
+    if node.tag in _GUESSED_TAGS:
+        node.tag = yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG
+    for child in _children(node):
+        _keep_text(child)
 
 
 def resolve_config_file(data: dict, base_dir: str) -> dict:
