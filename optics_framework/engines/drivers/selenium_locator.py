@@ -83,8 +83,9 @@ def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
     exact = (By.XPATH, f"{_RENDERED}[normalize-space(text())={literal}]")
     if strict:
         return [exact]
+    # No By.TAG_NAME or By.CSS_SELECTOR: HTML tag names ignore case, so text such as "Title" would match <title>.
     return [
         exact, (By.XPATH, f"{_RENDERED}[contains(text(), {literal})]"),
-        (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value), (By.TAG_NAME, value),
-        (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.CSS_SELECTOR, value), (By.XPATH, value),
+        (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value),
+        (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.XPATH, value),
     ]

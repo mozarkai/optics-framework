@@ -129,8 +129,10 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):
     assert run_project(project, use_printer=False) is False
 
 
-def test_a_missing_element_fails_the_run(tmp_path, server_url):
-    project = _project(tmp_path, server_url, ["Assert Presence,css=#not-on-the-page,2"])
+@pytest.mark.parametrize("element", ["css=#not-on-the-page", "Title", "Form", "Label"],
+                         ids=["css", "head tag name", "body tag name", "repeated tag name"])
+def test_a_missing_element_fails_the_run(tmp_path, server_url, element):
+    project = _project(tmp_path, server_url, [f"Assert Presence,{element},2"])
     assert run_project(project, use_printer=False) is False
 
 
