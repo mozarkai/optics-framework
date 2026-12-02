@@ -536,6 +536,8 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
         data = load_project_yaml(file_path) or {}
         if os.path.basename(file_path) == "config.yaml":
             return "yaml", "config"
+        if not isinstance(data, Mapping):
+            return None
         if TestCaseKey in data:
             return "yaml", "test_cases"
         if "Modules" in data:
@@ -544,7 +546,7 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
             return "yaml", "elements"
     except (yaml.YAMLError, RecursionError, OpticsError) as e:
         logger.error(f"Error parsing YAML {file_path}: {e}")
-        raise OpticsError(Code.E0501, message=f"Invalid YAML in {file_path}: {e}") from e
+        raise OpticsError(Code.E0501, message=f"Invalid YAML in {file_path}", cause=e) from e
     except OSError as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
     return None

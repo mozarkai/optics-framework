@@ -511,7 +511,7 @@ def _mask_tree(root: ET.Element) -> None:
             element.set("message", mask_secrets(element.attrib["message"]))
 
 
-_XML_ILLEGAL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+_XML_ILLEGAL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _sanitize_xml_tree(root: ET.Element) -> None:

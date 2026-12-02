@@ -11,6 +11,8 @@ import pytest
 
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler
 from optics_framework.common.events import EntityType, Event, EventStatus
+from optics_framework.helper.execute import find_files
+from optics_framework.helper.generate import _detect_yaml_type
 
 
 _DRIVER_FREE_YAML = """\
@@ -112,7 +114,7 @@ def test_legitimate_bom_crlf_quoted_unicode_csv_accepted(tmp_path: Path) -> None
 
 _ILLEGAL_XML_CHARS = [
     "\x00", "\x01", "\x08", "\x0b", "\x0c", "\x0e", "\x1f",
-    "\x7f", "\ud800", "\udfff", "\ufffe", "\uffff",
+    "\ud800", "\udfff", "\ufffe", "\uffff",
 ]
 
 
@@ -154,6 +156,36 @@ def test_junit_strips_illegal_xml_chars_and_preserves_unicode(tmp_path: Path, ba
     assert "]]>detail_🚀" in (failure.attrib.get("message", "") + (failure.text or ""))
 
 
+def test_junit_preserves_xml10_del_character(tmp_path: Path) -> None:
+    """Bug 3 (#1252): U+007F (DEL) is permitted in XML 1.0 and preserved in failure messages."""
+    xml_path = tmp_path / "junit_del.xml"
+    handler = JUnitEventHandler(output_path=xml_path)
+    msg = "expected A\x7fB, got AB"
+    asyncio.run(handler.on_event(Event(
+        entity_type=EntityType.TEST_CASE,
+        entity_id="tc1",
+        name="TC_del",
+        status=EventStatus.RUNNING,
+        message="start",
+        extra={"session_id": "s1"},
+    )))
+    asyncio.run(handler.on_event(Event(
+        entity_type=EntityType.TEST_CASE,
+        entity_id="tc1",
+        name="TC_del",
+        status=EventStatus.FAIL,
+        message=msg,
+        extra={"session_id": "s1"},
+    )))
+    handler.close()
+
+    assert xml_path.exists()
+    root = ET.fromstring(xml_path.read_text(encoding="utf-8"))
+    failure = root.find(".//testcase/failure")
+    assert failure is not None
+    assert msg in (failure.attrib.get("message", "") + (failure.text or ""))
+
+
 def test_execute_writes_valid_junit_when_failure_contains_control_chars(tmp_path: Path) -> None:
     """Bug 3 end-to-end: CLI execute writes parseable junit_output.xml even when failure message has control chars."""
     out_dir = tmp_path / "out"
@@ -161,25 +193,30 @@ def test_execute_writes_valid_junit_when_failure_contains_control_chars(tmp_path
         _DRIVER_FREE_YAML + f"execution_output_path: {out_dir.as_posix()}\n",
         encoding="utf-8",
     )
-    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC1,M1\n", encoding="utf-8")
-    # Evaluate an invalid expression that echoes control chars in the failure message
-    (tmp_path / "modules.csv").write_text(
-        "module_name,module_step,param_1,param_2\n"
-        'M1,Evaluate,res,"raise_bad_\\x07"\n',
-        encoding="utf-8",
-    )
-
-    proc = _run_cli("execute", str(tmp_path), "--no-use-printer")
-    assert proc.returncode == 0 or proc.returncode != 0  # run completes; check JUnit directly
-    # Use a real failing step with control character in test_case name
     (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC_\x07_Bad,M1\n", encoding="utf-8")
     (tmp_path / "modules.csv").write_text(
         "module_name,module_step,param_1\nM1,UnknownKeyword,arg\n",
         encoding="utf-8",
     )
-    proc2 = _run_cli("execute", str(tmp_path), "--no-use-printer")
-    assert proc2.returncode != 0
+    proc = _run_cli("execute", str(tmp_path), "--no-use-printer")
+    assert proc.returncode != 0
     junit_file = out_dir / "junit_output.xml"
     assert junit_file.exists(), "junit_output.xml was dropped on failure with control char"
-    root = ET.parse(junit_file).getroot()
+    raw = junit_file.read_text(encoding="utf-8")
+    assert "\x07" not in raw
+    root = ET.fromstring(raw)
     assert root.tag == "testsuites"
+    tc = root.find(".//testcase")
+    assert tc is not None and tc.attrib.get("name") == "TC__Bad"
+
+
+def test_live_tolerant_discovery_and_scalar_yaml_handling(tmp_path: Path) -> None:
+    """Live discovery skips unrelated malformed YAML; generate ignores scalar YAML files."""
+    (tmp_path / "config.yaml").write_text(_DRIVER_FREE_YAML, encoding="utf-8")
+    (tmp_path / "notes.yaml").write_text("bad: [unterminated\n", encoding="utf-8")
+    (tmp_path / "version.yaml").write_text("42\n", encoding="utf-8")
+
+    assert _detect_yaml_type(str(tmp_path / "version.yaml")) is None
+    _tcs, mods, _els, _apis, _errs, cfg = find_files(str(tmp_path), strict_yaml=False)
+    assert cfg is not None
+    assert mods == []
