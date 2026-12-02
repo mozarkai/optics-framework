@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import re
@@ -98,12 +99,22 @@ def load_suite_yaml(path: str) -> Any:
             if node is None:
                 return None
             _ExpandedSize(path).count(node)
-            for key, section in node.value if isinstance(node, yaml.MappingNode) else []:
-                if key.value in _SUITE_SECTIONS:
-                    _keep_text(section)
+            if isinstance(node, yaml.MappingNode):
+                loader.flatten_mapping(node)
+                node.value = [(key, _as_text(section) if _is_suite_section(key) else section) for key, section in node.value]
             return loader.construct_document(node)
         finally:
             loader.dispose()
+
+
+def _is_suite_section(key: yaml.Node) -> bool:
+    return isinstance(key, yaml.ScalarNode) and key.value in _SUITE_SECTIONS
+
+
+def _as_text(section: yaml.Node) -> yaml.Node:
+    section = copy.deepcopy(section)
+    _keep_text(section)
+    return section
 
 
 def _keep_text(node: yaml.Node) -> None:
