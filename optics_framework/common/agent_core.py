@@ -519,15 +519,13 @@ def _keyword_call(
     element: Value | None = list(found[1].act) if found else action.target.strip() or None
     names = {action.target.strip(), *((found[0].ref, found[0].label) if found else ())} - {""}
     spec = visible_params(fn)
-    params, targets = action.params, {}
-    if isinstance(params, Mapping):
-        # The name is put right first, so a guessed name still gets its ref expanded and its timeout capped.
-        params, targets = _expand(action.keyword, _renamed(params, _free_params(spec, element)), refs)
     try:
-        bound = bind(fn, params, element, drop_first=names)
+        bound = bind(fn, action.params, element, drop_first=names)
     except ValueError as exc:
         listed = ", ".join(p.name if p.default is inspect.Parameter.empty else f"{p.name}?" for p in spec)
         raise _invalid(f"{exc}\nParams: {listed or 'none'}") from exc
+    # Bound first, so a ref or a timeout given by position, or under a guessed name, is expanded or capped by its param.
+    bound, targets = _expand(action.keyword, bound, refs)
     slot = element_slot(spec)
     if found and slot in bound:
         targets[slot] = found
