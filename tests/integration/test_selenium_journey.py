@@ -102,6 +102,13 @@ def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, se
     assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
 
 
+@pytest.mark.parametrize("element", ["css=#not-on-the-page", "Title", "Form", "Label"],
+                         ids=["css", "head tag name", "body tag name", "repeated tag name"])
+def test_a_missing_element_fails_the_run(tmp_path, server_url, element):
+    project = _project(tmp_path, server_url, [f"Assert Presence,{element},2"])
+    assert run_project(project, use_printer=False) is False
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.common import expose_api
