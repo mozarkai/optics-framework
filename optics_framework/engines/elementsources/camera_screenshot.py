@@ -521,20 +521,20 @@ class CameraScreenshot(ElementSourceInterface):
     def suspend_for_replacement(self):
         """Free the local camera for another session, reopening it if the switch fails."""
         webcam = self.webcam
-        if webcam is None:
-            yield
-            return
-        webcam.release()
-        self.webcam = None
+        if webcam is not None:
+            webcam.release()
+            self.webcam = None
+        switched = False
         try:
             yield
-        except Exception:
-            caps = self.capabilities_model
-            try:
-                self.webcam = open_webcam(caps.camera_index, caps.camera_width, caps.camera_height)
-            except Exception as exc:
-                internal_logger.warning("Failed to reopen the previous session's webcam: %s", exc)
-            raise
+            switched = True
+        finally:
+            if webcam is not None and not switched:
+                caps = self.capabilities_model
+                try:
+                    self.webcam = open_webcam(caps.camera_index, caps.camera_width, caps.camera_height)
+                except Exception as exc:
+                    internal_logger.warning("Failed to reopen the previous session's webcam: %s", exc)
 
     def close(self) -> None:
         """Release the camera or the socket."""
