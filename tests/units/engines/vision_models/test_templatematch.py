@@ -262,7 +262,10 @@ class TestTemplateCache:
         helper.find_element(frame, "huge.png")
         assert loads["huge.png"] == 2  # Never cached.
 
-        # 1728 BGR bytes fits initially, then grows to 2304 bytes with gray and is reconciled.
+        # 1728 BGR bytes fits initially, then grows to 2304 bytes with gray;
+        # deferred admission skips caching it without evicting a.png.
         assert helper.find_element(frame, "grows.png") is not None
+        helper.find_element(frame, "a.png")
+        assert loads["a.png"] == 2  # Still cached (not evicted by grows.png).
         helper.find_element(frame, "grows.png")
         assert loads["grows.png"] == 2
