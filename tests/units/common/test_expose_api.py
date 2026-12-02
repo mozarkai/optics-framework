@@ -4,6 +4,7 @@ import pathlib
 import threading
 
 import cv2
+import httpx
 import numpy as np
 import pytest
 from appium import webdriver as appium_webdriver
@@ -215,3 +216,56 @@ def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
     assert resp.status_code == 200
     assert resp.json()["variables"] == {}
+
+
+def test_detached_appium_session_retries_the_same_backend_after_a_probe_failure(monkeypatch):
+    backend = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", backend.remote)
+    monkeypatch.delenv("OPTICS_SESSION_STORE", raising=False)
+    monkeypatch.delenv("OPTICS_SESSION_TRANSFER_KEY", raising=False)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example"}}
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={"driver_sources": [{"appium": appium}], "elements_sources": []})
+        started.raise_for_status()
+        path = f"/v1/sessions/{started.json()['session_id']}"
+        assert client.post(f"{path}/export").status_code == 403
+        assert client.post(f"{path}/migrate").json()["status"] == "detached"
+        backend.answers["get_window_size"] = WebDriverException("backend is temporarily unavailable")
+        assert client.get(f"{path}/driver-id").status_code == 502
+        assert (backend.sessions, backend.commands("quit")) == (1, [])
+        del backend.answers["get_window_size"]
+        assert client.get(f"{path}/driver-id").json()["data"]["result"] == started.json()["driver_id"]
+    assert backend.commands("quit") == [("quit",)]
+
+
+@pytest.mark.asyncio
+async def test_disconnected_keyword_holds_the_session_until_its_driver_returns(monkeypatch):
+    started, finish = threading.Event(), threading.Event()
+
+    def window_size():
+        started.set()
+        if not finish.wait(10):
+            raise TimeoutError("driver command was never released")
+        return {"width": 100, "height": 200}
+
+    backend = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", backend.remote)
+    monkeypatch.delenv("OPTICS_SESSION_STORE", raising=False)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example"}}
+    async with expose_api.app.router.lifespan_context(expose_api.app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=expose_api.app), base_url="http://testserver"
+    ) as client:
+        opened = await client.post("/v1/sessions/start", json={"driver_sources": [{"appium": appium}]})
+        path = f"/v1/sessions/{opened.raise_for_status().json()['session_id']}"
+        backend.answers["get_window_size"] = window_size
+        action = asyncio.create_task(client.post(f"{path}/action", json={"mode": "keyword", "keyword": "Launch App"}))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            action.cancel()
+            assert (await client.post(f"{path}/migrate")).status_code == 409
+        finally:
+            finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await action
+        assert (await client.post(f"{path}/migrate")).json()["status"] == "detached"
+        (await client.delete(f"{path}/stop")).raise_for_status()

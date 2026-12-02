@@ -1,9 +1,11 @@
 """Journeys of `optics serve` processes that share their sessions through one store, driving a real Chrome."""
 
+import base64
 import contextlib
 import functools
 import os
 import shutil
+import secrets
 import signal
 import socket
 import subprocess
@@ -40,17 +42,29 @@ def site():
 class Server:
     """One `optics serve` process."""
 
-    def __init__(self, store: Path, *extra: str):
+    def __init__(self, store: Path, *extra: str, credentials: dict[str, str]):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
         env = {**os.environ, "OPTICS_SESSION_LEASE_S": str(LEASE_S)}
         env.pop("OPTICS_API_TOKEN", None)
+        env.pop("OPTICS_SESSION_TRANSFER_KEY", None)
+        env.update(credentials)
         self.process = subprocess.Popen(
             [OPTICS, "serve", "--port", str(self.port), "--session-store", str(store), *extra],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=OWN_GROUP,
         )
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60)
+        if "OPTICS_API_TOKEN" in credentials:
+            self.http.headers["Authorization"] = f"Bearer {credentials['OPTICS_API_TOKEN']}"
+        try:
+            self.wait_until_ready()
+        except BaseException:
+            self.http.close()
+            self.kill()
+            raise
+
+    def wait_until_ready(self):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             assert self.process.poll() is None, "optics serve exited while starting"
@@ -58,7 +72,8 @@ class Server:
                 if self.http.get("/health").status_code == 200:
                     return
             except httpx.TransportError:
-                time.sleep(0.2)
+                pass
+            time.sleep(0.2)
         raise AssertionError("optics serve did not start")
 
     def start(self, chromedriver: str, page: str) -> str:
@@ -88,13 +103,16 @@ class Server:
 def servers(tmp_path):
     started: list[Server] = []
 
-    def serve(*extra: str) -> Server:
-        server = Server(tmp_path / "sessions.db", *extra)
+    credentials = {"OPTICS_API_TOKEN": secrets.token_hex(), "OPTICS_SESSION_TRANSFER_KEY": secrets.token_hex()}
+
+    def serve(*extra: str, store: str = "sessions.db", transfers: bool = False) -> Server:
+        server = Server(tmp_path / store, *extra, credentials=credentials if transfers else {})
         started.append(server)
         return server
 
     yield serve
     for server in started:
+        server.http.close()
         if server.process.poll() is None:
             server.kill()
 
@@ -178,6 +196,7 @@ def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, 
     assert a.run(session, "Evaluate", "${written}", "1 + 1").status_code == 200
     b.process.send_signal(signal.SIGCONT)
     holding.join(timeout=60)
+    assert not holding.is_alive()
 
     for server in (a, b):
         variables = server.http.get(f"/v1/sessions/{session}/variables").json()["variables"]
@@ -232,3 +251,56 @@ def test_a_session_whose_browser_lives_in_its_server_stays_with_that_server(serv
 
     a.stop()
     assert b.http.get(f"/v1/sessions/{session}/variables").status_code == 404, "its server ends it on the way out"
+
+
+def test_an_idle_browser_moves_between_independent_stores_once(servers, server_url, site):  # noqa: F811
+    source = servers(transfers=True)
+    target = servers(store="destination.db", transfers=True)
+    destination = target.http.get("/v1/sessions/store").json()["store_id"]
+    sid = source.start(server_url, f"{site}/fields.html")
+    path = f"/v1/sessions/{sid}"
+    browser = source.run(sid, "Get Driver Session Id").raise_for_status().json()["data"]["result"]
+    source.run(sid, "Enter Text", "css=input[aria-label^='First']", "Ada").raise_for_status()
+
+    # The idle request and the stream must observe the same ownership across HTTP connections.
+    with source.http.stream("GET", f"{path}/events") as stream:
+        stream.raise_for_status()
+        assert source.http.post(f"{path}/migrate").status_code == 409
+        assert source.http.post(f"{path}/export").status_code == 409
+
+    source.run(sid, "Evaluate", "${saved}", "40 + 2").raise_for_status()
+    exported = source.http.post(f"{path}/export").raise_for_status().json()
+    image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7V8AAAAASUVORK5CYII="
+    source.http.post(f"{path}/templates", json={"name": "sample", "image_base64": image}).raise_for_status()
+    move = {"destination": destination, "digest": exported["digest"]}
+    assert source.http.post(f"{path}/migrate", json=move).status_code == 409
+
+    exported = source.http.post(f"{path}/export").raise_for_status().json()
+    move["digest"] = exported["digest"]
+    release = source.http.post(f"{path}/migrate", json=move).raise_for_status().json()
+    source.stop()
+    source = servers(transfers=True)
+    assert source.http.post(f"{path}/migrate", json=move).json() == release
+    assert source.http.get(f"{path}/variables").status_code == 404
+
+    transfer = {"snapshot": exported["snapshot"], "release": release}
+    assert source.http.post("/v1/sessions/import", json=transfer).status_code == 403
+    forged = {**transfer, "snapshot": {**transfer["snapshot"], "recipe": {}}}
+    assert target.http.post("/v1/sessions/import", json=forged).status_code == 403
+    assert target.http.get(f"{path}/variables").status_code == 404
+
+    result = target.http.post("/v1/sessions/import", json=transfer).raise_for_status().json()
+    assert (result["session_id"], result["driver_id"]) == (sid, browser)
+    assert target.http.post("/v1/sessions/import", json=transfer).json() == result
+    assert target.http.post(f"{path}/migrate").json()["status"] == "detached"
+    target.kill()
+    target = servers(store="destination.db", transfers=True)
+    assert target.http.get(f"{path}/variables").json()["variables"]["saved"] == ["42"]
+    assert target.run(sid, "Get Text", "css=#typed").json()["data"]["result"] == "/Ada/"
+    restored = target.http.post(f"{path}/export").raise_for_status().json()["snapshot"]["state"]
+    assert base64.b64decode(restored["templates"]["sample"]["data"]) == base64.b64decode(image)
+    assert any("Evaluate" in event["message"] for event in restored["pending_events"])
+
+    target.http.delete(f"{path}/stop").raise_for_status()
+    assert target.http.post("/v1/sessions/import", json=transfer).status_code == 409
+    assert not _browser_session_alive(server_url, browser)
