@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # One run per PR: a new push cancels the superseded one. Merge-queue and main runs are never cancelled mid-run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # One run per PR: a new push cancels the superseded one. Other runs get a unique group so none is replaced.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
