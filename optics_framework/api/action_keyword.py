@@ -853,8 +853,14 @@ class ActionKeyword:
             def look():
                 return self._locate_and_act(target, "drag_element", lambda located: located, index=target_index)
 
-            # None means self-heal acted instead of locating; look again so a missing target raises here.
-            return look() or look()
+            # A lookup is not a drag, so it must not reach the breadcrumbs self-heal reads.
+            steps = list(self._recent_steps)
+            try:
+                # None means self-heal acted instead of locating; look again so a missing target raises here.
+                return look() or look()
+            finally:
+                self._recent_steps.clear()
+                self._recent_steps.extend(steps)
 
         def drag(_located: Any) -> None:
             # Locating a web element can scroll the page and move the other end, so press and drop on points read after

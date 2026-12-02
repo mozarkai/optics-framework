@@ -100,6 +100,12 @@ class TestGestures:
         action.drag_element("Item", "Slot")
         assert phone.drags == [((60, 30), (10, 20))]
 
+    def test_a_drag_whose_element_is_missing_leaves_no_step_for_self_heal(self, keywords):
+        phone, action = keywords(Node("Slot", (10, 20)))
+        with pytest.raises(OpticsError):
+            action.drag_element("Item", "Slot")
+        assert (phone.drags, list(action._recent_steps)) == ([], [])
+
     def test_a_drag_to_a_missing_destination_does_nothing(self, keywords):
         phone, action = keywords(Node("Item", (60, 80)))
         with pytest.raises(OpticsError) as missed:
