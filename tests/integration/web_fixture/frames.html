@@ -11,6 +11,13 @@
     if (params.get('checkout')) checkout.src = params.get('checkout');
     if (params.has('below')) checkout.style.marginTop = '3000px';
     if (params.has('scale')) checkout.style.cssText += 'transform: scale(1.5); transform-origin: 0 0; border: 4px solid;';
+    if (params.has('tall')) checkout.height = 2000;
+    if (params.has('clipped')) {
+      const box = document.createElement('div');
+      box.style.cssText = 'height: 40px; overflow: hidden';
+      checkout.before(box);
+      box.append(checkout);
+    }
   </script>
 </body>
 </html>

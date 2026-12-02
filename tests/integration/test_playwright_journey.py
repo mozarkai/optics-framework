@@ -642,26 +642,64 @@ def test_a_launched_browser_does_not_announce_automation():
 
 
 @contextlib.contextmanager
-def _driver_on(page):
-    """A browser on frames.html once its nested terms frame has loaded, closed afterwards even if it never loads."""
+def _driver_on(page, ready="Accept terms"):
+    """A browser on frames.html once ``ready`` has loaded in its frames, closed afterwards even if it never loads."""
     from optics_framework.engines.drivers import playwright_locator
     from optics_framework.engines.drivers.playwright import Playwright
 
     driver = Playwright({"capabilities": {"headless": True}})
     try:
         driver.launch_app(f"{(FIXTURE / 'frames.html').as_uri()}{page}")
-        assert playwright_locator.find(driver, "Accept terms", visible_only=False, timeout_s=10)
+        assert playwright_locator.find(driver, ready, visible_only=False, timeout_s=10)
         yield driver
     finally:
         driver.terminate()
 
 
-def test_an_element_in_an_iframe_below_the_fold_is_present_but_not_on_screen():
+@pytest.mark.parametrize(("page", "shown", "hidden"), [
+    ("?below", "Pay now", "Accept terms"),
+    ("?clipped", "Card number", "Accept terms"),
+], ids=["iframe_below_the_fold", "iframe_clipped_by_its_container"])
+def test_an_element_its_iframe_does_not_show_is_present_but_not_on_screen(page, shown, hidden):
+    from optics_framework.engines.drivers import playwright_locator
+    from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
+
+    with _driver_on(page) as driver:
+        assert not playwright_locator.is_visible(driver, hidden)
+        assert playwright_locator.is_visible(driver, shown)
+        rows = {}
+        for row in PlaywrightPageSource(driver=driver).get_interactive_elements(None):
+            rows.setdefault(row["text"], row)  # the top document's comes first
+    assert rows[hidden].get("offscreen") is True
+    assert not rows[shown].get("offscreen")
+
+
+def test_a_frame_match_below_the_page_fold_does_not_hide_the_next_one_on_screen():
     from optics_framework.engines.drivers import playwright_locator
 
-    with _driver_on("?below") as driver:
-        assert not playwright_locator.is_visible(driver, "Accept terms")
-        assert playwright_locator.is_visible(driver, "Order summary")
+    with _driver_on("?tall&checkout=frame_twice.html", ready="Help") as driver:
+        match = playwright_locator.find(driver, "Help", on_screen=True)
+        box = driver.run(match.bounding_box()) if match else None
+        height = driver.run(driver.page.evaluate("innerHeight"))
+    assert box is not None
+    assert box["y"] < height
+
+
+def test_both_page_sources_hold_each_frame_as_elements_whose_markup_never_reads_as_text():
+    from lxml import etree
+
+    from optics_framework.common.error_detection import extract_visible_text
+    from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
+    from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
+
+    with _driver_on("") as driver:
+        sources = [source(driver=driver).get_page_source()[0] for source in (PlaywrightFindElement, PlaywrightPageSource)]
+    nested = "//iframe[@id='checkout']/following-sibling::optics-frame[1]//iframe/following-sibling::optics-frame[1]//button"
+    for html in sources:
+        assert [button.text for button in etree.HTML(html).xpath(nested)] == ["Accept terms"]
+        text = extract_visible_text(html)
+        assert "Accept terms" in text
+        assert not [leak for leak in ("<", "onclick", "getElementById") if leak in text]
 
 
 @pytest.mark.parametrize("page", ["", "?scale"], ids=["plain_iframe", "scaled_bordered_iframe"])
@@ -675,8 +713,8 @@ def test_a_frame_row_has_the_bounds_the_browser_draws_it_at(page):
         drawn = driver.run(button.bounding_box())
     expected = (drawn["x"], drawn["y"], drawn["x"] + drawn["width"], drawn["y"] + drawn["height"])
     got = tuple(row["bounds"][k] for k in ("x1", "y1", "x2", "y2"))
-    # Rows are whole pixels of the frame, so a scaled frame's rounding grows by its scale.
-    assert got == pytest.approx(expected, abs=2.5)
+    # Rows are whole pixels of the page.
+    assert got == pytest.approx(expected, abs=1)
 
 @pytest.mark.parametrize("locator, reaction", [
     ("alt=Company logo", "hit alt"),
