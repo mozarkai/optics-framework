@@ -162,6 +162,22 @@ _optics_paths() {
   mapfile -t COMPREPLY < <(compgen "$1" -- "$cur")
 }
 
+_optics_has_project() {
+  local i word selection=0 positional=0
+  for ((i=2; i<COMP_CWORD; i++)); do
+    word=${COMP_WORDS[i]}
+    [[ $positional == 1 ]] && return 0
+    case $word in
+      --) positional=1 ;;
+      --runner|--framework|--output) ((i++)); selection=0 ;;
+      --include|--exclude|--include=*|--exclude=*) selection=1 ;;
+      -*) selection=0 ;;
+      *) [[ $selection == 0 ]] && return 0 ;;
+    esac
+  done
+  return 1
+}
+
 _optics_completions() {
   local cur prev words cword
   _init_completion || return
@@ -222,7 +238,7 @@ _optics_completions() {
         _optics_words "$runner_options"
       elif [[ $prev == "--output" ]]; then
         _optics_words "auto tree plain jsonl none"
-      elif [[ $cur == -* ]]; then
+      elif [[ $cur == -* ]] || _optics_has_project; then
         _optics_words "--runner --output --use-printer --no-use-printer --include --exclude -h --help"
       elif [[ $prev != "--include" && $prev != "--exclude" ]]; then
         _optics_paths -d
@@ -245,7 +261,7 @@ _optics_completions() {
         _optics_words "pytest robot"
       elif [[ $prev == "--output" ]]; then
         _optics_paths -f
-      elif [[ $cur == -* ]]; then
+      elif [[ $cur == -* ]] || _optics_has_project; then
         _optics_words "--framework --output -h --help"
       else
         _optics_paths -d
