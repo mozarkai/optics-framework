@@ -935,9 +935,10 @@ class FlowControl:
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
 
         def replace_var(ref: utils.VarRef) -> str:
-            value = runner_elements.get_first(ref.name)
+            var_name = ref.name.strip()
+            value = runner_elements.get_first(var_name)
             if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
+                raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements.")
             return str(value)
 
         return self._safe_eval(utils.substitute_vars(param2, replace_var))
