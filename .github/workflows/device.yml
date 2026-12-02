@@ -1,0 +1,70 @@
+name: device
+
+# The phone journeys skip without a device, so they never ran in CI: `tests` only
+# proves the browser and desktop platforms. This boots a virtualised phone, which
+# issue #365 allows, and runs the journey that reads its screen over USB.
+#
+# Booting an emulator costs minutes, so it runs before a release (nightly) rather
+# than on every pull request; `tests` still covers a change on every pull request.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"
+  push:
+    branches: [main]
+
+concurrency:
+  group: device-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  usb-screenshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The journey skips unless this names a booted emulator.
+      OPTICS_E2E_EMULATOR: emulator-5554
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # Without KVM the emulator falls back to software rendering and times out.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ':all:'
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          # The journey reads the screen with a local OCR engine, so it needs one
+          # installed: google-vision would need credentials and Apple Vision a Mac.
+          poetry install --with test --extras rapidocr
+      - name: Run the USB screenshot journey on the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: poetry run pytest -c pytest.toml --no-cov -q tests/integration/test_usb_screenshot_emulator.py --junitxml "$RUNNER_TEMP/usb-screenshot.xml"
+      # A skipped case still exits 0, so a run without a device would pass below.
+      - name: Check that the journey ran
+        run: |
+          python - "$RUNNER_TEMP/usb-screenshot.xml" <<'PY'
+          from sys import argv
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(argv[1]).findall('.//testcase')
+          if not cases or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('The USB screenshot journey must run without skips.')
+          PY
