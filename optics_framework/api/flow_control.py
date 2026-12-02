@@ -52,8 +52,8 @@ def _names_in(source: str) -> set[str]:
         return set(re.findall(r"\w+", source))
 
 
-def _by_number_with_numbers(compare: Callable[[Any, Any], bool]) -> Callable[[str, Any], bool]:
-    def method(self: str, other: Any) -> bool:
+def _by_number_with_numbers(compare: Callable[[Any, Any], Any]) -> Callable[[str, Any], Any]:
+    def method(self: str, other: Any) -> Any:
         if isinstance(other, _Stored):
             other = _as_number(other) if _as_number(self) is not None and _as_number(other) is not None else str(other)
         number = _as_number(self) if isinstance(other, (int, float)) and not isinstance(other, bool) else None
@@ -61,8 +61,12 @@ def _by_number_with_numbers(compare: Callable[[Any, Any], bool]) -> Callable[[st
     return method
 
 
+def _swapped(compute: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
+    return lambda mine, theirs: compute(theirs, mine)
+
+
 class _Stored(str):
-    """A session value in a condition: text, which compares with a number, or with another value that reads as one, as the number it reads as."""
+    """A session value in a condition: text, which compares and computes with a number, or with another value that reads as one, as the number it reads as."""
 
     __hash__ = str.__hash__
     __eq__ = _by_number_with_numbers(operator.eq)
@@ -71,6 +75,22 @@ class _Stored(str):
     __le__ = _by_number_with_numbers(operator.le)
     __gt__ = _by_number_with_numbers(operator.gt)
     __ge__ = _by_number_with_numbers(operator.ge)
+    # ** and % are left out: the evaluator checks their size on the operands, before these run.
+    __add__ = _by_number_with_numbers(operator.add)
+    __radd__ = _by_number_with_numbers(_swapped(operator.add))
+    __sub__ = _by_number_with_numbers(operator.sub)
+    __rsub__ = _by_number_with_numbers(_swapped(operator.sub))
+    __mul__ = _by_number_with_numbers(operator.mul)
+    __rmul__ = _by_number_with_numbers(_swapped(operator.mul))
+    __truediv__ = _by_number_with_numbers(operator.truediv)
+    __rtruediv__ = _by_number_with_numbers(_swapped(operator.truediv))
+    __floordiv__ = _by_number_with_numbers(operator.floordiv)
+    __rfloordiv__ = _by_number_with_numbers(_swapped(operator.floordiv))
+
+    def __bool__(self) -> bool:
+        """False, as Evaluate stores it, or a number that is zero, is false, as it is when the value is the whole condition."""
+        number = _as_number(self)
+        return str(self) not in ("", "False") if number is None else bool(number)
 
 
 def reads_environment(file_path: Any) -> bool:

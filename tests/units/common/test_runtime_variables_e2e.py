@@ -140,6 +140,20 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
+@pytest.mark.parametrize("condition", [
+    "not ${over}", "not ${zero}", "${one} + ${two} == 3", "${two} * ${two} == 4", "${one} - ${two} < 0", '${one} + "px" == "1px"',
+])
+def test_a_stored_value_inside_a_condition_reads_as_it_does_on_its_own(run, device, condition):
+    results = run({"Pay": [("Press Element", "#pay")], "Skip": [("Press Element", "#skip")],
+                   "M": [("Evaluate", "${over}", "50 > 100"), ("Evaluate", "${zero}", "0"),
+                         ("Evaluate", "${one}", "1"), ("Evaluate", "${two}", "2"),
+                         ("Condition", condition, "Pay", "Skip")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [call for call in device.calls if call[0] == "press_element"] == [("press_element", "#pay")]
+
+
 def test_an_unknown_name_in_an_evaluate_expression_gets_evaluates_own_error(run):
     results = run({"M": [("Evaluate", "${r}", "${never_stored} + 1")]}, {"TC": ["M"]})
 
