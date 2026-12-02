@@ -113,9 +113,9 @@ def _sha256(key: str) -> str:
 def _keys_file(path: str) -> Mapping[str, str]:
     """Caller names by key hash from ``OPTICS_API_KEYS_FILE``; read once, so changing a key needs a restart."""
     try:
-        listed = _KeysFile.model_validate(load_project_yaml(path))
+        listed = _KeysFile.model_validate(load_project_yaml(path, unique_keys=True))
     except (OSError, yaml.YAMLError) as e:
-        raise OpticsError(Code.E0501, f"{ENV_API_KEYS_FILE}: {path} cannot be read", cause=e) from e
+        raise OpticsError(Code.E0501, f"{ENV_API_KEYS_FILE}: {path} cannot be used", cause=e) from e
     except ValidationError as e:
         # Where and what only, never the value: a raw key written in place of its hash would reach the log.
         problems = "; ".join(f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in e.errors())

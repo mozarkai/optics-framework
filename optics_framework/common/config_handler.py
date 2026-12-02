@@ -36,20 +36,23 @@ class ProjectYamlError(OpticsError, yaml.YAMLError):
     """A project YAML file the loader refuses; also a YAMLError, so every reader reports it as a bad file."""
 
 
-def load_project_yaml(path: str) -> Any:
-    """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes."""
+def load_project_yaml(path: str, unique_keys: bool = False) -> Any:
+    """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes, and with
+    ``unique_keys`` a mapping that names a key twice."""
     with open(path, encoding="utf-8") as stream:
-        return parse_yaml(stream, path)
+        return parse_yaml(stream, path, unique_keys)
 
 
-def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
+def parse_yaml(source: Any, name: str, unique_keys: bool = False) -> Any:
+    """Parse YAML text or a stream with the checks of ``load_project_yaml``; ``name`` labels errors."""
     loader = yaml.SafeLoader(source)
     try:
         node = loader.get_single_node()
         if node is None:
             return None
         _ExpandedSize(name).count(node)
+        if unique_keys:
+            _refuse_repeated_keys(node, name)
         return loader.construct_document(node)
     finally:
         loader.dispose()
@@ -85,6 +88,22 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     if isinstance(node, yaml.MappingNode):
         return [item for pair in node.value for item in pair]
     return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def _refuse_repeated_keys(node: yaml.Node, name: str) -> None:
+    """Refuse a mapping that names a key twice: PyYAML keeps the last value without a word, which hides the mistake.
+
+    It runs after ``_ExpandedSize``, so the walk has no cycle and stays within ``MAX_YAML_NODES``.
+    """
+    if isinstance(node, yaml.MappingNode):
+        keys: set[tuple[str, str]] = set()
+        for key in (key for key, _value in node.value if isinstance(key, yaml.ScalarNode)):
+            if (key.tag, key.value) in keys:
+                line = key.start_mark.line + 1
+                raise ProjectYamlError(Code.E0501, message=f"{name} repeats the key {key.value!r} at line {line}. Write each key once.")
+            keys.add((key.tag, key.value))
+    for child in _children(node):
+        _refuse_repeated_keys(child, name)
 
 
 def resolve_config_file(data: dict, base_dir: str) -> dict:

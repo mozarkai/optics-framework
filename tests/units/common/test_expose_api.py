@@ -203,12 +203,15 @@ def test_a_keys_file_lets_in_only_the_keys_it_lists(client, keys, authorization,
     ({"callers": [{"name": "alice", "key_sha256": _sha256("")}]}, ""),
     ({"callers": []}, ""),
     (None, ""),
+    (f"callers:\n  - name: alice\n    key_sha256: {_sha256('alice-key')}\n    name: bob\n", ""),
+    (f"callers:\n  - name: alice\n    key_sha256: {_sha256('alice-key')}\ncallers:\n  - name: bob\n    key_sha256: {_sha256('bob-key')}\n", ""),
 ], ids=["a shared token as well", "a key in place of its hash", "a key under another name", "a name twice",
-        "a key twice", "the hash of an empty key", "no callers", "no file"])
+        "a key twice", "the hash of an empty key", "no callers", "no file", "a field twice in one caller",
+        "the callers list twice"])
 def test_a_keys_setting_the_server_cannot_use_stops_it_at_start(monkeypatch, tmp_path, listed, token):
     path = tmp_path / "keys.yaml"
     if listed is not None:
-        path.write_text(yaml.safe_dump(listed))
+        path.write_text(listed if isinstance(listed, str) else yaml.safe_dump(listed))
     monkeypatch.setenv(http_guard.ENV_API_KEYS_FILE, str(path))
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
     app = FastAPI()
