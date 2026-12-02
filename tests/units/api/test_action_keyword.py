@@ -177,8 +177,12 @@ class TestDragElement:
         assert (missed.value.code, missed.value.message) == (Code.E0201, f"'{missing}' is not on the screen.")
         assert (phone.drags, model.prompts) == ([], [])
 
-    def test_a_target_that_another_driver_found_is_never_handed_to_the_driver_that_drags(self, keywords):
-        web = Phone([Node("Done", DONE)])
+    @pytest.mark.parametrize("done", [
+        pytest.param(Node("Done", DONE), id="an element handle"),
+        pytest.param(Node("Done", DONE, web=True), id="a point on its screen"),
+    ])
+    def test_a_target_that_another_driver_found_is_never_handed_to_the_driver_that_drags(self, keywords, done):
+        web = Phone([done])
         phone, action = keywords(Node("Groceries", GROCERIES), second=web)
         with pytest.raises(OpticsError) as refused:
             action.drag_element("Groceries", "Done")
