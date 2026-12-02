@@ -1125,7 +1125,8 @@ class FlowControl:
     def _placeholder_value(self, ref: utils.VarRef) -> str:
         """The value of ``${name}``, masked from now on when ``name`` reads as a secret, whatever field it fills."""
         value = self._resolve_param(f"${{{ref.name}}}")
-        register_secret(self._get_or_create_session_elements().secrets, ref.name, value)
+        if is_secret_name(ref.name):
+            self._remember_secrets({value}, MIN_SECRET_LENGTH)
         return value
 
     def _execute_request(
@@ -1210,6 +1211,14 @@ class FlowControl:
             set_cookies = raw.getlist("Set-Cookie") if hasattr(raw, "getlist") else [answer.headers.get("Set-Cookie", "")]
             cookies.update(header.split(";", 1)[0].partition("=")[2].strip() for header in set_cookies)
         return {*self._secret_texts(dict(response.headers)), *self._secret_texts(body), *cookies}
+
+    @staticmethod
+    def _read_quietly(data: Any, path: str) -> list[Any]:
+        """What ``path`` matches, or nothing when it does not parse; the extract itself reports that."""
+        try:
+            return [match.value for match in jsonpath_parse(path if path.lstrip().startswith("$") else f"$.{path}").find(data)]
+        except Exception:
+            return []
 
     def _remember_secrets(self, values: set[str], min_length: int) -> None:
         """Mask each value of at least ``min_length`` in later logs, also as Python and JSON escape it."""
@@ -1346,6 +1355,9 @@ class FlowControl:
     def _extract_values_from_response(self, response_data, extract_paths):
         """Extracts values from response data using specified paths."""
         elements = self._get_or_create_session_elements()
+        # Before any extract logs what it read, as an earlier one may hold a later one's value.
+        named = {text for name, path in extract_paths.items() if is_secret_name(name) for text in self._secret_texts(self._read_quietly(response_data, path), True)}
+        self._remember_secrets(named, self.LEARNED_SECRET_MIN_LENGTH)
         for element_name, path in extract_paths.items():
             # A token is logged as it is stored; hold those lines until it is a known secret.
             with holding_logs_for_secret(element_name):
