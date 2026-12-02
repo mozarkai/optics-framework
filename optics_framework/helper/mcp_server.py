@@ -1165,6 +1165,23 @@ def _decode_screenshot(result: Any) -> bytes:
     return base64.b64decode(payload)
 
 
+def _screen_source_entry(capabilities: dict[str, Any], entry: Any) -> tuple[Any, bool]:
+    """Normalize one element-source entry and report whether it is an enabled image-only source."""
+    if isinstance(entry, str):
+        name, settings = entry, None
+    elif isinstance(entry, dict) and len(entry) == 1:
+        name, settings = next(iter(entry.items()))
+    else:
+        return entry, False
+    if isinstance(settings, bool):
+        settings = {"enabled": settings}
+    enabled = settings.get("enabled", True) if isinstance(settings, dict) else True
+    image_only = name in ("camera_screenshot", "usb_screenshot") and enabled
+    if name == "camera_screenshot" and (settings is None or isinstance(settings, dict)):
+        return _sized_camera(capabilities, settings), image_only
+    return entry, image_only
+
+
 def _screen_sources(
     driver: str, capabilities: dict[str, Any], elements_sources: list[str | dict[str, Any]] | None,
 ) -> tuple[list[Any], bool]:
@@ -1173,12 +1190,8 @@ def _screen_sources(
         sources = list(_default_sources_for_driver(driver))
         camera = None if sources else _camera_source(capabilities)
         return ([camera] if camera else sources), camera is not None
-    sources, image_only = [], False
-    for entry in elements_sources:
-        name, settings = (entry, None) if isinstance(entry, str) else next(iter(entry.items()), ("", None))
-        image_only = image_only or name in ("camera_screenshot", "usb_screenshot")
-        sources.append(_sized_camera(capabilities, settings) if name == "camera_screenshot" else entry)
-    return sources, image_only
+    entries = [_screen_source_entry(capabilities, entry) for entry in elements_sources]
+    return [item for item, _ in entries], any(image_only for _, image_only in entries)
 
 
 def _session_config(

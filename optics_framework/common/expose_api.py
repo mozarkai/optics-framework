@@ -517,7 +517,7 @@ class SessionConfig(BaseModel):
     def _only_a_devices_block(cls, value: Any) -> Any:
         return value if isinstance(value, dict) else {}
 
-    def _normalize_item(self, item: str | Dict[str, Any], top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
+    def _normalize_item(self, item: str | Dict[str, Any], top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None, *, field: str = "source") -> Dict[str, DependencyConfig]:
         """Normalize a single source item into {name: DependencyConfig}.
 
         - If item is a string, return {item: DependencyConfig(enabled=True)}.
@@ -525,31 +525,34 @@ class SessionConfig(BaseModel):
         - For 'appium' string entries, prefer top-level appium_url/appium_config when present.
         """
         if isinstance(item, str):
-            return _make_dependency_entry(item, None, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities)
-
-        if isinstance(item, dict):
-            # Expect single key mapping name -> config
-            name = next(iter(item.keys()))
-            cfg = item[name]
-            return _make_dependency_entry(name, cfg, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities)
-
-        # Fallback
-        raise ValueError(f"Unsupported source item type: {type(item)}")
+            name, cfg = item, None
+        elif isinstance(item, dict):
+            if len(item) != 1:
+                raise OpticsError(
+                    Code.E0501,
+                    message=f'Each {field} entry must name one source, as {{"<name>": {{...}}}}; got {list(item.keys())}.',
+                )
+            name, cfg = next(iter(item.items()))
+        else:
+            raise OpticsError(Code.E0501, message=f"Unsupported {field} item type: {type(item).__name__}")
+        if not isinstance(name, str) or not name.strip():
+            raise OpticsError(Code.E0501, message=f"Each {field} entry must name a non-empty source.")
+        return _make_dependency_entry(name, cfg, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities)
 
     def normalize_sources(self) -> Dict[str, List[Dict[str, DependencyConfig]]]:
         """Return normalized driver/elements/text/image source lists as expected by internal setup.
 
         Each list item will be a dict mapping source name to a DependencyConfig instance.
         """
-        driver = [self._normalize_item(i, top_level_url=self.appium_url, top_level_capabilities=self.appium_config) for i in (self.driver_sources or [])]
-        elements = [self._normalize_item(i) for i in (self.elements_sources or [])]
-        text = [self._normalize_item(i) for i in (self.text_detection or [])]
-        image = [self._normalize_item(i) for i in (self.image_detection or [])]
-        audio = [self._normalize_item(i) for i in (self.audio_sources or [])]
+        driver = [self._normalize_item(i, top_level_url=self.appium_url, top_level_capabilities=self.appium_config, field=KEY_DRIVER_SOURCES) for i in (self.driver_sources or [])]
+        elements = [self._normalize_item(i, field=KEY_ELEMENTS_SOURCES) for i in (self.elements_sources or [])]
+        text = [self._normalize_item(i, field=KEY_TEXT_DETECTION) for i in (self.text_detection or [])]
+        image = [self._normalize_item(i, field=KEY_IMAGE_DETECTION) for i in (self.image_detection or [])]
+        audio = [self._normalize_item(i, field=KEY_AUDIO_SOURCES) for i in (self.audio_sources or [])]
         return {
             KEY_AUDIO_SOURCES: audio,
-            KEY_SPEECH_TO_TEXT: [self._normalize_item(i) for i in self.speech_to_text],
-            KEY_TEXT_TO_SPEECH: [self._normalize_item(i) for i in self.text_to_speech],
+            KEY_SPEECH_TO_TEXT: [self._normalize_item(i, field=KEY_SPEECH_TO_TEXT) for i in self.speech_to_text],
+            KEY_TEXT_TO_SPEECH: [self._normalize_item(i, field=KEY_TEXT_TO_SPEECH) for i in self.text_to_speech],
             KEY_DRIVER_SOURCES: driver,
             KEY_ELEMENTS_SOURCES: elements,
             KEY_TEXT_DETECTION: text,
@@ -560,7 +563,7 @@ class SessionConfig(BaseModel):
         """The ``devices`` block as ``Config`` takes it; each source passes the checks of a top-level source."""
         entries = {identifier: device.model_dump(exclude_none=True) for identifier, device in self.devices.items()}
         for entry in entries.values():
-            entry.update({kind: [self._normalize_item(item) for item in entry[kind]] for kind in SOURCE_KINDS if kind in entry})
+            entry.update({kind: [self._normalize_item(item, field=kind) for item in entry[kind]] for kind in SOURCE_KINDS if kind in entry})
         return entries
 
 
@@ -640,7 +643,7 @@ def _has_audio_source(config: SessionConfig) -> bool:
     # A device with no audio_sources of its own has those of the session.
     own = [device.audio_sources for device in config.devices.values()] or [None]
     items = [item for sources in own for item in (config.audio_sources if sources is None else sources)]
-    return any(source.enabled for item in items for source in config._normalize_item(item).values())
+    return any(source.enabled for item in items for source in config._normalize_item(item, field=KEY_AUDIO_SOURCES).values())
 
 
 def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[str, DependencyConfig]]]:

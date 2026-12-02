@@ -20,6 +20,7 @@ from appium import webdriver as appium_webdriver
 from fastapi.testclient import TestClient
 import fastmcp
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from fastmcp.client.transports import StreamableHttpTransport
 
 from optics_framework.common import expose_api, http_guard, server_ops, trajectory
@@ -733,3 +734,113 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+def _capture_mcp_start_session(monkeypatch, sid: str, *, device: str | None = None):
+    from optics_framework.common.models import ElementData
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    captured: list[expose_api.SessionConfig] = []
+
+    async def capture_start(config: expose_api.SessionConfig, _idle_s: float):
+        captured.append(config)
+        devices = {device: expose_api.StartedDevice(session_id=sid, driver_type="android")} if device else {}
+        return expose_api.SessionResponse(session_id=sid, status="created", driver_type="android", devices=devices)
+
+    sessions = {
+        sid: SimpleNamespace(
+            session_id=sid,
+            device=device,
+            devices={},
+            group=SimpleNamespace(session_id=sid),
+            keyword_lock=asyncio.Lock(),
+            on_device=lambda fn, *a: fn(*a),
+            driver=SimpleNamespace(instances=[]),
+            elements=ElementData(),
+            optics=SimpleNamespace(
+                build=lambda _cls: SimpleNamespace(
+                    strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b""),
+                ),
+                get_element_source=lambda: SimpleNamespace(instances=[]),
+                get_text_detection=lambda: SimpleNamespace(instances=[]),
+            ),
+        ),
+    }
+    monkeypatch.setattr(expose_api, "start_session", capture_start)
+    monkeypatch.setattr(expose_api.session_manager, "sessions", sessions)
+    return captured
+
+
+async def test_mcp_start_session_validates_multi_key_camera_source_and_preserves_valid_camera_sizing(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+
+    async with Client(mcp_server.build_server("core")) as client:
+        with pytest.raises(ToolError) as exc_info:
+            await client.call_tool(
+                "start_session",
+                {
+                    "driver": "playwright",
+                    "elements_sources": [{"camera_screenshot": {}, "playwright": {}}],
+                },
+            )
+        msg = str(exc_info.value)
+        assert "elements_sources" in msg
+        assert "playwright" in msg
+
+        captured = _capture_mcp_start_session(monkeypatch, "cam-1")
+        try:
+            await client.call_tool(
+                "start_session",
+                {
+                    "driver": "android",
+                    "capabilities": {"frame": {"width": 1080, "height": 1920}},
+                    "elements_sources": [{"camera_screenshot": {}}],
+                },
+            )
+        finally:
+            mcp_server._STATES.pop("cam-1", None)
+
+    assert len(captured) == 1
+    cam = captured[0].normalize_sources()["elements_sources"][0]["camera_screenshot"]
+    assert cam.capabilities["out_width"] == 1080
+    assert cam.capabilities["out_height"] == 1920
+
+
+@pytest.mark.parametrize(
+    ("entry", "source_name", "expected_enabled", "via_devices"),
+    [
+        ({"camera_screenshot": {"enabled": False}}, "camera_screenshot", False, False),
+        ({"usb_screenshot": {"enabled": False}}, "usb_screenshot", False, False),
+        ({"camera_screenshot": False}, "camera_screenshot", False, True),
+        ({"usb_screenshot": False}, "usb_screenshot", False, True),
+        ({"camera_screenshot": True}, "camera_screenshot", True, True),
+    ],
+)
+async def test_mcp_start_session_preserves_disabled_image_sources_and_bool_shorthand(
+    monkeypatch, entry, source_name, expected_enabled, via_devices,
+):
+    captured = _capture_mcp_start_session(monkeypatch, "img-1", device="PH1" if via_devices else None)
+    args = (
+        {"devices": {"PH1": {"driver": "android", "elements_sources": [entry]}}}
+        if via_devices
+        else {"driver": "android", "elements_sources": [entry]}
+    )
+    try:
+        async with Client(mcp_server.build_server("core")) as client:
+            await client.call_tool("start_session", args)
+    finally:
+        mcp_server._STATES.pop("img-1", None)
+
+    assert len(captured) == 1
+    cfg = captured[0]
+    expected_text = mcp_server.installed_local_engines()[:1] if expected_enabled else []
+    if via_devices:
+        entries = cfg.device_entries()["PH1"]
+        assert entries["elements_sources"][0][source_name].enabled is expected_enabled
+        assert (entries["image_detection"] != []) is expected_enabled
+        assert entries["text_detection"] == expected_text
+    else:
+        normalized = cfg.normalize_sources()
+        assert normalized["elements_sources"][0][source_name].enabled is expected_enabled
+        assert (cfg.image_detection != []) is expected_enabled
+        assert cfg.text_detection == expected_text
