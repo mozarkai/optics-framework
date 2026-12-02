@@ -68,8 +68,9 @@ def test_an_index_picks_that_match_of_an_xpath(monkeypatch, index, y):
     pytest.param((), 1, id="no match at index 1"),
 ])
 def test_an_xpath_without_that_match_is_not_found(monkeypatch, nodes, index):
+    source = source_on(monkeypatch, *nodes)
     with pytest.raises(OpticsError) as caught:
-        source_on(monkeypatch, *nodes).locate(ROW, index=index)
+        source.locate(ROW, index=index)
     assert caught.value.code == Code.E0201
 
 

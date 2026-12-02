@@ -114,10 +114,12 @@ class AppiumPageSource(ElementSourceInterface):
     def _locate_by_xpath(self, driver: WebDriver, element: str, _element_type: str, index: Optional[int] = None) -> Any:
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
             xpath, _ = self.driver.ui_helper.find_xpath(element, strict=self._strict_element_match())
-            if not xpath:
+            position = 0 if index is None else index
+            # Only an exact match comes back as the locator itself; a healed XPath stands for its first match.
+            if not xpath or (position and xpath != element):
                 raise ElementNotFound(element)
             try:
-                element_obj = find_nth(driver, AppiumBy.XPATH, xpath, 0 if index is None else index)
+                element_obj = find_nth(driver, AppiumBy.XPATH, xpath, position)
             except NoSuchElementException as e:
                 raise ElementNotFound(element, cause=e) from e
             except Exception as e:

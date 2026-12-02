@@ -103,7 +103,16 @@ def test_an_index_picks_that_match_of_an_xpath(source, index, y):
     assert source().locate(ADD, index=index).rect["y"] == y
 
 
-def test_an_xpath_index_past_the_last_match_is_not_found(source):
+@pytest.mark.parametrize("xpath", [
+    pytest.param(ADD, id="past the last match"),
+    pytest.param('//android.widget.Button[@text="Ad"]', id="a partial match, which may match others"),
+])
+def test_an_xpath_without_that_match_is_not_found(source, xpath):
+    on_screen = source()
     with pytest.raises(OpticsError) as caught:
-        source().locate(ADD, index=2)
+        on_screen.locate(xpath, index=2 if xpath == ADD else 1)
     assert caught.value.code == Code.E0201
+
+
+def test_a_partial_xpath_match_still_finds_its_first_match(source):
+    assert source().locate('//android.widget.Button[@text="Ad"]').rect["y"] == 100
