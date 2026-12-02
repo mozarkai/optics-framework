@@ -2,7 +2,7 @@ from optics_framework.common.events import EntityType, EventSubscriber, Event, E
 import json
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
-from typing import Iterable, List, Dict, NamedTuple, Optional
+from typing import List, Dict, NamedTuple, Optional
 import xml.dom.minidom  #nosec B408
 import time
 from datetime import datetime
@@ -33,11 +33,16 @@ class JUnitHandlerRegistry:
                 self._handlers[session_id].close()
                 del self._handlers[session_id]
 
-            # Create session-specific output path
-            junit_path = self._get_session_junit_path(session_id, config)
-            json_log_path = _available_json_path(
-                self._get_json_log_path(config), session_id, (h.json_output_path for h in self._handlers.values())
-            )
+            occupied = {
+                path.resolve() for existing in self._handlers.values()
+                for path in (existing.output_path, existing.json_output_path) if path is not None
+            }
+            log_dir = Path(config.execution_output_path or (Path.cwd() / "logs"))
+            junit_path = _available_report_path(log_dir / "junit_output.xml", session_id, occupied)
+            json_log_path = self._get_json_log_path(config)
+            if json_log_path is not None:
+                occupied.add(junit_path.resolve())
+                json_log_path = _available_report_path(json_log_path, session_id, occupied)
             handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config))
 
             # Subscribe to session-specific EventManager
@@ -47,20 +52,6 @@ class JUnitHandlerRegistry:
             self._handlers[session_id] = handler
             internal_logger.debug(f"Setup JUnit handler for session {session_id}: {junit_path}")
             internal_logger.debug(f"Session {session_id} EventManager has {len(event_manager.subscribers)} subscribers: {list(event_manager.subscribers.keys())}")
-
-    def _get_session_junit_path(self, session_id: str, config: Config) -> Path:
-        """Generate the canonical JUnit XML output path.
-
-        Falls back to a session-suffixed name when another active handler
-        already owns the canonical file in the same output directory, so
-        concurrent sessions never clobber each other's report.
-        """
-        log_dir = Path(config.execution_output_path or (Path.cwd() / "logs"))
-        junit_path = log_dir / "junit_output.xml"
-        for other_id, handler in self._handlers.items():
-            if other_id != session_id and handler.output_path == junit_path:
-                return log_dir / f"junit_output_{session_id}.xml"
-        return junit_path
 
     def _get_json_log_path(self, config: Config) -> Optional[Path]:
         """Generate the JSON event log output path, or None when json_log is disabled."""
@@ -515,13 +506,8 @@ def _masked_event(event: dict) -> dict:
     return {**event, **{field: mask_secret_values(event[field]) for field in _MASKED_EVENT_FIELDS if field in event}}
 
 
-def _available_json_path(
-    path: Optional[Path], session_id: str, active_paths: Iterable[Optional[Path]],
-) -> Optional[Path]:
+def _available_report_path(path: Path, session_id: str, occupied: set[Path]) -> Path:
     """Keep the requested filename unless another active session owns it."""
-    if path is None:
-        return None
-    occupied = {active.resolve() for active in active_paths if active is not None}
     candidate = path
     index = 1
     while occupied and candidate.resolve() in occupied:

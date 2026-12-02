@@ -38,7 +38,7 @@ async def _run_testcase(handler, session_id, tc_id, name):
 
 
 @pytest.mark.parametrize("custom_path", [False, True], ids=["default", "configured-alias"])
-async def test_active_sessions_keep_separate_json_event_logs(tmp_path, custom_path):
+async def test_active_sessions_keep_separate_reports(tmp_path, custom_path):
     path = tmp_path / ("events.json" if custom_path else "logs.json")
     alias_dir = tmp_path / "alias"
     alias_dir.mkdir()
@@ -47,7 +47,7 @@ async def test_active_sessions_keep_separate_json_event_logs(tmp_path, custom_pa
     sessions = SessionManager()
     try:
         first = sessions.create_session(_config(tmp_path, True, first_path), None, None, None, None)
-        second = sessions.create_session(_config(tmp_path, True, second_path), None, None, None, None)
+        second = sessions.create_session(_config(alias_dir / "..", True, second_path), None, None, None, None)
         for session_id, name in [(first, "Checkout"), (second, "Sign in")]:
             events = get_event_manager(session_id)
             events.start()
@@ -61,6 +61,12 @@ async def test_active_sessions_keep_separate_json_event_logs(tmp_path, custom_pa
     for log_path, name in [(path, "Checkout"), (other_path, "Sign in")]:
         records = json.loads(log_path.read_text(encoding="utf-8"))
         assert [(record["name"], record["status"]) for record in records] == [(name, "RUNNING"), (name, "PASS")]
+    for xml_path, name in [
+        (tmp_path / "junit_output.xml", "Checkout"),
+        (tmp_path / f"junit_output_{second}.xml", "Sign in"),
+    ]:
+        report = ET.parse(xml_path)
+        assert [case.get("name") for case in report.findall(".//testcase")] == [name]
 
 
 class TestKeywordFailureMessage:
