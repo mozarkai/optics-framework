@@ -57,12 +57,13 @@ def test_a_drag_moves_the_pressed_pointer_from_the_element_to_a_point(monkeypatc
     assert gestures(server) == [(pointer, [move(500, 450), DOWN, pause(hold), move(500, 1800, 1000), pause(500), UP])]
 
 
-def test_a_gesture_the_server_refuses_fails_the_step(monkeypatch):
+def test_a_gesture_the_server_refuses_fails_the_step_and_lets_go_of_the_pointer(monkeypatch):
     server = AppiumServer({"actions": WebDriverException("An unknown server-side error occurred")}, page=PAGE)
     driver, groceries = started_driver(monkeypatch, server, ANDROID), row(server, "Groceries")
     with pytest.raises(OpticsError) as refused:
         driver.long_press(groceries, 1)
     assert refused.value.code == Code.E0401
+    assert [command for command, *_ in server.commands("actions", "clearActionState")] == ["actions", "clearActionState"]
 
 
 @pytest.mark.parametrize("gesture", [
