@@ -13,6 +13,7 @@ import warnings
 import hashlib
 import threading
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
@@ -47,6 +48,7 @@ session_manager = SessionManager()
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
     try:
         yield
     finally:
@@ -576,6 +578,29 @@ ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS_PER_CALLER"
 _session_owners: Dict[str, Optional[str]] = {}
 _starting: Dict[Optional[str], int] = {}
 _owners_lock = threading.Lock()
+# Owners and the limit apply to requests to this app only. optics mcp calls the same functions in process, or behind
+# the token guard of its own HTTP app, and keeps its own sessions: one MCP client's idle sweep ends another's session.
+_REST_REQUEST: ContextVar[bool] = ContextVar("optics_rest_request", default=False)
+
+
+class _RestRequests:
+    """Marks the requests this app serves, for the owners and the limit."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        mark = _REST_REQUEST.set(True)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _REST_REQUEST.reset(mark)
+
+
+app.add_middleware(_RestRequests)
 
 
 def _max_sessions_per_caller() -> Optional[int]:
@@ -591,13 +616,15 @@ def _max_sessions_per_caller() -> Optional[int]:
 def _caller_session(session_id: str) -> Optional[Session]:
     """The session, unless another caller started it: to a caller, another caller's session does not exist."""
     session = session_manager.get_session(session_id)
-    if session is None or _session_owners.get(session_id) != current_caller():
+    if session is None or (_REST_REQUEST.get() and _session_owners.get(session_id) != current_caller()):
         return None
     return session
 
 
 def _reserve_session(caller: Optional[str]) -> Optional[str]:
     """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why."""
+    if not _REST_REQUEST.get():
+        return None
     limit = _max_sessions_per_caller()
     with _owners_lock:
         for ended in [sid for sid in _session_owners if session_manager.get_session(sid) is None]:
@@ -613,10 +640,22 @@ def _reserve_session(caller: Optional[str]) -> Optional[str]:
 
 def _settle_session(caller: Optional[str], session_id: Optional[str]) -> None:
     """Turn the caller's reservation into the session it started, or drop it when the start failed."""
+    if not _REST_REQUEST.get():
+        return
     with _owners_lock:
         _starting[caller] -= 1
         if session_id:
             _session_owners[session_id] = caller
+
+
+async def _abandon_start(creating: asyncio.Future, caller: Optional[str]) -> None:
+    """End the session a start opens after its request is gone, then give the caller's place back."""
+    try:
+        late = (await asyncio.gather(creating, return_exceptions=True))[0]
+        if isinstance(late, str):
+            await asyncio.to_thread(session_manager.terminate_session, late)
+    finally:
+        _settle_session(caller, None)
 
 
 async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
@@ -675,23 +714,30 @@ async def create_session(config: SessionConfig):
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
         caller = current_caller()
-        refused = _reserve_session(caller)
+        try:
+            refused = _reserve_session(caller)
+        except OpticsError as e:
+            internal_logger.error("Refusing a session start: %s", e)
+            raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
         if refused:
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
-        session_id = None
+        creating = asyncio.ensure_future(asyncio.to_thread(
+            session_manager.create_session,
+            session_config,
+            test_cases=None,
+            modules=modules,
+            elements=elements,
+            apis=apis,
+            templates=templates,
+        ))
         try:
-            session_id = await asyncio.to_thread(
-                session_manager.create_session,
-                session_config,
-                test_cases=None,
-                modules=modules,
-                elements=elements,
-                apis=apis,
-                templates=templates,
-            )
-        finally:
-            # Owned before the launch below, which runs as this caller.
-            _settle_session(caller, session_id)
+            session_id = await asyncio.shield(creating)
+        except BaseException:
+            # A cancelled request leaves the thread opening the session, so its place stays taken until that ends.
+            await asyncio.shield(asyncio.ensure_future(_abandon_start(creating, caller)))
+            raise
+        # Owned before the launch below, which runs as this caller.
+        _settle_session(caller, session_id)
         launch: Optional[asyncio.Future] = None
         try:
             reconfigure_logging(session_config)

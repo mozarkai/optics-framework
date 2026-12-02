@@ -120,6 +120,9 @@ def api_callers() -> dict[str, str]:
         if token in callers:
             raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} gives '{callers[token]}' and '{name}' the same token")
         callers[token] = name
+    if not callers:
+        # Only separators, as an empty template expansion leaves: an empty map would turn the token check off.
+        raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} is set but names no caller; give it name:token pairs or unset it")
     return callers
 
 
