@@ -145,6 +145,23 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
 
 
+def test_a_secret_the_screen_shows_stays_masked_in_every_file_a_failed_step_leaves(tmp_path):
+    project = _project(tmp_path, [
+        "Enter Text,${email_field},@:ava.private@example.com",
+        "Enter Text,${password_field},@:secret",
+        "Press Element,${sign_in}",
+        "Assert Presence,Welcome,5",
+        "Press Element,#not-on-the-page",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    output = tmp_path / "execution_output"
+    leaked = [path.name for path in output.rglob("*") if path.is_file() and b"ava.private@example.com" in path.read_bytes()]
+    assert leaked == []
+    elements = json.loads((output / "interactable_elements.json").read_text(encoding="utf-8"))
+    assert any(e.get("label") == "Welcome, ****" for e in elements)
+
+
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
 @pytest.mark.parametrize("engine,device", [("chromium", None), *TOUCH_PROFILES])
 @pytest.mark.parametrize(("page", "button", "webkit_reason"), [
