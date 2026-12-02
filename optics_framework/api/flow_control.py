@@ -837,7 +837,7 @@ class FlowControl:
             raise FileNotFoundError(f"File '{file_path}' not found.")
         if os.path.splitext(file_path)[-1].lower() != ".csv":
             raise ValueError("Unsupported file format. Use CSV or provide a list.")
-        with open(file_path, newline="") as csvfile:
+        with open(file_path, newline="", encoding="utf-8-sig") as csvfile:
             reader = csv.reader(csvfile)
             data = list(reader)
         return data
@@ -869,7 +869,7 @@ class FlowControl:
         if os.path.splitext(file_path)[-1].lower() != ".csv":
             raise OpticsError(Code.E0501, message="Unsupported file format. Use CSV or provide a list.")
 
-        with open(file_path, newline="") as csvfile:
+        with open(file_path, newline="", encoding="utf-8-sig") as csvfile:
             reader = csv.reader(csvfile)
             data = list(reader)
             if not data:
