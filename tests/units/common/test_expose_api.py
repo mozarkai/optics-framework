@@ -1,13 +1,15 @@
 import asyncio
 import base64
+import hashlib
 import pathlib
 import threading
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 from appium import webdriver as appium_webdriver
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
@@ -143,6 +145,56 @@ def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, cl
     assert resp.status_code == status
     if status == 401:
         assert resp.headers["WWW-Authenticate"] == "Bearer"
+
+
+KEYS = {"alice": "alice-key", "bob": "bob-key"}
+
+
+def _sha256(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+@pytest.fixture
+def keys(monkeypatch, tmp_path):
+    """An ``OPTICS_API_KEYS_FILE`` naming alice and bob by the hashes of their keys."""
+    path = tmp_path / "keys.yaml"
+    path.write_text(yaml.safe_dump({"callers": [{"name": name, "key_sha256": _sha256(key)} for name, key in KEYS.items()]}))
+    monkeypatch.setenv(http_guard.ENV_API_KEYS_FILE, str(path))
+
+
+@pytest.mark.parametrize(("authorization", "status"), [
+    ("Bearer alice-key", 200),
+    ("Bearer carol-key", 401),
+    ("Bearer ", 401),
+    (None, 401),
+], ids=["a listed key", "a key it does not list", "an empty key", "no credential"])
+def test_a_keys_file_lets_in_only_the_keys_it_lists(client, keys, authorization, status):
+    resp = client.get("/v1/keywords", headers={"Authorization": authorization} if authorization else {})
+    assert resp.status_code == status
+
+
+@pytest.mark.parametrize(("listed", "token"), [
+    ({"callers": [{"name": "alice", "key_sha256": _sha256("alice-key")}]}, "s3cret"),
+    ({"callers": [{"name": "alice", "key_sha256": "alice-key"}]}, ""),
+    ({"callers": [{"name": "alice", "key": "alice-key"}]}, ""),
+    ({"callers": [{"name": "alice", "key_sha256": _sha256("alice-key")}, {"name": "alice", "key_sha256": _sha256("bob-key")}]}, ""),
+    ({"callers": [{"name": "alice", "key_sha256": _sha256("alice-key")}, {"name": "bob", "key_sha256": _sha256("alice-key")}]}, ""),
+    ({"callers": [{"name": "alice", "key_sha256": _sha256("")}]}, ""),
+    ({"callers": []}, ""),
+    (None, ""),
+], ids=["a shared token as well", "a key in place of its hash", "a key under another name", "a name twice",
+        "a key twice", "the hash of an empty key", "no callers", "no file"])
+def test_a_keys_setting_the_server_cannot_use_stops_it_at_start(monkeypatch, tmp_path, listed, token):
+    path = tmp_path / "keys.yaml"
+    if listed is not None:
+        path.write_text(yaml.safe_dump(listed))
+    monkeypatch.setenv(http_guard.ENV_API_KEYS_FILE, str(path))
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    app = FastAPI()
+    with pytest.raises(OpticsError) as err:
+        http_guard.add_http_guards(app)
+    assert err.value.code == Code.E0501
+    assert "alice-key" not in str(err.value)
 
 
 def test_a_new_session_has_no_variables(client, session):

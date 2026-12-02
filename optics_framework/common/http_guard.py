@@ -1,20 +1,30 @@
-"""HTTP guards for the servers that expose keywords: CORS allowlist, Host check, bearer token, exposure warning."""
+"""HTTP guards for the servers that expose keywords: CORS allowlist, Host check, API keys, exposure warning."""
+import hashlib
 import hmac
 import ipaddress
 import os
+from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
 
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
+from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
 ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
+ENV_API_KEYS_FILE = "OPTICS_API_KEYS_FILE"
+DEFAULT_CALLER = "default"
 OPEN_PATHS = frozenset({"/", "/health"})
+_CALLER = "caller"
 
 
 def _hostname(host: str) -> str:
@@ -77,33 +87,109 @@ def api_token() -> str:
     return os.environ.get(ENV_API_TOKEN, "").strip()
 
 
-class TokenGuard:
-    """Refuse a request without the ``OPTICS_API_TOKEN`` bearer token; the health check stays open for probes.
+class _Caller(BaseModel):
+    """One ``callers`` entry. An unknown field is refused, not ignored, so a misspelt setting never looks applied."""
 
-    The token is read on each request, so the guard is always installed and does nothing while the variable is unset.
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    key_sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class _KeysFile(BaseModel):
+    """The keys file: a ``callers`` list with at least one entry and nothing beside it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    callers: list[_Caller] = Field(min_length=1)
+
+
+def _sha256(key: str) -> str:
+    """The form a key is compared in. Keys are random, so plain SHA-256 is enough and keeps each request's check cheap."""
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+@lru_cache
+def _keys_file(path: str) -> Mapping[str, str]:
+    """Caller names by key hash from ``OPTICS_API_KEYS_FILE``; read once, so changing a key needs a restart."""
+    try:
+        listed = _KeysFile.model_validate(load_project_yaml(path))
+    except (OSError, yaml.YAMLError) as e:
+        raise OpticsError(Code.E0501, f"{ENV_API_KEYS_FILE}: {path} cannot be read", cause=e) from e
+    except ValidationError as e:
+        # Where and what only, never the value: a raw key written in place of its hash would reach the log.
+        problems = "; ".join(f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in e.errors())
+        raise OpticsError(Code.E0501, f"{ENV_API_KEYS_FILE}: {path} is not a list of callers ({problems})") from None
+    # A name owns sessions, so it is listed once, and a key must name one caller. sha256("") is what
+    # `printf %s "$KEY" | sha256sum` writes when KEY is unset, and it would let in an empty bearer key.
+    names: dict[str, str] = {}
+    for caller in listed.callers:
+        key_sha256 = caller.key_sha256.lower()
+        if caller.name in names.values():
+            raise OpticsError(Code.E0501, f"{ENV_API_KEYS_FILE}: {path} lists {caller.name!r} twice")
+        if key_sha256 in names:
+            raise OpticsError(Code.E0501, f"{ENV_API_KEYS_FILE}: {path} gives {names[key_sha256]!r} and {caller.name!r} the same key")
+        if key_sha256 == _sha256(""):
+            raise OpticsError(Code.E0501, f"{ENV_API_KEYS_FILE}: {path} gives {caller.name!r} the hash of an empty key")
+        names[key_sha256] = caller.name
+    return names
+
+
+def callers() -> Mapping[str, str]:
+    """Caller names by the sha256 of their bearer key: from ``OPTICS_API_KEYS_FILE``, else ``OPTICS_API_TOKEN`` as one
+    caller named ``default``; empty, so no key is asked for, while neither is set."""
+    path = os.environ.get(ENV_API_KEYS_FILE, "").strip()
+    token = api_token()
+    if path and token:
+        raise OpticsError(Code.E0501, f"Set {ENV_API_KEYS_FILE} or {ENV_API_TOKEN}, not both; list the token's holders in the keys file")
+    if path:
+        return _keys_file(path)
+    return {_sha256(token): DEFAULT_CALLER} if token else {}
+
+
+def request_caller(request: Request) -> str:
+    """The caller ``TokenGuard`` named for this request; "" while the server asks for no key."""
+    return request.scope.get("state", {}).get(_CALLER, "")
+
+
+class TokenGuard:
+    """Name each request's caller by its bearer key and refuse a key that names no caller; the health check stays open.
+
+    The keys are read on each request, so the guard is always installed and names every caller "" while none is set.
+    ``OPTICS_API_TOKEN`` is compared by its hash too, so both settings take the same path.
     """
 
     def __init__(self, app: Any) -> None:
         self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and self._refuses(scope):
-            response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
-            await response(scope, receive, send)
-            return
+        if scope["type"] == "http":
+            caller = self._caller(scope)
+            if caller is None:
+                response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+                await response(scope, receive, send)
+                return
+            scope.setdefault("state", {})[_CALLER] = caller
         await self.app(scope, receive, send)
 
     @staticmethod
-    def _refuses(scope: Any) -> bool:
-        token = api_token()
-        if not token or scope["path"] in OPEN_PATHS:
-            return False
+    def _caller(scope: Any) -> str | None:
+        """The caller the request's bearer key names; "" when no key is needed, None when its key names no caller."""
+        keys = callers()
+        if not keys or scope["path"] in OPEN_PATHS:
+            return ""
         scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
-        return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
+        if scheme.lower() != "bearer":
+            return None
+        digest = _sha256(given.strip())
+        # Compared with every hash in constant time rather than looked up, so a request's timing says nothing of the keys.
+        named = [name for key_sha256, name in keys.items() if hmac.compare_digest(digest, key_sha256)]
+        return named[0] if named else None
 
 
 def add_http_guards(app: Any) -> None:
-    """Add the bearer token, the CORS allowlist and the Host check to a Starlette/FastAPI app."""
+    """Add the API keys, the CORS allowlist and the Host check to a Starlette/FastAPI app."""
+    callers()  # A keys setting the server cannot use stops it here, at start, instead of failing every request.
     # Added first, so it runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
     app.add_middleware(TokenGuard)
     origins = cors_origins()
