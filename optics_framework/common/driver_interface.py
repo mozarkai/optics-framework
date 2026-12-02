@@ -360,6 +360,16 @@ class DriverInterface(ABC):
     def answer_alert(self, button: str) -> None:
         self._unsupported("answer_alert")
 
+    def enroll_biometrics(self, enrolled: bool = True, event_name: Optional[str] = None) -> None:
+        """Enable or disable biometric enrollment on a simulator."""
+        self._unsupported("enroll_biometrics")
+
+    def answer_biometric_prompt(
+        self, match: bool = True, kind: str = "face", event_name: Optional[str] = None
+    ) -> None:
+        """Answer an active biometric prompt with a match or non-match."""
+        self._unsupported("answer_biometric_prompt")
+
     def select_option(self, element: Any, option: str, event_name: Optional[str] = None) -> bool:
         """Choose ``option`` in a native list control; False when ``element`` is not one, so it is opened like a dropdown."""
         return False

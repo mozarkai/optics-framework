@@ -172,3 +172,62 @@ class AppManagement:
         self.driver.close_window(found)
         if event_name:
             self.session.event_sdk.capture_event(event_name)
+
+    def enroll_biometrics(self, enrolled: str | bool = "true", event_name: Optional[str] = None) -> None:
+        """
+        Enables or disables biometric enrollment on an iOS simulator.
+
+        :param enrolled: Whether biometrics should be enrolled (``true`` or ``false``).
+        :param event_name: The event triggering the enrollment change, if any.
+        """
+        if isinstance(enrolled, bool):
+            parsed = enrolled
+        else:
+            raw = str(enrolled).strip().lower()
+            if raw in ("true", "1", "yes"):
+                parsed = True
+            elif raw in ("false", "0", "no"):
+                parsed = False
+            else:
+                raise OpticsError(
+                    Code.E0403,
+                    f"Invalid 'enrolled' value {enrolled!r}. Expected 'true' or 'false'.",
+                )
+        self.driver.enroll_biometrics(enrolled=parsed, event_name=event_name)
+
+    def answer_biometric_prompt(
+        self, result: str = "match", kind: str = "face", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Answers an active biometric prompt on an Android emulator or iOS simulator.
+
+        :param result: ``match`` to succeed or ``no_match`` to fail authentication.
+        :param kind: Biometric sensor type on iOS (``face`` or ``touch``). Ignored on Android.
+        :param event_name: The event triggering the biometric response, if any.
+        """
+        raw_result = str(result).strip().lower()
+        if raw_result == "match":
+            is_match = True
+        elif raw_result == "no_match":
+            is_match = False
+        else:
+            raise OpticsError(
+                Code.E0403,
+                f"Invalid 'result' value {result!r}. Expected 'match' or 'no_match'.",
+            )
+        raw_kind = str(kind).strip().lower()
+        kind_map = {
+            "face": "face",
+            "faceid": "face",
+            "touch": "touch",
+            "touchid": "touch",
+            "fingerprint": "touch",
+        }
+        if raw_kind not in kind_map:
+            raise OpticsError(
+                Code.E0403,
+                f"Invalid 'kind' value {kind!r}. Expected 'face' or 'touch'.",
+            )
+        self.driver.answer_biometric_prompt(
+            match=is_match, kind=kind_map[raw_kind], event_name=event_name
+        )

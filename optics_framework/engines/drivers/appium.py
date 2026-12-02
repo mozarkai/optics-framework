@@ -2295,3 +2295,75 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    _BIOMETRIC_UNSUPPORTED_MARKERS = (
+        "real device",
+        "simulator",
+        "emulator",
+        "not implemented",
+        "unsupported",
+        "unknown command",
+        "not available",
+    )
+
+    def _execute_biometric_command(self, script: str, args: dict[str, Any]) -> None:
+        driver = self._require_driver()
+        try:
+            driver.execute_script(script, args)
+        except OpticsError:
+            raise
+        except Exception as e:
+            msg_lower = str(e).lower()
+            if any(marker in msg_lower for marker in self._BIOMETRIC_UNSUPPORTED_MARKERS):
+                raise OpticsError(
+                    Code.E0105,
+                    message=f"Biometric simulation ('{script}') is supported on emulators and simulators only.",
+                    cause=e,
+                ) from e
+            raise OpticsError(
+                Code.E0401,
+                message=f"Biometric command '{script}' failed: {e}",
+                cause=e,
+            ) from e
+
+    @supported_on(*MOBILE)
+    def enroll_biometrics(self, enrolled: bool = True, event_name: Optional[str] = None) -> None:
+        """Enable or disable biometric enrollment on an iOS simulator."""
+        platform = self._active_platform()
+        if platform == self.PLATFORM_ANDROID:
+            raise OpticsError(
+                Code.E0105,
+                message=(
+                    "Enrolling biometrics is not supported on Android emulators via Appium. "
+                    "Set up a screen lock and enroll fingerprint 1 once in emulator Settings "
+                    "(and save it in the emulator snapshot)."
+                ),
+            )
+        if platform != self.PLATFORM_IOS:
+            raise OpticsError(Code.E0105, message=f"'enroll_biometrics' is not supported on {platform}.")
+        self._execute_biometric_command("mobile: enrollBiometric", {"isEnabled": bool(enrolled)})
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    @supported_on(*MOBILE)
+    def answer_biometric_prompt(
+        self, match: bool = True, kind: str = "face", event_name: Optional[str] = None
+    ) -> None:
+        """Answer an active biometric prompt on an Android emulator or iOS simulator."""
+        platform = self._active_platform()
+        if platform == self.PLATFORM_IOS:
+            bio_type = "faceId" if kind == "face" else "touchId"
+            self._execute_biometric_command(
+                "mobile: sendBiometricMatch", {"type": bio_type, "match": bool(match)}
+            )
+        elif platform == self.PLATFORM_ANDROID:
+            fingerprint_id = 1 if match else 99
+            self._execute_biometric_command(
+                "mobile: fingerprint", {"fingerprintId": fingerprint_id}
+            )
+        else:
+            raise OpticsError(
+                Code.E0105, message=f"'answer_biometric_prompt' is not supported on {platform}."
+            )
+        if event_name:
+            self.event_sdk.capture_event(event_name)
