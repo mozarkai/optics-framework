@@ -132,6 +132,7 @@ class _Evaluator:
         return _UNARY[type(op)](value)
 
     def binary(self, op: ast.operator, left: Any, right: Any) -> Any:
+        left, right = _as_numbers(left, right)
         self._check_cost(op, left, right)
         result = _BINARY[type(op)](left, right)
         if isinstance(result, int) and result.bit_length() > MAX_INT_BITS:
@@ -257,6 +258,19 @@ class _RowFilter(_Evaluator):
             found = left.isin(right)
             return ~found if isinstance(op, ast.NotIn) else found
         return _COMPARE[type(op)](left, right)
+
+
+def _as_numbers(left: Any, right: Any) -> tuple[Any, Any]:
+    """Both operands as numbers when each is one or reads as one, else as they are."""
+    numbers = (_number(left), _number(right))
+    return (left, right) if None in numbers else numbers
+
+
+def _number(value: Any) -> int | float | None:
+    """A number, or the ``number`` text carries when it reads as one (a Condition's stored ``"2"``)."""
+    if isinstance(value, str):
+        return getattr(value, "number", None)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 def _numeric(value: Any) -> bool:

@@ -52,17 +52,13 @@ def _names_in(source: str) -> set[str]:
         return set(re.findall(r"\w+", source))
 
 
-def _by_number_with_numbers(compare: Callable[[Any, Any], Any]) -> Callable[[str, Any], Any]:
-    def method(self: str, other: Any) -> Any:
+def _by_number_with_numbers(compare: Callable[[Any, Any], bool]) -> Callable[[str, Any], bool]:
+    def method(self: str, other: Any) -> bool:
         if isinstance(other, _Stored):
             other = _as_number(other) if _as_number(self) is not None and _as_number(other) is not None else str(other)
         number = _as_number(self) if isinstance(other, (int, float)) and not isinstance(other, bool) else None
         return compare(str(self) if number is None else number, other)
     return method
-
-
-def _swapped(compute: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
-    return lambda mine, theirs: compute(theirs, mine)
 
 
 class _Stored(str):
@@ -75,17 +71,11 @@ class _Stored(str):
     __le__ = _by_number_with_numbers(operator.le)
     __gt__ = _by_number_with_numbers(operator.gt)
     __ge__ = _by_number_with_numbers(operator.ge)
-    # ** and % are left out: the evaluator checks their size on the operands, before these run.
-    __add__ = _by_number_with_numbers(operator.add)
-    __radd__ = _by_number_with_numbers(_swapped(operator.add))
-    __sub__ = _by_number_with_numbers(operator.sub)
-    __rsub__ = _by_number_with_numbers(_swapped(operator.sub))
-    __mul__ = _by_number_with_numbers(operator.mul)
-    __rmul__ = _by_number_with_numbers(_swapped(operator.mul))
-    __truediv__ = _by_number_with_numbers(operator.truediv)
-    __rtruediv__ = _by_number_with_numbers(_swapped(operator.truediv))
-    __floordiv__ = _by_number_with_numbers(operator.floordiv)
-    __rfloordiv__ = _by_number_with_numbers(_swapped(operator.floordiv))
+
+    @property
+    def number(self) -> int | float | None:
+        """What the evaluator computes with when the other operand is a number too."""
+        return _as_number(self)
 
     def __bool__(self) -> bool:
         """False, as Evaluate stores it, or a number that is zero, is false, as it is when the value is the whole condition."""
