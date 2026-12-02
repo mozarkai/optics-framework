@@ -263,12 +263,12 @@ def test_a_jsonl_run_prints_each_event_as_one_ascii_json_line(run, device, capsy
 
 
 def test_the_pytest_runner_prints_its_steps_and_one_run_failure(run, device, capsys):
-    with pytest.raises(OpticsError):
-        run({"Ok": [("Press Element", "${title_label}")], "Broken": [("Get Text", "#missing")]},
-            {"TC": ["Ok"], "TC2": ["Broken"]}, runner="pytest", output=OutputMode.PLAIN)
+    results = run({"Ok": [("Press Element", "${title_label}")], "Broken": [("Get Text", "#missing")]},
+                  {"TC": ["Ok"], "TC2": ["Broken"]}, runner="pytest", output=OutputMode.PLAIN)
     out = capsys.readouterr().out
     assert 'PASS         keyword "Press Element"' in out
     assert len(re.findall(r"FAIL +run ", out)) == 1
+    assert (results["TC"].status, results["TC2"].status) == ("PASS", "FAIL")
 
 
 @pytest.fixture

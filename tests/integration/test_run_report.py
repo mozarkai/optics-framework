@@ -242,3 +242,15 @@ def test_run_project_on_a_run_that_cannot_start_returns_false_with_its_report(tm
     assert run_project(str(tmp_path), use_printer=False) is False
     cases, _ = _report(tmp_path)
     assert cases["TC One"].find("error").get("code") == "E0102"
+
+
+@pytest.mark.parametrize("test_cases, passed, failures", [
+    ("TC One,Pass\n", True, "0"),
+    ("TC One,Break\n", False, "1"),
+])
+def test_a_pytest_run_reports_its_outcome_instead_of_raising(tmp_path, test_cases, passed, failures):
+    _project(tmp_path, test_cases)
+    assert run_project(str(tmp_path), runner="pytest", use_printer=False) is passed
+    cases, suite = _report(tmp_path)
+    assert cases["TC One"].get("status") == ("PASS" if passed else "FAIL")
+    assert (suite.get("tests"), suite.get("failures")) == ("1", failures)
