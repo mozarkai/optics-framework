@@ -5,7 +5,7 @@ import pytest
 
 from optics_framework.api.flow_control import FlowControl
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.expression import MAX_CHARS
+from optics_framework.common.expression import MAX_CHARS, MAX_NODES
 from optics_framework.common.models import (
     ApiCollection,
     ApiData,
@@ -198,7 +198,7 @@ class TestExpressionCondition:
         flow_control.session.elements.add_element("code", "007")
         assert flow_control.condition(cond, "modA") == ["ran:modA"]
 
-    @pytest.mark.parametrize("terms, reason", [(MAX_CHARS // 2 + 1, "longer than"), (40_000, "nested too deeply")])
+    @pytest.mark.parametrize("terms, reason", [(MAX_CHARS // 2 + 1, "longer than"), (MAX_NODES, f"more than {MAX_NODES} parts")])
     def test_a_huge_condition_is_refused_by_the_evaluator(self, flow_control, terms, reason):
         run = _module_runner({"modA": ["ran:modA"]})
         _register(flow_control, run)
