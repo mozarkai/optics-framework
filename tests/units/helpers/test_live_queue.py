@@ -67,6 +67,12 @@ class Controller:
     def active_target(self):
         return self.target
 
+    def element_names(self):
+        return ["Login"]
+
+    def element_first_locator(self, name):
+        return "id=login"
+
     def natural_language_available(self):
         return True
 
@@ -75,6 +81,8 @@ class Controller:
             raise SaveConflictError([("module", module_name)])
         if self.save_error == "disk":
             raise OSError("disk full")
+        if self.save_error == "empty":
+            raise ValueError("Nothing recorded to save")
         self.saved_batches.append(list(self.recorded))
         self.recorded.clear()
         self.saved = True
@@ -152,7 +160,7 @@ def test_commands_keep_order_across_keywords_screenshots_modes_and_devices(monke
             ("screenshot", "first"), ("ai: fill the form", "first"),
             ("device: second", "first"), ("press_element Submit", "second"),
         ]
-        assert "0 queued" in "".join(text for _, text in tui._render_status())
+        assert " queued" not in "".join(text for _, text in tui._render_status())
     asyncio.run(journey())
 
 
@@ -200,6 +208,73 @@ def test_ctrl_c_clears_pending_work_without_exiting_or_overlapping_active_work(m
         assert ctrl.calls == expected
         if ai:
             assert "aborted" in messages(tui)
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("unsaved", [False, True])
+def test_ctrl_c_quits_when_idle_and_preserves_unsaved_confirmation(monkeypatch, unsaved):
+    async def journey():
+        ctrl, tui, app = session(monkeypatch)
+        if unsaved:
+            ctrl.saved = False
+            ctrl.recorded = ["launch_app"]
+        press(tui, Keys.ControlC)
+        if unsaved:
+            assert app.exited is False
+            assert "recorded step(s) are unsaved" in messages(tui)
+            press(tui, Keys.ControlC)
+        assert app.exited is True
+        assert ctrl.calls == []
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("popup", [True, False])
+def test_idle_ctrl_c_closes_popup_or_list_before_quitting(monkeypatch, popup):
+    async def journey():
+        _, tui, app = session(monkeypatch)
+        if popup:
+            submit(tui, "/help")
+        else:
+            tui.open_overlay("Keywords", [("launch_app", "launch_app")], tui._pick_keyword)
+        press(tui, Keys.ControlC)
+        assert not tui.popup_active
+        assert not tui.overlay_active
+        assert app.exited is False
+        press(tui, Keys.ControlC)
+        assert app.exited is True
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("command,title,content", [
+    ("/help", "Help", "command reference"),
+    ("/elements", "Elements", "id=login"),
+])
+@pytest.mark.parametrize("paused", [False, True])
+def test_read_only_popups_open_without_waiting_for_queued_work(monkeypatch, command, title, content, paused):
+    async def journey():
+        ctrl, tui, app = session(monkeypatch)
+        submit(tui, "first action")
+        await asyncio.wait_for(ctrl.started.wait(), 5)
+        try:
+            if paused:
+                submit(tui, "/save")
+            submit(tui, "next action")
+            if paused:
+                ctrl.release.set()
+                await app.finish()
+            submit(tui, command)
+            assert tui.popup_active
+            assert tui.popup_title == title
+            assert content in tui.popup_text
+            assert "1 queued" in "".join(text for _, text in tui._render_status())
+            assert ctrl.calls == [("first action", "first")]
+            press(tui, Keys.Escape)
+            if paused:
+                submit(tui, "/save Login LoginSteps")
+        finally:
+            ctrl.release.set()
+        await app.finish()
+        assert ctrl.calls == [("first action", "first"), ("next action", "first")]
     asyncio.run(journey())
 
 
@@ -316,7 +391,7 @@ def test_background_cancellation_clears_queue_without_starting_another_operation
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert "Cleared 1 queued command" in messages(tui)
-            assert "0 queued" in "".join(text for _, text in tui._render_status())
+            assert " queued" not in "".join(text for _, text in tui._render_status())
             submit(tui, "do not start during shutdown")
             assert app.tasks == []
             assert len(ctrl.calls) == 1
@@ -355,7 +430,7 @@ def test_device_picker_holds_following_commands_until_selection(monkeypatch, cho
             ]
         else:
             assert ctrl.calls == [("first action", "first")]
-        assert "0 queued" in "".join(text for _, text in tui._render_status())
+        assert " queued" not in "".join(text for _, text in tui._render_status())
     asyncio.run(journey())
 
 
@@ -387,6 +462,21 @@ def test_failed_save_pauses_until_retry_or_cancellation_without_mixing_recording
             await app.finish()
             assert ctrl.recorded == ["login action"]
             assert ctrl.saved_batches == []
-        assert "0 queued" in "".join(text for _, text in tui._render_status())
+        assert " queued" not in "".join(text for _, text in tui._render_status())
         assert "paused:" not in "".join(text for _, text in tui._render_status())
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("failure", ["disk", "conflict", "usage", "empty"])
+def test_idle_save_failure_does_not_block_the_next_command(monkeypatch, failure):
+    async def journey():
+        ctrl, tui, app = session(monkeypatch)
+        ctrl.save_error = failure
+        submit(tui, "/save" if failure == "usage" else "/save Login LoginSteps")
+        assert "Queue paused" not in messages(tui)
+        ctrl.release.set()
+        submit(tui, "launch_app")
+        await app.finish()
+        assert ctrl.calls == [("launch_app", "first")]
+        assert app.exited is False
     asyncio.run(journey())

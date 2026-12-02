@@ -101,6 +101,7 @@ Keys
   Ctrl-X         Abort a running AI run (stops at the next step)
   Esc            Close any popup or the keyword browser
   Ctrl-C         Clear queued commands; stop an AI run at its next step
+                 When idle, close an open popup/list, otherwise quit
   Ctrl-D         Quit (waits for the current action)
 
 Commands submitted while busy wait in order (up to 20 pending commands).
@@ -367,7 +368,7 @@ class LiveTUI:
             ("class:status.device", device),
             ("class:status.sep", "  ·  "),
             mode,
-            (_STATUS, f"  ·  {len(self._commands)} queued"),
+            (_RUNNING, f"  ·  {len(self._commands)} queued" if self._commands else ""),
             (_STATUS, f"  ·  paused: {self._queue_pause}" if self._queue_pause else ""),
             ("class:status.sep", "  ·  "),
             (_STATUS, _STATUS_HINT),
@@ -689,7 +690,11 @@ class LiveTUI:
         if self._exit_when_idle:
             self._info("Waiting for the current action before quitting.")
             return
-        if self._queue_pause == "save" and text.split(maxsplit=1)[0].lower() == "/save":
+        command = text.split(maxsplit=1)[0].lower()
+        if command in ("/help", "/elements"):
+            self._handle_command(text)
+            return
+        if self._queue_pause == "save" and command == "/save":
             self._handle_command(text)
             self._drain_commands()
             get_app().invalidate()
@@ -725,6 +730,12 @@ class LiveTUI:
             self._info(f"Cleared {count} queued command(s): {reason}.")
 
     def _cancel_commands(self) -> None:
+        if not self._busy and not self._nl_running and not self._commands and not self._queue_pause:
+            if self.overlay_active or self.popup_active:
+                self.close_overlays()
+            else:
+                self._request_quit()
+            return
         self._clear_commands("cancelled")
         if self._nl_running:
             self._abort_nl()
@@ -929,6 +940,8 @@ class LiveTUI:
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
 
     def _pause_for_save(self) -> None:
+        if not self._commands:
+            return
         self._queue_pause = "save"
         self._info("Queue paused. Retry /save to resume, or Ctrl-C to clear pending commands; the recording is kept.")
 
