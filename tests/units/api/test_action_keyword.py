@@ -95,3 +95,22 @@ class TestScrollUntilElementAppears:
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
+
+
+class TestSleep:
+    @pytest.mark.parametrize("duration", [
+        pytest.param("abc", id="a duration that is not a number"),
+        pytest.param("-1", id="a negative duration"),
+        pytest.param("2.5", id="a decimal duration"),
+        pytest.param("100000", id="a duration past the day a run may sleep"),
+    ])
+    def test_a_duration_it_cannot_sleep(self, keywords, duration):
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as caught:
+            action.sleep(duration)
+        assert caught.value.code == Code.E0403
+
+    def test_the_whole_seconds_it_sleeps(self, keywords, fake_time):
+        phone, action = keywords()
+        action.sleep("5")
+        assert fake_time.slept == [5]

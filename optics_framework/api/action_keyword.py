@@ -196,6 +196,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 MAX_REPEAT = 100
 _MAX_SCREEN_PX = 16_384
+MAX_SLEEP_SECONDS = 86_400
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -1465,7 +1466,7 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        time.sleep(_bounded(duration, "duration", 0, MAX_SLEEP_SECONDS))
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """
