@@ -3,6 +3,8 @@ import pytest
 
 pytest.importorskip("selenium")
 
+from selenium.common.exceptions import InvalidSessionIdException  # noqa: E402
+
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
 
@@ -113,3 +115,58 @@ def test_ending_a_session_empties_the_clipboard_only_when_it_used_it(internal_lo
 @pytest.mark.parametrize(("args", "host"), [(("--headless=new",), False), ((), True)], ids=["headless", "headed"])
 def test_only_a_headed_browser_uses_its_machine_clipboard(args, host):
     assert session(args=args).uses_host_clipboard() is host
+
+
+@pytest.mark.parametrize(
+    ("chrome_options", "host"),
+    [
+        ({"args": ["--headless"]}, False),
+        ({"args": ["--headless=new"]}, False),
+        ({"args": ["--headless=old"]}, False),
+        ({"args": ["--headless-fake"]}, True),
+        ({"args": ["--headless=false"]}, True),
+        ({"args": ["--headless=new"], "debuggerAddress": "127.0.0.1:9222"}, True),
+        ("not-a-dict", True),
+        ({"args": "not-a-list"}, True),
+    ],
+    ids=[
+        "headless",
+        "headless=new",
+        "headless=old",
+        "bogus headless-fake",
+        "bogus headless=false",
+        "debuggerAddress",
+        "malformed chromeOptions",
+        "malformed args",
+    ],
+)
+def test_uses_host_clipboard_matches_real_headless_flags_and_fails_closed(chrome_options, host):
+    driver = SeleniumDriver(
+        {"capabilities": {"browserName": "chrome", "goog:chromeOptions": chrome_options}},
+        event_sdk=Events(),
+    )
+
+    assert driver.uses_host_clipboard() is host
+
+
+def test_a_dead_selenium_session_surfaces_as_e0106_from_clipboard():
+    driver = session(reply=InvalidSessionIdException("A session is either terminated or not started"))
+
+    with pytest.raises(OpticsError) as failed:
+        driver.get_clipboard_text()
+
+    assert failed.value.code == Code.E0106
+
+
+def test_an_insecure_page_failure_does_not_wipe_the_clipboard_on_terminate(internal_log):
+    driver = session(url="about:blank", reply={"error": "insecure"})
+    webdriver = driver.driver
+
+    with pytest.raises(OpticsError):
+        driver.get_clipboard_text()
+
+    driver.terminate()
+
+    assert webdriver.writes == []
+    assert webdriver.quit_called is True
+    assert not any("may still hold" in text for _, text in internal_log)

@@ -31,6 +31,10 @@ def press_element(element, repeat="1", offset_x="0", offset_y="0", index="0"):
     return None
 
 
+def enter_text(element: str, text: str, event_name: str | None = None) -> None:
+    return None
+
+
 # With named elements, an agent's ${name} must name one; the recorded secret counts as one.
 @pytest.mark.parametrize("elements", [None, {}], ids=["no named elements", "named elements"])
 def test_a_marked_clipboard_secret_is_recorded_as_a_variable(elements):
@@ -167,3 +171,49 @@ def test_a_clipboard_value_typed_into_a_password_field_earlier_is_recorded_as_a_
     assert step.ok
     assert step.secret
     assert "typed-invite-7351" not in dumped
+
+
+def test_typing_a_recorded_secret_ref_into_a_password_field_keeps_that_ref():
+    ran: list[tuple[str, dict]] = []
+
+    async def read(png=None):
+        return [_PASSWORD_ROW]
+
+    async def run(keyword, params):
+        ran.append((keyword, dict(params)))
+        return None, None
+
+    async def go():
+        session = AgentSession(
+            read,
+            run,
+            {
+                "press_element": press_element,
+                "set_clipboard_text": set_clipboard_text,
+                "enter_text": enter_text,
+            },
+        )
+        marked = f"{SENSITIVE_PREFIX}invite-token"
+        await session.act(
+            Action("keyword", keyword="set_clipboard_text", params={"text": marked})
+        )
+        held = next(iter(session.recorder.secrets))
+        marked_ref = "${" + held + "}"
+        await session.act(Action("tap", target="Password"))
+        step = await session.act(
+            Action("type", target="Password", text=marked_ref)
+        )
+        modules_csv, elements_csv = session.recorder.csv()
+        return step, modules_csv, elements_csv, held, marked, marked_ref, set(session.recorder.secrets)
+
+    step, modules_csv, elements_csv, held, marked, marked_ref, secrets = asyncio.run(go())
+    dumped = modules_csv + elements_csv
+
+    assert step.ok
+    assert not step.secret
+    assert step.typed == marked
+    assert any(keyword == "enter_text" and params.get("text") == marked for keyword, params in ran)
+    assert marked_ref in modules_csv
+    assert secrets == {held}
+    assert "invite-token" not in dumped
+    assert REDACTED in elements_csv

@@ -1,7 +1,7 @@
 """Clipboard get/set on Appium Android and iOS; desktop and missing drivers refuse with E0105."""
 
 import pytest
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, WebDriverException
 
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fake_appium import AppiumServer, started_driver
@@ -73,3 +73,21 @@ def test_clipboard_driver_errors_become_e0401(monkeypatch):
     assert writing.value.code == Code.E0401
     assert "Could not read the clipboard" in str(reading.value)
     assert "Could not set the clipboard" in str(writing.value)
+
+
+def test_a_dead_appium_session_surfaces_as_e0106_from_clipboard(monkeypatch):
+    server = AppiumServer(
+        {
+            "get_clipboard_text": InvalidSessionIdException("A session is either terminated or not started"),
+            "set_clipboard_text": InvalidSessionIdException("A session is either terminated or not started"),
+        }
+    )
+    driver = started_driver(monkeypatch, server, ANDROID)
+
+    with pytest.raises(OpticsError) as reading:
+        driver.get_clipboard_text()
+    with pytest.raises(OpticsError) as writing:
+        driver.set_clipboard_text("x")
+
+    assert reading.value.code == Code.E0106
+    assert writing.value.code == Code.E0106

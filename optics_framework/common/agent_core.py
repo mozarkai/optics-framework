@@ -713,6 +713,10 @@ class Recorder:
                 if name in p.targets:
                     values[name] = _var(self._element(n, *p.targets[name]))
                 elif secret and name == VALUE_PARAMS.get(call.keyword):
+                    ref = whole_var_name(value)
+                    if ref and ref in self.secrets:
+                        values[name] = _var(ref)
+                        continue
                     held = secret_element(self.elements, self.secrets, hint, value, self.existing)
                     self._notes.append((n, (
                         f"replace {REDACTED} for {held} before running: "
@@ -926,18 +930,21 @@ class AgentSession:
         params[slot] = values[0]
         return params
 
-    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None]:
+    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, list[Call]]:
+        """Run each call with VALUE_PARAMS ``${name}`` resolved; return those resolved calls for verify/record."""
         result, strategy, error = None, None, None
+        resolved: list[Call] = []
         for call in p.calls:
             try:
                 params = self._resolved_params(call)
             except Fail as unresolved:
-                return None, None, unresolved
+                return None, None, unresolved, resolved
+            resolved.append(Call(call.keyword, params))
             result, won, error = await self._run(call.keyword, params, p.tried)
             if error is not None:
                 break
             strategy = won or strategy
-        return result, strategy, error
+        return result, strategy, error, resolved
 
     async def _poll(
         self, judge: Callable[[Snapshot], Sequence[Check]], deadline: float, snap: Snapshot | None = None,
@@ -964,8 +971,8 @@ class AgentSession:
             named = (p.row, before, ("",) if p.row else p.tried)
         into = self._focus.into(named, lambda: before)
         secret = self._mask_if_secret(p, into)
-        result, strategy, error = await self._run_calls(p)
-        typed = _value(p.calls, TYPED_VALUE_PARAMS)
+        result, strategy, error, resolved = await self._run_calls(p)
+        typed = _value(resolved, TYPED_VALUE_PARAMS) if resolved else _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 
         def judge(snap: Snapshot | None) -> Verdict:
@@ -996,9 +1003,14 @@ class AgentSession:
             return None, judge(None), error or unread
         return after, verdict, error
 
-    def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
-        """Whether the value ``p`` writes is secret; if so, mask it.
+    def _known_element_names(self) -> set[str]:
+        return {*(self.elements or ()), *self.recorder.elements, *self.recorder.existing}
 
+    def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
+        """Whether the value ``p`` writes is a new secret to record; if so, mask it.
+
+        A whole ``${name}`` that already names an element keeps that reference in the
+        recording. Its resolved payload is still masked in logs when secret.
         Clipboard writes are secret only when marked ``@:`` or already registered.
         Typed text and assert_text still use the focused/target field for secrecy.
         """
@@ -1006,11 +1018,21 @@ class AgentSession:
         written = typed or _value(p.calls, VALUE_PARAMS)
         if not written:
             return False
+        known = self._known_element_names()
+        name = whole_var_name(written)
+        if name and name in known:
+            payload = (self._element_values(name) or [written])[0]
+            clipboard = bool(_value(p.calls, {"set_clipboard_text": "text"})) and not typed
+            if name in self.recorder.secrets or is_secret_value(payload) or (
+                not clipboard and typed_secret(into, payload, known)
+            ):
+                mask_typed_secret(utils.strip_sensitive_prefix(payload))
+            return False
         clipboard = _value(p.calls, {"set_clipboard_text": "text"})
         if clipboard and not typed:
             secret = is_secret_value(written)
         else:
-            secret = typed_secret(into, written, self.elements or ()) or is_secret_value(written)
+            secret = typed_secret(into, written, known) or is_secret_value(written)
         if secret:
             mask_typed_secret(utils.strip_sensitive_prefix(written))
         return secret

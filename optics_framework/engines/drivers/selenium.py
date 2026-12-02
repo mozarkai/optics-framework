@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
-from optics_framework.common.session_liveness import is_webdriver_server_unreachable
+from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError
@@ -25,6 +25,8 @@ class SeleniumDriver(DriverInterface):
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
+    # Chrome's real headless switches only; --headless-fake / --headless=false must not pass as headless.
+    _HEADLESS_ARGS = frozenset({"--headless", "--headless=new", "--headless=old"})
     _CLIPBOARD_JS = """const [write, text, done] = arguments;
     (async () => {
         if (!window.isSecureContext) return {error: "insecure"};
@@ -59,6 +61,7 @@ class SeleniumDriver(DriverInterface):
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
         self._clipboard_origins: set[str] = set()
+        self._clipboard_used = False
         self.initialized = True
 
     def start_session(
@@ -158,6 +161,7 @@ class SeleniumDriver(DriverInterface):
             finally:
                 self.driver = None
                 self._clipboard_origins = set()
+                self._clipboard_used = False
                 self.event_sdk.send_all_events()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
@@ -476,8 +480,17 @@ class SeleniumDriver(DriverInterface):
 
     def uses_host_clipboard(self) -> bool:
         # A headless browser keeps a clipboard of its own; a headed one uses its machine's.
-        args = (self.capabilities.get(ChromeOptions.KEY) or {}).get("args", [])
-        return not any(str(arg).startswith("--headless") for arg in args)
+        # debuggerAddress attaches to an existing (often headed) browser and ignores --headless.
+        # Malformed goog:chromeOptions / args fail closed as host clipboard.
+        options = self.capabilities.get(ChromeOptions.KEY)
+        if not isinstance(options, dict):
+            return True
+        if options.get("debuggerAddress"):
+            return True
+        args = options.get("args", [])
+        if not isinstance(args, list):
+            return True
+        return not any(str(arg) in self._HEADLESS_ARGS for arg in args)
 
     def get_clipboard_text(self) -> str:
         """The text on the clipboard of the browser, as the page would paste it."""
@@ -498,7 +511,10 @@ class SeleniumDriver(DriverInterface):
         try:
             self._grant_clipboard(driver)
             reply = driver.execute_async_script(self._CLIPBOARD_JS, write, text) or {}
-        except WebDriverException as e:
+        except Exception as e:
+            raise_if_session_dead(e)
+            if not isinstance(e, WebDriverException):
+                raise
             raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {e.msg or e}", cause=e) from e
         error = reply.get("error")
         if error == "insecure":
@@ -507,12 +523,21 @@ class SeleniumDriver(DriverInterface):
             )
         if error:
             raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {error}")
+        self._clipboard_used = True
         return reply.get("text", "")
 
     def _grant_clipboard(self, driver: webdriver.Remote) -> None:
-        """Grant the clipboard to the current page's site, through the W3C Set Permission command."""
+        """Grant the clipboard to the current page's site, through the W3C Set Permission command.
+
+        ``about:`` and ``data:`` pages are skipped (not secure); ``file:`` is granted without an HTTP origin key.
+        """
         url = urlsplit(driver.current_url)
-        origin = f"{url.scheme}://{url.netloc}"
+        if url.scheme in ("http", "https"):
+            origin = f"{url.scheme}://{url.netloc}"
+        elif url.scheme == "file":
+            origin = "file:"
+        else:
+            return
         if origin in self._clipboard_origins:
             return
         for name in ("clipboard-read", "clipboard-write"):
@@ -524,7 +549,7 @@ class SeleniumDriver(DriverInterface):
 
         A headed browser shares its machine's clipboard, so what a keyword set or read, a secret too, must not outlive
         the session. Selenium has no page of its own to clear from: a page that is not secure cannot clear it."""
-        if not (self._clipboard_origins and self.driver is not None):
+        if not (self._clipboard_used and self.driver is not None):
             return True
         try:
             error = (self.driver.execute_async_script(self._CLIPBOARD_JS, True, "") or {}).get("error")

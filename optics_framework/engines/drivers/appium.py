@@ -1868,6 +1868,7 @@ class Appium(DriverInterface):
         try:
             text = driver.get_clipboard_text()
         except Exception as e:
+            raise_if_session_dead(e)
             raise OpticsError(
                 Code.E0401, message=f"Could not read the clipboard: {plain(e)}", cause=e
             ) from e
@@ -1882,6 +1883,7 @@ class Appium(DriverInterface):
         try:
             driver.set_clipboard_text(text)
         except Exception as e:
+            raise_if_session_dead(e)
             raise OpticsError(
                 Code.E0401, message=f"Could not set the clipboard: {plain(e)}", cause=e
             ) from e

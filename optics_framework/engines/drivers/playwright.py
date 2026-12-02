@@ -24,6 +24,7 @@ from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.async_utils import run_async
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
@@ -180,6 +181,7 @@ class Playwright(DriverInterface):
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
         self._clipboard_origins: set[str] = set()
+        self._clipboard_used = False
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -1088,6 +1090,7 @@ class Playwright(DriverInterface):
             await self._grant_clipboard(permissions)
             reply = await self.page.evaluate(self._CLIPBOARD_JS, [write, text])
         except PlaywrightError as e:
+            raise_if_session_dead(e)
             raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {plain(e)}", cause=e) from e
         error = reply.get("error")
         if error == "insecure":
@@ -1096,15 +1099,26 @@ class Playwright(DriverInterface):
             )
         if error:
             raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {error}")
+        self._clipboard_used = True
         return reply.get("text", "")
 
     async def _grant_clipboard(self, permissions: list[str]) -> None:
-        """Let the page's site use the clipboard; a file page has no site, so the grant covers the whole context."""
+        """Let the page's site use the clipboard; a ``file:`` page has no site, so the grant covers the whole context.
+
+        ``about:`` and ``data:`` pages are not granted (they are not secure contexts); the evaluate step reports insecure.
+        """
         url = urlsplit(self.page.url)
-        origin = f"{url.scheme}://{url.netloc}" if url.scheme in ("http", "https") else ""
+        if url.scheme in ("http", "https"):
+            origin = f"{url.scheme}://{url.netloc}"
+            grant = {"origin": origin}
+        elif url.scheme == "file":
+            origin = ""
+            grant = {}
+        else:
+            return
         if origin in self._clipboard_origins:
             return
-        await self._context.grant_permissions(permissions, **({"origin": origin} if origin else {}))
+        await self._context.grant_permissions(permissions, **grant)
         self._clipboard_origins.add(origin)
 
     async def _clear_clipboard(self) -> bool:
@@ -1113,7 +1127,7 @@ class Playwright(DriverInterface):
         A headed browser shares the computer's clipboard, so what a keyword set or read, a secret too, must not outlive
         the session. Only the keywords trigger this; once one has, it empties whatever is on the clipboard then, a page's
         later copy included. A session whose only copies are the page's own leaves the clipboard as any browser does."""
-        if not (self._clipboard_origins and self._context):
+        if not (self._clipboard_used and self._context):
             return True
         # The session's page may be insecure or gone; this page is secure, served here and never fetched.
         page = None
@@ -1156,6 +1170,7 @@ class Playwright(DriverInterface):
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
         self._clipboard_origins = set()
+        self._clipboard_used = False
         try:
             if browser is not None:
                 await browser.close()

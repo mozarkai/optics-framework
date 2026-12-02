@@ -50,10 +50,12 @@ class Context:
         self.grant_error = grant_error
         self.hang = hang
         self.refuse = refuse
+        self.grants = []
 
     async def grant_permissions(self, permissions, origin=None):
         if self.grant_error:
             raise self.grant_error
+        self.grants.append((list(permissions), origin))
 
     async def new_page(self):
         return Page(self.clipboard, url="about:blank", hang=self.hang, refuse=self.refuse)
@@ -110,6 +112,30 @@ def test_a_page_that_cannot_reach_the_clipboard_fails_with_e0401_and_says_why(ur
 
     assert failed.value.code == Code.E0401
     assert says in str(failed.value)
+
+
+def test_a_closed_page_surfaces_as_e0106_from_clipboard():
+    driver, _ = session(grant_error=PlaywrightError("Target page, context or browser has been closed"))
+
+    with pytest.raises(OpticsError) as failed:
+        driver.get_clipboard_text()
+
+    assert failed.value.code == Code.E0106
+
+
+def test_about_blank_does_not_grant_context_wide_or_mark_clipboard_used():
+    driver, clipboard = session(url="about:blank", reply={"error": "insecure"})
+
+    with pytest.raises(OpticsError) as failed:
+        driver.get_clipboard_text()
+
+    assert failed.value.code == Code.E0401
+    assert driver._context.grants == []
+    assert driver._clipboard_used is False
+
+    driver.terminate()
+
+    assert clipboard == []
 
 
 @pytest.mark.parametrize(("used", "last_url", "refuse", "cleared"), [
