@@ -13,8 +13,14 @@ import pandas as pd
 import json
 
 from optics_framework.common import safe_fs
+from optics_framework.common.utils import var_refs
 from optics_framework.common.config_handler import load_project_yaml
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import (
+    CSVDataReader,
+    YAMLDataReader,
+    _keyword_catalogue,
+    is_elements_header,
+)
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
 
@@ -199,6 +205,70 @@ def _positional(param: str, elements: Mapping[str, Any], looks_named: bool) -> _
     return _Arg(param, looks_named=looks_named)
 
 
+_EXECUTE_MODULE_ARG_ERROR = "Execute Module requires exactly one literal module name."
+
+
+def _robot_key(name: str) -> str:
+    """Normalize a Robot Framework keyword name the way Robot matches calls."""
+    return "".join(name.casefold().split()).replace("_", "")
+
+
+@lru_cache(maxsize=1)
+def _robot_reserved_keywords() -> frozenset[str]:
+    """Normalized keyword names reserved by Robot helpers and the Optics library."""
+    reserved = {
+        "setupoptics",
+        "quitoptics",
+        "setup",
+        "quit",
+        "addmodule",
+        "addelement",
+        "settodictionary",
+        "captureanddetecterrors",
+    }
+    try:
+        from optics_framework.optics import Optics  # deferred: pulls in the vision stack
+    except ImportError:
+        return frozenset(reserved)
+    for attr in dir(Optics):
+        if attr.startswith("_"):
+            continue
+        method = getattr(Optics, attr, None)
+        if not callable(method):
+            continue
+        reserved.add(_robot_key(attr))
+        robot_name = getattr(method, "robot_name", None)
+        if isinstance(robot_name, str) and robot_name:
+            reserved.add(_robot_key(robot_name))
+    return frozenset(reserved)
+
+
+def _is_known_keyword(keyword: str) -> bool:
+    """Whether ``keyword`` names a runtime API or Optics SDK keyword."""
+    slug = "_".join(keyword.lower().split())
+    return bool(slug and (_sdk_parameters(slug) is not None or slug in _keyword_catalogue()))
+
+
+def _module_call(keyword: str, params: list[str], names: Mapping[str, str]) -> str | None:
+    """Resolve a project module to its exported name before looking up an SDK keyword."""
+    if "_".join(keyword.lower().split()) != "execute_module":
+        if keyword in names and (not params or not _is_known_keyword(keyword)):
+            return names[keyword]
+        return None
+    if len(params) != 1:
+        raise ValueError(_EXECUTE_MODULE_ARG_ERROR)
+    key, sep, value = params[0].partition("=")
+    target = value.strip(" ") if sep and key.strip() == "module_name" else params[0]
+    if not target:
+        raise ValueError(_EXECUTE_MODULE_ARG_ERROR)
+    if any(not ref.escaped for ref in var_refs(target)):
+        raise ValueError(f"Execute Module requires a literal module name, got {target!r}.")
+    target = target.replace("$${", "${")
+    if target not in names:
+        raise ValueError(f"Execute Module: module {target!r} is not defined in this project.")
+    return names[target]
+
+
 def _popup_modules(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
     """Every module and element once a rule runs a module, since its steps may reach any other module."""
     if not any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or []):
@@ -315,8 +385,8 @@ class PytestGenerator(TestFrameworkGenerator):
     ) -> str:
         lines = [f"def {func_name}(optics: Optics) -> None:"]
         for keyword, params in steps:
-            if keyword in module_funcs:
-                lines.append(f"    {module_funcs[keyword]}(optics)")
+            if child := _module_call(keyword, params, module_funcs):
+                lines.append(f"    {child}(optics)")
                 continue
             method_name = self._method_name(keyword)
             param_str = ", ".join(self._resolve_params(params, elements, method_name))
@@ -341,14 +411,31 @@ class RobotGenerator(TestFrameworkGenerator):
     ) -> str:
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
+        module_names = self._module_names(modules)
         popup = _popup_modules(modules, elements, config)
         code_parts = [
             self._generate_header(),
             self._generate_variables(elements, keys, config, popup),
-            self._generate_test_cases(test_cases),
-            self._generate_keywords(modules, keys, popup),
+            self._generate_test_cases(test_cases, module_names),
+            self._generate_keywords(modules, keys, popup, module_names),
         ]
         return "\n".join(code_parts)
+
+    @staticmethod
+    def _module_names(modules: Modules) -> dict[str, str]:
+        """Robot ignores case, spaces and underscores when looking up a keyword."""
+        used = set(_robot_reserved_keywords())
+        names = {}
+        for name in modules:
+            key = _robot_key(name)
+            candidate, number = name, 2
+            while key in used:
+                candidate = f"{name} {number}"
+                key = _robot_key(candidate)
+                number += 1
+            names[name] = candidate
+            used.add(key)
+        return names
 
     def _generate_header(self) -> str:
         return "\n".join(
@@ -401,12 +488,12 @@ class RobotGenerator(TestFrameworkGenerator):
             lines.extend([f"${{OPTICS_POPUP_JSON}}=    {_robot_cell(popup_json)}", ""])
         return "\n".join(lines)
 
-    def _generate_test_cases(self, test_cases: TestCases) -> str:
+    def _generate_test_cases(self, test_cases: TestCases, names: Mapping[str, str]) -> str:
         lines = ["*** Test Cases ***"]
         for test_case_name, module_names in test_cases.items():
             lines.append(_robot_cell(str(test_case_name)))
             lines.append("    [Setup]    Setup Optics")
-            lines.extend(f"    {_robot_cell(str(module_name))}" for module_name in module_names)
+            lines.extend(f"    {_robot_cell(names.get(name, name))}" for name in module_names)
             lines.append("    [Teardown]    Quit Optics")
             lines.append("")
         return "\n".join(lines)
@@ -424,7 +511,7 @@ class RobotGenerator(TestFrameworkGenerator):
         # The name part is an identifier, so the first "=" is the one Robot would split on.
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
-    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any]) -> str:
+    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any], names: Mapping[str, str]) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
@@ -438,8 +525,11 @@ class RobotGenerator(TestFrameworkGenerator):
             "",
         ]
         for module_name, steps in modules.items():
-            lines.append(_robot_cell(str(module_name)))
+            lines.append(_robot_cell(names[module_name]))
             for keyword, params in steps:
+                if child := _module_call(keyword, params, names):
+                    lines.append(f"    {_robot_cell(child)}")
+                    continue
                 cells = [_robot_cell(" ".join(keyword.split()))]
                 cells.extend(self._resolve_params(params, keys, self._method_name(keyword)))
                 lines.append("    " + "    ".join(cells))
@@ -613,13 +703,15 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
     return files
 
 
-def _read_project_file(file_path: str, data_type: str) -> dict:
+def _read_project_file(
+    file_path: str, data_type: str, module_names: Optional[set[str]] = None
+) -> dict:
     """One file's test cases, modules or elements as the runner reads them; an element with one locator is a string."""
     reader = CSVDataReader() if file_path.endswith(".csv") else YAMLDataReader()
     if data_type == "test_cases":
         return reader.read_test_cases(file_path)  # NOSONAR
     if data_type == "modules":
-        return reader.read_modules(file_path)
+        return reader.read_modules(file_path, module_names)
     return {name: ids if len(ids) > 1 else ids[0] for name, ids in reader.read_elements(file_path).items()}
 
 
@@ -627,9 +719,15 @@ def read_mixed_data(files: list[str], data_type: str) -> dict:
     """Read and merge data from multiple CSV and YAML files with conflict detection."""
     merged_data = {}
     conflict_sources = {}  # Track which file each key came from
+    module_names: Optional[set[str]] = None
+    if data_type == "modules":
+        module_names = set()
+        for file_path in files:
+            reader = CSVDataReader() if file_path.endswith(".csv") else YAMLDataReader()
+            module_names |= reader.read_module_names(file_path)
 
     for file_path in files:
-        data = _read_project_file(file_path, data_type)
+        data = _read_project_file(file_path, data_type, module_names)
         # Check for conflicts and merge the data
         for key, value in data.items():
             if key in merged_data:
