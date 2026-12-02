@@ -391,7 +391,7 @@ class DriverInterface(ABC):
         return {}
 
     def detach(self) -> None:
-        """Drop the local client handle without terminating the backend session. Defaults to terminate()."""
+        """Drop the local client handle. By default this calls terminate() and ends the backend session; migration-capable drivers must override it to preserve the backend."""
         self.terminate()
 
     def reattach(self, reattach_params: Dict[str, Any], *, strict: bool = True) -> None:

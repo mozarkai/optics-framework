@@ -677,7 +677,7 @@ class Appium(DriverInterface):
     def is_dead_session_error(exc: BaseException) -> bool:
         return isinstance(exc, InvalidSessionIdException) or is_webdriver_server_unreachable(exc)
 
-    def _is_session_alive(self) -> bool:
+    def _is_session_alive(self, *, require_positive: bool = False) -> bool:
         if self.driver is None:
             return False
         try:
@@ -689,6 +689,7 @@ class Appium(DriverInterface):
                     self.get_session_id(),
                 )
                 return False
+            return not require_positive
         return True
 
     def _normalize_args(self, args: tuple) -> list:
@@ -787,14 +788,16 @@ class Appium(DriverInterface):
 
     def _populate_attached_driver_capabilities(
         self, driver: WebDriver, *, raise_on_dead: bool = False
-    ) -> None:
+    ) -> bool:
         """Fetch capabilities from the attached session and set them on the driver if possible."""
         try:
             resp = driver.execute(MobileCommand.GET_SESSION, None)
-            value = resp.get(self.RESPONSE_VALUE, {}) if isinstance(resp, dict) else {}
-            capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
+            if not isinstance(resp, dict):
+                return False
+            value = resp.get(self.RESPONSE_VALUE, {})
+            capabilities = value.get(self.RESPONSE_CAPABILITIES, value) if isinstance(value, dict) else {}
             if not isinstance(capabilities, dict):
-                return
+                return False
             live = {name.removeprefix("appium:") for name in capabilities}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
             capabilities = {**configured, **capabilities}
@@ -802,10 +805,12 @@ class Appium(DriverInterface):
                 driver.caps = capabilities
             if hasattr(driver, "capabilities"):
                 driver.capabilities = capabilities
+            return True
         except Exception as e:
             if raise_on_dead and self.is_dead_session_error(e):
                 raise
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
+            return False
 
     def attach_to_session(
         self,
@@ -876,11 +881,13 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
-            self._populate_attached_driver_capabilities(attached_driver, raise_on_dead=verify_session)
+            caps_verified = self._populate_attached_driver_capabilities(
+                attached_driver, raise_on_dead=verify_session
+            )
 
             self.driver = attached_driver
             self.ui_helper = UIHelper(self)
-            if verify_session and not self._is_session_alive():
+            if verify_session and not self._is_session_alive(require_positive=not caps_verified):
                 raise OpticsError(
                     Code.E0105,
                     message=f"Appium session '{session_id}' is no longer active on {executor}.",

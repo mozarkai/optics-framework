@@ -12,21 +12,23 @@ import asyncio
 import warnings
 import hashlib
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
+from urllib.parse import parse_qsl, urlsplit
+from weakref import WeakKeyDictionary
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import InMemorySessionStore, Session, SessionManager, SessionStore
+from optics_framework.common.session_manager import InMemorySessionStore, Session, SessionManager, SessionOwnedElsewhere, SessionStore
 from optics_framework.common.models import ApiData, ElementData, ModuleData, SessionState, SessionStatus, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
-from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards, current_caller
+from optics_framework.common.logging_config import internal_logger, is_secret_entry, reconfigure_logging, redact_secret_values, use_secrets
+from optics_framework.common.http_guard import add_http_guards, api_token, current_caller
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -73,6 +75,7 @@ MSG_INVALID_API_DATA = "Invalid api_data:"
 MSG_SESSION_CREATION_FAILED = "Session creation failed:"
 MSG_EXECUTION_FAILED = "Execution failed:"
 MSG_INVALID_BASE64_IMAGE = "Invalid base64 image data:"
+MSG_SYNC_FAILED_DESC = "Failed to persist session state"
 
 # --- Execution / request ---
 MODE_KEYWORD = "keyword"
@@ -830,6 +833,7 @@ def _keyword_execution_params(session_id: str, keyword: str, param_list: List[st
         params=param_list,
         runner_type=RUNNER_TYPE_KEYWORD,
         output=OutputMode.NONE,
+        sync_state=False,
     )
 
 
@@ -840,17 +844,9 @@ def _decode_template_base64(value: str) -> bytes:
         idx = s.find(BASE64_SEPARATOR)
         if idx != -1:
             s = s[idx + len(BASE64_SEPARATOR):]
-    data = base64.b64decode(s)
+    data = base64.b64decode(s, validate=True)
     image_size(data)
     return data
-
-
-def _read_bytes_if_exists(path: str) -> Optional[bytes]:
-    """Read bytes from an existing file (sync). Use via asyncio.to_thread in async code."""
-    if not os.path.isfile(path):
-        return None
-    with open(path, "rb") as f:
-        return f.read()
 
 
 def _write_bytes_to_path(path: str, data: bytes) -> None:
@@ -1012,6 +1008,31 @@ async def _execute_keyword_with_fallback(
     return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), method)
 
 
+_SESSION_MUTATION_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
+_SESSION_ACTION_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
+
+
+def _loop_session_lock(
+    registry: WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]],
+    session_id: str,
+) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    per_loop = registry.setdefault(loop, {})
+    return per_loop.setdefault(session_id, asyncio.Lock())
+
+
+def _session_mutation_lock(session_id: str) -> asyncio.Lock:
+    return _loop_session_lock(_SESSION_MUTATION_LOCKS, session_id)
+
+
+def _session_action_lock(session_id: str) -> asyncio.Lock:
+    return _loop_session_lock(_SESSION_ACTION_LOCKS, session_id)
+
+
 async def _setup_request_template_overrides(
     session: Session, template_images: Optional[Dict[str, str]]
 ) -> List[str]:
@@ -1019,9 +1040,10 @@ async def _setup_request_template_overrides(
     if not template_images:
         return []
     temp_dir = tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
+    staged: Dict[str, str] = {}
     for name, b64_value in template_images.items():
         try:
-            safe_stem = _safe_template_filename(name)
+            _safe_template_filename(name)
         except ValueError as e:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise HTTPException(status_code=400, detail=str(e)) from e  # NOSONAR delete_session turns this into a 500
@@ -1030,10 +1052,22 @@ async def _setup_request_template_overrides(
         except (ValueError, OpticsError) as e:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
-        path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
+        path = os.path.join(temp_dir, f"{uuid.uuid4().hex}{TEMPLATE_EXT_PNG}")
         await asyncio.to_thread(_write_bytes_to_path, path, raw)
-        session.request_template_overrides[name] = path
+        staged[name] = path
+    session.request_template_overrides.update(staged)
     return [temp_dir]
+
+
+def _cleanup_request_overrides(session: Session, request_temp_dirs: List[str]) -> None:
+    session.request_template_overrides.clear()
+    for dir_path in request_temp_dirs:
+        try:
+            shutil.rmtree(dir_path, ignore_errors=True)
+        except OSError as e:
+            internal_logger.warning(
+                "Failed to remove request template directory %s: %s", dir_path, e
+            )
 
 
 async def _handle_execution_failure(
@@ -1053,7 +1087,10 @@ async def _handle_execution_failure(
 def _get_session_with_logging(session_id: str) -> Optional[Session]:
     cached = getattr(session_manager, "_local_runtimes", getattr(session_manager, "sessions", {}))
     was_cached = session_id in cached
-    session = session_manager.get_session(session_id)
+    try:
+        session = session_manager.get_session(session_id)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     if session is not None and not was_cached and isinstance(getattr(session, "config", None), Config):
         reconfigure_logging(session.config)
     return session
@@ -1067,8 +1104,127 @@ def _sync_session_state(session_id: str) -> None:
 
 def _renew_session_lease(session_id: str) -> None:
     store = getattr(session_manager, "store", None)
-    if store is not None:
-        store.renew_lease(session_id, session_manager.instance_id, session_manager.lease_ttl)
+    if store is not None and not store.renew_lease(
+        session_id, session_manager.instance_id, session_manager.lease_ttl
+    ):
+        raise SessionOwnedElsewhere(session_id)
+
+
+async def _sync_after_keyword_success(
+    session_id: str, execution_id: str, keyword: str
+) -> None:
+    try:
+        await asyncio.to_thread(_sync_session_state, session_id)
+    except Exception as sync_err:
+        internal_logger.error(
+            "Post-execution state sync failed after keyword '%s' in session %s: %s",
+            keyword,
+            session_id,
+            sync_err,
+        )
+        status_code = sync_err.status_code if isinstance(sync_err, OpticsError) else 500
+        raise HTTPException(
+            status_code=status_code,
+            detail={
+                "status": "STATE_SYNC_FAILED",
+                "executed": True,
+                "execution_id": execution_id,
+                "message": f"Keyword {keyword} executed, but session state sync failed: {plain(sync_err)}",
+            },
+        ) from sync_err
+
+
+async def _sync_or_rollback(session_id: str, rollback: Callable[[], None]) -> None:
+    try:
+        await asyncio.to_thread(_sync_session_state, session_id)
+    except Exception as e:
+        rollback()
+        if isinstance(e, OpticsError):
+            raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        raise HTTPException(status_code=500, detail=plain(e)) from e
+
+
+async def _cleanup_after_keyword(
+    session: Session,
+    session_id: str,
+    request_temp_dirs: List[str],
+    *,
+    busy_started: bool,
+    keyword_succeeded: bool,
+) -> None:
+    if busy_started:
+        end_busy = getattr(session, "end_busy", None)
+        if end_busy is not None:
+            end_busy()
+    _cleanup_request_overrides(session, request_temp_dirs)
+    if not keyword_succeeded:
+        try:
+            await asyncio.to_thread(_sync_session_state, session_id)
+        except Exception as sync_err:
+            internal_logger.warning(
+                "Best-effort state sync after failed keyword in %s failed: %s",
+                session_id,
+                sync_err,
+            )
+
+
+async def _run_session_keyword(
+    session: Session, session_id: str, execution_id: str, request: ExecuteRequest
+) -> Any:
+    engine = ExecutionEngine(session_manager)
+    request_temp_dirs: List[str] = []
+    busy_started = False
+    keyword_succeeded = False
+    result: Any = None
+
+    async with _session_action_lock(session_id):
+        try:
+            begin_busy = getattr(session, "begin_busy", None)
+            if begin_busy is not None:
+                begin_busy()
+                busy_started = True
+            _renew_session_lease(session_id)
+            request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
+
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_RUNNING,
+                message=f"Starting keyword: {request.keyword}"
+            ).model_dump())
+
+            keywords = build_keywords(session)
+            keywords.action_keyword._start_popup_run()
+
+            keyword_slug = "_".join(request.keyword.split()).lower()
+            method = keywords.keyword_map.get(keyword_slug)
+
+            if not method:
+                raise keyword_not_found(request.keyword, keywords.keyword_map)
+            _reject_server_env_read(keyword_slug, request.params)
+
+            result = await _execute_keyword_with_fallback(
+                engine, session_id, request.keyword, request.params, method
+            )
+            keyword_succeeded = True
+
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_SUCCESS,
+                message=f"Keyword {request.keyword} executed successfully"
+            ).model_dump())
+        except HTTPException:
+            raise
+        except Exception as e:
+            await _handle_execution_failure(e, session, execution_id, request.keyword)
+        finally:
+            await _cleanup_after_keyword(
+                session,
+                session_id,
+                request_temp_dirs,
+                busy_started=busy_started,
+                keyword_succeeded=keyword_succeeded,
+            )
+    return result
 
 
 @app.post(
@@ -1095,63 +1251,14 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     if isinstance(session.elements, ElementData):
         use_secrets(session.elements.secrets)
 
-    engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
-    request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
-
-    begin_busy = getattr(session, "begin_busy", None)
-    if begin_busy is not None:
-        begin_busy()
-    _renew_session_lease(session_id)
-
-    try:
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_RUNNING,
-            message=f"Starting keyword: {request.keyword}"
-        ).model_dump())
-
-        keywords = build_keywords(session)
-        keywords.action_keyword._start_popup_run()
-
-        keyword_slug = "_".join(request.keyword.split()).lower()
-        method = keywords.keyword_map.get(keyword_slug)
-
-        if not method:
-            raise keyword_not_found(request.keyword, keywords.keyword_map)
-        _reject_server_env_read(keyword_slug, request.params)
-
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
-
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            message=f"Keyword {request.keyword} executed successfully"
-        ).model_dump())
-
-        return ExecutionResponse(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
-        )
-
-    except Exception as e:
-        await _handle_execution_failure(e, session, execution_id, request.keyword)
-    finally:
-        end_busy = getattr(session, "end_busy", None)
-        if end_busy is not None:
-            end_busy()
-        _sync_session_state(session_id)
-        session.request_template_overrides.clear()
-        for dir_path in request_temp_dirs:
-            try:
-                shutil.rmtree(dir_path, ignore_errors=True)
-            except OSError as e:
-                internal_logger.warning(
-                    "Failed to remove request template directory %s: %s", dir_path, e
-                )
+    result = await _run_session_keyword(session, session_id, execution_id, request)
+    await _sync_after_keyword_success(session_id, execution_id, request.keyword)
+    return ExecutionResponse(
+        execution_id=execution_id,
+        status=STATUS_SUCCESS,
+        data={KEY_RESULT: result} if not isinstance(result, dict) else result,
+    )
 
 
 @app.post(
@@ -1159,6 +1266,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     responses={
         400: {"description": "Invalid base64 image data or unsafe template name"},
         404: {"description": SESSION_NOT_FOUND},
+        500: {"description": MSG_SYNC_FAILED_DESC},
     },
 )
 async def upload_template(session_id: str, body: TemplateUploadRequest):
@@ -1176,27 +1284,28 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     base_dir = session._session_dir
     os.makedirs(base_dir, exist_ok=True)
     try:
-        safe_stem = _safe_template_filename(body.name)
+        _safe_template_filename(body.name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-    prev_path = session.inline_templates.get(body.name)
-    prev_bytes = await asyncio.to_thread(_read_bytes_if_exists, path)
-    await asyncio.to_thread(_write_bytes_to_path, path, raw)
-    session.inline_templates[body.name] = path
-    try:
-        await asyncio.to_thread(_sync_session_state, session_id)
-    except OpticsError as e:
-        if prev_path is None:
-            session.inline_templates.pop(body.name, None)
-        else:
-            session.inline_templates[body.name] = prev_path
-        if prev_bytes is None:
-            if os.path.exists(path):
-                os.remove(path)
-        else:
-            await asyncio.to_thread(_write_bytes_to_path, path, prev_bytes)
-        raise HTTPException(status_code=400, detail=plain(e)) from e
+
+    async with _session_mutation_lock(session_id):
+        new_path = os.path.join(base_dir, f"{uuid.uuid4().hex}{TEMPLATE_EXT_PNG}")
+        prev_path = session.inline_templates.get(body.name)
+        await asyncio.to_thread(_write_bytes_to_path, new_path, raw)
+        session.inline_templates[body.name] = new_path
+
+        def _rollback_upload() -> None:
+            if prev_path is None:
+                session.inline_templates.pop(body.name, None)
+            else:
+                session.inline_templates[body.name] = prev_path
+            if os.path.exists(new_path):
+                os.remove(new_path)
+
+        await _sync_or_rollback(session_id, _rollback_upload)
+        if prev_path and prev_path != new_path and prev_path not in session.inline_templates.values():
+            if os.path.dirname(prev_path) == base_dir and os.path.exists(prev_path):
+                os.remove(prev_path)
     return {"name": body.name, "status": STATUS_OK}
 
 
@@ -1233,6 +1342,7 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
     responses={
         400: {"description": "Modules or elements that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
+        500: {"description": MSG_SYNC_FAILED_DESC},
     },
 )
 async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
@@ -1247,10 +1357,20 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
         modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    session.modules = modules
-    if isinstance(session.elements, ElementData):
-        session.elements.elements.update(elements.elements)
-    await asyncio.to_thread(_sync_session_state, session_id)
+
+    async with _session_mutation_lock(session_id):
+        prev_modules = session.modules
+        prev_elements = dict(session.elements.elements) if isinstance(session.elements, ElementData) else None
+        session.modules = modules
+        if isinstance(session.elements, ElementData):
+            session.elements.elements.update(elements.elements)
+
+        def _rollback_modules() -> None:
+            session.modules = prev_modules
+            if prev_elements is not None and isinstance(session.elements, ElementData):
+                session.elements.elements = prev_elements
+
+        await _sync_or_rollback(session_id, _rollback_modules)
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
@@ -1259,6 +1379,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     responses={
         400: {"description": "A rule list that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
+        500: {"description": MSG_SYNC_FAILED_DESC},
     },
 )
 async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
@@ -1270,11 +1391,19 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
-        session.config.popup_rules = parse_popup_rules(body.popup_rules)
+        new_rules = parse_popup_rules(body.popup_rules)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    await asyncio.to_thread(_sync_session_state, session_id)
-    return {"popup_rules": len(session.config.popup_rules)}
+
+    async with _session_mutation_lock(session_id):
+        prev_rules = list(session.config.popup_rules)
+        session.config.popup_rules = new_rules
+
+        def _rollback_rules() -> None:
+            session.config.popup_rules = prev_rules
+
+        await _sync_or_rollback(session_id, _rollback_rules)
+    return {"popup_rules": len(new_rules)}
 
 
 @app.put(
@@ -1310,6 +1439,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     responses={
         400: {"description": "Invalid API data format"},
         404: {"description": SESSION_NOT_FOUND},
+        500: {"description": MSG_SYNC_FAILED_DESC},
     },
 )
 async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(...)]):
@@ -1328,8 +1458,15 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
             status_code=400,
             detail=f"{MSG_INVALID_API_DATA} {e}",
         ) from e
-    session.apis = api_data
-    await asyncio.to_thread(_sync_session_state, session_id)
+
+    async with _session_mutation_lock(session_id):
+        prev_apis = session.apis
+        session.apis = api_data
+
+        def _rollback_apis() -> None:
+            session.apis = prev_apis
+
+        await _sync_or_rollback(session_id, _rollback_apis)
 
 
 # Helper for DRY keyword execution endpoints
@@ -1582,6 +1719,10 @@ def _compute_workspace_hash(workspace_data: Dict[str, Any]) -> str:
     return hashlib.sha256(hash_str.encode()).hexdigest()
 
 def _adjust_active_streams(session: Session, delta: int) -> None:
+    adjust = getattr(session, "adjust_active_streams", None)
+    if adjust is not None:
+        adjust(delta)
+        return
     if hasattr(session, "active_streams"):
         session.active_streams = max(0, session.active_streams + delta)
 
@@ -1594,7 +1735,10 @@ def _active_stream_session(session_id: str) -> Optional[Session]:
             stored = store.get_state(session_id)
             if stored is None or stored.status in (SessionStatus.DETACHED, SessionStatus.TERMINATED):
                 return None
-    session = _get_session_with_logging(session_id)
+    try:
+        session = _get_session_with_logging(session_id)
+    except HTTPException:
+        return None
     if session is not None and getattr(getattr(session, "state", None), "status", None) == SessionStatus.DETACHED:
         return None
     return session
@@ -1602,9 +1746,34 @@ def _active_stream_session(session_id: str) -> Optional[Session]:
 
 def _swap_tracked_session(tracked: Session, current: Session) -> Session:
     if current is not tracked:
-        _adjust_active_streams(tracked, -1)
         _adjust_active_streams(current, 1)
+        _adjust_active_streams(tracked, -1)
     return current
+
+
+def _persist_workspace_hash_if_current(
+    session_id: str,
+    expected_session: Session,
+    workspace_data: Dict[str, Any],
+    last_sent_hash: Optional[str],
+) -> tuple[bool, bool, str]:
+    cached = getattr(session_manager, "_local_runtimes", getattr(session_manager, "sessions", {}))
+    runtime_lock = getattr(getattr(expected_session, "runtime", None), "lock", None)
+    ctx = runtime_lock if runtime_lock is not None else nullcontext()
+    with ctx:
+        if cached.get(session_id) is not expected_session:
+            return False, False, ""
+        if getattr(getattr(expected_session, "state", None), "status", None) != SessionStatus.ACTIVE:
+            return False, False, ""
+        current_hash = _compute_workspace_hash(workspace_data)
+        if expected_session.state.metadata.get("workspace_hash") != current_hash:
+            expected_session.state.metadata["workspace_hash"] = current_hash
+            store = getattr(session_manager, "store", None)
+            if store is not None:
+                _renew_session_lease(session_id)
+                store.save_state(expected_session.state)
+        should_emit = last_sent_hash is None or current_hash != last_sent_hash
+        return True, should_emit, current_hash
 
 
 async def workspace_generator(
@@ -1619,6 +1788,7 @@ async def workspace_generator(
     """
     HEARTBEAT_INTERVAL = 15.0  # seconds
     last_heartbeat = asyncio.get_event_loop().time()
+    last_sent_hash: Optional[str] = None
     session_id = session.session_id
     tracked_session = session
     _adjust_active_streams(tracked_session, 1)
@@ -1633,12 +1803,13 @@ async def workspace_generator(
                 tracked_session = _swap_tracked_session(tracked_session, current_session)
 
                 workspace_data = await _gather_workspace_data(current_session, include_source, filter_config)
-                current_hash = _compute_workspace_hash(workspace_data)
-                last_hash = current_session.state.metadata.get("workspace_hash")
-
-                if last_hash is None or current_hash != last_hash:
-                    current_session.state.metadata["workspace_hash"] = current_hash
-                    session_manager.store.save_state(current_session.state)
+                still_current, should_emit, next_hash = _persist_workspace_hash_if_current(
+                    session_id, current_session, workspace_data, last_sent_hash
+                )
+                if not still_current:
+                    break
+                if should_emit:
+                    last_sent_hash = next_hash
                     internal_logger.debug(f"Workspace data changed for session {session_id}, emitting update")
                     yield {KEY_DATA: json.dumps(workspace_data)}
                     last_heartbeat = asyncio.get_event_loop().time()
@@ -1689,22 +1860,24 @@ def _event_payload(status_val: str, message: str, execution_id: str = EXECUTION_
 
 
 async def _step_event_stream(
-    session_id: str, tracked_session: Session, poll_timeout: float
-) -> tuple[Optional[Session], Optional[Dict[str, str]], bool]:
-    current_session = _active_stream_session(session_id)
-    if not current_session:
-        return None, None, True
-    tracked_session = _swap_tracked_session(tracked_session, current_session)
+    session_id: str, current_session: Session, poll_timeout: float
+) -> tuple[Optional[Dict[str, str]], bool]:
     received, event = await _poll_session_event(current_session, poll_timeout)
     if received:
         if event is None:
-            return tracked_session, None, True
+            return None, True
         internal_logger.debug(f"Streaming event for session {session_id}: {event}")
-        return tracked_session, {KEY_DATA: json.dumps(event)}, False
+        return {KEY_DATA: json.dumps(event)}, False
     if not _active_stream_session(session_id):
-        return tracked_session, None, True
+        return None, True
     internal_logger.debug(f"Heartbeat for session {session_id}")
-    return tracked_session, _event_payload(STATUS_HEARTBEAT, "No new event, sending heartbeat", EXECUTION_ID_HEARTBEAT), False
+    return _event_payload(STATUS_HEARTBEAT, "No new event, sending heartbeat", EXECUTION_ID_HEARTBEAT), False
+
+
+def _set_stream_event_loop(session: Session) -> None:
+    runtime = getattr(session, "runtime", None)
+    if runtime is not None:
+        runtime.event_loop = asyncio.get_running_loop()
 
 
 async def event_generator(session: Session):
@@ -1715,16 +1888,20 @@ async def event_generator(session: Session):
     HEARTBEAT_INTERVAL = 15  # seconds
     session_id = session.session_id
     tracked_session = session
+    _set_stream_event_loop(tracked_session)
     _adjust_active_streams(tracked_session, 1)
 
     try:
         while True:
             try:
-                next_tracked, payload, stop = await _step_event_stream(
-                    session_id, tracked_session, HEARTBEAT_INTERVAL
+                current_session = _active_stream_session(session_id)
+                if not current_session:
+                    break
+                tracked_session = _swap_tracked_session(tracked_session, current_session)
+                _set_stream_event_loop(current_session)
+                payload, stop = await _step_event_stream(
+                    session_id, current_session, HEARTBEAT_INTERVAL
                 )
-                if next_tracked is not None:
-                    tracked_session = next_tracked
                 if stop:
                     break
                 if payload is not None:
@@ -1745,11 +1922,28 @@ async def event_generator(session: Session):
         _adjust_active_streams(tracked_session, -1)
 
 
+def _find_session_for_stop(session_id: str) -> tuple[bool, Optional[Session]]:
+    cached = getattr(session_manager, "_local_runtimes", None)
+    store = getattr(session_manager, "store", None)
+    if cached is None and store is None:
+        session = _get_session_with_logging(session_id)
+        return (session is not None), session
+    local = (cached or {}).get(session_id)
+    if local is not None:
+        return True, local
+    state = store.get_state(session_id) if store is not None else None
+    if state is None or state.status == SessionStatus.TERMINATED:
+        return False, None
+    return True, None
+
+
 @app.delete(
     "/v1/sessions/{session_id}/stop",
     response_model=TerminationResponse,
     responses={
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": "Session is owned by another instance"},
+        503: {"description": "Backend session could not be terminated; retry later"},
     },
 )
 async def delete_session(session_id: str):
@@ -1757,23 +1951,87 @@ async def delete_session(session_id: str):
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
-    if not _caller_session(session_id):
+    if _REST_REQUEST.get() and _session_owners.get(session_id) != current_caller():
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    kill_request = ExecuteRequest(
-        mode=MODE_KEYWORD,
-        keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
-        params=[]
-    )
+    exists, local_session = _find_session_for_stop(session_id)
+    if not exists:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    if local_session is not None:
+        kill_request = ExecuteRequest(
+            mode=MODE_KEYWORD,
+            keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
+            params=[],
+        )
+        try:
+            await execute_keyword(session_id, kill_request)
+        except Exception as e:
+            internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
     try:
-        await execute_keyword(session_id, kill_request)
+        await asyncio.to_thread(session_manager.terminate_session, session_id)
+    except SessionOwnedElsewhere as e:
+        raise HTTPException(status_code=409, detail=e.to_payload(include_status=True)) from e
+    except OpticsError as e:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": e.code.value, "status": 503, "message": plain(e)},
+        ) from e
     except Exception as e:
-        internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
-    session_manager.terminate_session(session_id)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Failed to terminate session {session_id}: {plain(e)}",
+        ) from e
     with _owners_lock:
-
         _session_owners.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
+
+
+def _url_has_credentials(value: Any) -> bool:
+    if not isinstance(value, str) or "://" not in value:
+        return False
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return True
+    if parts.username is not None or parts.password is not None:
+        return True
+    return any(bool(v) and is_secret_entry(k, v) for k, v in parse_qsl(parts.query))
+
+
+def _dict_has_credentials(node: Any) -> bool:
+    if isinstance(node, dict):
+        if isinstance(node.get("headers"), dict) and node["headers"]:
+            return True
+        if node.get("storage_state") is not None:
+            return True
+        return any(
+            (bool(v) and (is_secret_entry(str(k), v) or (k in ("url", "endpoint") and _url_has_credentials(v))))
+            or _dict_has_credentials(v)
+            for k, v in node.items()
+        )
+    if isinstance(node, list):
+        return any(_dict_has_credentials(item) for item in node)
+    return False
+
+
+def _snapshot_has_credentials(state: SessionState) -> bool:
+    if state.elements and state.elements.secrets:
+        return True
+    apis_dump = state.apis.model_dump() if state.apis else None
+    return (
+        _dict_has_credentials(state.config)
+        or _dict_has_credentials(state.driver_binding.model_dump())
+        or _dict_has_credentials(apis_dump)
+    )
+
+
+def _require_token_for_credentials(state: SessionState) -> None:
+    if not api_token() and _snapshot_has_credentials(state):
+        raise HTTPException(
+            status_code=401,
+            detail="Exporting or migrating a session with credentials requires OPTICS_API_TOKEN",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 @app.post(
@@ -1781,16 +2039,138 @@ async def delete_session(session_id: str):
     response_model=SessionState,
     responses={
         400: {"description": "Session state could not be exported"},
+        401: {"description": "OPTICS_API_TOKEN required for credential-bearing export"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": "Session is owned by another instance"},
     },
 )
 async def export_session(session_id: str):
     """Export a portable, serializable SessionState snapshot for the session."""
     try:
-        return await asyncio.to_thread(session_manager.export_state, session_id)
+        exported = await asyncio.to_thread(session_manager.export_state, session_id)
+    except SessionOwnedElsewhere as e:
+        raise HTTPException(status_code=409, detail=plain(e)) from e
     except OpticsError as e:
         status_code = 404 if e.code == Code.E0601 else 400
         raise HTTPException(status_code=status_code, detail=plain(e)) from e
+    _require_token_for_credentials(exported)
+    return exported
+
+
+_DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
+
+
+def _placement_from_details(
+    idx: int, name: str, details: Any
+) -> Optional[Tuple[int, str, Optional[str]]]:
+    if isinstance(details, DependencyConfig):
+        enabled, url = details.enabled, details.url
+    elif isinstance(details, dict):
+        enabled, url = details.get(KEY_ENABLED, True), details.get(KEY_URL)
+    else:
+        return None
+    if not enabled:
+        return None
+    return (idx, name, url or (_DEFAULT_APPIUM_URL if name == SOURCE_APPIUM else None))
+
+
+def _authorized_driver_placements(
+    driver_sources: List[Dict[str, Any]],
+) -> List[Tuple[int, str, Optional[str]]]:
+    placements: List[Tuple[int, str, Optional[str]]] = []
+    for idx, entry in enumerate(driver_sources):
+        for name, details in entry.items():
+            placement = _placement_from_details(idx, name, details)
+            if placement is not None:
+                placements.append(placement)
+    return placements
+
+
+def _authorized_urls_for(
+    placements: List[Tuple[int, str, Optional[str]]],
+    driver_name: Optional[str],
+    idx: Optional[int],
+) -> set[str]:
+    urls: set[str] = set()
+    for p_idx, p_name, p_url in placements:
+        if not p_url:
+            continue
+        if idx is not None and p_idx != idx:
+            continue
+        if driver_name and p_name != driver_name:
+            continue
+        urls.add(str(p_url).strip().rstrip("/"))
+    return urls
+
+
+def _validate_reattach_entry(
+    driver_name: Optional[str],
+    endpoint: Optional[str],
+    capabilities: Any,
+    placements: List[Tuple[int, str, Optional[str]]],
+    idx: Optional[int] = None,
+) -> None:
+    caps = capabilities if isinstance(capabilities, dict) else {}
+    effective_name = driver_name or SOURCE_APPIUM
+    _refuse_server_side_reads(effective_name, endpoint, caps, enabled=True)
+    if endpoint:
+        normalized = str(endpoint).strip().rstrip("/")
+        authorized = _authorized_urls_for(placements, driver_name, idx)
+        if not authorized or normalized not in authorized:
+            raise OpticsError(
+                Code.E0501,
+                f"{effective_name}: attachment endpoint is not authorized by driver_sources",
+            )
+
+
+def _validate_drivers_list_reattach(
+    drivers_list: Any, placements: List[Tuple[int, str, Optional[str]]]
+) -> None:
+    if drivers_list is None:
+        return
+    if not isinstance(drivers_list, list):
+        raise OpticsError(Code.E0503, "Malformed '__drivers__' list in driver_binding.reattach_params.")
+    for item in drivers_list:
+        if not isinstance(item, dict):
+            raise OpticsError(Code.E0503, "Each '__drivers__' entry must be a mapping.")
+        raw_sub = item.get("reattach_params")
+        if raw_sub is not None and not isinstance(raw_sub, dict):
+            raise OpticsError(Code.E0503, "Each '__drivers__' entry's 'reattach_params' must be a mapping.")
+        sub_params = raw_sub if isinstance(raw_sub, dict) else {}
+        sub_endpoint = sub_params.get("endpoint") or sub_params.get("url") or item.get("endpoint")
+        _validate_reattach_entry(
+            item.get("driver_name"),
+            sub_endpoint,
+            sub_params.get("capabilities"),
+            placements,
+            idx=item.get("index"),
+        )
+
+
+def _validate_keyed_reattach(
+    params: Dict[str, Any], placements: List[Tuple[int, str, Optional[str]]]
+) -> None:
+    for key, val in params.items():
+        if key in ("capabilities", "__drivers__") or not isinstance(val, dict):
+            continue
+        sub_idx = int(key) if key.isdigit() else None
+        sub_name = None if key.isdigit() else key
+        sub_endpoint = val.get("endpoint") or val.get("url")
+        _validate_reattach_entry(sub_name, sub_endpoint, val.get("capabilities"), placements, idx=sub_idx)
+
+
+def _validate_reattach_binding(
+    driver_binding: Any, driver_sources: List[Dict[str, Any]]
+) -> None:
+    placements = _authorized_driver_placements(driver_sources)
+    params = driver_binding.reattach_params if isinstance(driver_binding.reattach_params, dict) else {}
+    top_endpoint = params.get("endpoint") or params.get("url") or driver_binding.endpoint
+    if top_endpoint or params.get("capabilities"):
+        _validate_reattach_entry(
+            driver_binding.driver_name, top_endpoint, params.get("capabilities"), placements
+        )
+    _validate_drivers_list_reattach(params.get("__drivers__"), placements)
+    _validate_keyed_reattach(params, placements)
 
 
 def _validate_source_entries(source_list: List[Dict[str, Any]]) -> None:
@@ -1839,6 +2219,7 @@ def _validate_imported_state(state: SessionState) -> SessionState:
         cfg.llm_models,
     ):
         _validate_source_entries(source_list)
+    _validate_reattach_binding(validated.driver_binding, cfg.driver_sources)
     validated.config = cfg.model_dump()
     return validated
 
@@ -1848,6 +2229,7 @@ def _validate_imported_state(state: SessionState) -> SessionState:
     response_model=SessionResponse,
     responses={
         400: {"description": "Invalid session state or strict reattachment failed"},
+        409: {"description": "Session ID is currently owned by another instance"},
     },
 )
 async def import_session(state: SessionState):
@@ -1865,6 +2247,8 @@ async def import_session(state: SessionState):
             except Exception:
                 driver_id = None
         return SessionResponse(session_id=session_id, driver_id=driver_id, status=STATUS_CREATED)
+    except SessionOwnedElsewhere as e:
+        raise HTTPException(status_code=409, detail=plain(e)) from e
     except OpticsError as e:
         raise HTTPException(status_code=400, detail=plain(e)) from e
 
@@ -1874,14 +2258,19 @@ async def import_session(state: SessionState):
     response_model=SessionState,
     responses={
         400: {"description": "Session does not support live migration"},
+        401: {"description": "OPTICS_API_TOKEN required for credential-bearing migration"},
         404: {"description": SESSION_NOT_FOUND},
-        409: {"description": "Session is busy and cannot be migrated"},
+        409: {"description": "Session is busy or owned by another instance"},
     },
 )
 async def migrate_session(session_id: str):
     """Detach a migratable session from this instance so another instance can rehydrate it."""
     try:
+        current = await asyncio.to_thread(session_manager.export_state, session_id)
+        _require_token_for_credentials(current)
         return await asyncio.to_thread(session_manager.migrate_session, session_id)
+    except SessionOwnedElsewhere as e:
+        raise HTTPException(status_code=409, detail=plain(e)) from e
     except OpticsError as e:
         if e.code == Code.E0105:
             raise HTTPException(status_code=400, detail=plain(e)) from e

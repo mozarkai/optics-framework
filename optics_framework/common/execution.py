@@ -1,12 +1,13 @@
 from uuid import uuid4
 import asyncio
+import contextvars
 import os
 import json
 import inspect
 from abc import ABC, abstractmethod
 from typing import Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
-from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_manager import SessionManager, Session, SessionOwnedElsewhere
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.printers import TreeResultPrinter, TerminalWidthProvider, NullResultPrinter
 from optics_framework.common.runner.event_stream import (
@@ -33,6 +34,7 @@ class ExecutionParams(BaseModel):
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
+    sync_state: bool = True
 
 
 class Executor(ABC):
@@ -159,6 +161,31 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
     ]
 
 
+async def _run_keyword_in_thread(
+    session: Session, method: Callable[..., Any], params: List[Any]
+) -> Any:
+    begin_busy = getattr(session, "begin_busy", None)
+    end_busy = getattr(session, "end_busy", None)
+    if begin_busy is None or end_busy is None:
+        return await asyncio.to_thread(method, *params)
+    begin_busy()
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+
+    def _run_tracked() -> Any:
+        try:
+            return ctx.run(method, *params)
+        finally:
+            end_busy()
+
+    try:
+        fut = loop.run_in_executor(None, _run_tracked)
+    except BaseException:
+        end_busy()
+        raise
+    return await fut
+
+
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
@@ -182,7 +209,7 @@ class KeywordExecutor(Executor):
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
-                    result = await asyncio.to_thread(method, *deserialized_params)
+                    result = await _run_keyword_in_thread(session, method, deserialized_params)
                     heal_info = pop_heal(runner.keyword_map)
             except Exception as e:
                 await event_manager.publish_event(Event(
@@ -375,6 +402,50 @@ class ExecutionEngine:
             await asyncio.sleep(0.1)
         event_manager.shutdown()
 
+    def _sync_state(self, session_id: str, *, raise_on_error: bool) -> None:
+        sync_state = getattr(self.session_manager, "sync_state", None)
+        if sync_state is None:
+            return
+        try:
+            sync_state(session_id)
+        except Exception as sync_err:
+            if raise_on_error:
+                raise
+            internal_logger.warning("Best-effort state sync failed for %s: %s", session_id, sync_err)
+
+    def _start_event_monitoring(
+        self, params: ExecutionParams, event_manager: EventManager
+    ) -> bool:
+        event_manager.start()
+        output = resolve_output_mode(params.output)
+        use_printer = output is OutputMode.TREE
+        internal_logger.debug("Using output: %s for runner: %s", output.value, params.runner_type)
+        if prints_lines(output):
+            event_manager.subscribe(EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter(output))
+        return use_printer
+
+    async def _cleanup_execution(
+        self,
+        session: Session,
+        runner: Any,
+        event_manager: EventManager,
+        params: ExecutionParams,
+        *,
+        busy_started: bool,
+        event_manager_started: bool,
+        execution_succeeded: bool,
+    ) -> None:
+        if busy_started:
+            end_busy = getattr(session, "end_busy", None)
+            if end_busy is not None:
+                end_busy()
+        if not execution_succeeded:
+            self._sync_state(params.session_id, raise_on_error=False)
+        if runner is not None and getattr(runner, "result_printer", None):
+            internal_logger.debug("Stopping result printer live display")
+        if event_manager_started:
+            await self._drain_events_and_shutdown(event_manager)
+
     async def execute(self, params: ExecutionParams) -> Any:
         event_manager = get_event_manager(params.session_id)
         session = self.session_manager.get_session(params.session_id)
@@ -382,51 +453,58 @@ class ExecutionEngine:
         if session is None:
             raise RuntimeError("session must not be None after _validate_execution_params")
 
-        begin_busy = getattr(session, "begin_busy", None)
-        if begin_busy is not None:
-            begin_busy()
-        self.session_manager.store.renew_lease(
-            params.session_id,
-            self.session_manager.instance_id,
-            self.session_manager.lease_ttl,
-        )
-        event_manager.start()
-        output = resolve_output_mode(params.output)
-        use_printer = output is OutputMode.TREE
-        internal_logger.debug("Using output: %s for runner: %s", output.value, params.runner_type)
-        if prints_lines(output):
-            event_manager.subscribe(EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter(output))
-        runner_type = "keyword_runner" if params.mode == "keyword" else params.runner_type
+        busy_started = False
+        event_manager_started = False
+        runner = None
+        execution_succeeded = False
+        result: Any = None
+        try:
+            begin_busy = getattr(session, "begin_busy", None)
+            if begin_busy is not None:
+                begin_busy()
+                busy_started = True
+            if not self.session_manager.store.renew_lease(
+                params.session_id,
+                self.session_manager.instance_id,
+                self.session_manager.lease_ttl,
+            ):
+                raise SessionOwnedElsewhere(params.session_id)
+            use_printer = self._start_event_monitoring(params, event_manager)
+            event_manager_started = True
+            runner_type = "keyword_runner" if params.mode == "keyword" else params.runner_type
 
-        with LoggerContext(params.session_id):
-            runner = RunnerFactory.create_runner(
-                session, runner_type, use_printer, event_manager=event_manager
-            )
-            if hasattr(runner, "result_printer") and runner.result_printer and use_printer:
-                internal_logger.debug("Starting result printer live display")
-                runner.result_printer.start_live()
-
-            try:
+            with LoggerContext(params.session_id):
+                runner = RunnerFactory.create_runner(
+                    session, runner_type, use_printer, event_manager=event_manager
+                )
+                if getattr(runner, "result_printer", None) and use_printer:
+                    internal_logger.debug("Starting result printer live display")
+                    runner.result_printer.start_live()
                 await event_manager.publish_event(
                     _execution_event(params.session_id, EventStatus.RUNNING, f"Starting {params.mode} execution")
                 )
                 executor = await self._create_executor(params, session, event_manager)
-                return await self._run_executor(executor, session, runner, event_manager, params)
-            except Exception as e:
+                result = await self._run_executor(executor, session, runner, event_manager, params)
+                execution_succeeded = True
+        except Exception as e:
+            if event_manager_started:
                 await event_manager.publish_event(
                     _execution_event(params.session_id, EventStatus.FAIL, EXECUTION_FAILED, e)
                 )
-                internal_logger.error("Execution error in session %s: %s", params.session_id, e)
-                if isinstance(e, OpticsError):
-                    raise
-                raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
-            finally:
-                end_busy = getattr(session, "end_busy", None)
-                if end_busy is not None:
-                    end_busy()
-                sync_state = getattr(self.session_manager, "sync_state", None)
-                if sync_state is not None:
-                    sync_state(params.session_id)
-                if hasattr(runner, "result_printer") and runner.result_printer:
-                    internal_logger.debug("Stopping result printer live display")
-                await self._drain_events_and_shutdown(event_manager)
+            internal_logger.error("Execution error in session %s: %s", params.session_id, e)
+            if isinstance(e, OpticsError):
+                raise
+            raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
+        finally:
+            await self._cleanup_execution(
+                session,
+                runner,
+                event_manager,
+                params,
+                busy_started=busy_started,
+                event_manager_started=event_manager_started,
+                execution_succeeded=execution_succeeded,
+            )
+        if params.sync_state:
+            self._sync_state(params.session_id, raise_on_error=True)
+        return result

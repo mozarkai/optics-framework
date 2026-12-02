@@ -18,21 +18,85 @@ from optics_framework.common.factories import (
 T = TypeVar("T")  # Generic type for the build method
 
 
-def _match_driver_entry(
-    entries: List[Dict[str, Any]], idx: int, driver_name: Optional[str]
+def _config_placement(
+    entry_cfg: Optional[Dict[Any, Any]],
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    if not isinstance(entry_cfg, dict) or not entry_cfg:
+        return None, None, None
+    driver_name = next(iter(entry_cfg.keys()), None)
+    details = entry_cfg.get(driver_name, {}) if driver_name else {}
+    if not isinstance(details, dict):
+        return driver_name, None, None
+    endpoint = details.get("url") or details.get("endpoint")
+    caps = details.get("capabilities") or {}
+    device_id = (
+        caps.get("udid")
+        or caps.get("appium:udid")
+        or caps.get("deviceName")
+        or caps.get("appium:deviceName")
+    ) if isinstance(caps, dict) else None
+    return driver_name, endpoint, device_id
+
+
+def _entry_placement_values(entry: Dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
+    params = entry.get("reattach_params") or {}
+    ep = entry.get("endpoint") or params.get("endpoint") or params.get("url")
+    dev = entry.get("device_id") or params.get("device_id")
+    return ep, dev
+
+
+def _placement_conflicts(
+    entry: Dict[str, Any],
+    target_endpoint: Optional[str],
+    target_device_id: Optional[str],
+) -> bool:
+    entry_ep, entry_dev = _entry_placement_values(entry)
+    if target_endpoint and entry_ep and target_endpoint.rstrip("/") != str(entry_ep).rstrip("/"):
+        return True
+    return bool(target_device_id and entry_dev and str(target_device_id) != str(entry_dev))
+
+
+def _match_duplicate_driver_entry(
+    same_name: List[Dict[str, Any]],
+    idx: int,
+    driver_name: Optional[str],
+    target_endpoint: Optional[str],
+    target_device_id: Optional[str],
+    *,
+    strict: bool,
 ) -> Optional[Dict[str, Any]]:
+    by_idx = next((e for e in same_name if e.get("index") == idx), None)
+    if by_idx is not None and not _placement_conflicts(by_idx, target_endpoint, target_device_id):
+        return by_idx
+    if strict:
+        raise OpticsError(
+            Code.E0105,
+            message=f"Ambiguous or changed driver placement for duplicate driver '{driver_name}' at index {idx}.",
+        )
+    return None
+
+
+def _match_driver_entry(
+    entries: List[Dict[str, Any]],
+    idx: int,
+    driver_name: Optional[str],
+    target_endpoint: Optional[str] = None,
+    target_device_id: Optional[str] = None,
+    *,
+    strict: bool = False,
+) -> Optional[Dict[str, Any]]:
+    same_name = [e for e in entries if driver_name and e.get("driver_name") == driver_name]
+    if len(same_name) > 1:
+        return _match_duplicate_driver_entry(
+            same_name, idx, driver_name, target_endpoint, target_device_id, strict=strict
+        )
     for entry in entries:
         entry_name = entry.get("driver_name")
         if entry.get("index") == idx and (not driver_name or not entry_name or entry_name == driver_name):
             return entry
-    if driver_name:
-        for entry in entries:
-            if entry.get("driver_name") == driver_name:
-                return entry
-    for entry in entries:
-        if entry.get("index") == idx:
-            return entry
-    return None
+    if len(same_name) == 1:
+        return same_name[0]
+    return next((entry for entry in entries if entry.get("index") == idx), None)
 
 
 def _is_keyed_driver_map(reattach_params: Dict[str, Any]) -> bool:
@@ -41,25 +105,61 @@ def _is_keyed_driver_map(reattach_params: Dict[str, Any]) -> bool:
     return all(isinstance(v, dict) or v is None for v in reattach_params.values())
 
 
+def _select_from_drivers_list(
+    drivers_list: Any,
+    idx: int,
+    driver_name: Optional[str],
+    target_endpoint: Optional[str] = None,
+    target_device_id: Optional[str] = None,
+    *,
+    strict: bool = False,
+) -> tuple[Optional[Dict[str, Any]], bool]:
+    if not isinstance(drivers_list, list) or any(not isinstance(e, dict) for e in drivers_list):
+        raise OpticsError(Code.E0503, message="Malformed '__drivers__' entries in reattach_params.")
+    entry = _match_driver_entry(
+        drivers_list,
+        idx,
+        driver_name,
+        target_endpoint=target_endpoint,
+        target_device_id=target_device_id,
+        strict=strict,
+    )
+    if entry is None or not entry.get("migratable", True):
+        return None, False
+    raw_entry_params = entry.get("reattach_params")
+    if raw_entry_params is not None and not isinstance(raw_entry_params, dict):
+        raise OpticsError(Code.E0503, message="Malformed per-driver reattach_params entry.")
+    return dict(raw_entry_params or {}), True
+
+
+def _as_driver_params_entry(value: Any) -> tuple[Optional[Dict[str, Any]], bool]:
+    return (dict(value), True) if isinstance(value, dict) else (None, False)
+
+
 def _select_reattach_params(
     reattach_params: Optional[Dict[str, Any]],
     idx: int,
     driver_name: Optional[str],
+    target_endpoint: Optional[str] = None,
+    target_device_id: Optional[str] = None,
+    *,
+    strict: bool = False,
 ) -> tuple[Optional[Dict[str, Any]], bool]:
     if reattach_params is None:
         return {}, True
-    drivers_list = reattach_params.get("__drivers__")
-    if isinstance(drivers_list, list):
-        entry = _match_driver_entry(drivers_list, idx, driver_name)
-        if entry is None or not entry.get("migratable", True):
-            return None, False
-        return dict(entry.get("reattach_params") or {}), True
+    if "__drivers__" in reattach_params and reattach_params["__drivers__"] is not None:
+        return _select_from_drivers_list(
+            reattach_params["__drivers__"],
+            idx,
+            driver_name,
+            target_endpoint=target_endpoint,
+            target_device_id=target_device_id,
+            strict=strict,
+        )
     if driver_name and driver_name != "capabilities" and driver_name in reattach_params:
-        val = reattach_params[driver_name]
-        return (dict(val), True) if isinstance(val, dict) else (None, False)
+        return _as_driver_params_entry(reattach_params[driver_name])
     if str(idx) in reattach_params:
-        val = reattach_params[str(idx)]
-        return (dict(val), True) if isinstance(val, dict) else (None, False)
+        return _as_driver_params_entry(reattach_params[str(idx)])
     if _is_keyed_driver_map(reattach_params):
         return None, False
     return dict(reattach_params), True
@@ -170,14 +270,28 @@ class OpticsBuilder:
         for idx, instance in enumerate(instances):
             if not getattr(instance, "supports_session_migration", False):
                 continue
-            cfg_name = next(iter(normalized_config[idx].keys()), None) if idx < len(normalized_config) else None
+            entry_cfg = normalized_config[idx] if idx < len(normalized_config) else None
+            cfg_name, target_ep, target_dev = _config_placement(entry_cfg)
             driver_name = cfg_name or getattr(instance, "NAME", None) or type(instance).__name__.lower()
-            inst_params, should_reattach = _select_reattach_params(reattach_params, idx, driver_name)
+            inst_params, should_reattach = _select_reattach_params(
+                reattach_params,
+                idx,
+                driver_name,
+                target_endpoint=target_ep,
+                target_device_id=target_dev,
+                strict=strict,
+            )
             if not should_reattach or inst_params is None:
                 continue
             instance.reattach(inst_params, strict=strict)
             reattached += 1
-        if strict and reattached == 0:
+        drivers_list = reattach_params.get("__drivers__") if isinstance(reattach_params, dict) else None
+        expected_migratable = (
+            sum(1 for e in drivers_list if isinstance(e, dict) and e.get("migratable", True))
+            if isinstance(drivers_list, list)
+            else 1
+        )
+        if strict and (reattached == 0 or reattached < expected_migratable):
             raise OpticsError(
                 Code.E0105,
                 message="No configured driver supports strict session reattachment.",
