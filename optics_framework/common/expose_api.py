@@ -13,7 +13,7 @@ import warnings
 import hashlib
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
-from fastapi import FastAPI, HTTPException, Query, Body
+from fastapi import FastAPI, HTTPException, Query, Body, Depends
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
@@ -24,7 +24,7 @@ from optics_framework.common.execution import (
     ExecutionParams,
 )
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards
+from optics_framework.common.http_guard import add_http_guards, request_caller
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -575,6 +575,20 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     await asyncio.to_thread(session_manager.terminate_session, session_id)
 
 
+async def _owned_session(session_id: str, caller: Annotated[str, Depends(request_caller)]) -> None:
+    """Answer 404 for another caller's session, as for one that does not exist, so its id gives nothing away.
+
+    With no key set, the owner and the caller are both "", so every session passes as before.
+    """
+    session = session_manager.get_session(session_id)
+    if session is None or session.owner != caller:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+
+
+# On the route, not in the handler's signature: MCP and the handlers themselves call handlers in-process.
+OWNED = [Depends(_owned_session)]
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
@@ -584,10 +598,13 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
         500: {"description": "Session creation or app launch failed"},
     },
 )
-async def create_session(config: SessionConfig):
+async def create_session(config: SessionConfig, caller: Annotated[str, Depends(request_caller)] = ""):
     """
     Create a new Optics session with the provided configuration.
-    Returns the session ID if successful.
+    Returns the session ID if successful. Only the caller that started the session may use it.
+
+    ``caller`` is the name ``TokenGuard`` gave the request. An in-process call (the MCP server) leaves it "",
+    as a server with no key does.
     """
     try:
         _warn_on_start(config)
@@ -629,6 +646,7 @@ async def create_session(config: SessionConfig):
             elements=elements,
             apis=apis,
             templates=templates,
+            owner=caller,
         )
         launch: Optional[asyncio.Future] = None
         try:
@@ -915,6 +933,7 @@ async def _handle_execution_failure(
 
 @app.post(
     "/v1/sessions/{session_id}/action",
+    dependencies=OWNED,
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
@@ -989,6 +1008,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
 @app.post(
     "/v1/sessions/{session_id}/templates",
+    dependencies=OWNED,
     responses={
         400: {"description": "Invalid base64 image data or unsafe template name"},
         404: {"description": SESSION_NOT_FOUND},
@@ -1048,6 +1068,7 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
 
 @app.put(
     "/v1/sessions/{session_id}/modules",
+    dependencies=OWNED,
     responses={
         400: {"description": "Modules or elements that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
@@ -1073,6 +1094,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
 
 @app.put(
     "/v1/sessions/{session_id}/popup_rules",
+    dependencies=OWNED,
     responses={
         400: {"description": "A rule list that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
@@ -1095,6 +1117,7 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
 
 @app.put(
     "/v1/sessions/{session_id}/appium_settings",
+    dependencies=OWNED,
     responses={
         400: {"description": "The session's driver cannot change Appium settings"},
         404: {"description": SESSION_NOT_FOUND},
@@ -1122,6 +1145,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
 
 @app.post(
     "/v1/sessions/{session_id}/api",
+    dependencies=OWNED,
     status_code=status.HTTP_204_NO_CONTENT,
     responses={
         400: {"description": "Invalid API data format"},
@@ -1164,6 +1188,7 @@ async def run_keyword_endpoint(
 
 @app.get(
     "/v1/sessions/{session_id}/screenshot",
+    dependencies=OWNED,
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
@@ -1179,6 +1204,7 @@ async def capture_screenshot(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/driver-id",
+    dependencies=OWNED,
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
@@ -1194,6 +1220,7 @@ async def get_driver_session_id(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/variables",
+    dependencies=OWNED,
     responses={404: {"description": SESSION_NOT_FOUND}},
 )
 async def get_session_variables(session_id: str):
@@ -1206,6 +1233,7 @@ async def get_session_variables(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/elements",
+    dependencies=OWNED,
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
@@ -1245,6 +1273,7 @@ async def get_elements(
 
 @app.get(
     "/v1/sessions/{session_id}/source",
+    dependencies=OWNED,
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
@@ -1260,6 +1289,7 @@ async def get_pagesource(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/screen_elements",
+    dependencies=OWNED,
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
@@ -1275,6 +1305,7 @@ async def screen_elements(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/events",
+    dependencies=OWNED,
     responses={
         404: {"description": SESSION_NOT_FOUND},
     },
@@ -1290,7 +1321,7 @@ async def stream_events(session_id: str):
     internal_logger.info(f"Starting event stream for session {session_id}")
     return EventSourceResponse(event_generator(session))
 
-@app.get("/v1/sessions/{session_id}/workspace/stream", responses={404: {"description": SESSION_NOT_FOUND}})
+@app.get("/v1/sessions/{session_id}/workspace/stream", responses={404: {"description": SESSION_NOT_FOUND}}, dependencies=OWNED)
 async def stream_workspace(
     session_id: str,
     interval_ms: int = Query(2000, description="Polling interval in milliseconds (minimum 500ms)"),
@@ -1510,6 +1541,7 @@ async def event_generator(session: Session):
 
 @app.delete(
     "/v1/sessions/{session_id}/stop",
+    dependencies=OWNED,
     response_model=TerminationResponse,
     responses={
         404: {"description": SESSION_NOT_FOUND},

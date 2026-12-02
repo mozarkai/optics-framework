@@ -62,6 +62,26 @@ def session():
     expose_api.session_manager.terminate_session(session_id)
 
 
+@pytest.fixture
+def start(monkeypatch, client):
+    """Start a session through ``POST /v1/sessions/start`` with these headers, its app launch stubbed; ended after the test."""
+    async def launched(_session_id, _request):
+        return expose_api.ExecutionResponse(execution_id="launch", status=expose_api.STATUS_SUCCESS)
+
+    monkeypatch.setattr(expose_api, "execute_keyword", launched)
+    started = []
+
+    def start_with(headers):
+        resp = client.post("/v1/sessions/start", headers=headers, json={"driver_sources": [], "elements_sources": []})
+        assert resp.status_code == 200
+        started.append(resp.json()["session_id"])
+        return started[-1]
+
+    yield start_with
+    for session_id in started:
+        expose_api.session_manager.terminate_session(session_id)
+
+
 def test_stopping_a_session_that_does_not_exist_is_not_found(client):
     resp = client.delete("/v1/sessions/missing/stop")
     assert (resp.status_code, resp.json()["detail"]) == (404, expose_api.SESSION_NOT_FOUND)
@@ -137,10 +157,11 @@ def test_an_uploaded_template_is_stored_only_under_a_safe_name(client, session, 
     ("s3cret", "Bearer s3cret", "variables", 200),
     ("s3cret", None, "/health", 200),
 ], ids=["no token set", "no credential", "wrong token", "wrong scheme", "right token", "health check"])
-def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, client, session, token, authorization, path, status):
+def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, client, start, token, authorization, path, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    session_id = start({"Authorization": f"Bearer {token}"} if token else {})
     headers = {"Authorization": authorization} if authorization else {}
-    url = path if path.startswith("/") else f"/v1/sessions/{session.session_id}/{path}"
+    url = path if path.startswith("/") else f"/v1/sessions/{session_id}/{path}"
     resp = client.get(url, headers=headers)
     assert resp.status_code == status
     if status == 401:
@@ -195,6 +216,25 @@ def test_a_keys_setting_the_server_cannot_use_stops_it_at_start(monkeypatch, tmp
         http_guard.add_http_guards(app)
     assert err.value.code == Code.E0501
     assert "alice-key" not in str(err.value)
+
+
+def _bearer(name: str) -> dict:
+    return {"Authorization": f"Bearer {KEYS[name]}"}
+
+
+# Read from the app, so a session route added later without the ownership check fails the test below.
+SESSION_ROUTES = sorted(
+    (method, route.path) for route in expose_api.app.routes
+    if route.path.startswith("/v1/sessions/{session_id}/") for method in route.methods
+)
+
+
+@pytest.mark.parametrize(("method", "path"), SESSION_ROUTES, ids=[f"{method} {path}" for method, path in SESSION_ROUTES])
+def test_a_caller_can_neither_use_nor_stop_another_callers_session(client, keys, start, method, path):
+    session_id = start(_bearer("alice"))
+    resp = client.request(method, path.replace("{session_id}", session_id), headers=_bearer("bob"), json={})
+    assert (resp.status_code, resp.json()["detail"]) == (404, expose_api.SESSION_NOT_FOUND)
+    assert client.get(f"/v1/sessions/{session_id}/variables", headers=_bearer("alice")).status_code == 200
 
 
 def test_a_new_session_has_no_variables(client, session):

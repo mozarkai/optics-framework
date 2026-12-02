@@ -72,7 +72,8 @@ class SessionHandler(ABC):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner: str = "") -> str:
         pass
 
     @abstractmethod
@@ -111,6 +112,8 @@ class SessionTemplateResolver:
 
 class Session:
     """Represents a single execution session with config and optics."""
+
+    owner: str = ""  # the `optics serve` caller that started it; "" while the server asks for no key
 
     def __init__(self, session_id: str, config: Config,
                  test_cases: Optional[TestCaseNode],
@@ -184,10 +187,13 @@ class SessionManager(SessionHandler):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
-        """Creates a new session with a unique ID."""
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner: str = "") -> str:
+        """Creates a new session with a unique ID, owned by ``owner`` from before any lookup can find it."""
         session_id = str(uuid.uuid4())
-        self.sessions[session_id] = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+        session = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+        session.owner = owner
+        self.sessions[session_id] = session
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
