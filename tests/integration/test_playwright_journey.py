@@ -161,7 +161,7 @@ def test_a_live_recording_replays_in_a_fresh_browser(tmp_path, cli):
             assert result.status is ActionStatus.PASS, (command, result.message)
         controller.save("Save_Changes", "Record_Save")
     finally:
-        controller.manager.terminate_session(controller.session_id)
+        controller.teardown()
 
     replay = cli("execute", str(tmp_path), "--output", "plain")
     assert replay.returncode == 0, replay.stdout + replay.stderr
