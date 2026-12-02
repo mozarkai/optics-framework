@@ -10,8 +10,8 @@ GROCERIES, DONE = (50, 20), (50, 80)
 
 @pytest.fixture
 def keywords(tmp_path, fake_time):
-    def build(*nodes, drawing=0, below=(), far=0, loading=(), **options):
-        phone = Phone(nodes, below=below, drawing=drawing, far=far, loading=loading)
+    def build(*nodes, drawing=0, below=(), far=0, loading=(), scrolls=False, **options):
+        phone = Phone(nodes, below=below, drawing=drawing, far=far, loading=loading, scrolls=scrolls)
         return phone, phone_keywords(phone, tmp_path, **options).action_keyword
     return build
 
@@ -190,16 +190,28 @@ class TestDragElement:
         assert (phone.drags, web.drags) == ([], [])
 
     # While the list loads, Done shows higher up and Groceries not at all; the camera sees Groceries on a later frame.
-    LOADING = (Node("Done", (50, 40)),)
+    LOADING = {"drawing": 1, "loading": (Node("Done", (50, 40)),), "camera": True, "ocr": True}
+    # A phone's browser brings each element it finds to the middle of the screen, y 50: finding Groceries moves Done.
+    SCROLLS = {"scrolls": True}
 
-    def test_the_drop_is_where_the_screen_that_shows_the_element_shows_the_target(self, keywords):
-        phone, action = keywords(Node("Groceries", GROCERIES), Node("Done", DONE), drawing=1, loading=self.LOADING,
-                                 camera=True, ocr=True)
+    @pytest.mark.parametrize(("nodes", "options", "drag"), [
+        pytest.param((Node("Groceries", GROCERIES), Node("Done", DONE)), LOADING, (GROCERIES, DONE),
+                     id="the camera looks again"),
+        pytest.param((Node("Groceries", (50, 300), web=True), Node("Done", (50, 330), web=True)), SCROLLS,
+                     ((50, 50), (50, 80)), id="finding the element scrolls the page"),
+    ])
+    def test_the_drop_is_where_the_screen_that_shows_the_element_shows_the_target(self, keywords, nodes, options, drag):
+        phone, action = keywords(*nodes, **options)
         action.drag_element("Groceries", "Done")
-        assert phone.drags == [(GROCERIES, DONE)]
+        assert phone.drags == [drag]
 
-    def test_a_target_gone_from_the_screen_that_shows_the_element_fails_the_drag(self, keywords):
-        phone, action = keywords(Node("Groceries", GROCERIES), drawing=1, loading=self.LOADING, camera=True, ocr=True)
+    @pytest.mark.parametrize(("nodes", "options"), [
+        pytest.param((Node("Groceries", GROCERIES),), LOADING, id="the camera looks again"),
+        pytest.param((Node("Groceries", (50, 300), web=True), Node("Done", (50, 400), web=True)), SCROLLS,
+                     id="finding the element scrolls the target away"),
+    ])
+    def test_a_target_gone_from_the_screen_that_shows_the_element_fails_the_drag(self, keywords, nodes, options):
+        phone, action = keywords(*nodes, **options)
         with pytest.raises(OpticsError) as missed:
             action.drag_element("Groceries", "Done")
         assert (missed.value.code, missed.value.message, phone.drags) == (Code.E0201, "'Done' is not on the screen.", [])

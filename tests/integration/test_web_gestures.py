@@ -4,6 +4,7 @@ import asyncio
 import os
 import pathlib
 import shutil
+from contextlib import contextmanager
 
 import pytest
 
@@ -140,3 +141,57 @@ def test_playwright_offers_long_press_and_drag_only_with_a_mouse(capabilities, o
         assert [driver.supports(name) for name in ("long_press", "drag", "press_element")] == [offered, offered, True]
     finally:
         driver.terminate()
+
+
+class ChromeOnAPhone:
+    """Chrome as ``AppiumWeb`` reaches a phone's browser, without the phone: the page fills the screen, a CSS pixel to
+    a screen pixel."""
+
+    def __init__(self, browser):
+        self.driver = browser
+
+    @staticmethod
+    def native_ui_platform():
+        return "android"
+
+    @contextmanager
+    def web_context(self, queries=()):
+        yield self.driver
+
+    def web_element_screen_rect(self, element):
+        rect = self.driver.execute_script("return arguments[0].getBoundingClientRect().toJSON();", element)
+        return {key: round(rect[key]) for key in ("x", "y", "width", "height")}
+
+
+def test_a_phone_page_scrolls_to_an_element_only_while_the_screen_may_move(server_url):
+    """A drag finds its target again inside ``holding_view`` once finding the element moved the page."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from optics_framework.common.error import ElementNotFound
+    from optics_framework.common.strategies import held_frames, holding_view, one_capture_per_source, read_again
+    from optics_framework.engines.elementsources.appium_web import AppiumWeb
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+
+    def scrolled():
+        return browser.execute_script("return window.scrollY;")
+
+    try:
+        browser.get((FIXTURE / "rows.html").as_uri())
+        web = AppiumWeb(ChromeOnAPhone(browser))
+        with one_capture_per_source():
+            frames = held_frames()
+            row_20 = web.locate("css=#row-20")
+            assert (read_again(frames), scrolled() > 0) == (True, True)
+            frames, top = held_frames(), scrolled()
+            assert (web.locate("css=#row-20"), read_again(frames)) == (row_20, False)
+            with holding_view():
+                row_21 = web.locate("css=#row-21")
+                with pytest.raises(ElementNotFound):
+                    web.locate("css=#row-1")
+            assert (row_21[1] - row_20[1], scrolled(), read_again(frames)) == (60, top, False)
+    finally:
+        browser.quit()

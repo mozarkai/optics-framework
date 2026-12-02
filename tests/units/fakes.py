@@ -16,7 +16,8 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
-from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.error import ElementNotFound
+from optics_framework.common.strategies import StrategyManager, drop_held_frames, view_held
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
 from optics_framework.helper.execute import build_linked_list
@@ -105,14 +106,17 @@ class SessionGone(Exception):
 class Phone:
     """An app's nodes under popup layers. A lookup sees past no layer that ``hides``; any layer takes a tap on the app.
     A scroll down brings the ``below`` nodes into view, once ``far`` scrolls have passed. Once ``gone``, the session has ended and every lookup fails.
-    The first ``drawing`` screenshots show only the ``loading`` nodes, nothing by default, as a screen that is still loading."""
+    The first ``drawing`` screenshots show only the ``loading`` nodes, nothing by default, as a screen that is still loading.
+    On a web page that ``scrolls``, a ``web`` node's ``at`` is on the page, and finding it brings it to the middle of the
+    100-high screen, as a phone's browser does, unless the view is held."""
 
-    def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=()):
+    def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=(), scrolls=False):
         self.app, self.layers, self.below, self.loading = list(app), list(layers), list(below), list(loading)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.holds, self.drags = [], []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
+        self.scrolls, self.page_top = scrolls, 0
 
     def scroll(self, direction):
         self.swipes.append(direction)
@@ -133,6 +137,19 @@ class Phone:
             raise SessionGone("the session was ended by the server")
         matches = [node for node in self.shown() if node.text == text and not node.ocr]
         return matches[index] if index < len(matches) else None
+
+    def web_point(self, node):
+        """Where ``node`` is on the screen once it is found."""
+        if not self.scrolls:
+            return node.at
+        x, y = node.at
+        if view_held():
+            if not self.page_top <= y <= self.page_top + 100:
+                raise ElementNotFound(node.text)
+        elif self.page_top != y - 50:
+            self.page_top = y - 50
+            drop_held_frames()
+        return x, y - self.page_top
 
     def tap(self, x, y):
         self.taps.append((x, y))
@@ -247,7 +264,7 @@ class PhoneSource(ElementSourceInterface):
     def locate(self, element, index=None):
         node = self.phone.find(element, int(index or 0))
         if node is not None and node.web:
-            return ScreenPoint(*node.at, text=node.value or node.text, enabled=node.enabled)
+            return ScreenPoint(*self.phone.web_point(node), text=node.value or node.text, enabled=node.enabled)
         return node
 
     def get_bbox_for_element(self, element):
