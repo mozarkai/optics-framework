@@ -40,9 +40,9 @@ main()
 """
 
 
-def _git(checkout: Path, *args: str) -> str:
+def _git(checkout: Path, env: dict[str, str], *args: str) -> str:
     result = subprocess.run(  # nosec B603, B607
-        ["git", *args], cwd=checkout, capture_output=True, text=True, check=True, timeout=30,
+        ["git", *args], cwd=checkout, env=env, capture_output=True, text=True, check=True, timeout=30,
     )
     return result.stdout.strip()
 
@@ -94,15 +94,26 @@ def _time_dry_run(checkout: Path, cache: Path, scratch: Path) -> float:
         return elapsed
 
 
+def _shared_lock_hash(base: Path, head: Path) -> str:
+    lock = (base / "poetry.lock").read_bytes()
+    if lock != (head / "poetry.lock").read_bytes():
+        raise ValueError("The checkouts have different poetry.lock files. This benchmark uses a shared environment.")
+    if (base / "pyproject.toml").read_bytes() != (head / "pyproject.toml").read_bytes():
+        raise ValueError("The checkouts have different pyproject.toml files. This benchmark uses a shared environment.")
+    return hashlib.sha256(lock).hexdigest()
+
+
 def _compare(base: Path, head: Path, rounds: int) -> dict:
     checkouts = {"base": base, "head": head}
-    locks = {label: hashlib.sha256((path / "poetry.lock").read_bytes()).hexdigest() for label, path in checkouts.items()}
-    if locks["base"] != locks["head"]:
-        raise ValueError("The checkouts have different poetry.lock files. This benchmark uses a shared environment.")
+    lock_hash = _shared_lock_hash(base, head)
+    git_env = os.environ.copy()
+    # A caller's Git environment can otherwise redirect both checkouts to the same repository.
+    for name in _git(base, git_env, "rev-parse", "--local-env-vars").splitlines():
+        git_env.pop(name, None)
     revisions = {
         label: {
-            "commit": _git(path, "rev-parse", "HEAD"),
-            "source_dirty": bool(_git(path, "status", "--porcelain", "--", "optics_framework", "pyproject.toml", "poetry.lock")),
+            "commit": _git(path, git_env, "rev-parse", "HEAD"),
+            "source_dirty": bool(_git(path, git_env, "status", "--porcelain", "--", "optics_framework", "pyproject.toml", "poetry.lock")),
         }
         for label, path in checkouts.items()
     }
@@ -126,7 +137,7 @@ def _compare(base: Path, head: Path, rounds: int) -> dict:
         )
     return {
         "workload": {"command": "dry_run", "cases": len(CASE_NAMES), "keywords": len(CASE_NAMES) * len(STEPS)},
-        "environment": {"python": platform.python_version(), "platform": platform.platform(), "lock_sha256": locks["base"]},
+        "environment": {"python": platform.python_version(), "platform": platform.platform(), "lock_sha256": lock_hash},
         "rounds": rounds,
         **revisions,
         "median_change_percent": 100 * (medians["head"] / medians["base"] - 1),
