@@ -1577,8 +1577,9 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     return depth, quote
 
 
-# For one element: the part of it that its document shows, less what overflow ancestors and the viewport
-# clip, as [left, top, right, bottom] from the element's own top-left; null when none of it shows.
+# For one element: the part of it that its document shows, less what overflow ancestors and the viewport clip, as
+# [left, top, right, bottom] from the element's own top-left, then the element's own width and height, so a caller
+# that knows the element's size elsewhere (an iframe's content drawn at a scale) can map the part; null when none shows.
 SHOWN_PART_JS = """
 (el) => {
     const rect = el.getBoundingClientRect();
@@ -1597,7 +1598,7 @@ SHOWN_PART_JS = """
     [top, left] = [Math.max(top, 0), Math.max(left, 0)];
     [bottom, right] = [Math.min(bottom, window.innerHeight), Math.min(right, window.innerWidth)];
     if (bottom <= top || right <= left) return null;
-    return [left - rect.left, top - rect.top, right - rect.left, bottom - rect.top];
+    return [left - rect.left, top - rect.top, right - rect.left, bottom - rect.top, rect.width, rect.height];
 }
 """
 
@@ -1608,11 +1609,6 @@ EVERYWHERE: Region = (-float("inf"), -float("inf"), float("inf"), float("inf"))
 def region_of(rect: dict[str, float]) -> Region:
     """An ``{x, y, width, height}`` rect as a ``(left, top, right, bottom)`` region."""
     return (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
-
-
-def shifted(region: Region, dx: float, dy: float) -> Region:
-    """``region`` moved by ``(dx, dy)``."""
-    return (region[0] + dx, region[1] + dy, region[2] + dx, region[3] + dy)
 
 
 def intersect(a: Region | None, b: Region | None) -> Region | None:

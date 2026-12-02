@@ -67,11 +67,14 @@ def names_frame(element: str) -> bool:
 
 def shown_region(element: Any, box: dict[str, float], run: Callable) -> utils.Region | None:
     """Where on the page the ``element`` at ``box`` (its bounding box, in page coordinates) shows, less what its own
-    document clips; ``None`` when none of it does."""
+    document clips; ``None`` when none of it does. The box and the element's own size differ by the scale an enclosing
+    iframe is drawn at, so the part is mapped through that scale."""
     part = run(element.evaluate(utils.SHOWN_PART_JS))
     if part is None:
         return None
-    return (box["x"] + part[0], box["y"] + part[1], box["x"] + part[2], box["y"] + part[3])
+    left, top, right, bottom, width, height = part
+    sx, sy = box["width"] / width, box["height"] / height
+    return (box["x"] + left * sx, box["y"] + top * sy, box["x"] + right * sx, box["y"] + bottom * sy)
 
 
 def frame_region(frame: Any, run: Callable) -> utils.Region | None:

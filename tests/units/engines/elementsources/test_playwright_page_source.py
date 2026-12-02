@@ -65,7 +65,7 @@ class Frame:
         return {"x": 10, "y": 20, "width": 100, "height": 50}
 
     async def evaluate(self, script, arg=None):
-        return [0, 0, 100, 50] if script == utils.SHOWN_PART_JS else [0, 0, "/html/body/iframe"]
+        return [0, 0, 100, 50, 100, 50] if script == utils.SHOWN_PART_JS else [0, 0, 100, 50, "/html/body/iframe"]
 
     async def dispose(self):
         pass

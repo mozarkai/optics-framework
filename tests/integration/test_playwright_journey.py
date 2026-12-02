@@ -627,11 +627,21 @@ async def test_mcp_lists_an_iframes_elements_on_the_page_and_fills_them():
             labels = ("Terms of sale", "Agree", "Fine print")
             terms = {el["label"]: el.get("offscreen", False) for el in rows if el["label"] in labels}
             assert terms == {"Terms of sale": False, "Agree": True, "Fine print": True}
-            for element in ("frame=#terms >> Agree", "frame=#terms >> Fine print"):
-                hidden = await client.call_tool(
+            # The iframe is drawn at half size, so its rows are placed at that scale: inside the iframe's own box,
+            # and Terms of sale above the fold, where its unscaled place would be below it.
+            frame_box = next(el["bounds"] for el in rows if el["label"] == "Terms" and el["cls"] == "iframe")
+            agree_box = next(el["bounds"] for el in rows if el["label"] == "Agree")
+            assert frame_box[0] <= agree_box[0] <= agree_box[2] <= frame_box[2]
+            assert frame_box[1] <= agree_box[1] <= agree_box[3] <= frame_box[3]
+            visibility = {}
+            for element in ("frame=#terms >> Terms of sale", "frame=#terms >> Agree", "frame=#terms >> Fine print"):
+                seen = await client.call_tool(
                     "assert_visibility", {"session_id": session_id, "elements": element, "timeout_str": "1", "fail": "False"}
                 )
-                assert hidden.content[0].text.lower() == "false"
+                visibility[element] = seen.content[0].text.lower()
+            assert visibility == {
+                "frame=#terms >> Terms of sale": "true", "frame=#terms >> Agree": "false", "frame=#terms >> Fine print": "false",
+            }
 
             await client.call_tool("enter_text", {"session_id": session_id, "element": card[1][1], "text": "4242"})
             await client.call_tool("press_element", {"session_id": session_id, "element": pays[1]["loc"]})
