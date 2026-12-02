@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Feed</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    article { height: 160px; border-bottom: 1px solid #ccc; padding: 8px; box-sizing: border-box; }
+  </style>
+</head>
+<body>
+  <h1 id="opened" hidden></h1>
+  <main id="feed"></main>
+  <p id="end" hidden>You have seen every post</p>
+  <script>
+    // Like a social feed: a page of posts loads only when the reader nears the end of the list.
+    const LAST = 40;
+    const feed = document.getElementById('feed');
+    let shown = 0;
+    let loading = false;
+    function loadPage() {
+      for (let n = shown + 1; n <= Math.min(shown + 8, LAST); n++) {
+        const post = document.createElement('article');
+        const open = document.createElement('button');
+        open.textContent = 'Open post ' + n;
+        open.onclick = () => {
+          const heading = document.getElementById('opened');
+          heading.textContent = 'Reading post ' + n;
+          heading.hidden = false;
+          window.scrollTo(0, 0);
+        };
+        post.append('Post ' + n + ' ', open);
+        feed.appendChild(post);
+      }
+      shown = Math.min(shown + 8, LAST);
+      if (shown === LAST) document.getElementById('end').hidden = false;
+    }
+    window.addEventListener('scroll', () => {
+      if (loading || shown === LAST) return;
+      if (window.innerHeight + window.scrollY < document.body.scrollHeight - 200) return;
+      loading = true;
+      setTimeout(() => { loadPage(); loading = false; }, 150);
+    });
+    loadPage();
+  </script>
+</body>
+</html>

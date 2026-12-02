@@ -480,6 +480,30 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, dev
     assert run_project(project, use_printer=False) is True
 
 
+# The feed adds eight posts only when the reader nears its end, so post 33 exists after four loads and post 41 never.
+@pytest.mark.parametrize("engine,device", [("chromium", None), *TOUCH_PROFILES])
+def test_scrolling_loads_a_feed_until_a_post_appears_and_fails_past_its_end(tmp_path, engine, device):
+    feed = (FIXTURE / "feed.html").as_uri()
+    config = _browser_config(engine, device)
+    found = _project(tmp_path / "found", [
+        f"Launch App,{feed}",
+        "Scroll Until Element Appears,Open post 33,down,20",
+        "Press Element,Open post 33",
+        "Assert Presence,Reading post 33,2",
+    ], config=config)
+    past_the_end = _project(tmp_path / "past_the_end", [
+        f"Launch App,{feed}",
+        "Scroll Until Element Appears,Open post 41,down,3",
+    ], config=config)
+
+    assert run_project(found, use_printer=False) is True
+    assert run_project(past_the_end, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "past_the_end" / "execution_output" / "junit_output.xml")
+    failed_scroll = report.find(".//kw[@name='Scroll Until Element Appears'][@status='FAIL']")
+    assert failed_scroll is not None
+    assert "did not appear after scrolling down for 3s" in failed_scroll.attrib["message"]
+
+
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
 @pytest.mark.parametrize("overlay", ["center-column", "center-row", "right-edge"])
 def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):
