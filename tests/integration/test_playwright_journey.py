@@ -840,3 +840,43 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+class _Events:
+    def __init__(self):
+        self.captured = []
+
+    def capture_event(self, name):
+        self.captured.append(name)
+
+    def send_all_events(self):
+        pass
+
+
+def test_every_web_action_records_the_event_it_is_named_for():
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    events = _Events()
+    driver = Playwright({"capabilities": {"headless": True}}, event_sdk=events)
+    field = 'input[aria-label^="First Name"]'
+    steps = [
+        ("tap", lambda e: driver.press_coordinates(5, 5, event_name=e)),
+        ("tap by percent", lambda e: driver.press_percentage_coordinates(1, 1, 1, event_name=e)),
+        ("type in field", lambda e: driver.enter_text_element(field, "Ava", event_name=e)),
+        ("type", lambda e: driver.enter_text("n", event_name=e)),
+        ("type on keyboard", lambda e: driver.enter_text_using_keyboard("e", event_name=e)),
+        ("clear", lambda e: driver.clear_text(event_name=e)),
+        ("clear field", lambda e: driver.clear_text_element(field, event_name=e)),
+        ("swipe", lambda e: driver.swipe(5, 5, "down", 50, event_name=e)),
+        ("swipe by percent", lambda e: driver.swipe_percentage(50, 50, "down", 10, event_name=e)),
+        ("swipe element", lambda e: driver.swipe_element("#typed", "down", 10, event_name=e)),
+        ("scroll", lambda e: driver.scroll("down", event_name=e)),
+    ]
+    try:
+        driver.launch_app((FIXTURE / "fields.html").as_uri())
+        for name, act in steps:
+            act(name)
+    finally:
+        driver.terminate()
+
+    assert events.captured == [name for name, _ in steps]
