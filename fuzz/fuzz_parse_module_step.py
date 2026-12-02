@@ -15,8 +15,8 @@ def test_one_input(data: bytes) -> None:
         fdp.ConsumeUnicodeNoSurrogates(16) for _ in range(fdp.ConsumeIntInRange(0, 3))
     }
     keyword, params = parse_module_step(step, names)
-    assert isinstance(keyword, str)
-    assert isinstance(params, list)
+    assert isinstance(keyword, str)  # nosec B101 - the assert is the fuzz oracle: a wrong type is the crash we want
+    assert isinstance(params, list)  # nosec B101 - the assert is the fuzz oracle: a wrong type is the crash we want
 
 
 if __name__ == "__main__":
