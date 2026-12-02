@@ -142,7 +142,6 @@ def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, or
     assert initialized.headers.get("access-control-expose-headers") == exposed
 
 
-
 @pytest.mark.parametrize(("allowed", "host", "status"), [
     ("mcp.example.com", "mcp.example.com:8090", 200),
     ("*.example.com", "mcp.example.com:8090", 200),
@@ -154,14 +153,28 @@ def test_the_http_transport_answers_the_allowed_host_patterns(monkeypatch, allow
     with _served_http_app(monkeypatch) as client:
         assert client.post("/mcp", json=_INITIALIZE, headers=_MCP_ACCEPT | {"Host": host}).status_code == status
 
-def _served_http_app(monkeypatch):
+
+@pytest.mark.parametrize(("token", "host", "warned"), [
+    ("", "127.0.0.1", None),
+    ("", "0.0.0.0", "with no authentication"),  # nosec B104 - a bind address under test, not a listener
+    ("s3cret", "0.0.0.0", "the API token travels in clear text"),  # nosec B104
+], ids=["loopback", "exposed_without_token", "exposed_with_token"])
+def test_a_server_bound_beyond_loopback_says_what_it_exposes(monkeypatch, internal_log, token, host, warned):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    _served_http_app(monkeypatch, host)
+    exposure = [text for _, text in internal_log if "listens on" in text]
+    assert len(exposure) == (1 if warned else 0)
+    assert all(warned in text for text in exposure)
+
+
+def _served_http_app(monkeypatch, host="127.0.0.1"):
     served = []
 
     async def serve(self, sockets=None):
         served.append(self.config.app)
     # Only the socket loop is stubbed: the app is the one fastmcp built for uvicorn from run_mcp_server's arguments.
     monkeypatch.setattr(uvicorn.Server, "serve", serve)
-    mcp_server.run_mcp_server("http")
+    mcp_server.run_mcp_server("http", host=host)
     return TestClient(served[0], base_url="http://127.0.0.1:8090")
 
 

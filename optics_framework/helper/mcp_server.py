@@ -54,7 +54,7 @@ from optics_framework.common.agent_core import (
 )
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, api_token, cors_origins, http_guards, warn_if_exposed
+from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -1394,14 +1394,15 @@ def run_mcp_server(
         if transport == "stdio":
             mcp.run(transport="stdio")
         else:
-            if not api_token():
-                warn_if_exposed("optics mcp", host)
+            warn_if_exposed("optics mcp", host)
             mcp.run(
                 transport=transport, host=host, port=port,
                 # fastmcp's guard runs first and also checks Origin, so it must trust the CORS origins.
                 host_origin_protection="auto", allowed_hosts=allowed_hosts() or None,
+                allowed_origins=cors_origins() or None,
                 # No path skips the token: fastmcp serves no probe, and its path setting can put MCP at "/".
-                allowed_origins=cors_origins() or None, middleware=http_guards(open_paths=frozenset()),
+                # A browser MCP client reads its session from mcp-session-id, so CORS exposes it.
+                middleware=http_guards(open_paths=frozenset(), expose_headers=("mcp-session-id",)),
             )
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
