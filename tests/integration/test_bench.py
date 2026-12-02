@@ -24,6 +24,7 @@ PAGE = """\
   <button class="at" style="left: 20px; top: 20px; width: 120px; height: 40px">Pay</button>
   <button class="at" style="left: 200px; top: 20px; width: 120px; height: 40px">Cancel</button>
   <p class="at" style="left: 20px; top: 100px; width: 200px; height: 30px">Help</p>
+  <p class="at" style="left: 20px; top: 300px; width: 200px; height: 30px">Terms</p>
   <span class="at" style="left: 20px; top: 150px">Next</span>
   <span class="at" style="left: 200px; top: 150px">Next</span>
   <input class="at" aria-label="Email" style="left: 20px; top: 200px; width: 200px; height: 30px">
@@ -33,10 +34,11 @@ PAGE = """\
 </body></html>
 """
 
-# What the scripted OCR engine reads: "Pay" on its button, "Cancel" where Help is, and no "Help".
+# What the scripted OCR engine reads: "Pay" on its button, "Cancel" where Help is, "Helpful" for Help, no "Terms".
 READ = [
     {"text": "Pay", "bbox": [[60, 30], [100, 30], [100, 50], [60, 50]], "confidence": 0.99},
     {"text": "Cancel", "bbox": [[30, 105], [110, 105], [110, 125], [30, 125]], "confidence": 0.99},
+    {"text": "Helpful", "bbox": [[120, 105], [200, 105], [200, 125], [120, 125]], "confidence": 0.99},
 ]
 
 CONFIG = """driver_sources:
@@ -56,10 +58,12 @@ text_detection:
       enabled: true
       url: {url}
 """
-# An engine whose server is gone, to show that it fails alone.
+# An engine whose server is gone, and one that cannot start, to show that each fails alone.
 GONE = """  - remote_ocr:
       enabled: true
       url: http://127.0.0.1:1
+  - no_such_ocr:
+      enabled: true
 """
 
 
@@ -111,40 +115,55 @@ def project(tmp_path, ocr_server):
 
 
 def _outcomes(engine):
-    return {lookup["text"]: (lookup["outcome"], lookup["at"]) for lookup in engine["lookups"]}
+    return {(lookup["screen"], lookup["text"]): (lookup["outcome"], lookup["at"]) for lookup in engine["lookups"]}
+
+
+def _per_screen(screen):
+    return {
+        (screen, "Pay"): ("found", [80, 40]),
+        (screen, "Cancel"): ("elsewhere", [70, 115]),
+        (screen, "Help"): ("found", [160, 115]),
+        (screen, "Terms"): ("missed", None),
+    }
 
 
 def test_bench_scores_where_a_press_would_land_and_scores_saved_screens_again(cli, project, ocr_server):
     folder, page = project
     _, reads = ocr_server
 
-    first = cli("bench", str(folder), "--open", f"{page}?token=secret", "--output", "json")
+    first = cli("bench", str(folder), "--open", f"{page}?token=secret", page, "--output", "json")
 
     assert first.returncode == 0, first.stderr
     report = json.loads(first.stdout)
-    assert report["screens"] == [{"name": "checkout.html", "targets": 3, "skipped": 5}]
-    working, gone = report["engines"]
+    assert report["screens"] == [
+        {"name": "checkout.html", "targets": 4, "skipped": 5},
+        {"name": "checkout.html_2", "targets": 4, "skipped": 5},
+    ]
+    working, gone, broken = report["engines"]
     assert working["engine"] == "remote_ocr (1)"
-    assert _outcomes(working) == {
-        "Pay": ("found", [80, 40]),
-        "Cancel": ("elsewhere", [70, 115]),
-        "Help": ("missed", None),
-    }
-    assert len(reads) == 2, "one untimed warm-up read, then one read for the screen"
+    assert _outcomes(working) == {**_per_screen("checkout.html"), **_per_screen("checkout.html_2")}
+    assert len(reads) == 3, "one untimed warm-up read, then one read for each screen, though both show the same pixels"
     assert (gone["engine"], gone["targets"]) == ("remote_ocr (2)", 0)
     assert gone["error"].startswith("checkout.html: ")
+    assert (broken["engine"], broken["targets"]) == ("no_such_ocr", 0)
+    assert broken["error"].startswith("could not start: ")
 
     saved = next((folder / "execution_output" / "bench").iterdir())
-    assert sorted(path.name for path in saved.iterdir()) == ["checkout.html.json", "checkout.html.png", "report.json"]
+    assert sorted(path.name for path in saved.iterdir()) == [
+        "checkout.html.json", "checkout.html.png", "checkout.html_2.json", "checkout.html_2.png", "report.json",
+    ]
     assert json.loads((saved / "report.json").read_text(encoding="utf-8")) == report
 
+    config = folder / "config.yaml"
+    config.write_text("strict_element_match: true\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
     again = cli("bench", str(folder), "--screens", str(saved), "--output", "json")
 
     assert again.returncode == 0, again.stderr
     rescored = json.loads(again.stdout)
     assert rescored["screens"] == report["screens"]
-    assert _outcomes(rescored["engines"][0]) == _outcomes(working)
-    assert len(reads) == 4
+    strict = _outcomes(rescored["engines"][0])
+    assert strict == {**_outcomes(working), ("checkout.html", "Help"): ("missed", None), ("checkout.html_2", "Help"): ("missed", None)}
+    assert len(reads) == 6
 
 
 def _no_engine(folder):
