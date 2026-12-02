@@ -633,3 +633,16 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_press_element_toggles_a_checkbox_in_both_directions(tmp_path, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'state.html').as_uri()}",
+        "Assert Presence,css=#terms:not(:checked),2",
+        "Press Element,css=#terms",
+        "Assert Presence,css=#terms:checked,2",
+        "Press Element,css=#terms",
+        "Assert Presence,css=#terms:not(:checked),2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
