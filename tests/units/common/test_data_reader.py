@@ -10,6 +10,9 @@ from optics_framework.common.runner.data_reader import (
     parse_module_step,
     read_popup_rules,
 )
+from optics_framework.common.runner.printers import NullResultPrinter
+from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
+from tests.units.fakes import FakeSession, Node, Phone, RecordingEvents, phone_keywords
 from tests.units.popup_helpers import rule, rule_dict
 
 
@@ -50,6 +53,38 @@ class TestCSVDataReader:
         assert result == {
             "E1": {"match_string": "Session expired", "description": "Auth error", "severity": "high"}
         }
+
+
+class TestAnEmptyParamCell:
+    async def seen(self, tmp_path, rows):
+        phone = Phone([Node("Card", (10, 10)), Node("Card", (10, 30)), Node("Card", (10, 50)), Node("Name", (60, 60))])
+        modules = CSVDataReader().read_modules(_write(tmp_path, "m.csv", "module_name,module_step,param_1,param_2\n" + rows))
+        events = RecordingEvents()
+        keyword_map = phone_keywords(phone, tmp_path, modules=modules).keyword_map
+        await _TestRunner(FakeSession({"T": ["M"]}, modules), keyword_map, NullResultPrinter(), events).run_all()
+        got = {"taps": phone.taps, "typed": phone.typed, "named": phone.named, "swipes": phone.swipes,
+               "message": events.records()[-1]["message"]}
+        return {name: value for name, value in got.items() if value}
+
+    @pytest.mark.parametrize(("rows", "seen"), [
+        ("M,Press Element,Card,,,,2\n", {"taps": [(10, 50)]}),
+        ("M,Enter Text,Name,Ava,,,,,typed\n", {"typed": [((60, 60), "Ava")], "named": ["typed"]}),
+        ("M,Swipe,50,50,,30\n", {"swipes": [(50, 50, "right", 30)]}),
+        ("M,Swipe,50,50,,swipe_length=30,swiped\n", {"swipes": [(50, 50, "right", 30)]}),
+        ("M,Enter Text,Name,,,,,,typed\n",
+         {"message": "Enter Text cannot take these params: missing a required argument: 'text'"}),
+    ])
+    async def test_the_cells_after_it_keep_their_params(self, tmp_path, rows, seen):
+        assert await self.seen(tmp_path, rows) == seen
+
+    @pytest.mark.parametrize(("rows", "seen"), [
+        ("M,Press Element,,Card\n", {"taps": [(10, 10)]}),
+        ("M,Run Loop,Tap,,2\nTap,Press Element,Card\n", {"taps": [(10, 10), (10, 10)]}),
+        ("M,Scroll,down,,scrolled\n", {"swipes": ["down"]}),
+        ("M,Get Text,Name,,store_as=seen\nM,Enter Text,Name,${seen}\n", {"typed": [((60, 60), "Name")]}),
+    ])
+    async def test_cells_with_no_param_of_their_own_close_up_as_before(self, tmp_path, rows, seen):
+        assert await self.seen(tmp_path, rows) == seen
 
 
 class TestYAMLDataReader:
