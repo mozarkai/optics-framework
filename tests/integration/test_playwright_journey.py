@@ -497,8 +497,23 @@ async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
             assert ("First name", "css=#first #field") in rows
             assert ("Last name", "css=#last #field") in rows
             assert "Details" in [label for label, _ in rows]
-            # A host that clips its root hides what lies outside it.
+            # A host that clips its root hides what lies outside it, and so does a box that clips a slot.
             assert [el.get("offscreen") for el in elements if el["label"] == "Clipped"] == [True]
+            assert [el.get("offscreen") for el in elements if el["label"] == "Slotted"] == [True]
+            # A light element whose test id a shadow element shares gets another locator: css matches both.
+            assert ("Save draft", 'css=save-bar [data-testid="save"]') in rows
+            assert ("Save", "xpath=//button[normalize-space()='Save']") in rows
+
+            # The full list gives a shadow element its css locator, not an xpath that cannot enter its
+            # root, and numbers a light element's xpath among light elements only.
+            screen = await client.read_resource(f"optics://session/{session_id}/screen_elements")
+            xpaths = {el["text"]: el["xpath"] for el in json.loads(screen[0].text)["elements"]}
+            assert xpaths["Save draft"] == 'css=save-bar [data-testid="save"]'
+            assert xpaths["Save"] == '//button[@data-testid="save"]'
+            assert not [xpath for xpath in xpaths.values() if "template" in xpath]
+            # The page source, as failure dumps and the source resource read it, holds the shadow roots.
+            source = await client.read_resource(f"optics://session/{session_id}/source")
+            assert '<template shadowrootmode="open">' in json.loads(source[0].text)["page_source"]
 
             async def run(tool, **params):
                 await client.call_tool(tool, {"session_id": session_id, **params})
@@ -508,8 +523,27 @@ async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
             await run("enter_text", element='css=input[placeholder="Coupon code"]', text="SAVE10")
             await run("press_element", element='css=[data-testid="pay"]')
             await run("assert_presence", elements="Paid with SAVE10")
+            await run("press_element", element="xpath=//button[normalize-space()='Save']")
+            await run("assert_presence", elements="Draft saved")
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
+
+
+def test_filtered_list_reads_a_shadow_buttons_text_from_its_own_tree(tmp_path):
+    from optics_framework import Optics
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+        "elements_sources": [{"playwright_page_source": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+    try:
+        optics.launch_app((FIXTURE / "shadow.html").as_uri())
+        buttons = optics.get_interactive_elements(["buttons"])
+    finally:
+        optics.quit()
+    # The browser cannot reach a shadow button by xpath, so its text comes from the parsed tree.
+    assert "Save draft" in [el["text"] for el in buttons]
 
 
 async def _core_session(client, page, **capabilities):
