@@ -30,7 +30,7 @@ def signature(info: KeywordInfo, width: int = SIGNATURE_WIDTH) -> str:
     """
     params = [_inline(p) for p in info.parameters]
     whole = f"{info.keyword}({', '.join(params)})"
-    if len(whole) <= width:
+    if len(whole) <= width or len(params) <= 1:
         return whole
     budget = width - len(info.keyword) - len("(, ...)")
     kept: list[str] = []
@@ -51,7 +51,8 @@ def main(name: Optional[str] = None) -> None:
     """Print every keyword a suite can call, or the parameters of the one named."""
     keywords = {k.keyword_slug: k for k in discover_keywords()}
     if name is None:
-        print("\n".join(sorted(signature(k) for k in keywords.values() if not k.deprecated)))
+        visible = sorted((k for k in keywords.values() if not k.deprecated), key=lambda k: k.keyword)
+        print("\n".join(signature(k) for k in visible))
         return
     info = keywords.get("_".join(name.split()).lower())
     if info is None:
