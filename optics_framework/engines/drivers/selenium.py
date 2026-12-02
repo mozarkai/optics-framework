@@ -170,13 +170,11 @@ class SeleniumDriver(DriverInterface):
         app_activity: str | None = None,
         event_name: str | None = None,
     ) -> None:
-        """Launch the web application by navigating to the browser URL."""
+        """Open the browser if needed and go to app_identifier, else to the URL launched last (browserURL at first)."""
+        if app_identifier:
+            self.browser_url = app_identifier
         if self.driver is None:
-            self.start_session(
-                browser_url=app_identifier,
-                browser_name=app_activity,
-                event_name=event_name,
-            )
+            self.start_session(browser_name=app_activity, event_name=event_name)
         try:
             self.driver.get(self.browser_url)
             if event_name:
