@@ -169,7 +169,11 @@ _optics_has_project() {
     [[ $positional == 1 ]] && return 0
     case $word in
       --) positional=1 ;;
-      --runner|--framework|--output) ((i++)); selection=0 ;;
+      --runner|--framework|--output)
+        ((i++))
+        [[ ${COMP_WORDS[i]} == = ]] && ((i++))
+        selection=0
+        ;;
       --include|--exclude|--include=*|--exclude=*) selection=1 ;;
       -*) selection=0 ;;
       *) [[ $selection == 0 ]] && return 0 ;;
