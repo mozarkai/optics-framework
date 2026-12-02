@@ -1,7 +1,7 @@
 import pytest
 
 from optics_framework.common.agent_core import Action, Fail, Recorder, prepare
-from optics_framework.common.screen_snapshot import RefTable
+from optics_framework.common.screen_snapshot import RefTable, ladder, recordable_present
 
 
 def _native(label: str, cls: str, act: list[str], rid: str = "", y: int = 0) -> dict:
@@ -101,3 +101,22 @@ def test_a_label_names_the_open_menu_item_before_list_cells_with_the_same_text()
                    _native("Playlist", "menu_item", ["tap"], y=40)])
 
     assert refs.resolve("Playlist").cls == "menu_item"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_ocr_row_with_pipe_stays_text_rung_rather_than_xpath(strict):
+    label = "Pay | $50"
+    refs = RefTable()
+    snap = refs.snapshot(_read(label, "Confirm"))
+    row = snap.row("e1")
+
+    assert row is not None
+    assert row.ocr is True
+    rung = ladder(row, snap)
+    assert rung.act == [label]
+    assert rung.save == [label]
+    assert rung.replay == label
+
+    items, notes = recordable_present([label, "e1"], snap, strict=strict)
+    assert items == [label, label]
+    assert notes == []

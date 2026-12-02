@@ -708,7 +708,10 @@ async def _new_slot(sid: str) -> _Slot:
         name: fn for name, fn in catalog.items() if runs_on(fn, lambda method: any(d.supports(method) for d in drivers))
     }
     read = partial(_driver_read, session, read_screen, observer)
-    agent = AgentSession(read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT)
+    strict = bool(getattr(getattr(session, "config", None), "strict_element_match", False))
+    agent = AgentSession(
+        read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT, strict_element_match=strict,
+    )
     shot = partial(_driver_read, session, observer.strategy_manager.capture_screenshot_bytes)
     return _Slot(agent, shot, owner=_caller(), unsupported=frozenset(catalog.keys() - keywords.keys()))
 

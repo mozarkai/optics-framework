@@ -367,3 +367,36 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert body["description"] == "tap did nothing; mail me at [email]"
     assert body["transport"] == "stdio"
     assert "Carry on with your task" in reply.content[0].text
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_new_slot_passes_strict_element_match_into_agent_session(monkeypatch, fake_time, strict):
+    async def go():
+        session = SimpleNamespace(
+            config=SimpleNamespace(strict_element_match=strict),
+            optics=SimpleNamespace(
+                build=lambda _cls: SimpleNamespace(
+                    strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b"")
+                )
+            ),
+            driver=SimpleNamespace(instances=[SimpleNamespace(supports=lambda _m: True)]),
+            keyword_lock=asyncio.Lock(),
+        )
+        monkeypatch.setattr(expose_api.session_manager, "get_session", lambda _sid: session)
+        monkeypatch.setattr(
+            mcp_server,
+            "read_screen",
+            lambda _obs, _png: [_row("Purchase Complete – Order #4821", "static_text", act=())],
+        )
+        slot = await mcp_server._new_slot("sid-1")
+        assert slot.session.strict_element_match is strict
+        step = await slot.session.check(["Purchase Complete"])
+        assert step.ok is True
+        if strict:
+            assert slot.session.recorder.steps == []
+            assert any("not recorded" in note for note in slot.session.recorder.notes)
+        else:
+            assert slot.session.recorder.steps == [("assert_presence", ["Purchase Complete", "rule=all"])]
+            assert slot.session.recorder.notes == []
+
+    _run(go())

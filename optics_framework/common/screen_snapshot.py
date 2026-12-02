@@ -626,15 +626,17 @@ def _holds_secret(row: Row) -> bool:
     return row.secret and "input" in row.act
 
 
-def _saved_rungs(row: Row, rungs: list[str]) -> list[str]:
+def _saved_rungs(row: Row, rungs: list[str], *, strict: bool = False) -> list[str]:
     """``rungs`` with a stable one first, then the row's name as a text rung unless it is a secret input's own label."""
     rungs = list(rungs)
     stable = next((r for r in rungs[1:] if loc_stable(r)), None) if rungs and not loc_stable(rungs[0]) else None
     if stable:
         rungs.remove(stable)
         rungs.insert(0, stable)
-    if row.name and not (row.name == row.label and _holds_secret(row)) and _text_rung(row.name) not in rungs:
-        rungs.append(_text_rung(row.name))
+    if row.name and not (row.name == row.label and _holds_secret(row)):
+        text = _text_rung(row.name, ocr=row.ocr, strict=strict)
+        if text not in rungs:
+            rungs.append(text)
     return rungs
 
 
@@ -648,7 +650,7 @@ def _label_rung(row: Row, snap: Snapshot) -> str:
     if not row.label or row.name != row.label:
         raise _no_locator(row)
     if row.ocr:
-        return _text_rung(row.found_as[0] or row.label)
+        return _text_rung(row.found_as[0] or row.label, ocr=True)
     same = [r for r in snap.all_rows if r.label == row.label]
     if len(same) == 1:
         return _text_rung(row.label)
@@ -695,12 +697,26 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
     return (row is not None and row.secret) or "SecureTextField" in raw or _names_secret(raw)
 
 
-def _text_rung(label: str) -> str:
-    if "|" in label:
+def _text_rung(label: str, *, ocr: bool = False, strict: bool = False) -> str:
+    if "|" in label and not ocr:
         lit = utils.xpath_literal(label)
-        match = f"contains(normalize-space(), {lit}) or @*[contains(., {lit})]"
+        if strict:
+            match = f"normalize-space() = {lit} or @*[. = {lit}]"
+        else:
+            match = f"contains(normalize-space(), {lit}) or @*[contains(., {lit})]"
         return f"//*[{match}][not(.//*[{match}])]"
     return label if utils.determine_element_type(label) == "Text" else f"text={label}"
+
+
+def _prefer_tree_row(rows: Iterable[Row]) -> Row | None:
+    """Return the first tree-backed row if any, else the first OCR row."""
+    first: Row | None = None
+    for row in rows:
+        if not row.ocr:
+            return row
+        if first is None:
+            first = row
+    return first
 
 
 def recordable_present(present: Sequence[str], snap: Snapshot, strict: bool = False) -> tuple[list[str], list[str]]:
@@ -719,7 +735,7 @@ def _recordable(item: str, snap: Snapshot, strict: bool = False) -> tuple[str, s
     """One ``present`` item as an element, or the note on why it is left out."""
     if REF_RE.match(item):
         row = snap.row(item)
-        rungs = _saved_rungs(row, _locator_rungs(row, snap)) if row is not None else []
+        rungs = _saved_rungs(row, _locator_rungs(row, snap), strict=strict) if row is not None else []
         if rungs:
             return rungs[0], ""
         why = "is not on the screen" if row is None else "has no locator or text"
@@ -728,11 +744,13 @@ def _recordable(item: str, snap: Snapshot, strict: bool = False) -> tuple[str, s
         return item, ""
     plain = item.removeprefix("text=")
     text = fold(plain)
-    row = next((r for r in snap.all_rows if r.label and fold(r.label) == text), None)
+    row = _prefer_tree_row(r for r in snap.all_rows if r.label and fold(r.label) == text)
     if row is not None:
-        return _text_rung(row.label), ""
-    if not strict and text and any(text in fold(r.label) for r in snap.all_rows if r.label):
-        return _text_rung(plain), ""
+        return _text_rung(row.label, ocr=row.ocr, strict=strict), ""
+    if not strict and text:
+        row = _prefer_tree_row(r for r in snap.all_rows if r.label and text in fold(r.label))
+        if row is not None:
+            return _text_rung(plain, ocr=row.ocr, strict=False), ""
     return "", f'"{item}" is not the whole text of a row, so it was not recorded'
 
 
