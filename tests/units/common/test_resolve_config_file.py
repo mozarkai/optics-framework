@@ -43,3 +43,10 @@ def test_from_needs_a_json_object_and_keeps_its_value_out_of_the_error(monkeypat
     with pytest.raises(OpticsError, match=r"\$from: \$CAPS") as error:
         resolve_config_file({"capabilities": {"$from": "$CAPS"}}, folder)
     assert "secret" not in error.value.message
+
+def test_shared_config_values_are_resolved_once():
+    shared = {"value": "plain"}
+    resolved = resolve_config_file({"first": shared, "second": shared}, ".")
+
+    assert resolved["first"] == {"value": "plain"}
+    assert resolved["first"] is resolved["second"]
