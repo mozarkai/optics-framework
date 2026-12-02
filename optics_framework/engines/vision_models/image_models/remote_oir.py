@@ -180,13 +180,12 @@ class RemoteImageDetection(ImageInterface):
             None
         """
         annotated_frame = input_data.copy()
-        found_status = []
 
         # encode frame to base64
         frame_base64 = utils.encode_numpy_to_base64(input_data)
         encoded_templates = self._prepare_encoded_templates(elements)
 
-        found_status = []
+        found_status: list[bool] = []
 
         for template_name, encoded_template in encoded_templates.items():
             match_found = self._detect_and_match_template(
@@ -201,12 +200,12 @@ class RemoteImageDetection(ImageInterface):
         return False, annotated_frame
 
     def _prepare_encoded_templates(self, templates: list) -> Dict[str, Optional[str]]:
-        encoded = {}
+        encoded: Dict[str, Optional[str]] = {}
         for template in templates:
             try:
                 if template is None:
                     internal_logger.error("Template path or identifier is empty.")
-                    encoded[template] = None
+                    encoded[""] = None
                     continue
                 img = load_template(template, self.templates)
                 encoded[template] = utils.encode_numpy_to_base64(img)
