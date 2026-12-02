@@ -29,7 +29,8 @@ class _Token(NamedTuple):
     order: int
 
 
-def _normalized(text: str) -> str:
+def normalized(text: str) -> str:
+    """The form two texts are compared in: NFKC folds a non-breaking space into a space, a full-width digit into a digit."""
     return unicodedata.normalize("NFKC", text).strip()
 
 
@@ -123,7 +124,7 @@ def _spans(text: str) -> Iterable[tuple[int, int]]:
 
 def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
     """Split one detection into tokens in reading order, sharing its box out by where each character is drawn."""
-    text = _normalized(text)
+    text = normalized(text)
     if not text or not bbox:
         return []
     xs, ys = [p[0] for p in bbox], [p[1] for p in bbox]
@@ -260,7 +261,7 @@ def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> l
     Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``,
     only whole words count, so ``Pay`` does not find ``Payment``; otherwise a part of a word counts too.
     """
-    wanted = "".join(_normalized(text).split()).casefold()
+    wanted = "".join(normalized(text).split()).casefold()
     if not wanted:
         return []
     tokens = [token for number, (bbox, detected, *_) in enumerate(detections) for token in _tokens(bbox, detected, number)]
