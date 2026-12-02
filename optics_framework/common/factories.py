@@ -1,6 +1,9 @@
 import importlib
 import pkgutil
+from copy import deepcopy
 from typing import List
+
+from pydantic import Field
 
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.base_factory import GenericFactory
@@ -9,7 +12,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 
@@ -115,27 +118,59 @@ class TextFactory(GenericFactory[TextInterface]):
         return InstanceFallback(instances)
 
 
+class LLMFallback(InstanceFallback[LLMInterface]):
+    """A fallback whose initialized providers retain their own settings."""
+
+    provider_configs: list[tuple[LLMInterface, dict | None]] = Field(exclude=True, repr=False)
+
+    def with_model(self, model: str) -> LLMInterface | None:
+        """Rebuild the first working provider without changing its primary settings."""
+        if not model or not self.provider_configs:
+            return None
+        provider, original = self.provider_configs[0]
+        config = deepcopy(original or {})
+        config["capabilities"] = {**(config.get("capabilities") or {}), "model": model}
+        return type(provider)(config=config)
+
+
+def _llm_startup_reason(error: OpticsError) -> str:
+    """Classify known errors without logging SDK text or user-supplied values."""
+    message = error.message
+    if "requires the optional dependency" in message or isinstance(error.__cause__, ImportError):
+        return "missing optional dependency"
+    if "found no API key" in message:
+        return "missing API key"
+    if "needs capabilities.model" in message:
+        return "missing model"
+    if message.startswith("capabilities."):
+        return "invalid capabilities"
+    if message.startswith("Failed to initialize"):
+        return "client initialization failed"
+    return "provider initialization failed"
+
+
 class LLMFactory(GenericFactory[LLMInterface]):
     DEFAULT_PACKAGE = "optics_framework.engines.llm_models"
 
     @classmethod
-    def get_driver(cls, name: List[dict]) -> InstanceFallback[LLMInterface]:
+    def get_driver(cls, name: List[dict]) -> LLMFallback:
         """Initialize available LLM engines in configured fallback order."""
-        instances = []
+        providers = []
         last_error = None
+        config_error = None
         for config_dict in name:
             try:
-                instances.append(
-                    cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE)
-                )
+                instance = cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE)
+                providers.append((instance, next(iter(config_dict.values()))))
             except OpticsError as exc:
                 last_error = exc
-                # Log the provider and code, not configuration or exception details,
-                # which could contain credentials.
+                if exc.code == Code.E0501 and config_error is None:
+                    config_error = exc
                 provider = next(iter(config_dict), "unknown") if isinstance(config_dict, dict) else "unknown"
                 internal_logger.warning(
-                    f"Skipping LLM engine '{provider}' after initialization failure ({exc.code})"
+                    "Skipping LLM engine '%s' (%s): %s", provider, exc.code, _llm_startup_reason(exc),
                 )
-        if not instances and last_error is not None:
-            raise last_error
-        return InstanceFallback(instances)
+        if not providers and last_error is not None:
+            # ActionKeyword treats E0501 as fatal, unlike an unavailable provider.
+            raise config_error or last_error
+        return LLMFallback([instance for instance, _ in providers], provider_configs=providers)

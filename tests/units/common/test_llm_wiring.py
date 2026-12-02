@@ -2,7 +2,10 @@ import types
 from unittest.mock import MagicMock
 
 
-from optics_framework.common.nl_agent import AgentStep, AgentResult, ExecResult
+from optics_framework.common.config_handler import Config
+from optics_framework.common.nl_agent import AgentStep, AgentResult, ExecResult, NaturalLanguageAgent
+from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.engines.llm_models import anthropic, openai
 from optics_framework.helper.live import LiveController
 from optics_framework.common.error import OpticsError, Code
 from tests.units.fakes import given
@@ -100,6 +103,49 @@ class TestRunNaturalLanguage:
         assert summary.status == "FAIL"
         assert ctrl.recorded == []
         assert ctrl.saved is True
+
+    def test_escalation_uses_the_first_working_engine_settings(self, monkeypatch):
+        # Exercise both real engine constructors, with no SDK or server required.
+        monkeypatch.setattr(anthropic, "anthropic_sdk", None)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.setattr(openai, "OpenAI", lambda **kwargs: types.SimpleNamespace(**kwargs))
+        config = Config(
+            llm_models=[
+                {"anthropic": {"enabled": True, "capabilities": {"model": "cloud-model"}}},
+                {"openai": {"enabled": True, "url": "http://localhost:11434/v1", "capabilities": {
+                    "model": "local-model", "max_tokens": 345,
+                }}},
+            ],
+            nl_agent={"escalation_model": "local-escalation-model"},
+        )
+        ctrl = _bare_controller()
+        ctrl._nl_agent = None
+        ctrl.config = config
+        ctrl.keyword_map = {}
+        ctrl.session = types.SimpleNamespace(config=config, event_sdk=None)
+        ctrl.session.optics = OpticsBuilder(ctrl.session).add_llm([
+            {name: details.model_dump() for name, details in entry.items()}
+            for entry in config.llm_models
+        ])
+
+        agents = []
+
+        def run_offline(agent, *_args, **_kwargs):
+            agents.append(agent)
+            return AgentResult(status="done", successful_steps=[], message="OK")
+
+        monkeypatch.setattr(NaturalLanguageAgent, "run", run_offline)
+        result = ctrl.run_natural_language("do it", on_step=lambda _: None)
+
+        assert result.status == "PASS", result.message
+        (agent,) = agents
+        assert agent.llm.active_instance.model_name == "local-model"
+        assert isinstance(agent.escalation_llm, openai.OpenAILLM)
+        assert agent.escalation_llm.model_name == "local-escalation-model"
+        assert agent.escalation_llm.client.base_url == "http://localhost:11434/v1"
+        assert agent.escalation_llm.max_tokens == 345
+        assert config.llm_models[1]["openai"].capabilities["model"] == "local-model"
 
     def test_no_llm_engine_surfaces_actionable_message(self, monkeypatch):
         ctrl = _bare_controller()

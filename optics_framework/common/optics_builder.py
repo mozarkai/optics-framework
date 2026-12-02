@@ -5,7 +5,6 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
-from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.factories import (
     DeviceFactory,
@@ -13,6 +12,7 @@ from optics_framework.common.factories import (
     ImageFactory,
     TextFactory,
     LLMFactory,
+    LLMFallback,
 )
 
 T = TypeVar("T")  # Generic type for the build method
@@ -163,11 +163,11 @@ class OpticsBuilder:
         self._instances["text_detection"] = text_detection
         return text_detection
 
-    def instantiate_llm(self) -> Optional[InstanceFallback[LLMInterface]]:
+    def instantiate_llm(self) -> Optional[LLMFallback]:
         if not self.config.llm_config:
             return None
         normalized_config = self.normalise_config(self.config.llm_config)
-        llm: InstanceFallback[LLMInterface] = LLMFactory.get_driver(normalized_config)
+        llm = LLMFactory.get_driver(normalized_config)
         self._instances["llm"] = llm
         return llm
 
@@ -192,7 +192,7 @@ class OpticsBuilder:
             self.instantiate_text_detection()
         return self._instances.get("text_detection", None)
 
-    def get_llm(self) -> Optional[InstanceFallback[LLMInterface]]:
+    def get_llm(self) -> Optional[LLMFallback]:
         if "llm" not in self._instances:
             self.instantiate_llm()
         return self._instances.get("llm", None)
