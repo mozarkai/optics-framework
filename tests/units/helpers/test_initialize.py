@@ -46,6 +46,51 @@ class TestForce:
 
         assert (work / "notes.txt").read_text() == "mine"
 
+    def test_force_refuses_differently_cased_ancestor_on_case_insensitive_fs(self, tmp_path, monkeypatch):
+        work = tmp_path / "WorkDir"
+        sub = work / "SubDir"
+        sub.mkdir(parents=True)
+        if not (tmp_path / "workdir").exists():
+            pytest.skip("filesystem is case-sensitive")
+        (sub / "notes.txt").write_text("mine")
+        monkeypatch.chdir(sub)
+        args = _args("workdir", path=str(tmp_path), force=True)
+
+        with pytest.raises(ValueError, match="current folder"):
+            create_project(args, pick_template=False)
+
+        assert (sub / "notes.txt").read_text() == "mine"
+
+    def test_force_refuses_symlinked_current_folder(self, tmp_path, monkeypatch):
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "notes.txt").write_text("mine")
+        link = tmp_path / "work-link"
+        try:
+            link.symlink_to(work, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks are not permitted in this environment")
+        monkeypatch.chdir(work)
+        args = _args("work-link", path=str(tmp_path), force=True)
+
+        with pytest.raises(ValueError, match="current folder"):
+            create_project(args, pick_template=False)
+
+        assert (work / "notes.txt").read_text() == "mine"
+
+    def test_force_replaces_an_existing_sibling_folder(self, tmp_path, monkeypatch):
+        work = tmp_path / "work"
+        sibling = tmp_path / "existing"
+        work.mkdir()
+        sibling.mkdir()
+        (sibling / "stale.txt").write_text("old")
+        monkeypatch.chdir(work)
+
+        create_project(_args("existing", path=str(tmp_path), force=True), pick_template=False)
+
+        assert not (sibling / "stale.txt").exists()
+        assert (sibling / "config.yaml").is_file()
+
 
 class TestInteractivePicker:
     def test_cancelled_picker_creates_no_directory(self, tmp_path, typed):
