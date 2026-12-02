@@ -130,24 +130,27 @@ def _outcome(result: Any, box: Box) -> tuple[Outcome, tuple[int, int] | None]:
     return ("found" if x1 <= x <= x2 and y1 <= y <= y2 else "elsewhere"), (x, y)
 
 
-def score(name: str, engine: Any, screens: Sequence[LabelledScreen]) -> EngineScore:
+def score(name: str, engine: Any, screens: Sequence[LabelledScreen], strict: bool = False) -> EngineScore:
     """Read each screen once with ``engine`` (timed), then look up each target as a step would.
 
     The read is the cost a step pays on a new frame; the lookups reuse it, as steps on the same frame do. An untimed
-    read of the first frame upside down comes first, so no timed read pays the engine's warm-up and none hits its
-    per-frame cache. An engine that fails on a frame is scored up to that frame and reports why it stopped.
+    read of the first frame comes first, so no timed read pays the engine's warm-up, and the engine forgets what it
+    read before each timed read, so two screens with the same pixels are both read. ``strict`` is the project's
+    ``strict_element_match``, which steps pass to the same lookup. An engine that fails on a frame is scored up to
+    that frame and reports why it stopped.
     """
     lookups: list[Lookup] = []
     reads: list[float] = []
     for i, screen in enumerate(screens):
         try:
             if i == 0:
-                engine.detect_text(np.ascontiguousarray(screen.frame[::-1]))
+                engine.detect_text(screen.frame)
+            engine.forget_reads()
             started = time.perf_counter()
             engine.detect_text(screen.frame)
             reads.append((time.perf_counter() - started) * 1000)
             for target in screen.targets:
-                outcome, at = _outcome(engine.find_element(screen.frame, target.text), target.box)
+                outcome, at = _outcome(engine.find_element(screen.frame, target.text, strict=strict), target.box)
                 lookups.append(Lookup(screen.name, target.text, outcome, at))
         except Exception as exc:  # noqa: BLE001 - one engine's failure must not end the benchmark of the others
             return EngineScore(name, tuple(lookups), tuple(reads), f"{screen.name}: {type(exc).__name__}: {exc}")

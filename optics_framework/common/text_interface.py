@@ -77,6 +77,11 @@ class TextInterface(ABC):
         if "detect_text" in cls.__dict__:
             cls.detect_text = _once_per_frame(cls.__dict__["detect_text"])
 
+    def forget_reads(self) -> None:
+        """Drop the frames this engine remembers, so the next ``detect_text`` reads its frame again."""
+        with _reads_lock:
+            self.__dict__.get("_frame_reads", {}).clear()
+
     def find_element(
         self, input_data, text, index=None, strict=False
     ) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
