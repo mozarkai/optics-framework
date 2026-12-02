@@ -1,11 +1,13 @@
 name: device
 
 # The phone journeys skip without a device, so they never ran in CI: `tests` only
-# proves the browser and desktop platforms. This boots a virtualised phone, which
-# issue #365 allows, and runs the journey that reads its screen over USB.
+# proves the browser and desktop platforms. This boots a virtualised phone — which
+# issue #365 allows — and runs each journey on the platform it drives. It is its own
+# workflow so it never edits `tests.yml`, where the open device PRs work.
 #
-# Booting an emulator costs minutes, so it runs before a release (nightly) rather
-# than on every pull request; `tests` still covers a change on every pull request.
+# Booting a device costs minutes, so this runs before a release (nightly) and on
+# demand rather than on every pull request. `tests` still covers a change on every
+# pull request.
 on:
   workflow_dispatch:
   schedule:
@@ -20,12 +22,15 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  OPTICS_E2E_APPIUM_URL: http://127.0.0.1:4723
+
 jobs:
-  usb-screenshot:
+  android:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
-      # The journey skips unless this names a booted emulator.
+      # The journeys skip unless this names a booted emulator.
       OPTICS_E2E_EMULATOR: emulator-5554
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -40,31 +45,162 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
       - name: Install dependencies
         env:
           POETRY_INSTALLER_ONLY_BINARY: ':all:'
         run: |
           pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
-          # The journey reads the screen with a local OCR engine, so it needs one
-          # installed: google-vision would need credentials and Apple Vision a Mac.
-          poetry install --with test --extras rapidocr
-      - name: Run the USB screenshot journey on the emulator
+          # `rapidocr` gives the USB screenshot journey a local OCR engine; the
+          # others need credentials (google-vision) or a Mac (Apple Vision).
+          poetry install --with test --extras appium --extras rapidocr
+      # Started in its own step with its output in a file, so no open pipe keeps
+      # the emulator step waiting after the tests end.
+      - name: Start Appium
+        env:
+          npm_config_ignore_scripts: 'true'
+        run: |
+          npm install --global --no-fund --ignore-scripts appium@4.0.2
+          # The install skips scripts, so no chromedriver comes with the driver;
+          # Appium fetches the one that matches the emulator's Chrome.
+          appium driver install uiautomator2
+          appium --address 127.0.0.1 --allow-insecure uiautomator2:chromedriver_autodownload > "$RUNNER_TEMP/appium.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/appium.pid"
+          for _ in {1..30}; do
+            if curl -fs --max-time 2 "$OPTICS_E2E_APPIUM_URL/status" > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Appium did not start" >&2
+          exit 1
+      - name: Run the Android journeys
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 35
+          # API 33 is the last google_apis image whose Messages opens its inbox
+          # instead of its sign-in screen, which the journey's steps assume.
+          api-level: 33
           target: google_apis
           arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: poetry run pytest -c pytest.toml --no-cov -q tests/integration/test_usb_screenshot_emulator.py --junitxml "$RUNNER_TEMP/usb-screenshot.xml"
+          script: |
+            poetry run pytest -c pytest.toml --no-cov -q \
+              tests/integration/test_appium_app_to_browser.py \
+              tests/integration/test_usb_screenshot_emulator.py \
+              --junitxml "$RUNNER_TEMP/android-journeys.xml"
       # A skipped case still exits 0, so a run without a device would pass below.
-      - name: Check that the journey ran
+      - name: Check that no case was skipped
         run: |
-          python - "$RUNNER_TEMP/usb-screenshot.xml" <<'PY'
+          python - "$RUNNER_TEMP/android-journeys.xml" <<'PY'
           from sys import argv
           from xml.etree import ElementTree
 
           cases = ElementTree.parse(argv[1]).findall('.//testcase')
           if not cases or any(case.find('skipped') is not None for case in cases):
-              raise SystemExit('The USB screenshot journey must run without skips.')
+              raise SystemExit('Every Android journey must run without skips.')
           PY
+      - name: Stop Appium
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/appium.pid" ]; then kill "$(cat "$RUNNER_TEMP/appium.pid")" || true; fi
+      - name: Show the Appium log on failure
+        if: failure()
+        run: if [ -f "$RUNNER_TEMP/appium.log" ]; then tail -n 150 "$RUNNER_TEMP/appium.log"; fi
+      - name: Upload the Android logs on failure
+        if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: android-logs
+          path: |
+            ${{ runner.temp }}/appium.log
+            ${{ runner.temp }}/android-journeys.xml
+          if-no-files-found: ignore
+
+  # macOS runners ship Xcode, which builds the WebDriverAgent the XCUITest
+  # driver needs and compiles the journey's own app for the simulator.
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ':all:'
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry install --with test --extras appium
+      - name: Boot a simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json | python - <<'PY'
+          import json
+          import sys
+
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              for device in devices[runtime]:
+                  if device["name"].startswith("iPhone"):
+                      print(device["udid"])
+                      raise SystemExit
+          raise SystemExit("No iPhone simulator is available")
+          PY
+          )
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "OPTICS_E2E_SIMULATOR=$udid" >> "$GITHUB_ENV"
+      - name: Start Appium
+        env:
+          npm_config_ignore_scripts: 'true'
+        run: |
+          npm install --global --no-fund --ignore-scripts appium@4.0.2
+          appium driver install xcuitest
+          appium --address 127.0.0.1 > "$RUNNER_TEMP/appium.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/appium.pid"
+          for _ in {1..30}; do
+            if curl -fs --max-time 2 "$OPTICS_E2E_APPIUM_URL/status" > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Appium did not start" >&2
+          exit 1
+      - name: Run the iOS journey
+        run: |
+          poetry run pytest -c pytest.toml --no-cov -q \
+            tests/integration/test_appium_ios_app_to_browser.py \
+            --junitxml "$RUNNER_TEMP/ios-journeys.xml"
+      # A skipped case still exits 0, so a run without a booted simulator would pass below.
+      - name: Check that no case was skipped
+        run: |
+          python - "$RUNNER_TEMP/ios-journeys.xml" <<'PY'
+          from sys import argv
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(argv[1]).findall('.//testcase')
+          if not cases or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('Every iOS journey must run without skips.')
+          PY
+      - name: Stop Appium
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/appium.pid" ]; then kill "$(cat "$RUNNER_TEMP/appium.pid")" || true; fi
+      - name: Show the Appium log on failure
+        if: failure()
+        run: if [ -f "$RUNNER_TEMP/appium.log" ]; then tail -n 150 "$RUNNER_TEMP/appium.log"; fi
+      - name: Upload the iOS logs on failure
+        if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: ios-logs
+          path: |
+            ${{ runner.temp }}/appium.log
+            ${{ runner.temp }}/ios-journeys.xml
+          if-no-files-found: ignore
