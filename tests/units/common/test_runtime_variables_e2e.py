@@ -82,8 +82,8 @@ def device(monkeypatch):
 
 @pytest.fixture
 def run(tmp_path, device):
-    def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None):
-        (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None, config=CONFIG):
+        (tmp_path / "config.yaml").write_text(config, encoding="utf-8")
         (tmp_path / "elements.csv").write_text(
             "Element_Name,Element_ID\n" + "".join(f"{k},{v}\n" for k, v in elements.items()), encoding="utf-8")
         width = max(len(step) for steps in modules.values() for step in steps) - 1
@@ -109,6 +109,12 @@ def _reasons(results, test_case):
 
 def _logs(tmp_path):
     return "".join(p.read_text() for p in (tmp_path / "execution_output").glob("*.log"))
+
+
+def test_a_log_path_in_a_folder_that_does_not_exist_yet_gets_the_run_log(run, tmp_path):
+    results = run({"Read": [("Get Text", "${price_label}")]}, {"TC": ["Read"]}, config=CONFIG + "log_path: ./logs/today/run.log\n")
+
+    assert (results["TC"].status, "Text of element: $ 29.99" in (tmp_path / "logs" / "today" / "run.log").read_text()) == ("PASS", True)
 
 
 def test_the_pytest_runner_keeps_a_value_across_test_cases_too(run, device):

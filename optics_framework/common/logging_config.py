@@ -40,9 +40,11 @@ class LoggingManager:
             log_path = getattr(config, "log_path", None)
             execution_output_path = getattr(config, "execution_output_path", None)
             log_dir = Path(execution_output_path or (Path.cwd() / "logs")).expanduser()
-            log_dir.mkdir(parents=True, exist_ok=True)
             internal_log_path = Path(log_path or log_dir / "internal_logs.log").expanduser()
             execution_log_path = Path(log_path or log_dir / "execution_logs.log").expanduser()
+            # RotatingFileHandler opens the file at once and does not create its folder.
+            for folder in {internal_log_path.parent, execution_log_path.parent}:
+                folder.mkdir(parents=True, exist_ok=True)
             existing_internal = {getattr(h, "baseFilename", None) for h in self.internal_logger.handlers}
             existing_execution = {getattr(h, "baseFilename", None) for h in self.execution_logger.handlers}
             if str(internal_log_path) not in existing_internal:
