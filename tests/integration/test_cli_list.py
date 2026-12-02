@@ -12,6 +12,7 @@ def optics_list(cli):
 def test_lists_keywords_as_a_suite_writes_them(optics_list):
     names = [line.split("(")[0] for line in optics_list().stdout.splitlines()]
     assert {"Press Element", "Assert Presence", "Run Loop"} <= set(names)
+    assert names == sorted(names)
 
 
 def test_each_listed_keyword_carries_its_columns(optics_list):
