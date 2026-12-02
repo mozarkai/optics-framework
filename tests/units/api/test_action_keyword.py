@@ -134,3 +134,25 @@ class TestDirections:
         phone, action = keywords(Node("Terms", (50, 50), web=True))
         getattr(action, method)(*args)
         assert phone.swipes == moved
+
+
+class TestSleep:
+    @pytest.mark.parametrize(("duration", "slept"), [
+        pytest.param("3", 3, id="a whole number of seconds"),
+        pytest.param("0", 0, id="no wait at all"),
+        pytest.param(" 2 ", 2, id="spaces around the number"),
+    ])
+    def test_a_duration_is_waited(self, keywords, fake_time, duration, slept):
+        _, action = keywords()
+        action.sleep(duration)
+        assert fake_time.slept == [slept]
+
+    @pytest.mark.parametrize("duration", ["abc", "", "-1", "2.5", "86401", "nan"])
+    def test_a_duration_that_is_not_a_number_from_0_to_86400_is_refused_without_waiting(
+        self, keywords, fake_time, duration
+    ):
+        _, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            action.sleep(duration)
+        assert (refused.value.code, fake_time.slept) == (Code.E0403, [])
+        assert "'duration' must be a number from 0 to 86400" in str(refused.value)

@@ -195,6 +195,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 
 MAX_REPEAT = 100
+MAX_SLEEP = 86_400  # one day, in seconds
 _MAX_SCREEN_PX = 16_384
 
 
@@ -1483,9 +1484,10 @@ class ActionKeyword:
         """
         Sleep for a specified duration.
 
-        :param duration: The duration of the sleep in seconds.
+        :param duration: The duration of the sleep in seconds, a whole number from 0 to 86400.
+        :raises OpticsError: E0403 when the duration is not such a number.
         """
-        time.sleep(int(duration))
+        time.sleep(_bounded(duration, "duration", 0, MAX_SLEEP))
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """
