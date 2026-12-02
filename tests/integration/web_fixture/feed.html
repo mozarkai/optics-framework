@@ -10,7 +10,8 @@
   </style>
 </head>
 <body>
-  <h1 id="opened" hidden></h1>
+  <h1>Feed</h1>
+  <p id="opened" role="status" hidden></p>
   <main id="feed"></main>
   <p id="end" hidden>You have seen every post</p>
   <script>
@@ -25,9 +26,9 @@
         const open = document.createElement('button');
         open.textContent = 'Open post ' + n;
         open.onclick = () => {
-          const heading = document.getElementById('opened');
-          heading.textContent = 'Reading post ' + n;
-          heading.hidden = false;
+          const status = document.getElementById('opened');
+          status.textContent = 'Reading post ' + n;
+          status.hidden = false;
           window.scrollTo(0, 0);
         };
         post.append('Post ' + n + ' ', open);
