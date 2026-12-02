@@ -186,19 +186,26 @@ class TestRunDoctor:
         assert code == 0
         assert "not found on PATH" in out
 
-    @pytest.mark.parametrize("browser", ["firefox", "webkit"])
-    def test_chromium_does_not_satisfy_another_browser(self, tmp_path, monkeypatch, browser):
+    @pytest.mark.parametrize(("browser", "top_level", "installed"), [
+        ("firefox", False, False), ("webkit", False, False),
+        ("firefox", True, True), ("webkit", False, True),
+    ])
+    def test_doctor_checks_the_configured_browser(self, tmp_path, monkeypatch, browser, top_level, installed):
         playwright = pytest.importorskip("playwright.sync_api")
         cache = tmp_path / "browsers"
         with playwright.sync_playwright() as playwright_session:
             chromium = Path(playwright_session.chromium.executable_path).relative_to(cache)
+            executable = Path(getattr(playwright_session, browser).executable_path)
         (cache / chromium.parts[0]).mkdir(parents=True)
+        if installed:
+            executable.parent.mkdir(parents=True, exist_ok=True)
+            executable.touch()
+        browser_config = f"      browser: {browser}" if top_level else f"      capabilities:\n        browser: {browser}"
         folder = _write_config(tmp_path, raw=f"""\
 driver_sources:
   - playwright:
       enabled: true
-      capabilities:
-        browser: {browser}
+{browser_config}
 elements_sources:
   - playwright_find_element:
       enabled: true
@@ -206,7 +213,11 @@ elements_sources:
 
         _, output = _render(monkeypatch, doctor.run_doctor, folder, check=True)
 
-        assert f"playwright install {browser}" in output
+        if installed:
+            assert f"{browser} download found" in output
+            assert f"playwright install {browser}" not in output
+        else:
+            assert f"playwright install {browser}" in output
         assert "Chromium download found" not in output
 
     @pytest.mark.parametrize(("check", "code"), [(False, 0), (True, 1)])
