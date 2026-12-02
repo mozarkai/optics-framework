@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import pathlib
 import tempfile
+import threading
 from typing import Any
 
 import pytest
@@ -26,6 +28,7 @@ from optics_framework.common.session_manager import (
     MAX_INLINE_TEMPLATE_BYTES,
     InMemorySessionStore,
     SessionManager,
+    SessionOwnedElsewhere,
     resolve_driver_binding,
 )
 from optics_framework.optics import Optics
@@ -254,16 +257,6 @@ def test_strict_attach_failure_raises_without_silent_launch(tmp_path, monkeypatc
     assert "sid-strict-fail" not in manager.sessions
 
 
-def test_busy_session_cannot_detach(tmp_path):
-    manager = SessionManager()
-    sid = manager.create_session(Config(execution_output_path=str(tmp_path / "out")), None, None, None, None)
-    manager.sessions[sid].state.busy = True
-
-    with pytest.raises(OpticsError) as caught:
-        manager.detach_session(sid)
-    assert "busy" in caught.value.message.lower()
-
-
 def test_export_import_round_trip_with_inline_templates(tmp_path):
     manager_a = SessionManager(instance_id="inst-a")
     manager_b = SessionManager(instance_id="inst-b")
@@ -466,10 +459,10 @@ def test_inline_templates_safe_unique_paths_and_size_limit(tmp_path, monkeypatch
     rebuilt = manager_b.get_session(sid)
     assert rebuilt is not None
     assert len(set(rebuilt.inline_templates.values())) == 4
-    assert open(rebuilt.inline_templates["a/btn.png"], "rb").read() == b"img-a"
-    assert open(rebuilt.inline_templates["b/btn.png"], "rb").read() == b"img-b"
-    assert open(rebuilt.inline_templates[".."], "rb").read() == b"img-c"
-    assert open(rebuilt.inline_templates["dir/"], "rb").read() == b"img-d"
+    assert pathlib.Path(rebuilt.inline_templates["a/btn.png"]).read_bytes() == b"img-a"
+    assert pathlib.Path(rebuilt.inline_templates["b/btn.png"]).read_bytes() == b"img-b"
+    assert pathlib.Path(rebuilt.inline_templates[".."]).read_bytes() == b"img-c"
+    assert pathlib.Path(rebuilt.inline_templates["dir/"]).read_bytes() == b"img-d"
 
     oversized = SessionState(
         session_id="sid-big",
@@ -513,10 +506,25 @@ def test_sync_state_across_mutations_and_detach_preserves_all_fields(tmp_path, m
     manager_b = SessionManager(store=store, instance_id="inst-b")
     monkeypatch.setattr(expose_api, "session_manager", manager_a)
 
+    drv_a = _NamedDummyDriver("appium", "live-app-id", migratable=True)
+    drv_b = _NamedDummyDriver("appium", "rebuilt", migratable=True)
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, name, event_sdk=None: InstanceFallback([drv_a])),
+    )
+
     with TestClient(expose_api.app) as client:
-        sid = manager_a.create_session(Config(execution_output_path=str(tmp_path / "out")), None, None, ElementData(), None)
-        drv = _NamedDummyDriver("appium", "live-app-id", migratable=True)
-        manager_a.sessions[sid].driver = InstanceFallback([drv])
+        sid = manager_a.create_session(
+            Config(
+                driver_sources=[{"appium": {"enabled": True, "url": "http://127.0.0.1/appium"}}],
+                execution_output_path=str(tmp_path / "out"),
+            ),
+            None,
+            None,
+            ElementData(),
+            None,
+        )
 
         png_b64 = base64.b64encode(
             b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
@@ -536,29 +544,37 @@ def test_sync_state_across_mutations_and_detach_preserves_all_fields(tmp_path, m
             json={"api": {"collections": {"auth": {"name": "auth", "base_url": "https://example.com", "apis": {}}}}},
         ).status_code == 204
 
+        saved_http = store.get_state(sid)
+        assert saved_http is not None
+        assert "logo" in saved_http.inline_templates_b64
+        assert "M1" in saved_http.modules.modules
+        assert saved_http.config["popup_rules"][0]["name"] == "Allow"
+        assert "auth" in saved_http.apis.collections
+        assert (sid, "inst-a") in store.renew_calls
+
         manager_a.sessions[sid].elements = None
         fc = FlowControl(manager_a.sessions[sid], {})
-        fc._get_or_create_session_elements().add_element("extracted", "val-1")
-        fc._sync_session_state()
+        fc.evaluate("${extracted}", "21 + 21")
 
         saved = store.get_state(sid)
         assert saved is not None
-        assert "logo" in saved.inline_templates_b64
-        assert "M1" in saved.modules.modules
-        assert saved.elements.elements == {"extracted": ["val-1"]}
-        assert saved.config["popup_rules"][0]["name"] == "Allow"
-        assert "auth" in saved.apis.collections
-        assert (sid, "inst-a") in store.renew_calls
+        assert saved.elements.elements == {"extracted": ["42"]}
 
         detached = manager_a.migrate_session(sid)
         assert "logo" in detached.inline_templates_b64
         assert detached.driver_binding.reattach_params["reattach_handle"] == "live-app-id"
 
+        monkeypatch.setattr(
+            DeviceFactory,
+            "get_driver",
+            classmethod(lambda cls, name, event_sdk=None: InstanceFallback([drv_b])),
+        )
         rehydrated = manager_b.get_or_rehydrate(sid)
         assert rehydrated is not None
+        assert drv_b.reattached_with is not None
         assert "logo" in rehydrated.inline_templates
         assert "M1" in rehydrated.modules.modules
-        assert rehydrated.elements.elements == {"extracted": ["val-1"]}
+        assert rehydrated.elements.elements == {"extracted": ["42"]}
         manager_b.terminate_session(sid)
 
 
@@ -653,7 +669,7 @@ def test_active_streams_block_detach_and_migrate_and_stop_on_termination(tmp_pat
         with TestClient(expose_api.app) as client:
             resp = client.post(f"/v1/sessions/{sid}/migrate")
             assert resp.status_code == 409
-        await session.event_queue.put(None)
+        manager.terminate_session(sid)
         with pytest.raises(StopAsyncIteration):
             await anext(gen)
         assert session.active_streams == 0
@@ -777,3 +793,768 @@ def test_api_import_forces_remote_caller_and_reconfigures_logging(tmp_path, monk
         assert rebuilt.config.remote_caller is True
         assert len(logged_configs) == 1
         assert logged_configs[0].remote_caller is True
+
+
+def test_unstarted_and_mixed_appium_fallback_migration_semantics(tmp_path, monkeypatch):
+    from tests.units.fake_appium import AppiumServer, appium_driver
+
+    caps = {"platformName": "Android", "appium:automationName": "UiAutomator2", "appium:appPackage": "in.app"}
+    server = AppiumServer(answers={"getSession": {"value": {"capabilities": caps}}})
+    cfg = Config(
+        driver_sources=[{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": caps}}],
+        execution_output_path=str(tmp_path / "out"),
+    )
+
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, name, event_sdk=None: InstanceFallback([appium_driver(monkeypatch, server, caps)])),
+    )
+    store = InMemorySessionStore()
+    manager_a = SessionManager(store=store, instance_id="inst-a")
+    manager_b = SessionManager(store=store, instance_id="inst-b")
+    sid = manager_a.create_session(cfg, None, None, None, None)
+
+    with pytest.raises(OpticsError) as migrate_err:
+        manager_a.migrate_session(sid)
+    assert migrate_err.value.code == Code.E0105
+    assert sid in manager_a.sessions
+
+    exported = manager_a.export_state(sid)
+    assert exported.driver_binding.migratable is False
+    imported_sid = manager_b.create_session_from_state(exported)
+    assert imported_sid == sid
+    assert manager_b.sessions[sid].driver.instances[0].get_driver_session_id() is None
+
+    live_drv = appium_driver(monkeypatch, server, caps)
+    live_id = live_drv.start_session()
+    unstarted_drv = appium_driver(monkeypatch, server, caps)
+    fallback_cfg = Config(
+        driver_sources=[
+            {"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": caps}},
+            {"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": caps}},
+        ],
+        execution_output_path=str(tmp_path / "out2"),
+    )
+    sid_mixed = manager_a.create_session(fallback_cfg, None, None, None, None)
+    manager_a.sessions[sid_mixed].driver = InstanceFallback([unstarted_drv, live_drv])
+    detached_mixed = manager_a.migrate_session(sid_mixed)
+    drivers_meta = detached_mixed.driver_binding.reattach_params["__drivers__"]
+    assert drivers_meta[0]["migratable"] is False
+    assert drivers_meta[1]["migratable"] is True
+
+    rebuilt_0 = appium_driver(monkeypatch, server, caps)
+    rebuilt_1 = appium_driver(monkeypatch, server, caps)
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, name, event_sdk=None: InstanceFallback([rebuilt_0, rebuilt_1])),
+    )
+    manager_b.create_session_from_state(detached_mixed)
+    assert rebuilt_0.get_driver_session_id() is None
+    assert rebuilt_1.get_driver_session_id() == live_id
+
+
+def test_import_rejects_reversed_duplicate_driver_placement_and_driverless_migratable(tmp_path, monkeypatch):
+    cfg = Config(
+        driver_sources=[
+            {"appium": {"enabled": True, "url": "http://h1:4723"}},
+            {"appium": {"enabled": True, "url": "http://h2:4723"}},
+        ],
+        execution_output_path=str(tmp_path / "out"),
+    )
+    d1 = _NamedDummyDriver("appium", "s1", migratable=True)
+    d1.get_reattach_params = lambda: {"endpoint": "http://h1:4723", "device_id": "u1", "reattach_handle": "s1"}  # type: ignore[method-assign]
+    d2 = _NamedDummyDriver("appium", "s2", migratable=True)
+    d2.get_reattach_params = lambda: {"endpoint": "http://h2:4723", "device_id": "u2", "reattach_handle": "s2"}  # type: ignore[method-assign]
+
+    binding = resolve_driver_binding(cfg, InstanceFallback([d1, d2]))
+    rebuilt_1 = _NamedDummyDriver("appium", "old1", migratable=True)
+    rebuilt_2 = _NamedDummyDriver("appium", "old2", migratable=True)
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, name, event_sdk=None: InstanceFallback([rebuilt_1, rebuilt_2])),
+    )
+
+    manager = SessionManager(instance_id="inst-dup")
+    reversed_state = SessionState(
+        session_id="sid-dup",
+        status=SessionStatus.DETACHED,
+        config=Config(
+            driver_sources=[
+                {"appium": {"enabled": True, "url": "http://h2:4723"}},
+                {"appium": {"enabled": True, "url": "http://h1:4723"}},
+            ],
+            execution_output_path=str(tmp_path / "out2"),
+        ).model_dump(),
+        driver_binding=binding,
+    )
+    with pytest.raises(OpticsError) as dup_err:
+        manager.create_session_from_state(reversed_state)
+    assert dup_err.value.code == Code.E0105
+
+    same_order_state = reversed_state.model_copy(deep=True)
+    same_order_state.config = cfg.model_dump()
+    assert manager.create_session_from_state(same_order_state) == "sid-dup"
+    assert rebuilt_1.reattached_with[0]["reattach_handle"] == "s1"
+    assert rebuilt_2.reattached_with[0]["reattach_handle"] == "s2"
+
+    driverless_state = SessionState(
+        session_id="sid-driverless",
+        status=SessionStatus.DETACHED,
+        config=Config(driver_sources=[], execution_output_path=str(tmp_path / "out3")).model_dump(),
+        driver_binding=binding,
+    )
+    with pytest.raises(OpticsError) as drvless_err:
+        manager.create_session_from_state(driverless_state)
+    assert drvless_err.value.code == Code.E0105
+
+
+def test_store_lease_denial_blocks_create_sync_and_preserves_idle_runtime_on_failed_import(tmp_path, monkeypatch):
+    class _DenyingStore(InMemorySessionStore):
+        deny_acquire = False
+        deny_renew = False
+
+        def acquire_lease(self, session_id: str, instance_id: str, ttl: float = 60.0) -> bool:
+            if self.deny_acquire:
+                return False
+            return super().acquire_lease(session_id, instance_id, ttl)
+
+        def renew_lease(self, session_id: str, instance_id: str, ttl: float = 60.0) -> bool:
+            if self.deny_renew:
+                return False
+            return super().renew_lease(session_id, instance_id, ttl)
+
+    store = _DenyingStore()
+    manager = SessionManager(store=store, instance_id="inst-deny")
+    store.deny_acquire = True
+    deny_cfg = Config(execution_output_path=str(tmp_path / "out"))
+    with pytest.raises(OpticsError):
+        manager.create_session(deny_cfg, None, None, None, None)
+    assert store.list_session_ids() == []
+    assert manager.sessions == {}
+
+    store.deny_acquire = False
+    sid = manager.create_session(Config(execution_output_path=str(tmp_path / "out2")), None, None, None, None)
+    old_drv = _DummyDriver(migratable=False)
+    manager.sessions[sid].driver = InstanceFallback([old_drv])
+
+    store.deny_renew = True
+    with pytest.raises(OpticsError):
+        manager.sync_state(sid)
+
+    store.deny_renew = False
+    monkeypatch.setattr(
+        OpticsBuilder,
+        "instantiate_driver",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OpticsError(Code.E0105, message="boom")),
+    )
+    bad_replacement = SessionState(
+        session_id=sid,
+        status=SessionStatus.DETACHED,
+        config=Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}}],
+            execution_output_path=str(tmp_path / "out3"),
+        ).model_dump(),
+    )
+    with pytest.raises(OpticsError) as rep_err:
+        manager.create_session_from_state(bad_replacement)
+    assert rep_err.value.code == Code.E0105
+    assert old_drv.terminated is False
+    assert manager.sessions[sid].driver.instances[0] is old_drv
+
+
+def test_execution_busy_cleanup_cancellation_and_detach_race(tmp_path, monkeypatch):
+    manager = SessionManager(instance_id="inst-busy")
+    sid = manager.create_session(
+        Config(execution_output_path=str(tmp_path / "out")),
+        test_cases=None,
+        modules=None,
+        elements=None,
+        apis=None,
+    )
+    session = manager.sessions[sid]
+    session.test_cases = object()  # type: ignore[assignment]
+    session.driver = InstanceFallback([_DummyDriver(migratable=True)])
+
+    engine = ExecutionEngine(manager)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _blocking_kw():
+        started.set()
+        release.wait(timeout=2.0)
+        return "done"
+
+    class _FakeKeywords:
+        keyword_map = {"blocking_kw": _blocking_kw}
+
+    monkeypatch.setattr("optics_framework.common.execution.build_keywords", lambda *a, **kw: _FakeKeywords())
+
+    async def _exercise():
+        bad_exec = engine.execute(ExecutionParams(session_id=sid, mode="batch", runner_type="unknown"))
+        with pytest.raises(OpticsError):
+            await bad_exec
+        assert session.state.busy is False
+        assert session.runtime.busy_count == 0
+
+        task = asyncio.create_task(
+            engine.execute(ExecutionParams(session_id=sid, mode="keyword", keyword="blocking_kw"))
+        )
+        await asyncio.to_thread(started.wait, 2.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert session.is_busy() is True
+        with pytest.raises(OpticsError) as busy_err:
+            manager.migrate_session(sid)
+        assert "busy" in busy_err.value.message.lower()
+        release.set()
+        for _ in range(100):
+            if not session.is_busy():
+                break
+            await asyncio.sleep(0.01)
+        assert session.is_busy() is False
+
+    asyncio.run(_exercise())
+    detached = manager.migrate_session(sid)
+    assert detached.status == SessionStatus.DETACHED
+    with pytest.raises(OpticsError):
+        session.begin_busy()
+
+
+def test_api_rollback_sync_failure_streaming_and_stop_resilience(tmp_path, monkeypatch):
+    from urllib3.exceptions import MaxRetryError, NewConnectionError
+
+    from tests.units.fake_appium import AppiumServer, appium_driver
+
+    class _ControllableStore(InMemorySessionStore):
+        fail_renew = False
+
+        def renew_lease(self, session_id: str, instance_id: str, ttl: float = 60.0) -> bool:
+            if self.fail_renew:
+                return False
+            return super().renew_lease(session_id, instance_id, ttl)
+
+    store = _ControllableStore()
+    manager = SessionManager(store=store, instance_id="inst-api")
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+
+    png_b64 = base64.b64encode(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+    ).decode("ascii")
+
+    with TestClient(expose_api.app) as client:
+        sid = manager.create_session(Config(execution_output_path=str(tmp_path / "out")), None, None, ElementData(), None)
+        assert client.post(f"/v1/sessions/{sid}/templates", json={"name": "logo", "image_base64": png_b64}).status_code == 200
+        orig_logo_path = manager.sessions[sid].inline_templates["logo"]
+
+        store.fail_renew = True
+        assert client.post(f"/v1/sessions/{sid}/templates", json={"name": "logo", "image_base64": png_b64}).status_code >= 400
+        assert manager.sessions[sid].inline_templates["logo"] == orig_logo_path
+        assert client.put(
+            f"/v1/sessions/{sid}/modules",
+            json={"modules_csv": "module_name,module_step,param_1\nM1,press element,x\n", "elements_csv": ""},
+        ).status_code >= 400
+        assert manager.sessions[sid].modules is None
+        assert client.put(f"/v1/sessions/{sid}/popup_rules", json={"popup_rules": [rule_dict("Allow")]}).status_code >= 400
+        assert manager.sessions[sid].config.popup_rules == []
+        assert client.post(
+            f"/v1/sessions/{sid}/api",
+            json={"api": {"collections": {"auth": {"name": "auth", "base_url": "https://example.com", "apis": {}}}}},
+        ).status_code >= 400
+        assert manager.sessions[sid].apis is None
+
+        store.fail_renew = False
+        session = manager.sessions[sid]
+
+        def _fake_keywords(*_args, **_kwargs):
+            return type("K", (), {
+                "keyword_map": {"ping_kw": lambda: "ok"},
+                "action_keyword": type("A", (), {"_start_popup_run": lambda self: None})(),
+            })()
+
+        monkeypatch.setattr(expose_api, "build_keywords", _fake_keywords)
+        monkeypatch.setattr("optics_framework.common.execution.build_keywords", _fake_keywords)
+        monkeypatch.setattr(expose_api, "_sync_session_state", lambda _sid: (_ for _ in ()).throw(RuntimeError("store down")))
+        resp_exec = client.post(
+            f"/v1/sessions/{sid}/action",
+            json={"mode": "keyword", "keyword": "ping_kw", "params": [], "template_images": {"tmp": png_b64}},
+        )
+        assert resp_exec.status_code == 500
+        assert resp_exec.json()["detail"]["executed"] is True
+        assert session.request_template_overrides == {}
+
+        for bad_binding in (
+            {"driver_name": "appium", "migratable": True, "reattach_params": {"endpoint": "http://169.254.169.254/meta", "reattach_handle": "h1"}},
+            {"driver_name": "appium", "migratable": True, "reattach_params": {"capabilities": {"storage_state": "/etc/passwd"}, "reattach_handle": "h1"}},
+            {"driver_name": "appium", "migratable": True, "reattach_params": {"__drivers__": [{"index": 0, "driver_name": "appium", "migratable": True, "reattach_params": {"endpoint": "http://evil:4723", "reattach_handle": "h1"}}]}},
+        ):
+            bad_import = SessionState(
+                session_id="sid-ssrf",
+                status=SessionStatus.DETACHED,
+                config=Config(driver_sources=[{"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}}]).model_dump(),
+                driver_binding=bad_binding,
+            ).model_dump()
+            assert client.post("/v1/sessions/import", json=bad_import).status_code == 400
+
+    caps = {"platformName": "Android", "appium:automationName": "UiAutomator2"}
+    srv = AppiumServer(answers={"getSession": {"value": {"capabilities": caps}}})
+    drv = appium_driver(monkeypatch, srv, caps)
+    drv.start_session()
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, name, event_sdk=None: InstanceFallback([appium_driver(monkeypatch, srv, caps)])),
+    )
+    sid_det = manager.create_session(
+        Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": caps}}],
+            execution_output_path=str(tmp_path / "out-det"),
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    manager.sessions[sid_det].driver = InstanceFallback([drv])
+    manager.migrate_session(sid_det)
+    srv.answers["get_window_size"] = MaxRetryError(
+        pool=None,  # type: ignore[arg-type]
+        url="http://appium.test:4723/session/session-1/window/rect",
+        reason=NewConnectionError(None, "down"),  # type: ignore[arg-type]
+    )
+    srv.answers["getSession"] = RuntimeError("down")
+    with TestClient(expose_api.app) as client:
+        assert client.delete(f"/v1/sessions/{sid_det}/stop").status_code == 503
+        assert store.get_state(sid_det) is not None
+        srv.answers.pop("get_window_size", None)
+        srv.answers["getSession"] = {"value": {"capabilities": caps}}
+        assert client.delete(f"/v1/sessions/{sid_det}/stop").status_code == 200
+        assert store.get_state(sid_det) is None
+
+
+def test_workspace_and_event_stream_cancellation_and_stop_safety(tmp_path, monkeypatch):
+    store = InMemorySessionStore()
+    manager = SessionManager(store=store, instance_id="inst-stream")
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    sid = manager.create_session(Config(execution_output_path=str(tmp_path / "out")), None, None, None, None)
+    s1 = manager.sessions[sid]
+
+    capture_started = asyncio.Event()
+    release_capture = asyncio.Event()
+
+    async def _slow_gather(_s, include_source=False, filter_config=None):
+        capture_started.set()
+        await release_capture.wait()
+        return {"screenshot": "x", "elements": [], "screenshot_failed": False}
+
+    monkeypatch.setattr(expose_api, "_gather_workspace_data", _slow_gather)
+
+    async def _exercise_workspace_stop():
+        gen = expose_api.workspace_generator(s1, 0.0)
+        task = asyncio.create_task(anext(gen))
+        await capture_started.wait()
+        manager.terminate_session(sid)
+        release_capture.set()
+        with pytest.raises(StopAsyncIteration):
+            await task
+        assert store.get_state(sid) is None
+
+    asyncio.run(_exercise_workspace_stop())
+
+    sid2 = manager.create_session(Config(execution_output_path=str(tmp_path / "out2")), None, None, None, None)
+    orig = manager.get_session(sid2)
+    assert orig is not None
+    exported2 = manager.export_state(sid2)
+    poll_entered = asyncio.Event()
+    real_poll = expose_api._poll_session_event
+
+    async def _spy_poll(cur_session, poll_timeout):
+        poll_entered.set()
+        return await real_poll(cur_session, poll_timeout)
+
+    monkeypatch.setattr(expose_api, "_poll_session_event", _spy_poll)
+
+    async def _exercise_event_cancel():
+        gen = expose_api.event_generator(orig)
+        await orig.event_queue.put({"status": "RUNNING"})
+        await anext(gen)
+        assert orig.active_streams == 1
+
+        manager.terminate_session(sid2)
+        manager.create_session_from_state(exported2)
+        replacement = manager.get_session(sid2)
+        assert replacement is not None
+        assert replacement is not orig
+
+        poll_entered.clear()
+        task = asyncio.create_task(anext(gen))
+        await poll_entered.wait()
+        assert orig.active_streams == 0
+        assert replacement.active_streams == 1
+        task.cancel()
+        cancelled_payload = await task
+        assert "CANCELLED" in cancelled_payload["data"]
+        await gen.aclose()
+        assert orig.active_streams == 0
+        assert replacement.active_streams == 0
+
+    asyncio.run(_exercise_event_cancel())
+
+
+def test_stop_vs_same_id_import_preserves_replacement_and_cleans_failed_rehydrate(tmp_path, monkeypatch):
+    terminate_started = threading.Event()
+    release_terminate = threading.Event()
+
+    class _SlowTerminateDriver(_DummyDriver):
+        def terminate(self):
+            terminate_started.set()
+            release_terminate.wait(timeout=2.0)
+            super().terminate()
+
+    store = InMemorySessionStore()
+    manager = SessionManager(store=store, instance_id="inst-race")
+    sid = manager.create_session(Config(execution_output_path=str(tmp_path / "out")), None, None, None, None)
+    manager.sessions[sid].driver = InstanceFallback([_SlowTerminateDriver(migratable=False)])
+
+    import_state = SessionState(
+        session_id=sid,
+        status=SessionStatus.DETACHED,
+        config=Config(execution_output_path=str(tmp_path / "out2")).model_dump(),
+        elements=ElementData(elements={"kept": ["yes"]}),
+    )
+
+    t_stop = threading.Thread(target=manager.terminate_session, args=(sid,))
+    t_import = threading.Thread(target=manager.create_session_from_state, args=(import_state,))
+    t_stop.start()
+    assert terminate_started.wait(timeout=2.0)
+    t_import.start()
+    release_terminate.set()
+    t_stop.join(timeout=2.0)
+    t_import.join(timeout=2.0)
+
+    assert not t_stop.is_alive()
+    assert not t_import.is_alive()
+    assert store.get_state(sid) is not None
+    assert manager.get_session(sid) is not None
+
+    class _FailSaveOnceStore(InMemorySessionStore):
+        fail_save = False
+
+        def save_state(self, state: SessionState) -> None:
+            if self.fail_save:
+                raise RuntimeError("store offline")
+            super().save_state(state)
+
+    fail_store = _FailSaveOnceStore()
+    m_fail = SessionManager(store=fail_store, instance_id="inst-fail-save")
+    drv_reattach = _NamedDummyDriver("appium", "h-live", migratable=True)
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, name, event_sdk=None: InstanceFallback([drv_reattach])),
+    )
+    detached_state = SessionState(
+        session_id="sid-fail-save",
+        status=SessionStatus.DETACHED,
+        config=Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "http://127.0.0.1/appium"}}],
+            execution_output_path=str(tmp_path / "out3"),
+        ).model_dump(),
+    )
+    detached_state.driver_binding.migratable = True
+    detached_state.driver_binding.driver_name = "appium"
+    detached_state.driver_binding.reattach_params = {"reattach_handle": "h-live", "endpoint": "http://127.0.0.1/appium"}
+    fail_store.save_state(detached_state)
+    fail_store.fail_save = True
+    with pytest.raises(RuntimeError):
+        m_fail.get_or_rehydrate("sid-fail-save")
+    assert drv_reattach.detached is True
+    assert drv_reattach.terminated is False
+    assert "sid-fail-save" not in m_fail.sessions
+
+
+def test_bounded_template_pack_invalid_base64_and_malformed_drivers(tmp_path, monkeypatch):
+    manager = SessionManager(instance_id="inst-tpl")
+    sid = manager.create_session(Config(execution_output_path=str(tmp_path / "out")), None, None, None, None)
+
+    exact_file = tmp_path / "exact.bin"
+    with open(exact_file, "wb") as f:
+        f.truncate(MAX_INLINE_TEMPLATE_BYTES)
+    manager.sessions[sid].inline_templates["exact"] = str(exact_file)
+    exported = manager.export_state(sid)
+    assert "exact" in exported.inline_templates_b64
+
+    huge_file = tmp_path / "huge.bin"
+    with open(huge_file, "wb") as f:
+        f.truncate(50 * 1024 * 1024)
+    manager.sessions[sid].inline_templates = {"huge": str(huge_file)}
+    with pytest.raises(OpticsError) as cap_err:
+        manager.export_state(sid)
+    assert cap_err.value.code == Code.E0503
+
+    bad_b64_state = SessionState(
+        session_id="sid-bad-b64",
+        status=SessionStatus.DETACHED,
+        config=Config(execution_output_path=str(tmp_path / "out2")).model_dump(),
+        inline_templates_b64={"bad": "!!!"},
+    )
+    with pytest.raises(OpticsError) as b64_err:
+        manager.create_session_from_state(bad_b64_state)
+    assert b64_err.value.code == Code.E0503
+
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    bad_drivers_payload = SessionState(
+        session_id="sid-bad-drivers",
+        status=SessionStatus.DETACHED,
+        config=Config(driver_sources=[{"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}}]).model_dump(),
+    ).model_dump()
+    bad_drivers_payload["driver_binding"] = {
+        "driver_name": "appium",
+        "migratable": True,
+        "reattach_params": {"reattach_handle": "h1", "__drivers__": ["not-a-dict"]},
+    }
+    with TestClient(expose_api.app) as client:
+        assert client.post("/v1/sessions/import", json=bad_drivers_payload).status_code == 400
+
+
+def test_http_lookup_error_translation_initial_workspace_frame_and_credential_auth(tmp_path, monkeypatch):
+    from optics_framework.common import http_guard
+
+    store = InMemorySessionStore()
+    manager = SessionManager(store=store, instance_id="inst-sec")
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+
+    bad_det = SessionState(
+        session_id="sid-dead-reattach",
+        status=SessionStatus.DETACHED,
+        config=Config(driver_sources=[], execution_output_path=str(tmp_path / "out")).model_dump(),
+    )
+    bad_det.driver_binding.migratable = True
+    bad_det.driver_binding.reattach_params = {"reattach_handle": "x"}
+    store.save_state(bad_det)
+
+    with TestClient(expose_api.app) as client:
+        assert client.get("/v1/sessions/sid-dead-reattach/variables").status_code == 400
+
+    class _DenyLeaseStore(InMemorySessionStore):
+        def acquire_lease(self, session_id: str, instance_id: str, ttl: float = 60.0) -> bool:
+            return False
+
+    lease_store = _DenyLeaseStore()
+    lease_store.save_state(bad_det)
+    monkeypatch.setattr(expose_api, "session_manager", SessionManager(store=lease_store, instance_id="inst-deny"))
+    with TestClient(expose_api.app) as client:
+        assert client.get("/v1/sessions/sid-dead-reattach/variables").status_code == 409
+
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    sid_ws = manager.create_session(Config(execution_output_path=str(tmp_path / "out-ws")), None, None, None, None)
+    s_ws = manager.sessions[sid_ws]
+
+    async def _fixed_gather(_s, include_source=False, filter_config=None):
+        return {"screenshot": "same", "elements": [], "screenshot_failed": False}
+
+    monkeypatch.setattr(expose_api, "_gather_workspace_data", _fixed_gather)
+
+    async def _check_initial_frame():
+        gen1 = expose_api.workspace_generator(s_ws, 0.0)
+        first_frame = await anext(gen1)
+        assert "same" in first_frame["data"]
+        await gen1.aclose()
+
+        gen2 = expose_api.workspace_generator(s_ws, 0.0)
+        restarted_frame = await anext(gen2)
+        assert "same" in restarted_frame["data"]
+        await gen2.aclose()
+
+    asyncio.run(_check_initial_frame())
+
+    from optics_framework.common.factories import DeviceFactory
+
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        staticmethod(lambda *_a, **_kw: InstanceFallback([_DummyDriver(migratable=True)])),
+    )
+    sid_cred = manager.create_session(
+        Config(
+            driver_sources=[{
+                "appium": {
+                    "enabled": True,
+                    "url": "http://127.0.0.1:4723",
+                    "capabilities": {"headers": {"Authorization": "Bearer secret"}, "storage_state": {"cookies": []}},
+                }
+            }],
+            execution_output_path=str(tmp_path / "out-cred"),
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+
+    with TestClient(expose_api.app) as client:
+        assert client.post(f"/v1/sessions/{sid_cred}/export").status_code == 401
+        assert client.post(f"/v1/sessions/{sid_cred}/migrate").status_code == 401
+        assert sid_cred in manager.sessions
+
+        monkeypatch.setenv(http_guard.ENV_API_TOKEN, "tok-123")
+        assert client.post(f"/v1/sessions/{sid_cred}/export").status_code == 401
+        headers = {"Authorization": "Bearer tok-123"}
+        resp_ok = client.post(f"/v1/sessions/{sid_cred}/export", headers=headers)
+        assert resp_ok.status_code == 200
+        assert resp_ok.json()["config"]["driver_sources"][0]["appium"]["capabilities"]["headers"]["Authorization"] == "Bearer secret"
+        assert client.post(f"/v1/sessions/{sid_cred}/migrate", headers=headers).status_code == 200
+
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    sid_url_cred = manager.create_session(
+        Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "https://user:pass@hub.example.com:4723"}}],
+            execution_output_path=str(tmp_path / "out-url-cred"),
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    with TestClient(expose_api.app) as client:
+        assert client.post(f"/v1/sessions/{sid_url_cred}/export").status_code == 401
+
+    sid_plain_url = manager.create_session(
+        Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "http://127.0.0.1:4723/wd/hub"}}],
+            execution_output_path=str(tmp_path / "out-plain-url"),
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    with TestClient(expose_api.app) as client:
+        assert client.post(f"/v1/sessions/{sid_plain_url}/export").status_code == 200
+
+
+def test_foreign_owner_conflict_routes_and_concurrent_override_isolation(tmp_path, monkeypatch):
+    import cv2
+    import httpx
+    import numpy as np
+
+    store = InMemorySessionStore()
+    owner_mgr = SessionManager(store=store, instance_id="inst-owner")
+    peer_mgr = SessionManager(store=store, instance_id="inst-peer")
+    sid = owner_mgr.create_session(
+        Config(driver_sources=[], execution_output_path=str(tmp_path / "out-owner")),
+        None,
+        None,
+        None,
+        None,
+    )
+
+    with pytest.raises(SessionOwnedElsewhere):
+        peer_mgr.terminate_session(sid)
+    assert store.get_state(sid) is not None
+
+    monkeypatch.setattr(expose_api, "session_manager", peer_mgr)
+    with TestClient(expose_api.app) as client:
+        assert client.delete(f"/v1/sessions/{sid}/stop").status_code == 409
+
+    snapshot = owner_mgr.export_state(sid)
+
+    class _ConflictStore(InMemorySessionStore):
+        def acquire_lease(self, session_id: str, instance_id: str, ttl: float = 60.0) -> bool:
+            return False
+
+    conflict_store = _ConflictStore()
+    conflict_store.save_state(snapshot)
+    conflict_mgr = SessionManager(store=conflict_store, instance_id="inst-conflict")
+
+    def _raise_owned(_session_id: str) -> SessionState:
+        raise SessionOwnedElsewhere(sid)
+
+    monkeypatch.setattr(conflict_mgr, "export_state", _raise_owned)
+    monkeypatch.setattr(expose_api, "session_manager", conflict_mgr)
+    with TestClient(expose_api.app) as client:
+        assert client.post(f"/v1/sessions/{sid}/export").status_code == 409
+        assert client.post(f"/v1/sessions/{sid}/migrate").status_code == 409
+        assert client.post("/v1/sessions/import", json=snapshot.model_dump(mode="json")).status_code == 409
+
+    action_mgr = SessionManager(store=InMemorySessionStore(), instance_id="inst-act")
+    action_sid = action_mgr.create_session(
+        Config(driver_sources=[], execution_output_path=str(tmp_path / "out-act")),
+        None,
+        None,
+        None,
+        None,
+    )
+    action_session = action_mgr.sessions[action_sid]
+    loop = asyncio.new_event_loop()
+    loop.close()
+    action_session.runtime.event_loop = loop
+    action_session.close_event_stream()
+
+    observed_overrides: list[tuple[str, bytes]] = []
+
+    def _slow_kw(name: str = "") -> str:
+        resolved = action_session._template_resolver.get_template_path(name)
+        assert resolved is not None
+        observed_overrides.append((name, pathlib.Path(resolved).read_bytes()))
+        return name
+
+    class _FakeKeywords:
+        class _FakeActionKeyword:
+            def _start_popup_run(self) -> None:
+                return None
+
+        action_keyword = _FakeActionKeyword()
+        keyword_map = {"slow_kw": _slow_kw}
+
+    monkeypatch.setattr(expose_api, "session_manager", action_mgr)
+    monkeypatch.setattr(expose_api, "build_keywords", lambda _s: _FakeKeywords())
+
+    raw_png = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()
+    png_b64 = base64.b64encode(raw_png).decode("ascii")
+
+    async def _run_concurrent() -> tuple[httpx.Response, httpx.Response, list[str]]:
+        a_entered = asyncio.Event()
+        release_a = asyncio.Event()
+
+        async def _gated_exec(engine, s_id, kw, params, method):
+            key = params[0]
+            assert list(action_session.request_template_overrides.keys()) == [key]
+            if key == "tpl_a":
+                a_entered.set()
+                await release_a.wait()
+            return await asyncio.to_thread(method, *params)
+
+        monkeypatch.setattr(expose_api, "_execute_keyword_with_fallback", _gated_exec)
+        transport = httpx.ASGITransport(app=expose_api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            task_a = asyncio.create_task(
+                ac.post(
+                    f"/v1/sessions/{action_sid}/action",
+                    json={"mode": "keyword", "keyword": "slow_kw", "params": ["tpl_a"], "template_images": {"tpl_a": png_b64}},
+                )
+            )
+            await a_entered.wait()
+            task_b = asyncio.create_task(
+                ac.post(
+                    f"/v1/sessions/{action_sid}/action",
+                    json={"mode": "keyword", "keyword": "slow_kw", "params": ["tpl_b"], "template_images": {"tpl_b": png_b64}},
+                )
+            )
+            await asyncio.wait({task_b}, timeout=0)
+            while_b_waiting = list(action_session.request_template_overrides.keys())
+            release_a.set()
+            resp_a, resp_b = await asyncio.gather(task_a, task_b)
+            return resp_a, resp_b, while_b_waiting
+
+    resp_a, resp_b, while_b_waiting = asyncio.run(_run_concurrent())
+    assert resp_a.status_code == 200, resp_a.text
+    assert resp_b.status_code == 200, resp_b.text
+    assert while_b_waiting == ["tpl_a"]
+    assert observed_overrides == [("tpl_a", raw_png), ("tpl_b", raw_png)]
+    assert action_session.request_template_overrides == {}

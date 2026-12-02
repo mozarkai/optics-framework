@@ -93,15 +93,27 @@ def test_detach_and_strict_reattach_rebinds_without_creating_new_session(monkeyp
     params = driver_a.get_reattach_params()
     driver_a.detach()
 
+    from appium import webdriver as appium_webdriver
+
     driver_b = appium_driver(
         monkeypatch,
         server,
         {"platformName": "Android", "appium:appPackage": "in.app"},
     )
+    seen_executors: list[str] = []
+    base_remote = server.remote
+
+    class _RecordingRemote(base_remote):
+        def __init__(self, command_executor=None, *args, **kwargs):
+            seen_executors.append(command_executor)
+            super().__init__(command_executor=command_executor, *args, **kwargs)
+
+    monkeypatch.setattr(appium_webdriver, "Remote", _RecordingRemote)
     reattached_endpoint = "http://remote-appium.test:4725"
     params["endpoint"] = reattached_endpoint
     driver_b.reattach(params, strict=True)
 
+    assert seen_executors == [reattached_endpoint]
     assert server.sessions == 1
     assert driver_b.get_driver_session_id() == sid
     assert driver_b.ui_helper is not None
@@ -163,3 +175,29 @@ def test_reattach_dead_or_unreachable_session_fails_closed(monkeypatch, answers)
     driver.reattach(params, strict=False)
     assert driver.driver is None
     assert server.sessions == 0
+
+
+def test_reattach_unrecognized_probe_failures_fail_closed_unless_get_session_confirms_alive(monkeypatch):
+    from selenium.common.exceptions import WebDriverException
+
+    unverified_server = AppiumServer(
+        answers={
+            "getSession": RuntimeError("unsupported"),
+            "get_window_size": WebDriverException("unknown command: window rect"),
+        }
+    )
+    drv_fail = appium_driver(monkeypatch, unverified_server, ANDROID_CAPS)
+    with pytest.raises(OpticsError) as exc_info:
+        drv_fail.reattach({"reattach_handle": "sess-1", "endpoint": "http://appium.test:4723"}, strict=True)
+    assert exc_info.value.code == Code.E0105
+    assert drv_fail.driver is None
+
+    verified_server = AppiumServer(
+        answers={
+            "getSession": {"value": {"capabilities": {"platformName": "Android"}}},
+            "get_window_size": WebDriverException("unknown command: window rect"),
+        }
+    )
+    drv_ok = appium_driver(monkeypatch, verified_server, ANDROID_CAPS)
+    drv_ok.reattach({"reattach_handle": "sess-1", "endpoint": "http://appium.test:4723"}, strict=True)
+    assert drv_ok.get_driver_session_id() == "sess-1"
