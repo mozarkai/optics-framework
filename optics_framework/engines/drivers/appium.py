@@ -38,7 +38,7 @@ from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common import utils
-from optics_framework.common.utils import SpecialKey
+from optics_framework.common.utils import SpecialKey, redact_url
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_fields, tv_page_source
@@ -2295,3 +2295,44 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    # the Appium server holds the session, so any process that reaches the same server can attach to it
+    supports_session_migration = True
+    REATTACH_HANDLE = "reattach_handle"
+
+    def get_reattach_params(self) -> Dict[str, Any]:
+        session_id = self.get_session_id()
+        if not session_id:
+            raise OpticsError(Code.E0101, message="There is no live Appium session to hand over.")
+        # the server URL stays in the session's driver config: it can carry credentials, and the handle is enough
+        return {self.REATTACH_HANDLE: session_id}
+
+    def reattach(self, params: Dict[str, Any]) -> str:
+        session_id = params.get(self.REATTACH_HANDLE)
+        if not isinstance(session_id, str) or not session_id:
+            raise OpticsError(Code.E0104, message=f"Reattach needs the '{self.REATTACH_HANDLE}' of a live Appium session.")
+        held = self.get_session_id()
+        if held == session_id:
+            return session_id
+        if held:
+            # attaching quits the session this driver holds, which may be the one a test is still running on
+            raise OpticsError(Code.E0102, message=f"This driver still holds Appium session {held}; detach it first.")
+        self.attach_to_session(session_id, executor_url=self.appium_server_url)
+        # attaching sends nothing to the server, so ask it whether the session still lives before taking it on
+        if not self._is_session_alive():
+            self.driver = None
+            raise OpticsError(
+                Code.E0102,
+                message=f"Appium session {session_id} is gone from {redact_url(self.appium_server_url)}; "
+                        "no new session was started in its place.",
+            )
+        internal_logger.info("Reattached to Appium session %s.", session_id)
+        return session_id
+
+    def detach(self) -> None:
+        """Drop this client and keep the session on the server; Appium ends it after its ``newCommandTimeout``."""
+        if self.driver is None:
+            return
+        internal_logger.info("Detached from Appium session %s; it stays open on the server.", self.get_session_id())
+        self.driver = None
+        self.event_sdk.send_all_events()

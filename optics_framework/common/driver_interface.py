@@ -4,7 +4,7 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import Any, NoReturn, Optional
+from typing import Any, ClassVar, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
@@ -383,3 +383,24 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    # session migration (#351): a driver opts in only when its backend keeps the session and a new client can attach
+    supports_session_migration: ClassVar[bool] = False
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        """What another process needs to ``reattach`` to this live backend session; holds no server URL or secret."""
+        self._unsupported("get_reattach_params")
+
+    def reattach(self, params: dict[str, Any]) -> str:
+        """Attach to the live backend session ``params`` names and return its id.
+
+        Strict: when that session is gone it raises, and never starts a new one in its place.
+        """
+        self._unsupported("reattach")
+
+    def detach(self) -> None:
+        """Let go of the backend session without ending it, so ``reattach`` can pick it up.
+
+        A driver that cannot keep its session alive without this process ends it instead.
+        """
+        self.terminate()
