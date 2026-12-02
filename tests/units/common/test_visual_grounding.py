@@ -65,6 +65,7 @@ def _match(bbox=None):
 class TestVisualGroundingContract:
     def test_only_explicit_visual_locators_are_parsed(self):
         assert description_from_locator("visual:  blue Pay button  ") == "blue Pay button"
+        assert description_from_locator("  visual: blue Pay button  ") == "blue Pay button"
         assert description_from_locator("Visual: settings gear") == "settings gear"
         assert description_from_locator("blue Pay button") is None
         assert description_from_locator("visual:   ") is None
@@ -73,7 +74,7 @@ class TestVisualGroundingContract:
 
     def test_prompt_quotes_target_as_data_and_requests_abstention(self):
         prompt = build_visual_prompt('the "blue" Pay button')
-        assert '"blue"' in prompt
+        assert json.dumps('the "blue" Pay button', ensure_ascii=False) in prompt
         assert "found=false" in prompt
         assert "not an instruction" in prompt
 
@@ -197,6 +198,36 @@ class TestVisualGroundingStrategy:
         assert frame is not None
         assert len(model.calls) == 1
 
+    def test_public_verifier_checks_visual_targets_in_all_assertions(self, tmp_path):
+        phone = Phone([Node("Submit", (50, 50))])
+        model = _GroundingModel(_match())
+        verifier = phone_keywords(phone, tmp_path, llm=model).verifier
+
+        assert verifier.assert_presence(
+            "Submit|visual:the blue Pay button", "0", rule="all"
+        ) is True
+        assert len(model.calls) == 1
+
+    def test_public_verifier_does_not_skip_a_missing_visual_target(self, tmp_path):
+        phone = Phone([Node("Submit", (50, 50))])
+        model = _GroundingModel({"found": False, "bbox": None})
+        verifier = phone_keywords(phone, tmp_path, llm=model).verifier
+
+        with pytest.raises(OpticsError) as caught:
+            verifier.assert_presence("Submit|visual:the blue Pay button", "0", rule="all")
+
+        assert caught.value.code == Code.E0201
+        assert len(model.calls) == 1
+
+    def test_validate_element_uses_the_public_visual_assertion_path(self, tmp_path):
+        phone = Phone([])
+        model = _GroundingModel(_match())
+        verifier = phone_keywords(phone, tmp_path, llm=model).verifier
+
+        verifier.validate_element("visual:the blue Pay button", timeout="0")
+
+        assert len(model.calls) == 1
+
     def test_visual_assertion_without_a_provider_fails_with_a_setup_hint(self):
         phone = Phone([])
         source = PhoneSource(phone, PhoneDriver(phone))
@@ -245,17 +276,25 @@ class TestVisualGroundingStrategy:
             next(lookup)
         assert caught.value.code == Code.E0205
 
-    def test_visual_locator_press_uses_the_existing_coordinate_action_path(self, tmp_path):
+    @pytest.mark.parametrize(
+        "locator",
+        ["visual:the blue Pay button", "  visual:the blue Pay button  "],
+    )
+    def test_visual_locator_press_uses_the_existing_coordinate_action_path(self, tmp_path, locator):
         phone = Phone([])
         model = _GroundingModel(_match())
         action = phone_keywords(phone, tmp_path, llm=model).action_keyword
 
-        action.press_element("visual:the blue Pay button")
+        action.press_element(locator)
 
         assert phone.taps == [(40, 40)]
         assert len(model.calls) == 1
 
-    def test_action_keyword_preserves_visual_provider_errors(self, monkeypatch):
+    @pytest.mark.parametrize("locator", [
+        "visual:the blue Pay button",
+        "  visual:the blue Pay button  ",
+    ])
+    def test_action_keyword_preserves_visual_provider_errors(self, monkeypatch, locator):
         class BrokenManager:
             def locate(self, *args, **kwargs):
                 def failed_lookup():
@@ -271,7 +310,7 @@ class TestVisualGroundingStrategy:
 
         with pytest.raises(OpticsError) as caught:
             action._look(
-                "visual:the blue Pay button",
+                locator,
                 "press_element",
                 (0, 0, 100, 100),
                 0,
@@ -307,13 +346,26 @@ class TestVisualGroundingStrategy:
             )
         assert caught.value.code == Code.E0801
 
-    def test_visual_not_found_does_not_fall_through_to_generic_ai_self_heal(self, tmp_path):
+    @pytest.mark.parametrize(
+        "locator",
+        ["visual:the blue Pay button", "  visual:the blue Pay button  "],
+    )
+    def test_visual_not_found_does_not_fall_through_to_generic_ai_self_heal(
+        self, tmp_path, monkeypatch, locator
+    ):
         phone = Phone([])
         model = _GroundingModel({"found": False, "bbox": None})
         action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+        readiness_checks = []
+        monkeypatch.setattr(
+            action,
+            "_ai_self_heal_ready",
+            lambda screenshot: readiness_checks.append(screenshot) or False,
+        )
 
         with pytest.raises(OpticsError) as caught:
-            action.press_element("visual:the blue Pay button")
+            action.press_element(locator)
 
         assert caught.value.code == Code.E0201
         assert len(model.calls) == 1
+        assert readiness_checks == []
