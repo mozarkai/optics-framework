@@ -16,7 +16,7 @@ from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import categorize_test_cases, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -67,6 +67,8 @@ _PYTEST_RESERVED = frozenset(
      "EXECUTION_OUTPUT_PATH"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_ROBOT_SETUP = "Setup Optics"
+_ROBOT_QUIT = "Quit Optics"
 _ROBOT_CONTROL_WORDS = frozenset(
     {"FOR", "END", "IF", "ELSE", "ELSE IF", "WHILE", "TRY", "EXCEPT", "FINALLY", "BREAK", "CONTINUE", "RETURN", "VAR", "GROUP"}
 )
@@ -342,21 +344,52 @@ class RobotGenerator(TestFrameworkGenerator):
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
         popup = _popup_modules(modules, elements, config)
+        suite_setup, suite_teardown, case_setup, case_teardown, regular_cases = categorize_test_cases(test_cases)
+        shared_session = bool(suite_setup or suite_teardown)
+        settings = self._fixture_settings(suite_setup, suite_teardown, case_setup, case_teardown, bool(regular_cases))
         code_parts = [
-            self._generate_header(),
+            self._generate_header(settings),
             self._generate_variables(elements, keys, config, popup),
-            self._generate_test_cases(test_cases),
+            self._generate_test_cases(regular_cases or ({"Suite lifecycle": ["BuiltIn.No Operation"]} if shared_session else {})),
             self._generate_keywords(modules, keys, popup),
         ]
         return "\n".join(code_parts)
 
-    def _generate_header(self) -> str:
+    def _fixture_settings(self, suite_setup, suite_teardown, case_setup, case_teardown, has_cases: bool) -> list[str]:
+        settings = []
+        shared_session = bool(suite_setup or suite_teardown)
+        if shared_session:
+            settings.extend((
+                self._fixture_setting("Suite Setup", [_ROBOT_SETUP, *(suite_setup[1] if suite_setup else [])]),
+                self._fixture_setting("Suite Teardown", [*(suite_teardown[1] if suite_teardown else []), _ROBOT_QUIT]),
+            ))
+        if has_cases:
+            before = [] if shared_session else [_ROBOT_SETUP]
+            after = [] if shared_session else [_ROBOT_QUIT]
+            if case_setup:
+                before.extend(case_setup[1])
+            if case_teardown:
+                after[:0] = case_teardown[1]
+            settings.extend(self._fixture_setting(label, calls) for label, calls in (
+                ("Test Setup", before), ("Test Teardown", after),
+            ) if calls)
+        return settings
+
+    @staticmethod
+    def _fixture_setting(label: str, calls: list[str]) -> str:
+        cells = [r"\AND" if call == "AND" else _robot_cell(call) for call in calls]
+        if len(cells) > 1:
+            cells.insert(0, "BuiltIn.Run Keywords")
+        return "    ".join([label, *cells])
+
+    def _generate_header(self, settings: list[str]) -> str:
         return "\n".join(
             [
                 "*** Settings ***",
                 "Library    optics_framework.optics.Optics",
                 "Library    Collections",
                 "Library    optics_framework.common.utils",
+                *settings,
                 "",
             ]
         )
@@ -405,9 +438,7 @@ class RobotGenerator(TestFrameworkGenerator):
         lines = ["*** Test Cases ***"]
         for test_case_name, module_names in test_cases.items():
             lines.append(_robot_cell(str(test_case_name)))
-            lines.append("    [Setup]    Setup Optics")
             lines.extend(f"    {_robot_cell(str(module_name))}" for module_name in module_names)
-            lines.append("    [Teardown]    Quit Optics")
             lines.append("")
         return "\n".join(lines)
 
@@ -427,13 +458,13 @@ class RobotGenerator(TestFrameworkGenerator):
     def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any]) -> str:
         lines = [
             "*** Keywords ***",
-            "Setup Optics",
+            _ROBOT_SETUP,
             "    ${config}=    BuiltIn.Evaluate    json.loads($OPTICS_CONFIG_JSON)    modules=json",
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._popup_setup() if popup else []),
             "",
-            "Quit Optics",
+            _ROBOT_QUIT,
             "    Quit",
             "",
         ]

@@ -16,6 +16,7 @@ import pytest
 playwright_api = pytest.importorskip("playwright.async_api")
 
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.helper.generate import generate_test_file  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -134,6 +135,21 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
+
+
+def test_generated_robot_runs_suite_setup_for_a_selected_case(tmp_path):
+    pytest.importorskip("robot")
+    project = _project(tmp_path, ["Assert Presence,Sign in,3"])
+    generate_test_file(project, framework="robot", output_filename="exported.robot")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "robot", "--test", "Shop", "--log", "NONE", "--report", "NONE",
+         "generated/Tests/exported.robot"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 test, 1 passed" in result.stdout
 
 
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
