@@ -110,6 +110,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.gestures = []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -158,6 +159,10 @@ def _attr(value):
     return f'"{escape(value, {chr(34): "&quot;"})}"'
 
 
+def _at(target):
+    return tuple(target) if isinstance(target, tuple) else target.at
+
+
 def _box(node):
     return (node.at[0] - 5, node.at[1] - 5), (node.at[0] + 5, node.at[1] + 5)
 
@@ -195,6 +200,18 @@ class PhoneDriver(DriverInterface):
 
     def swipe_percentage(self, x_percentage, y_percentage, direction, swipe_percentage, event_name=None):
         self.phone.swipes.append((x_percentage, y_percentage, direction, swipe_percentage))
+
+    def long_press(self, target, duration_s, event_name=None):
+        self._name(event_name)
+        self.phone.gestures.append(("long press", _at(target), duration_s))
+
+    def drag(self, source, destination, hold_s, duration_s, event_name=None):
+        self._name(event_name)
+        self.phone.gestures.append(("drag", _at(source), _at(destination), hold_s, duration_s))
+
+    def pinch(self, target, scale, event_name=None):
+        self._name(event_name)
+        self.phone.gestures.append(("pinch", _at(target), scale))
 
     def get_text_element(self, element):
         if not element.readable:

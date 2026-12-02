@@ -196,6 +196,8 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 MAX_REPEAT = 100
 _MAX_SCREEN_PX = 16_384
+_MAX_GESTURE_S = 60
+_MIN_PINCH_SCALE = 0.1
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -223,6 +225,25 @@ def _offset(value: Any, name: str) -> int:
 
 def _percent(value: Any, name: str, parse: Callable[[Any], Any] = float) -> Any:
     return _bounded(value, name, 0, 100, parse)
+
+
+def _seconds(value: Any, name: str) -> float:
+    return _bounded(value, name, 0, _MAX_GESTURE_S, float)
+
+
+def _pinch_scale(value: Any) -> float:
+    try:
+        scale = float(value)
+    except (TypeError, ValueError):
+        scale = None
+    if scale is None or not _MIN_PINCH_SCALE <= scale <= 1 / _MIN_PINCH_SCALE or scale == 1:
+        raise OpticsError(
+            Code.E0403,
+            message=f"'scale' must be a number from {_MIN_PINCH_SCALE} to {1 / _MIN_PINCH_SCALE} other than 1, "
+                    f"got '{str(value)[:20]}'",
+            hint="Above 1 spreads the fingers (zoom in), below 1 brings them together (zoom out).",
+        )
+    return scale
 
 
 HEAL_GUIDE = HealGuide(
@@ -1286,6 +1307,91 @@ class ActionKeyword:
         )
 
     # Text input actions
+    # Gestures
+    def long_press_element(self, element: str, duration: str = "1", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
+                           aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None) -> None:
+        """
+        Touch an element and hold it, as a person does to open a context menu or pick up a list item.
+
+        :param element: The element to hold (text, xpath or image).
+        :param duration: Seconds to hold before lifting (0-60).
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the long press.
+        """
+        hold_s = _seconds(duration, "duration")
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"Long pressing '{element}' for {hold_s}s")
+            self.driver.long_press(located, hold_s, event_name=event_name)
+
+        self._locate_and_act(
+            element, "long_press_element", act, (duration,),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def drag_element_to_element(self, element: str, destination: str, hold: str = "0.5", duration: str = "1",
+                                index: str = "0", destination_index: str = "0", event_name: Optional[str] = None) -> None:
+        """
+        Drag an element onto another one, as a person reorders a list or drops a card into a column.
+
+        The finger starts on ``element`` and lifts on ``destination``, so the step still works when the layout moves.
+
+        :param element: The element to pick up (text, xpath or image).
+        :param destination: The element to drop it on (text, xpath or image).
+        :param hold: Seconds to hold before moving, which a list needs to pick an item up (0-60).
+        :param duration: Seconds the move takes (0-60).
+        :param index: Index of the element if multiple matches are found.
+        :param destination_index: Index of the destination if multiple matches are found.
+        :param event_name: The event triggering the drag.
+        """
+        hold_s, move_s = _seconds(hold, "hold"), _seconds(duration, "duration")
+        drop_at = self._first_located(destination, "drag_element_to_element", destination_index)
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"Dragging '{element}' to '{destination}'")
+            self.driver.drag(located, drop_at, hold_s, move_s, event_name=event_name)
+
+        self._locate_and_act(element, "drag_element_to_element", act, (destination, hold, duration), index=index)
+
+    def pinch_element(self, element: str, scale: str = "2", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
+                      aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None) -> None:
+        """
+        Pinch with two fingers on an element, as a person zooms a map or a photo.
+
+        :param element: The element to pinch (text, xpath or image).
+        :param scale: How far the fingers' distance changes: above 1 spreads them (zoom in), below 1 brings them
+            together (zoom out). From 0.1 to 10.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        """
+        factor = _pinch_scale(scale)
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"Pinching '{element}' by {factor}")
+            self.driver.pinch(located, factor, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (scale,),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def _first_located(self, element: str, func_name: str, index: str) -> Any:
+        """Where the first strategy that finds ``element`` places it; E0201 when none does."""
+        self.strategy_manager.require_screen()
+        results, _ = self._look(element, func_name, (0, 0, 100, 100), int(index), False)
+        try:
+            return next(iter(results)).value
+        except OpticsError as e:
+            raise _not_located(element, e) from e
+
     def enter_text(self, element: str, text: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                    aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:
         """

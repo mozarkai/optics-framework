@@ -314,6 +314,19 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    # A gesture target is an ``(x, y)`` point on the screen or an element handle this driver's sources return.
+    def long_press(self, target: Any, duration_s: float, event_name: Optional[str] = None) -> None:
+        """Touch ``target`` and hold it for ``duration_s`` seconds before lifting."""
+        self._unsupported("long_press")
+
+    def drag(self, source: Any, destination: Any, hold_s: float, duration_s: float, event_name: Optional[str] = None) -> None:
+        """Touch ``source``, hold it for ``hold_s`` seconds, move to ``destination`` over ``duration_s`` seconds and lift."""
+        self._unsupported("drag")
+
+    def pinch(self, target: Any, scale: float, event_name: Optional[str] = None) -> None:
+        """Move two fingers on ``target`` apart (``scale`` above 1, zoom in) or together (below 1, zoom out) by ``scale``."""
+        self._unsupported("pinch")
+
     def device_platform(self) -> Optional[str]:
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None

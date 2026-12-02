@@ -27,6 +27,14 @@ class Element:
                                         self.node.get("bounds").strip("[]").split("]["))
         return {"x": left, "y": top, "width": right - left, "height": bottom - top}
 
+    @property
+    def location(self):
+        return {key: self.rect[key] for key in ("x", "y")}
+
+    @property
+    def size(self):
+        return {key: self.rect[key] for key in ("width", "height")}
+
     def is_displayed(self):
         return self.node.get("displayed") != "false"
 

@@ -633,3 +633,22 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine,device", [("chromium", None), *((e, d) for e, d in TOUCH_PROFILES if e == "chromium")])
+def test_gestures_hold_reorder_and_zoom(tmp_path, engine, device):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'gestures.html').as_uri()}",
+        "Long Press Element,Hold me,1",
+        "Assert Presence,Menu opened,3",
+        "Drag Element To Element,Apples,css=#list li:last-child",
+        "Assert Presence,\"Order: Bread, Milk, Apples\",3",
+        "Drag Element To Element,Apples,Bread,0",
+        "Assert Presence,\"Order: Apples, Bread, Milk\",3",
+        "Pinch Element,css=#map,2",
+        "Assert Presence,Zoom 2.0,3",
+        "Pinch Element,css=#map,0.5",
+        "Assert Presence,Zoom 0.5,3",
+    ], config=_browser_config(engine, device))
+
+    assert run_project(project, use_printer=False) is True

@@ -31,6 +31,7 @@ from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
 from selenium.webdriver.common.actions.action_builder import ActionBuilder  # type: ignore
 from selenium.webdriver.common.actions.pointer_input import PointerInput  # type: ignore
 from selenium.webdriver.common.actions import interaction  # type: ignore
+from selenium.webdriver.common.actions.mouse_button import MouseButton  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from optics_framework.common.driver_interface import DriverInterface
@@ -44,6 +45,7 @@ from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
+from optics_framework.engines.drivers.gestures import Point, pinch_fingers
 from optics_framework.engines.drivers.appium_platforms import (
     PlatformProfile,
     get_profile,
@@ -75,6 +77,9 @@ _CDP_EXECUTE = "opticsExecuteCdp"
 # A swipe drags the content with the finger, so on a desktop the wheel turns the other way from the swipe.
 _SWIPE_WHEEL = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}
 _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+# A finger that lifts the moment it arrives can fling a list or drop an item short of its place.
+_GESTURE_REST_S = 0.1
+_PINCH_MOVE_MS = 500
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
@@ -1896,6 +1901,62 @@ class Appium(DriverInterface):
         scaled_y = int(y * screen_height / screenshot_height)
         internal_logger.debug(f"scaled values : {scaled_x, scaled_y}")
         return scaled_x, scaled_y
+
+    def _gesture_point(self, target: Any) -> Point:
+        if isinstance(target, tuple):
+            return int(target[0]), int(target[1])
+        part = self._visible_part(target)
+        return part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
+
+    def _gesture_area(self, target: Any) -> dict:
+        return self.app_area() if isinstance(target, tuple) else self._visible_part(target)
+
+    def _finger(self, actions: ActionBuilder, name: str) -> PointerInput:
+        kind = interaction.POINTER_MOUSE if self._is_desktop() else interaction.POINTER_TOUCH
+        return actions.add_pointer_input(kind, name)
+
+    @staticmethod
+    def _press_move_lift(finger: PointerInput, start: Point, end: Point, hold_s: float, move_ms: int) -> None:
+        finger.create_pointer_move(duration=0, x=start[0], y=start[1], origin="viewport")
+        finger.create_pointer_down(button=MouseButton.LEFT)
+        finger.create_pause(hold_s)
+        if end != start:
+            finger.create_pointer_move(duration=move_ms, x=end[0], y=end[1], origin="viewport")
+            finger.create_pause(_GESTURE_REST_S)
+        finger.create_pointer_up(button=MouseButton.LEFT)
+
+    def _perform_gesture(self, actions: ActionBuilder, gesture: str, event_name: Optional[str]) -> None:
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions.perform()
+        except WebDriverException as e:
+            raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug(f"Performed the {gesture}")
+
+    @supported_on(*POINTER)
+    def long_press(self, target: Any, duration_s: float, event_name: Optional[str] = None) -> None:
+        point = self._gesture_point(target)
+        actions = ActionBuilder(self._require_driver())
+        self._press_move_lift(self._finger(actions, "finger"), point, point, duration_s, 0)
+        self._perform_gesture(actions, f"long press at {point}", event_name)
+
+    @supported_on(*POINTER)
+    def drag(self, source: Any, destination: Any, hold_s: float, duration_s: float, event_name: Optional[str] = None) -> None:
+        start, end = self._gesture_point(source), self._gesture_point(destination)
+        actions = ActionBuilder(self._require_driver())
+        self._press_move_lift(self._finger(actions, "finger"), start, end, hold_s, int(duration_s * 1000))
+        self._perform_gesture(actions, f"drag from {start} to {end}", event_name)
+
+    @supported_on(*MOBILE)
+    def pinch(self, target: Any, scale: float, event_name: Optional[str] = None) -> None:
+        center = self._gesture_point(target)
+        fingers = pinch_fingers(center, self._gesture_area(target), scale)
+        actions = ActionBuilder(self._require_driver())
+        for number, (start, end) in enumerate(fingers, start=1):
+            self._press_move_lift(self._finger(actions, f"finger{number}"), start, end, 0, _PINCH_MOVE_MS)
+        self._perform_gesture(actions, f"pinch by {scale} at {center}", event_name)
 
     # action keywords
 

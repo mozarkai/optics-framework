@@ -95,3 +95,46 @@ class TestScrollUntilElementAppears:
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
+
+
+class TestGestures:
+    LIST = (Node("Apples", (50, 20)), Node("Bread", (50, 40)), Node("Bread", (50, 60)), Node("Map", (50, 85), web=True))
+
+    def test_each_gesture_reaches_the_driver_on_the_elements_it_names(self, keywords):
+        phone, action = keywords(*self.LIST)
+
+        action.long_press_element("Apples", duration="2", event_name="held")
+        action.drag_element_to_element("Apples", "Bread", destination_index="1", hold="0", duration="0.5")
+        action.pinch_element("Map", scale="0.5")
+
+        assert phone.gestures == [
+            ("long press", (50, 20), 2.0),
+            ("drag", (50, 20), (50, 60), 0.0, 0.5),
+            ("pinch", (50, 85), 0.5),
+        ]
+        assert phone.named == ["held"]
+
+    def test_a_drag_to_a_destination_that_is_not_on_the_screen_is_element_not_found(self, keywords):
+        phone, action = keywords(*self.LIST)
+
+        with pytest.raises(OpticsError) as missed:
+            action.drag_element_to_element("Apples", "Cart")
+
+        assert (missed.value.code, phone.gestures) == (Code.E0201, [])
+
+    @pytest.mark.parametrize(("keyword", "args"), [
+        pytest.param("long_press_element", {"duration": "forever"}, id="a duration that is not a number"),
+        pytest.param("long_press_element", {"duration": "61"}, id="a duration over a minute"),
+        pytest.param("drag_element_to_element", {"destination": "Bread", "hold": "-1"}, id="a negative hold"),
+        pytest.param("pinch_element", {"scale": "1"}, id="a pinch that changes nothing"),
+        pytest.param("pinch_element", {"scale": "20"}, id="a pinch past ten times"),
+        pytest.param("pinch_element", {"scale": "nan"}, id="a scale that is not a number"),
+    ])
+    def test_a_param_out_of_range_fails_before_touching_the_screen(self, keywords, keyword, args):
+        phone, action = keywords(*self.LIST)
+        gesture = getattr(action, keyword)
+
+        with pytest.raises(OpticsError) as refused:
+            gesture("Apples", **args)
+
+        assert (refused.value.code, phone.gestures) == (Code.E0403, [])

@@ -47,6 +47,7 @@ NON_VERIFYING_KEYWORDS = (
     "scroll", "scroll_from_element", "press_keycode", "sleep", "detect_and_press",
     "scroll_until_element_appears", "swipe_until_element_appears",
     "enter_text_direct", "enter_text_using_keyboard",
+    "long_press_element", "drag_element_to_element", "pinch_element",
 )
 # FlowControl is left out: its keywords need the runner's module and data context.
 KEYWORD_CLASSES = ("ActionKeyword", "AppManagement", "Verifier")

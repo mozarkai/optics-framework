@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestures</title>
+  <style>
+    body { font-family: sans-serif; margin: 16px; }
+    #hold, #list li, #map { touch-action: none; user-select: none; -webkit-user-select: none; }
+    #hold { padding: 16px; }
+    #list { list-style: none; padding: 0; width: 240px; }
+    #list li { border: 1px solid #888; margin: 4px 0; padding: 12px; }
+    #map { width: 320px; height: 240px; background: #cde; }
+  </style>
+</head>
+<body>
+  <button id="hold" type="button">Hold me</button>
+  <p id="hold-status">Not held</p>
+
+  <ul id="list">
+    <li>Apples</li>
+    <li>Bread</li>
+    <li>Milk</li>
+  </ul>
+  <p id="order"></p>
+
+  <div id="map" aria-label="Map"></div>
+  <p id="zoom">Zoom 1</p>
+
+  <script>
+    const hold = document.getElementById("hold");
+    let pressedAt = null;
+    hold.addEventListener("pointerdown", () => { pressedAt = performance.now(); });
+    hold.addEventListener("pointerup", () => {
+      const held = performance.now() - pressedAt;
+      document.getElementById("hold-status").textContent = held >= 800 ? "Menu opened" : "Short press";
+    });
+    hold.addEventListener("contextmenu", (event) => event.preventDefault());
+
+    const list = document.getElementById("list");
+    const showOrder = () => {
+      document.getElementById("order").textContent =
+        "Order: " + [...list.children].map((item) => item.textContent).join(", ");
+    };
+    let picked = null;
+    list.addEventListener("pointerdown", (event) => {
+      picked = event.target.closest("li");
+      list.setPointerCapture(event.pointerId);
+    });
+    list.addEventListener("pointerup", (event) => {
+      const onto = document.elementFromPoint(event.clientX, event.clientY)?.closest("li");
+      if (picked && onto && onto !== picked) {
+        const down = [...list.children].indexOf(onto) > [...list.children].indexOf(picked);
+        onto.insertAdjacentElement(down ? "afterend" : "beforebegin", picked);
+        showOrder();
+      }
+      picked = null;
+    });
+    showOrder();
+
+    const map = document.getElementById("map");
+    let startGap = null;
+    const gap = (touches) => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    map.addEventListener("touchstart", (event) => { if (event.touches.length === 2) startGap = gap(event.touches); });
+    map.addEventListener("touchmove", (event) => {
+      if (event.touches.length === 2 && startGap) {
+        document.getElementById("zoom").textContent = "Zoom " + (gap(event.touches) / startGap).toFixed(1);
+      }
+    });
+  </script>
+</body>
+</html>

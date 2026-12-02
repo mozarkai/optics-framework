@@ -27,6 +27,7 @@ from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.drivers.electron_app import ElectronApp
+from optics_framework.engines.drivers.gestures import pinch_fingers
 
 
 _FIELD_SELECTOR = (
@@ -1004,6 +1005,124 @@ class Playwright(DriverInterface):
             self.run(self._scroll_by(delta_y, delta_x))
             self.run(self.page.wait_for_timeout(120))
 
+
+    # =====================================================
+    # GESTURES
+    # =====================================================
+
+    # A move in steps this far apart is one the page's handlers see as a slide, not a jump.
+    _GESTURE_STEP_S = 0.02
+    _GESTURE_REST_S = 0.1
+    _PINCH_MOVE_S = 0.5
+
+    def long_press(self, target: Any, duration_s: float, event_name=None) -> None:
+        self._run_gesture("long_press", self._long_press_async(target, duration_s), duration_s, event_name)
+
+    def drag(self, source: Any, destination: Any, hold_s: float, duration_s: float, event_name=None) -> None:
+        self._run_gesture("drag", self._drag_async(source, destination, hold_s, duration_s), hold_s + duration_s, event_name)
+
+    def pinch(self, target: Any, scale: float, event_name=None) -> None:
+        self._run_gesture("pinch", self._pinch_async(target, scale), self._PINCH_MOVE_S, event_name)
+
+    def _run_gesture(self, gesture: str, coro, gesture_s: float, event_name) -> None:
+        if not self.page:
+            coro.close()
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        self.run(coro, timeout_s=self._call_budget_s(2 * self.element_timeout_s() + gesture_s))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+        internal_logger.debug(f"[Playwright] Performed {gesture}")
+
+    async def _long_press_async(self, target: Any, duration_s: float) -> None:
+        point = await self._page_point(target)
+        await self._move_fingers("long_press", [(point, point)], duration_s, 0)
+
+    async def _drag_async(self, source: Any, destination: Any, hold_s: float, duration_s: float) -> None:
+        start, end = await self._page_point(source), await self._page_point(destination)
+        await self._move_fingers("drag", [(start, end)], hold_s, duration_s)
+
+    async def _pinch_async(self, target: Any, scale: float) -> None:
+        if isinstance(target, tuple):
+            x, y = await self._page_point(target)
+            area = {"x": 0, "y": 0, **await self._viewport()}
+        else:
+            area = await self._box(target)
+            x, y = area["x"] + area["width"] / 2, area["y"] + area["height"] / 2
+        fingers = pinch_fingers((int(x), int(y)), area, scale)
+        await self._move_fingers("pinch", list(fingers), 0, self._PINCH_MOVE_S)
+
+    async def _box(self, element: Any) -> dict:
+        locator = self._as_locator(element)
+        timeout_ms = self.element_timeout_s() * 1000
+        await locator.scroll_into_view_if_needed(timeout=timeout_ms)
+        box = await locator.bounding_box(timeout=timeout_ms)
+        if box is None:
+            raise OpticsError(Code.E0401, message="The element takes no space on the page, so there is nothing to touch.")
+        return box
+
+    async def _page_point(self, target: Any) -> tuple[float, float]:
+        """Where on the page a gesture touches ``target``: a point read off a screenshot, or an element's centre."""
+        if isinstance(target, tuple):
+            x, y = target
+            # As in _press_at: Chromium places touches in page pixels, which a zoomed page's screenshot does not use.
+            if self._touch and self._setting("browser", "chromium") == "chromium":
+                zoom = await self._zoom()
+                x, y = x / zoom, y / zoom
+            return x, y
+        box = await self._box(target)
+        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+    async def _move_fingers(self, gesture: str, paths: list, hold_s: float, move_s: float) -> None:
+        """Press each finger at the start of its path, hold, slide every finger to its end over ``move_s`` and lift."""
+        if len(paths) == 1 and not self._touch:
+            return await self._move_mouse(paths[0], hold_s, move_s)
+        cdp = await self._touch_session(gesture)
+        try:
+            await self._touch_paths(cdp, paths, hold_s, move_s)
+        finally:
+            await cdp.detach()
+
+    async def _move_mouse(self, path, hold_s: float, move_s: float) -> None:
+        (x0, y0), (x1, y1) = path
+        mouse = self.page.mouse
+        await mouse.move(x0, y0)
+        await mouse.down()
+        await asyncio.sleep(hold_s)
+        if (x0, y0) != (x1, y1):
+            steps = self._steps(move_s)
+            for step in range(1, steps + 1):
+                await mouse.move(x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps)
+                await asyncio.sleep(move_s / steps)
+            await asyncio.sleep(self._GESTURE_REST_S)
+        await mouse.up()
+
+    async def _touch_session(self, gesture: str):
+        """A CDP session to send touches through: Playwright's touchscreen can only tap, and only Chromium takes raw touches."""
+        try:
+            return await self.page.context.new_cdp_session(self.page)
+        except PlaywrightError as e:
+            internal_logger.debug(f"[Playwright] No CDP session for {gesture}: {e}")
+            self._unsupported(gesture)
+
+    async def _touch_paths(self, cdp, paths: list, hold_s: float, move_s: float) -> None:
+        def touches(fraction: float) -> list[dict]:
+            return [
+                {"x": x0 + (x1 - x0) * fraction, "y": y0 + (y1 - y0) * fraction, "id": finger}
+                for finger, ((x0, y0), (x1, y1)) in enumerate(paths)
+            ]
+
+        await cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": touches(0)})
+        await asyncio.sleep(hold_s)
+        if any(start != end for start, end in paths):
+            steps = self._steps(move_s)
+            for step in range(1, steps + 1):
+                await cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": touches(step / steps)})
+                await asyncio.sleep(move_s / steps)
+            await asyncio.sleep(self._GESTURE_REST_S)
+        await cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    def _steps(self, move_s: float) -> int:
+        return max(1, round(move_s / self._GESTURE_STEP_S))
 
     # =====================================================
     # GETTERS / TERMINATION
