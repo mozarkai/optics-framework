@@ -873,11 +873,14 @@ class Playwright(DriverInterface):
         if control:
             return control
         text = (await locator.inner_text()).strip()
-        handle = await locator.element_handle()
-        try:
-            document = await handle.owner_frame() or self.page  # the caption's own frame
-        finally:
-            await handle.dispose()
+        document = self.page
+        if text:
+            handle = await locator.element_handle()
+            if handle is not None:
+                try:
+                    document = await handle.owner_frame() or self.page  # the caption's own frame
+                finally:
+                    await handle.dispose()
         for exact in (True, False) if text else ():
             labelled = document.get_by_label(text, exact=exact)
             if await labelled.count() == 1:

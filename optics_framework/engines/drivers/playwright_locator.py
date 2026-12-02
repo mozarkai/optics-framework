@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -11,13 +12,16 @@ from playwright.async_api import Error as PlaywrightError
 from optics_framework.common import poll_wait, utils
 from optics_framework.engines.drivers.playwright import Playwright
 
+_HANDLE_TIMEOUT_MS = 1000  # a framed match's handle, taken just after the match was seen
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
 # "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
 FRAME_PREFIX = "frame="
-FRAME_SEPARATOR = " >> "
-# Where a frame's viewport starts in its parent's, or null when the iframe does not show. The iframe count and
-# attributes are read in the same call, to tell later whether a parsed iframe node is this one.
+FRAME_SEPARATOR = " >> "  # how a built loc spells it; a written one may leave out the spaces
+# Where a frame's viewport starts in its parent's and the part of the iframe that shows there, or null when the
+# iframe does not render. The iframe count and attributes are read in the same call, to tell later whether a parsed
+# iframe node is this one.
 _FRAME_BOX_JS = """el => {
+    const visible = (""" + utils.VISIBLE_RECTS_JS.strip() + """)([el], true)[0];
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return null;
     const iframes = Array.from(el.ownerDocument.querySelectorAll('iframe, frame'));
@@ -30,6 +34,7 @@ _FRAME_BOX_JS = """el => {
         y: r.y + (el.clientTop + parseFloat(s.paddingTop)) * sy,
         sx,
         sy,
+        visible,
         attrs: Object.fromEntries(['id', 'name', 'src', 'title'].map((a) => [a, el.getAttribute(a) || ''])),
     };
 }"""
@@ -83,21 +88,23 @@ def _unquote(value: str) -> str | None:
 def _frame_step(element: str) -> tuple[str, str] | None:
     """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
 
-    A `` >> `` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``.
+    A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
+    escapes only inside quotes.
     """
     rest = _strip_prefix(element, FRAME_PREFIX)
     quote, escaped = None, False
     for i, ch in enumerate(rest or ""):
         if escaped:
             escaped = False
-        elif ch == "\\":
-            escaped = True
         elif quote:
+            escaped = ch == "\\"
             quote = None if ch == quote else quote
         elif ch in "\"'":
             quote = ch
-        elif rest.startswith(FRAME_SEPARATOR, i):
-            return rest[:i].strip(), rest[i + len(FRAME_SEPARATOR):].strip()
+        elif rest.startswith(">>", i):
+            frame = rest[:i].strip()
+            # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
+            return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), rest[i + 2:].strip()
     return None
 
 
@@ -129,18 +136,41 @@ def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
     return _semantic(page, element, text_kinds, exact)
 
 
-def _nth_match(locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
+def _nth_match(
+    locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
+) -> tuple[Any | None, int]:
     try:
         if not visible_only:
             count = run(locator.count())
             return (locator.nth(index) if count > index else None), count
-        flags = run(locator.evaluate_all(utils.VISIBLE_FLAGS_JS, on_screen))
+        if on_screen and framed:
+            visible = run(_shown_on_page(locator))
+        else:
+            flags = run(locator.evaluate_all(utils.VISIBLE_FLAGS_JS, on_screen))
+            visible = [i for i, shown in enumerate(flags) if shown]
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
         return None, 0  # an unparsable selector matches nothing
-    visible = [i for i, shown in enumerate(flags) if shown]
     return (locator.nth(visible[index]) if len(visible) > index else None), len(visible)
+
+
+async def _shown_on_page(locator: Any) -> list[int]:
+    """Which matches of a locator inside a frame show on the page, through every iframe around them.
+
+    A match on its own frame's screen can still be clipped by an ancestor of its iframe, or sit below the page's fold.
+    """
+    parts = await locator.evaluate_all(utils.VISIBLE_RECTS_JS, True)
+    first = next((i for i, part in enumerate(parts) if part), None)
+    if first is None:
+        return []
+    handle = await locator.nth(first).element_handle(timeout=_HANDLE_TIMEOUT_MS)
+    try:
+        frame = await handle.owner_frame()
+    finally:
+        await handle.dispose()
+    view = await frame_view(frame) if frame is not None else None
+    return [i for i, part in enumerate(parts) if view is not None and view.shows(part)]
 
 
 def find(
@@ -184,7 +214,7 @@ def _frames(page: Any, element: str) -> list[Any]:
     """Where to look for ``element``: the top document, then every frame, unless ``frame=`` names one."""
     if _frame_step(element.strip()):
         return [page]
-    # ponytail: an absent element costs a lookup per frame, so a page full of ad frames polls slower.
+    # An absent element costs a lookup per frame, so a page full of ad frames polls slower.
     return [page, *(frame for frame in page.frames if frame is not page.main_frame and not frame.is_detached())]
 
 
@@ -193,32 +223,19 @@ def _first_in_frames(
 ) -> tuple[Any | None, int]:
     count = 0
     for scope in _frames(page, element):
-        match, count = _first_match(candidates(scope, element, exact=exact), index, visible_only, on_screen, run)
-        # An element on its own frame's screen can still sit in an iframe scrolled out of the page's.
         framed = scope is not page or _frame_step(element.strip()) is not None
-        if match is not None and (not (on_screen and framed) or run(_shows_on_page(page, match))):
+        match, count = _first_match(candidates(scope, element, exact=exact), index, visible_only, on_screen, run, framed)
+        if match is not None:
             return match, count
     return None, count
 
 
-async def _shows_on_page(page: Any, locator: Any) -> bool:
-    """Whether ``locator``'s box, which Playwright maps through its iframes, meets the page's viewport."""
-    try:
-        box = await locator.bounding_box()
-        width, height = await page.evaluate("() => [innerWidth, innerHeight]")
-    except PlaywrightError as e:
-        if Playwright.is_dead_session_error(e):
-            raise
-        return False  # the frame went away
-    if box is None:
-        return False
-    return box["x"] < width and box["y"] < height and box["x"] + box["width"] > 0 and box["y"] + box["height"] > 0
-
-
-def _first_match(options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
+def _first_match(
+    options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
+) -> tuple[Any | None, int]:
     count = 0
     for locator in options:
-        match, count = _nth_match(locator, index, visible_only, on_screen, run)
+        match, count = _nth_match(locator, index, visible_only, on_screen, run, framed)
         if match is not None:
             return match, count
     return None, count
@@ -232,34 +249,78 @@ def is_visible(driver: Playwright, element: str, *, exact: bool = False) -> bool
     return find(driver, element, exact=exact, on_screen=True) is not None
 
 
+_EVERYWHERE = (-math.inf, -math.inf, math.inf, math.inf)
+_NOWHERE = (0.0, 0.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True)
+class FrameView:
+    """Where a frame's viewport starts on the page, how much one of its CSS pixels spans there, and the region of the
+    page it shows through once every iframe around it is clipped. A rotated or skewed iframe maps as unrotated."""
+
+    x: float = 0.0
+    y: float = 0.0
+    scale: tuple[float, float] = (1.0, 1.0)
+    clip: tuple[float, float, float, float] = _EVERYWHERE  # left, top, right, bottom
+
+    def on_page(self, left: float, top: float, right: float, bottom: float) -> tuple[float, float, float, float]:
+        sx, sy = self.scale
+        return self.x + left * sx, self.y + top * sy, self.x + right * sx, self.y + bottom * sy
+
+    def shows(self, part: list[float] | None) -> bool:
+        """Whether ``part``, a ``[left, top, right, bottom]`` in the frame or null, meets the region it shows through."""
+        if not part:
+            return False
+        left, top, right, bottom = self.on_page(*part)
+        return max(left, self.clip[0]) < min(right, self.clip[2]) and max(top, self.clip[1]) < min(bottom, self.clip[3])
+
+    def child(self, box: dict) -> "FrameView":
+        """The view of the frame inside an iframe of this one, from what ``_FRAME_BOX_JS`` measured on that iframe."""
+        seen = self.on_page(*box["visible"]) if box["visible"] else _NOWHERE
+        clip = (*map(max, self.clip[:2], seen[:2]), *map(min, self.clip[2:], seen[2:]))
+        x, y, _, _ = self.on_page(box["x"], box["y"], box["x"], box["y"])
+        return FrameView(x, y, (self.scale[0] * box["sx"], self.scale[1] * box["sy"]), clip)
+
+
 @dataclass
 class ShownFrame:
-    """A child frame that shows on the page; ``x``/``y`` is where its viewport starts in the page's."""
+    """A child frame whose iframe renders, and where it shows on the page."""
 
     frame: Any
     parent: Any
     index: int  # among the parent document's iframe and frame elements, in document order
     count: int  # how many iframe and frame elements the parent document held at that moment
-    x: float
-    y: float
     attrs: dict  # its id, name, src and title, to tell whether a parsed iframe node is this one
-    # How much one CSS pixel of the frame spans on the page; ponytail: a rotated or skewed iframe maps as unrotated.
-    scale: tuple[float, float] = (1.0, 1.0)
+    view: FrameView = FrameView()
 
 
 async def shown_frames(page: Any) -> list[ShownFrame]:
-    """The child frames of ``page`` that show, each after its parent; a hidden iframe hides its own frames too."""
+    """The child frames of ``page`` whose iframe renders, each after its parent; a hidden one hides its own frames."""
     shown: list[ShownFrame] = []
-    pending = [(page.main_frame, 0.0, 0.0, 1.0, 1.0)]
+    pending = [(page.main_frame, FrameView())]
     while pending:
-        parent, x, y, sx, sy = pending.pop(0)
+        parent, view = pending.pop(0)
         for frame in parent.child_frames:
             box = await on_iframe(frame, _FRAME_BOX_JS)
             if box is not None:
-                fx, fy, fsx, fsy = x + box["x"] * sx, y + box["y"] * sy, sx * box["sx"], sy * box["sy"]
-                shown.append(ShownFrame(frame, parent, box["index"], box["count"], fx, fy, box["attrs"], (fsx, fsy)))
-                pending.append((frame, fx, fy, fsx, fsy))
+                shown.append(ShownFrame(frame, parent, box["index"], box["count"], box["attrs"], view.child(box)))
+                pending.append((frame, shown[-1].view))
     return shown
+
+
+async def frame_view(frame: Any) -> FrameView | None:
+    """Where ``frame`` shows on the page, or ``None`` once an iframe on its way up is hidden or has gone."""
+    chain = []
+    while frame.parent_frame is not None:
+        chain.append(frame)
+        frame = frame.parent_frame
+    view = FrameView()
+    for child in reversed(chain):
+        box = await on_iframe(child, _FRAME_BOX_JS)
+        if box is None:
+            return None
+        view = view.child(box)
+    return view
 
 
 async def on_iframe(frame: Any, script: str) -> Any | None:

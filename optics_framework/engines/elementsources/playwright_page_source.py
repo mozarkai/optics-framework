@@ -49,7 +49,8 @@ BOUNDS_JS = r"""
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
-    const shows = (el, rect) => {
+    // [left, top, right, bottom] of the part inside every clipping ancestor and the viewport, or null.
+    const shownPart = (el, rect) => {
         let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
         for (let node = el.parentElement; node; node = node.parentElement) {
             if (window.getComputedStyle(node).overflow === 'visible') continue;
@@ -59,7 +60,7 @@ BOUNDS_JS = r"""
         }
         [top, left] = [Math.max(top, view[0]), Math.max(left, view[1])];
         [bottom, right] = [Math.min(bottom, view[2]), Math.min(right, view[3])];
-        return bottom > top && right > left;
+        return bottom > top && right > left ? [left, top, right, bottom] : null;
     };
     // What a form control holds now; a password only says that it is filled.
     const holds = (el) => {
@@ -85,9 +86,11 @@ BOUNDS_JS = r"""
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const style = window.getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none') return null;
+            const part = shownPart(el, rect);
             return {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
-                offscreen: !shows(el, rect),
+                offscreen: !part,
+                part,
                 pointer: style.cursor === 'pointer',
                 ...holds(el),
             };
@@ -276,6 +279,8 @@ def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
         try:
             tree = etree.HTML(driver.run(shown.frame.content()))
         except PlaywrightError as e:
+            if playwright_locator.Playwright.is_dead_session_error(e):
+                raise
             internal_logger.debug("[PlaywrightPageSource] Skipping a frame that went away: %s", e)
             continue
         if tree is not None:
@@ -283,8 +288,20 @@ def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
     return read
 
 
+def _on_page(view: Any, rect: Dict[str, Any]) -> Dict[str, Any]:
+    """A ``BOUNDS_JS`` rect from a frame moved onto the page, off screen unless its shown part meets where the frame
+    shows. Placed before ``_rect_to_bounds`` rounds it, so a scaled frame's bounds stay within a pixel."""
+    left, top, right, bottom = view.on_page(rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
+    placed = {"x": left, "y": top, "width": right - left, "height": bottom - top}
+    return rect | placed | {"offscreen": not view.shows(rect.get("part"))}
+
+
+# HTML parsers read an iframe's content as text, so a frame's document goes in this element right after its iframe.
+FRAME_DOCUMENT_TAG = "optics-frame"
+
+
 def html_with_frames(page: Any, tree: Any, frames: List[Tuple[Any, Any]]) -> str:
-    """The page's HTML with each frame's document inside the iframe element that shows it."""
+    """The page's HTML with each frame's body in an ``<optics-frame>`` right after the iframe that shows it."""
     documents = {page.main_frame: copy.deepcopy(tree)} | {shown.frame: copy.deepcopy(doc) for shown, doc in frames}
     # Iframe nodes are listed before any frame is put inside one, so the indexes stay those of each document.
     slots = {frame: doc.xpath(_FRAME_NODES) for frame, doc in documents.items()}
@@ -294,7 +311,11 @@ def html_with_frames(page: Any, tree: Any, frames: List[Tuple[Any, Any]]) -> str
         # An iframe added or removed changes the count, which identical attributes alone would not show.
         node = nodes[shown.index] if len(nodes) == shown.count and 0 <= shown.index < len(nodes) else None
         if node is not None and all((node.get(key) or "") == value for key, value in shown.attrs.items()):
-            node.append(documents[shown.frame])
+            holder = etree.Element(FRAME_DOCUMENT_TAG)
+            # The body, not the head: a frame's title does not show on the page.
+            holder.extend(documents[shown.frame].xpath("body | frameset") or [documents[shown.frame]])
+            holder.tail, node.tail = node.tail, None
+            node.addnext(holder)
     return etree.tostring(documents[page.main_frame], method="html", encoding="unicode")
 
 
@@ -1042,7 +1063,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.tree = None
         self.root = None
         self._frames: List[Tuple[Any, Any]] = []
-        self._scope = None  # the frame being inspected; None for the top document
+        self._shown = None  # the ShownFrame being inspected; None for the top document
 
     # ---------------------------------------------------------
     # Internal helpers
@@ -1161,28 +1182,20 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
                 if prefix is None:
                     continue  # its rows would pass for top-document rows
                 prefixes[shown.frame] = prefix
-                self.tree, self._scope = tree, shown.frame
-                entries += self._frame_elements(shown, prefixes[shown.frame], filter_config, compact)
+                self.tree, self._shown = tree, shown
+                entries += self._frame_elements(prefixes[shown.frame], filter_config, compact)
         finally:
-            self.tree, self._scope = top, None
+            self.tree, self._shown = top, None
         return entries
 
-    def _frame_elements(
-        self, shown: Any, prefix: str, filter_config: Optional[List[str]], compact: bool
-    ) -> List[Dict]:
-        """The elements of the frame being inspected, placed on the page and located through their iframe."""
+    def _frame_elements(self, prefix: str, filter_config: Optional[List[str]], compact: bool) -> List[Dict]:
+        """The elements of the frame being inspected, located through their iframe; ``_inspect_nodes`` places them."""
         try:
             entries = self._web_interactive_elements(filter_config, compact)
         except OpticsError as e:
             internal_logger.debug("[PlaywrightPageSource] Skipping a frame whose bounds lookup failed: %s", e)
             return []
-        sx, sy = shown.scale
         for entry in entries:
-            b = entry["bounds"]
-            entry["bounds"] = {
-                "x1": round(shown.x + b["x1"] * sx), "y1": round(shown.y + b["y1"] * sy),
-                "x2": round(shown.x + b["x2"] * sx), "y2": round(shown.y + b["y2"] * sy),
-            }
             if entry.get("loc"):
                 entry["loc"] = prefix + entry["loc"]
             # An xpath is only unique in its own document; callers compare rows by it and act on it without a loc.
@@ -1212,8 +1225,10 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     def _inspect_nodes(
         self, xpaths: List[Optional[str]], locate: List[Optional[str]]
     ) -> Tuple[Optional[List[Optional[Dict[str, Any]]]], List[Optional[str]]]:
-        document = self._scope or self._require_page()
+        document = self._shown.frame if self._shown else self._require_page()
         rects = self._resolve_bounds_batch(document, xpaths)
+        if rects is not None and self._shown is not None:
+            rects = [_on_page(self._shown.view, rect) if rect else rect for rect in rects]
         if rects is None or not any(locate):
             return rects, [None] * len(xpaths)
         return rects, self._suggest_locators(document, locate)
@@ -1253,7 +1268,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         :param node: Element node
         :return: Tuple of (text_value, attribute_used) or (None, None)
         """
-        document = self._scope or self._require_page()
+        document = self._shown.frame if self._shown else self._require_page()
         try:
             xpath = self._build_simple_xpath(node)
             if not xpath:

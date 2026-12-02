@@ -95,21 +95,13 @@ class TestBatchFailureDegradesGracefully:
         assert elements == []
 
 
-def _box(index=0, count=1, src=""):
-    """A frame-box read: where the iframe sits among its document's iframes, unscaled at the top left."""
-    return {"index": index, "count": count, "x": 0, "y": 0, "sx": 1, "sy": 1,
-            "attrs": {"id": "", "name": "", "src": src, "title": ""}}
-
-
 class IframeElement:
-    """The iframe element that shows a frame; ``gone`` once the iframe is removed after its box was read."""
+    """The iframe element that shows a frame; ``gone`` once the iframe is removed after the frame was listed."""
 
-    def __init__(self, box, gone):
-        self.box, self.gone = box, gone
+    def __init__(self, gone):
+        self.gone = gone
 
-    async def evaluate(self, script):
-        if script == playwright_locator._FRAME_BOX_JS:
-            return self.box
+    async def evaluate(self, _script):
         if self.gone:
             raise PlaywrightError("Element is not attached to the DOM")
         return "css=iframe"
@@ -121,12 +113,11 @@ class IframeElement:
 class ChildFrame:
     """A frame with one button; reading its content fails when ``unreadable``."""
 
-    def __init__(self, children=(), iframe_gone=False, unreadable=False, box=None):
+    def __init__(self, children=(), iframe_gone=False, unreadable=False):
         self.child_frames, self.iframe_gone, self.unreadable = children, iframe_gone, unreadable
-        self.box = box or _box()
 
     async def frame_element(self):
-        return IframeElement(self.box, self.iframe_gone)
+        return IframeElement(self.iframe_gone)
 
     async def content(self):
         if self.unreadable:
@@ -135,6 +126,10 @@ class ChildFrame:
 
     async def evaluate(self, script, xpaths):
         return _uniform_rects(script, xpaths)
+
+
+def _shown(frame, parent, index=0, count=1, src=""):
+    return playwright_locator.ShownFrame(frame, parent, index, count, {"id": "", "name": "", "src": src, "title": ""})
 
 
 _A_B = '<iframe src="a.html"></iframe><iframe src="b.html"></iframe>'
@@ -148,13 +143,15 @@ _A_B = '<iframe src="a.html"></iframe><iframe src="b.html"></iframe>'
     ('<template><iframe src="a.html"></iframe></template><iframe src="a.html"></iframe>', 0, 1, 1),
 ], ids=["unchanged", "shifted", "shifted_onto_an_identical_iframe", "after_an_iframe_in_a_template"])
 def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(iframes, live_index, live_count, holder):
-    src, page = _source(f"<html><body>{iframes}</body></html>", _uniform_rects)
-    page.main_frame.child_frames = [ChildFrame(box=_box(live_index, live_count, "a.html"))]
+    page = Page("", _uniform_rects)
+    inside = etree.HTML('<html><body><button id="inside">Inside</button></body></html>')
+    frames = [(_shown(object(), page.main_frame, live_index, live_count, "a.html"), inside)]
 
-    html, _ = src.get_page_source()
+    html = pw.html_with_frames(page, etree.HTML(f"<html><body>{iframes}</body></html>"), frames)
 
-    # Iframe content parses back as text; the holder is told by its position, since identical iframes share attributes.
-    holders = [i for i, node in enumerate(etree.HTML(html).xpath("//iframe")) if "Inside" in node.xpath("string()")]
+    # The holder is told by its position, since identical iframes share attributes.
+    iframes = etree.HTML(html).xpath("//iframe")
+    holders = [i for i, node in enumerate(iframes) if node.xpath("following-sibling::*[1][self::optics-frame]//button")]
     assert holders == ([holder] if holder is not None else [])
 
 
@@ -162,9 +159,15 @@ def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(iframes, live
     lambda: [ChildFrame(iframe_gone=True)],
     lambda: [ChildFrame(children=[ChildFrame()], unreadable=True)],
 ], ids=["iframe_removed_after_the_read", "parent_frame_left_out"])
-def test_rows_of_a_frame_without_a_frame_prefix_are_left_out(frames):
+def test_rows_of_a_frame_without_a_frame_prefix_are_left_out(monkeypatch, frames):
     src, page = _source('<html><body><button id="top">Top</button><iframe></iframe></body></html>', _uniform_rects)
     page.main_frame.child_frames = frames()
+
+    async def shown_frames(page):
+        parents = [(page.main_frame, child) for child in page.main_frame.child_frames]
+        return [_shown(child, parent) for parent, child in parents + [(c, g) for _, c in parents for g in c.child_frames]]
+
+    monkeypatch.setattr(playwright_locator, "shown_frames", shown_frames)
 
     texts = [entry["text"] for entry in src.get_interactive_elements(None)]
 

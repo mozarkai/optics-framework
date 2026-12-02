@@ -1,5 +1,4 @@
 import pytest
-from lxml import etree
 
 pytest.importorskip("playwright")
 
@@ -65,38 +64,3 @@ def test_rule_all_passes_when_every_element_shows_together(source):
     page = ChangingPage({"a"}, {"a", "b"})
     status, _ = source(page).assert_elements(["css=#a", "css=#b"], timeout=1, rule="all")
     assert (status, page.slept) == (True, [0.3])
-
-
-class Iframe:
-    """The iframe element that shows ``Checkout`` at the top left of the page."""
-
-    async def evaluate(self, _script):
-        return {"index": 0, "count": 1, "x": 0, "y": 0, "sx": 1, "sy": 1, "attrs": {"id": "pay", "name": "", "src": "", "title": ""}}
-
-    async def dispose(self):
-        pass
-
-
-class Checkout:
-    child_frames = ()
-
-    async def frame_element(self):
-        return Iframe()
-
-    async def content(self):
-        return "<html><body><p>Card number</p></body></html>"
-
-
-class PageWithFrame:
-    def __init__(self):
-        self.main_frame = MainFrame()
-        self.main_frame.child_frames = [Checkout()]
-
-    async def content(self):
-        return '<html><body><h1>Order</h1><iframe id="pay"></iframe></body></html>'
-
-
-def test_page_source_holds_the_document_of_each_iframe(source):
-    html, _ = source(PageWithFrame()).get_page_source()
-
-    assert etree.HTML(html).xpath("//iframe[@id='pay' and contains(., 'Card number')]")
