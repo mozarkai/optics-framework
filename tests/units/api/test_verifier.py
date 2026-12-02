@@ -29,6 +29,15 @@ class TestAssertVisibility:
     def test_an_element_not_shown_with_fail_off_returns_false(self, verifier, check, fail):
         assert getattr(verifier(), check)("Option 47", "0", fail=fail) is False
 
+    @pytest.mark.parametrize("check", ["Assert Visibility", "Assert Presence"])
+    @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
+    def test_fail_off_tries_every_locator_of_an_element(self, tmp_path, check, locators, found):
+        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
+                                  modules={"check": [(check, ["${login}", "timeout_str=0", "fail=false"])]})
+        for locator in locators:
+            keywords.flow_control.session.elements.add_element("login", locator)
+        assert keywords.flow_control.execute_module("check") == [found]
+
     @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
     @pytest.mark.parametrize("elements", ["Option 47|button.png", "Submit|missing.png"])
     def test_any_of_two_kinds_passes_on_the_kind_shown(self, verifier, check, elements):

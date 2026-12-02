@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "optics-framework"
-version = "1.11.6"
+version = "1.11.7"
 description = "Self-healing test automation for Android, iOS, web, desktop and smart TV apps, with CSV/YAML test suites and an MCP server for AI agents."
 authors = ["Lalitanand Dandge <lalit@mozark.ai>"]
 license = "Apache-2.0"
@@ -69,7 +69,7 @@ openai = { version = ">=3.0,<4.0", optional = true }
 anthropic = { version = ">=1.0,<2.0", optional = true }
 # >=3.4.2: earlier 3.4.x omit the starlette>=1.0 pin, letting the resolver keep
 # starlette 0.48 (a combo fastmcp's own code is incompatible with at runtime).
-fastmcp = { version = ">=3.4.4,<5.0.0", optional = true }
+fastmcp = { version = ">=4.0.0,<5.0.0", optional = true }
 
 [tool.poetry.extras]
 # Extra names match the config.yaml source keys so `optics setup --install <key>`
