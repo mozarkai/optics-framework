@@ -1,4 +1,6 @@
 """Playwright long press, drag and pinch: what reaches the page, in which order, and where."""
+import asyncio
+
 import pytest
 
 pytest.importorskip("playwright")
@@ -8,49 +10,58 @@ from optics_framework.engines.drivers.playwright import Playwright, PlaywrightEr
 
 
 class Page:
-    """A page that records its mouse, its waits and the CDP messages sent to it; ``fail`` makes the nth of a kind raise."""
+    """A page that records its mouse, its waits and the CDP messages sent to it; ``fail`` makes the nth of a kind raise
+    and ``hang`` makes a kind never return."""
 
-    def __init__(self, zoom=1.0, fail=(None, 0), error=None):
+    def __init__(self, zoom=1.0, fail=(None, 0), error=None, hang=None, detach_fails=False):
         self.log = []
         self.mouse = self
         self.context = self
         self.zoom = zoom
         self.fail = fail
         self.error = error
+        self.hang = hang
+        self.detach_fails = detach_fails
 
-    def _record(self, *entry):
+    async def _record(self, *entry):
         self.log.append(entry)
         kind, nth = self.fail
         if entry[0] == kind and sum(e[0] == kind for e in self.log) == nth:
             raise PlaywrightError(self.error or f"{kind} failed")
+        if entry[0] == self.hang:
+            await asyncio.Event().wait()
 
     async def move(self, x, y):
-        self._record("move", x, y)
+        await self._record("move", x, y)
 
     async def down(self):
-        self._record("down")
+        await self._record("down")
 
     async def up(self):
-        self._record("up")
+        await self._record("up")
 
     async def wait_for_timeout(self, ms):
-        self._record("wait", ms)
+        await self._record("wait", ms)
 
     async def evaluate(self, script):
         return self.zoom
 
     async def new_cdp_session(self, page):
         assert page is self
+        if self.hang == "new_cdp_session":
+            await asyncio.Event().wait()
         return self
 
     async def send(self, method, params):
         if method == "Input.dispatchTouchEvent":
-            self._record(params["type"], *[(p["x"], p["y"]) for p in params["touchPoints"]])
+            await self._record(params["type"], *[(p["x"], p["y"]) for p in params["touchPoints"]])
         else:
-            self._record(method, params)
+            await self._record(method, params)
 
     async def detach(self):
-        self._record("detach")
+        await self._record("detach")
+        if self.detach_fails:
+            raise PlaywrightError("detach failed")
 
 
 class Events:
@@ -61,8 +72,8 @@ class Events:
         self.captured.append(name)
 
 
-def on_page(page, browser="chromium", touch=False):
-    driver = Playwright({"capabilities": {"browser": browser}}, event_sdk=Events())
+def on_page(page, browser="chromium", touch=False, action_timeout_ms=15000):
+    driver = Playwright({"capabilities": {"browser": browser, "action_timeout_ms": action_timeout_ms}}, event_sdk=Events())
     driver.page = page
     driver._touch = touch
     return driver
@@ -135,6 +146,54 @@ def test_a_closed_browser_during_a_gesture_is_raised_as_it_is(touch, gesture, fa
     driver = on_page(Page(fail=fail, error="Target page, context or browser has been closed"), touch=touch)
     with pytest.raises(PlaywrightError):
         gesture(driver)
+
+
+@pytest.mark.parametrize("touch, gesture", [
+    (True, lambda d: d.long_press_coordinates(0, 0, duration_ms=100)),
+    (False, lambda d: d.pinch_coordinates(10, 10, "out", 2.0)),
+    (True, lambda d: d.pinch_coordinates(10, 10, "out", 2.0)),
+], ids=["phone long press", "desktop pinch", "phone pinch"])
+def test_a_detach_that_fails_after_input_is_not_retried(touch, gesture):
+    driver = on_page(Page(detach_fails=True), touch=touch)
+    with pytest.raises(OpticsError) as raised:
+        gesture(driver)
+    assert raised.value.code == Code.E0405
+    assert "detach failed" in raised.value.message
+    assert driver.event_sdk.captured == []
+
+
+@pytest.mark.parametrize("touch, gesture, fail", [
+    (True, lambda d: d.long_press_coordinates(0, 0, duration_ms=100), ("touchStart", 1)),
+    (False, lambda d: d.pinch_coordinates(10, 10, "out", 2.0), ("Input.synthesizePinchGesture", 1)),
+], ids=["phone long press", "pinch"])
+def test_a_detach_that_fails_does_not_replace_the_gesture_failure(touch, gesture, fail):
+    driver = on_page(Page(fail=fail, detach_fails=True), touch=touch)
+    with pytest.raises(OpticsError) as raised:
+        gesture(driver)
+    assert raised.value.code == Code.E0405
+    assert "detach failed" not in raised.value.message
+    assert f"{fail[0]} failed" in raised.value.message
+
+
+@pytest.mark.parametrize("touch, gesture, hang", [
+    (False, lambda d: d.long_press_coordinates(0, 0, duration_ms=100), "wait"),
+    (True, lambda d: d.drag_coordinates(0, 0, 10, 0, duration_ms=100, hold_ms=0), "touchMove"),
+    (False, lambda d: d.pinch_coordinates(10, 10, "out", 2.0), "Input.synthesizePinchGesture"),
+], ids=["desktop long press", "phone drag", "pinch"])
+def test_a_gesture_that_times_out_after_input_was_sent_is_not_retried(touch, gesture, hang):
+    driver = on_page(Page(hang=hang), touch=touch, action_timeout_ms=50)
+    with pytest.raises(OpticsError) as raised:
+        gesture(driver)
+    assert raised.value.code == Code.E0405
+    assert driver.event_sdk.captured == []
+
+
+@pytest.mark.parametrize("touch, hang", [(False, "move"), (True, "new_cdp_session")], ids=["desktop", "phone"])
+def test_a_gesture_that_times_out_before_any_input_can_be_retried(touch, hang):
+    driver = on_page(Page(hang=hang), touch=touch, action_timeout_ms=50)
+    with pytest.raises(OpticsError) as raised:
+        driver.long_press_coordinates(0, 0, duration_ms=100)
+    assert raised.value.code == Code.E0102
 
 
 @pytest.mark.parametrize("touch, zoom, expected", [

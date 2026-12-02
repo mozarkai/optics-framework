@@ -14,7 +14,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api
-from optics_framework.common.agent_core import RESOURCE_KEYWORDS
+from optics_framework.common.agent_core import RESOURCE_KEYWORDS, Action
 from optics_framework.common.logging_config import (
     internal_logger,
     logging_manager,
@@ -303,6 +303,24 @@ def test_a_drag_between_two_refs_runs_and_records_both_as_named_elements(desktop
     assert "Drag From Element,${song_item},${playlist_item}" in steps["modules_csv"]
     assert 'song_item,"//item[@name=""Song""]"' in steps["elements_csv"]
     assert 'playlist_item,"//item[@name=""Playlist""]"' in steps["elements_csv"]
+
+
+@pytest.mark.parametrize(("keyword", "target", "refs", "ran"), [
+    ("drag_from_element", "song", ["playlist"], {"element": ['//item[@name="Song"]'], "to_element": ['//item[@name="Playlist"]']}),
+    ("drag_from_element", "", ["song", "playlist"], {"element": ['//item[@name="Song"]'], "to_element": ['//item[@name="Playlist"]']}),
+    ("assert_presence", "", ["song"], {"elements": ['//item[@name="Song"]']}),
+], ids=["a_target_and_a_positional_ref", "two_positional_refs", "a_positional_elements_ref"])
+def test_a_ref_given_by_position_in_a_locator_slot_runs_as_its_locator(desktop, keyword, target, refs, ran):
+    desktop.rows += [_row("Song", "item"), _row("Playlist", "item")]
+    seen, = _calls(("observe", {}))
+    ref = {name: line.split()[0] for name in ("song", "playlist") for line in _shown(seen).splitlines() if f'"{name.title()}"' in line}
+
+    step = _run(mcp_server._STATES[S1].session.act(Action(
+        "keyword", target=ref.get(target, ""), keyword=keyword, params=[ref[name] for name in refs],
+    )))
+
+    assert step.ok
+    assert {k: v for k, v in desktop.params[-1].items() if k in ran} == ran
 
 
 def test_a_drag_onto_a_named_element_keeps_the_name(desktop):

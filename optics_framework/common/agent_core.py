@@ -498,6 +498,14 @@ def _check_var_slots(calls: Sequence[Call]) -> None:
                 raise _invalid(f'{call.keyword} cannot take a ${{name}} in "{name}"; use one only in a locator or the text to type')
 
 
+def _bound(fn: Callable, params: Any, element: Value | None, names: set[str], spec: Sequence[inspect.Parameter]) -> dict[str, Any]:
+    try:
+        return bind(fn, params, element, drop_first=names)
+    except ValueError as exc:
+        listed = ", ".join(p.name if p.default is inspect.Parameter.empty else f"{p.name}?" for p in spec)
+        raise _invalid(f"{exc}\nParams: {listed or 'none'}") from exc
+
+
 def _keyword_call(
     action: Action, refs: RefTable, keywords: Keywords, found: tuple[Row, Ladder] | None,
 ) -> tuple[Call, dict[str, tuple[Row, Ladder]]]:
@@ -513,11 +521,9 @@ def _keyword_call(
     if isinstance(params, Mapping):
         # The name is put right first, so a guessed name still gets its ref expanded and its timeout capped.
         params, targets = _expand(_renamed(params, _free_params(spec, element)), refs)
-    try:
-        bound = bind(fn, params, element, drop_first=names)
-    except ValueError as exc:
-        listed = ", ".join(p.name if p.default is inspect.Parameter.empty else f"{p.name}?" for p in spec)
-        raise _invalid(f"{exc}\nParams: {listed or 'none'}") from exc
+    bound = _bound(fn, params, element, names, spec)
+    if not isinstance(params, Mapping):
+        bound, targets = _expand(bound, refs)
     slot = element_slot(spec)
     if found and slot in bound:
         targets = {slot: found, **targets}

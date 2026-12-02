@@ -517,6 +517,14 @@ def test_a_gesture_on_an_element_under_an_overlay_fails_without_pressing_it(tmp_
         'Long Press Element,"css=#plain",300',
     ])
     assert run_project(project, use_printer=False) is False
+    output = tmp_path / "execution_output"
+    report = ElementTree.parse(output / "junit_output.xml")
+    failed = report.find(".//kw[@name='Long Press Element'][@status='FAIL']")
+    assert failed is not None
+    assert failed.attrib["code"] == "X0201"
+    assert "covered" in failed.attrib["message"]
+    (page_source,) = output.glob("*failure_Shop*.html")
+    assert "Pressed plain." not in page_source.read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")

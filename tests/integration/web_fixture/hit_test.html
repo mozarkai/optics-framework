@@ -15,7 +15,7 @@
 <body>
   <p id="log"></p>
   <div class="row"><button id="plain">Plain</button><div id="cover"></div></div>
-  <div class="row"><iframe id="frame" srcdoc="<button id='framed' style='margin:20px 30px'>Framed</button>"></iframe></div>
+  <div class="row"><iframe id="frame" title="Framed button" srcdoc="<button id='framed' style='margin:20px 30px'>Framed</button>"></iframe></div>
   <div class="row"><div id="host"></div></div>
   <script>
     if (location.hash === "#covered") document.body.classList.add("covered");
