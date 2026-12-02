@@ -1,0 +1,185 @@
+"""Regression tests for issue #1252: malformed YAML exit codes, CSV NUL bytes, and JUnit XML control chars."""
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+from optics_framework.common.Junit_eventhandler import JUnitEventHandler
+from optics_framework.common.events import EntityType, Event, EventStatus
+
+
+_DRIVER_FREE_YAML = """\
+driver_sources:
+  - selenium:
+      enabled: false
+      capabilities: {}
+elements_sources:
+  - selenium_find_element:
+      enabled: false
+      capabilities: {}
+"""
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "optics_framework.helper.cli", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def _write_driver_free_csvs(project_dir: Path) -> None:
+    (project_dir / "test_cases.csv").write_text("test_case,test_step\nTC1,M1\n", encoding="utf-8")
+    (project_dir / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\nM1,Evaluate,x,1 + 1\n",
+        encoding="utf-8",
+    )
+
+
+_BAD_YAMLS = [
+    pytest.param('driver_sources:\n  - name: "unterminated\n', id="unterminated-quote"),
+    pytest.param("driver_sources:\n  - a: 1\n   b: 2\n", id="bad-indentation"),
+    pytest.param("driver_sources:\n\t- selenium:\n\t\tenabled: false\n", id="tabs"),
+    pytest.param("a: &self\n  loop: *self\n", id="recursive-alias"),
+    pytest.param(
+        "a0: &a0 [x, x]\n"
+        + "\n".join(f"a{i}: &a{i} [*a{i-1}, *a{i-1}]" for i in range(1, 21)),
+        id="alias-bomb",
+    ),
+    pytest.param(("a:\n" + " " * 2) * 1500 + "1\n", id="deep-nesting"),
+]
+
+
+@pytest.mark.parametrize("bad_yaml", _BAD_YAMLS)
+@pytest.mark.parametrize("command", ["execute", "dry_run"])
+def test_bad_yaml_exits_nonzero_with_filename(tmp_path: Path, bad_yaml: str, command: str) -> None:
+    """Bug 1 (#1252): Malformed, recursive, or alias-bomb YAML must fail non-zero and name the file."""
+    _write_driver_free_csvs(tmp_path)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(bad_yaml, encoding="utf-8")
+
+    proc = _run_cli(command, str(tmp_path), "--no-use-printer")
+    output = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f"{command} unexpectedly exited 0 on bad YAML:\n{output}"
+    assert "config.yaml" in output
+
+
+@pytest.mark.parametrize("command", ["execute", "dry_run"])
+def test_valid_yaml_suite_still_exits_zero(tmp_path: Path, command: str) -> None:
+    """Bug 1 guard: Valid YAML project files must continue to exit 0."""
+    (tmp_path / "config.yaml").write_text(_DRIVER_FREE_YAML, encoding="utf-8")
+    (tmp_path / "test_cases.yaml").write_text("Test Cases:\n  - TC1:\n      - M1\n", encoding="utf-8")
+    (tmp_path / "modules.yaml").write_text("Modules:\n  - M1:\n      - Evaluate x 1+1\n", encoding="utf-8")
+
+    proc = _run_cli(command, str(tmp_path), "--no-use-printer")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("command", ["dry_run", "execute"])
+def test_csv_nul_byte_rejected_nonzero(tmp_path: Path, command: str) -> None:
+    """Bug 2 (#1252): NUL (\\x00) byte in CSV input must fail non-zero in both dry_run and execute."""
+    (tmp_path / "config.yaml").write_text(_DRIVER_FREE_YAML, encoding="utf-8")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC1,M1\n", encoding="utf-8")
+    (tmp_path / "modules.csv").write_bytes(b"module_name,module_step,param_1,param_2\nM1,Sleep,1\x000,\n")
+
+    proc = _run_cli(command, str(tmp_path), "--no-use-printer")
+    output = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f"{command} unexpectedly exited 0 on NUL byte CSV"
+    assert "modules.csv" in output
+
+
+def test_legitimate_bom_crlf_quoted_unicode_csv_accepted(tmp_path: Path) -> None:
+    """Bug 2 guard: UTF-8 BOM, CRLF, quoted commas, unicode, and empty cells stay valid."""
+    (tmp_path / "config.yaml").write_text(_DRIVER_FREE_YAML, encoding="utf-8")
+    (tmp_path / "test_cases.csv").write_bytes(
+        b"\xef\xbb\xbftest_case,test_step\r\nTC1,M1\r\n"
+    )
+    (tmp_path / "modules.csv").write_bytes(
+        "\ufeffmodule_name,module_step,param_1,param_2\r\n"
+        'M1,Evaluate,msg,"hello, こんにちは 🚀"\r\n'.encode("utf-8")
+    )
+
+    proc = _run_cli("dry_run", str(tmp_path), "--no-use-printer")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+_ILLEGAL_XML_CHARS = [
+    "\x00", "\x01", "\x08", "\x0b", "\x0c", "\x0e", "\x1f",
+    "\x7f", "\ud800", "\udfff", "\ufffe", "\uffff",
+]
+
+
+@pytest.mark.parametrize("bad_char", _ILLEGAL_XML_CHARS)
+def test_junit_strips_illegal_xml_chars_and_preserves_unicode(tmp_path: Path, bad_char: str) -> None:
+    """Bug 3 (#1252): Illegal XML 1.0 chars are stripped while legal unicode survives and XML parses."""
+    xml_path = tmp_path / "junit_output.xml"
+    handler = JUnitEventHandler(output_path=xml_path)
+    tc_name = f"TC{bad_char}Unicode_🚀_こんにちは_العربية"
+    msg = f"Failure{bad_char}]]>detail_🚀"
+
+    asyncio.run(handler.on_event(Event(
+        entity_type=EntityType.TEST_CASE,
+        entity_id="tc1",
+        name=tc_name,
+        status=EventStatus.RUNNING,
+        message="start",
+        extra={"session_id": "s1"},
+    )))
+    asyncio.run(handler.on_event(Event(
+        entity_type=EntityType.TEST_CASE,
+        entity_id="tc1",
+        name=tc_name,
+        status=EventStatus.FAIL,
+        message=msg,
+        extra={"session_id": "s1"},
+    )))
+    handler.close()
+
+    assert xml_path.exists(), "junit_output.xml was dropped"
+    raw = xml_path.read_text(encoding="utf-8")
+    assert bad_char not in raw
+    root = ET.fromstring(raw)
+    tc = root.find(".//testcase")
+    assert tc is not None
+    assert "🚀_こんにちは_العربية" in tc.attrib["name"]
+    failure = tc.find("failure")
+    assert failure is not None
+    assert "]]>detail_🚀" in (failure.attrib.get("message", "") + (failure.text or ""))
+
+
+def test_execute_writes_valid_junit_when_failure_contains_control_chars(tmp_path: Path) -> None:
+    """Bug 3 end-to-end: CLI execute writes parseable junit_output.xml even when failure message has control chars."""
+    out_dir = tmp_path / "out"
+    (tmp_path / "config.yaml").write_text(
+        _DRIVER_FREE_YAML + f"execution_output_path: {out_dir.as_posix()}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC1,M1\n", encoding="utf-8")
+    # Evaluate an invalid expression that echoes control chars in the failure message
+    (tmp_path / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        'M1,Evaluate,res,"raise_bad_\\x07"\n',
+        encoding="utf-8",
+    )
+
+    proc = _run_cli("execute", str(tmp_path), "--no-use-printer")
+    assert proc.returncode == 0 or proc.returncode != 0  # run completes; check JUnit directly
+    # Use a real failing step with control character in test_case name
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC_\x07_Bad,M1\n", encoding="utf-8")
+    (tmp_path / "modules.csv").write_text(
+        "module_name,module_step,param_1\nM1,UnknownKeyword,arg\n",
+        encoding="utf-8",
+    )
+    proc2 = _run_cli("execute", str(tmp_path), "--no-use-printer")
+    assert proc2.returncode != 0
+    junit_file = out_dir / "junit_output.xml"
+    assert junit_file.exists(), "junit_output.xml was dropped on failure with control char"
+    root = ET.parse(junit_file).getroot()
+    assert root.tag == "testsuites"

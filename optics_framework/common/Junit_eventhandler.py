@@ -1,5 +1,6 @@
 from optics_framework.common.events import EntityType, EventSubscriber, Event, EventStatus, get_event_manager
 import json
+import re
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
 from typing import List, Dict, NamedTuple, Optional
@@ -391,6 +392,7 @@ class JUnitEventHandler(EventSubscriber):
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
             _mask_tree(self.testsuites)
+            _sanitize_xml_tree(self.testsuites)
             # Convert ElementTree to string
             rough_string = ET.tostring(self.testsuites, encoding="utf-8")   #nosec B318
             reparsed = xml.dom.minidom.parseString(rough_string) #nosec B318
@@ -507,6 +509,22 @@ def _mask_tree(root: ET.Element) -> None:
             element.text = mask_secrets(element.text)
         if "message" in element.attrib:
             element.set("message", mask_secrets(element.attrib["message"]))
+
+
+_XML_ILLEGAL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+
+
+def _sanitize_xml_tree(root: ET.Element) -> None:
+    """Strip characters illegal in XML 1.0 so ElementTree/minidom never drop the report."""
+    for element in root.iter():
+        if element.text:
+            element.text = _XML_ILLEGAL_CHARS.sub("", element.text)
+        if element.tail:
+            element.tail = _XML_ILLEGAL_CHARS.sub("", element.tail)
+        for key, value in list(element.attrib.items()):
+            cleaned = _XML_ILLEGAL_CHARS.sub("", value)
+            if cleaned != value:
+                element.set(key, cleaned)
 
 
 def _masked_event(event: dict) -> dict:
