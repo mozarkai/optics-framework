@@ -1141,22 +1141,14 @@ class FlowControl:
             response = requests.request(
                 method, url, headers=headers, json=body, timeout=30
             )
-            time_taken = response.elapsed.total_seconds() * 1000
 
             if api_log_dir and api_log_file_path is not None:
                 self._write_api_log(
                     api_log_file_path, method, url, headers, body, response
                 )
-                self._write_api_har(
-                    api_har_file_path,
-                    start_time,
-                    time_taken,
-                    method,
-                    url,
-                    headers,
-                    body,
-                    response,
-                )
+                for exchange in (*response.history, response):
+                    self._write_api_har(api_har_file_path, start_time, headers, exchange)
+                    start_time += exchange.elapsed
 
             return response
         except requests.RequestException as e:
@@ -1179,35 +1171,36 @@ class FlowControl:
 
     def _write_api_har(
         self,
-        har_file_path,
-        start_time,
-        time_taken,
-        method,
-        url,
-        headers,
-        body,
-        response,
-    ):
-        """Writes API request/response details to a HAR file."""
-        parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
+        har_file_path: str,
+        start_time: datetime,
+        configured_headers: dict[str, str],
+        response: requests.Response,
+    ) -> None:
+        """Write one HAR entry for the request that produced this response."""
+        request = response.request
+        parsed_url = urlparse(request.url)
+        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query, keep_blank_values=True)]
+        time_taken = response.elapsed.total_seconds() * 1000
 
         post_data = None
         request_body_size = 0
-        if body:
-            request_body_text = json.dumps(body)
-            request_body_size = len(request_body_text.encode("utf-8"))
-            post_data = {"mimeType": "application/json", "text": request_body_text}
+        if request.body is not None:
+            request_body_size = len(request.body)
+            post_data = {"mimeType": "application/json", "text": request.body.decode("utf-8")}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
             "request": {
-                "method": method,
-                "url": url,
+                "method": request.method,
+                "url": request.url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [{"name": k, "value": v} for k, v in headers.items()],
+                "headers": [
+                    {"name": name, "value": request.headers[name]}
+                    for name in configured_headers
+                    if name in request.headers
+                ],
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
@@ -1232,7 +1225,7 @@ class FlowControl:
             },
             "cache": {},
             "timings": {
-                "wait": response.elapsed.total_seconds() * 1000,
+                "wait": time_taken,
                 "send": -1,
                 "receive": -1,
             },

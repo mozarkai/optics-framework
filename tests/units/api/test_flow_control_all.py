@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from optics_framework.api.flow_control import FlowControl
 from optics_framework.common.error import Code, OpticsError
@@ -141,7 +142,7 @@ class TestReadData:
         assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
-def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
+def _api(flow_control, monkeypatch, *, extract=None, jsonpath=None, resp):
     api_def = ApiDefinition(
         name="bar",
         endpoint="/foo",
@@ -150,19 +151,23 @@ def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=Non
     )
     collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
     flow_control.session.apis.collections["testcol"] = collection
-    monkeypatch.setattr("requests.request", lambda *a, **kw: resp)
+    def request(method, url, *, headers, json, timeout):
+        resp.request = requests.Request(method, url, headers=headers, json=json).prepare()
+        return resp
+
+    monkeypatch.setattr(requests, "request", request)
 
 
 class TestInvokeApi:
     def test_jsonpath_assertion_fails(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
+        _api(flow_control, monkeypatch,
              jsonpath=[{"path": "$.data.value", "condition": '$ == "99"'}],
              resp=fake_response(json_data={"data": {"value": "42"}}))
         with pytest.raises(AssertionError):
             flow_control.invoke_api("testcol.bar")
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
+        _api(flow_control, monkeypatch,
              extract={"foo": "foo"},
              resp=fake_response(json_data=None, text="not json", content_type="text/plain"))
         with pytest.raises(OpticsError, match="API response is not valid JSON"):

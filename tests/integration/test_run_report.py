@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import socket
@@ -148,6 +149,67 @@ def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL) -> subproce
         [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(tmp_path), *args],
         stdout=stdout, stderr=subprocess.DEVNULL, env=env, text=True,
     )
+
+
+
+def test_api_har_records_each_redirect_exchange(tmp_path):
+    class RedirectAPI(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(303)
+            self.send_header("Location", "/result?job=42")
+            self.end_headers()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"id": 42}')
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), RedirectAPI) as server:
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        (tmp_path / "apis.yaml").write_text(
+            f"""api:
+  collections:
+    jobs:
+      name: Jobs
+      base_url: {base_url}
+      apis:
+        create:
+          name: Create
+          endpoint: /jobs
+          request:
+            method: POST
+            body: {{name: example}}
+          expected_result:
+            expected_status: 200
+            jsonpath_assertions:
+              - path: '$.id'
+                condition: '$ == 42'
+"""
+        )
+        _project(tmp_path, "Create job,Call API\n", modules=_MODULES + "Call API,Invoke API,jobs.create,\n")
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        try:
+            assert run_project(str(tmp_path), use_printer=False)
+        finally:
+            server.shutdown()
+            worker.join()
+
+    har = json.loads((tmp_path / "execution_output" / "api_details.har").read_text())
+    first, final = har["log"]["entries"]
+    assert (first["request"]["method"], first["request"]["url"], first["response"]["status"]) == (
+        "POST", f"{base_url}/jobs", 303,
+    )
+    assert first["response"]["redirectURL"] == "/result?job=42"
+    assert json.loads(first["request"]["postData"]["text"]) == {"name": "example"}
+    assert (final["request"]["method"], final["request"]["url"], final["response"]["status"]) == (
+        "GET", f"{base_url}/result?job=42", 200,
+    )
+    assert final["request"]["queryString"] == [{"name": "job", "value": "42"}]
+    assert final["request"]["bodySize"] == 0
+    assert json.loads(final["response"]["content"]["text"]) == {"id": 42}
 
 
 class _Hang(BaseHTTPRequestHandler):
