@@ -143,6 +143,9 @@ class Playwright(DriverInterface):
     }
 
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
+    # A pointer move about this often reads as a drag to a page, not a jump.
+    GESTURE_STEP_MS = 50
+    PINCH_BUDGET_S = 2.0
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
@@ -815,6 +818,123 @@ class Playwright(DriverInterface):
 
     def press_coordinates(self, x: int, y: int, event_name=None):
         self.run(self._press_at(x, y))
+
+    def supports(self, capability: str) -> bool:
+        chromium = self._setting("browser", "chromium") == "chromium"
+        if capability in ("long_press_coordinates", "drag_coordinates"):
+            return chromium or not self._touch
+        if capability == "pinch_coordinates":
+            return chromium
+        return super().supports(capability)
+
+    def long_press_coordinates(self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None) -> None:
+        """Hold a press at screen pixel ``(x, y)``; a touch context sends touchstart..touchend, which fires no contextmenu."""
+        self._refuse_touch_outside_chromium("long_press_coordinates")
+        self.run(
+            self._pointer_path(x, y, x, y, duration_ms, 0, event_name),
+            timeout_s=self._call_budget_s(duration_ms / 1000),
+        )
+
+    def drag_coordinates(
+        self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, hold_ms: int = 500,
+        event_name: Optional[str] = None,
+    ) -> None:
+        """Press at the start, hold ``hold_ms``, move to the end in steps over ``duration_ms`` and release, in screen pixels."""
+        self._refuse_touch_outside_chromium("drag_coordinates")
+        self.run(
+            self._pointer_path(start_x, start_y, end_x, end_y, hold_ms, duration_ms, event_name),
+            timeout_s=self._call_budget_s((hold_ms + duration_ms) / 1000),
+        )
+
+    def pinch_coordinates(
+        self, center_x: int, center_y: int, direction: str, scale: float, spread: int | None = None,
+        event_name: Optional[str] = None,
+    ) -> None:
+        """Pinch by ``scale`` around a screen pixel with CDP's synthesized pinch, which places the fingers itself."""
+        browser = self._setting("browser", "chromium")
+        if browser != "chromium":
+            raise OpticsError(Code.E0105, message=f"pinch needs Chromium; {browser} has no pinch gesture")
+        self.run(self._pinch_async(center_x, center_y, scale, event_name), timeout_s=self._call_budget_s(self.PINCH_BUDGET_S))
+
+    def _refuse_touch_outside_chromium(self, capability: str) -> None:
+        browser = self._setting("browser", "chromium")
+        if self._touch and browser != "chromium":
+            raise OpticsError(
+                Code.E0105, message=f"'{capability}' on a touch device needs Chromium; {browser} cannot hold a touch down"
+            )
+
+    async def _page_point(self, x, y):
+        # Chromium places touches in page pixels, which a zoomed page's screenshot does not use.
+        if self._touch and self._setting("browser", "chromium") == "chromium":
+            zoom = await self._zoom()
+            return x / zoom, y / zoom
+        return x, y
+
+    async def _pointer_path(self, start_x, start_y, end_x, end_y, hold_ms, move_ms, event_name):
+        start = await self._page_point(start_x, start_y)
+        end = await self._page_point(end_x, end_y)
+        steps = max(1, round(move_ms / self.GESTURE_STEP_MS)) if move_ms else 0
+        path = [
+            (start[0] + (end[0] - start[0]) * i / steps, start[1] + (end[1] - start[1]) * i / steps)
+            for i in range(1, steps + 1)
+        ]
+        step_ms = move_ms / steps if steps else 0
+        if self._touch:
+            await self._touch_path(start, path, hold_ms, step_ms)
+        else:
+            await self._mouse_path(start, path, hold_ms, step_ms)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _mouse_path(self, start, path, hold_ms, step_ms):
+        mouse = self.page.mouse
+        await mouse.move(*start)
+        await mouse.down()
+        try:
+            if hold_ms:
+                await self.page.wait_for_timeout(hold_ms)
+            for point in path:
+                await self.page.wait_for_timeout(step_ms)
+                await mouse.move(*point)
+        finally:
+            await mouse.up()
+
+    async def _touch_path(self, start, path, hold_ms, step_ms):
+        # Playwright's touchscreen only taps, so a held or moving touch goes through CDP.
+        session = await self.page.context.new_cdp_session(self.page)
+        try:
+            await self._send_touch(session, "touchStart", start)
+            try:
+                if hold_ms:
+                    await self.page.wait_for_timeout(hold_ms)
+                for point in path:
+                    await self.page.wait_for_timeout(step_ms)
+                    await self._send_touch(session, "touchMove", point)
+            finally:
+                try:
+                    await self._send_touch(session, "touchEnd", None)
+                except PlaywrightError:
+                    await self._send_touch(session, "touchCancel", None)
+                    raise
+        finally:
+            await session.detach()
+
+    @staticmethod
+    def _send_touch(session, kind, point):
+        points = [] if point is None else [{"x": point[0], "y": point[1]}]
+        return session.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+
+    async def _pinch_async(self, center_x, center_y, scale, event_name):
+        x, y = await self._page_point(center_x, center_y)
+        session = await self.page.context.new_cdp_session(self.page)
+        try:
+            await session.send("Input.synthesizePinchGesture", {
+                "x": x, "y": y, "scaleFactor": scale, "gestureSourceType": "touch" if self._touch else "mouse",
+            })
+        finally:
+            await session.detach()
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     def press_percentage_coordinates(self, px, py, repeat=1, event_name=None):
         self.run(self._press_percentage_async(px, py, repeat))

@@ -1,0 +1,142 @@
+"""Playwright long press, drag and pinch: what reaches the page, in which order, and where."""
+import pytest
+
+pytest.importorskip("playwright")
+
+from optics_framework.common.error import Code, OpticsError  # noqa: E402
+from optics_framework.engines.drivers.playwright import Playwright, PlaywrightError  # noqa: E402
+
+
+class Page:
+    """A page that records its mouse, its waits and the CDP messages sent to it; ``fail`` makes the nth of a kind raise."""
+
+    def __init__(self, zoom=1.0, fail=(None, 0)):
+        self.log = []
+        self.mouse = self
+        self.context = self
+        self.zoom = zoom
+        self.fail = fail
+
+    def _record(self, *entry):
+        self.log.append(entry)
+        kind, nth = self.fail
+        if entry[0] == kind and sum(e[0] == kind for e in self.log) == nth:
+            raise PlaywrightError(f"{kind} failed")
+
+    async def move(self, x, y):
+        self._record("move", x, y)
+
+    async def down(self):
+        self._record("down")
+
+    async def up(self):
+        self._record("up")
+
+    async def wait_for_timeout(self, ms):
+        self._record("wait", ms)
+
+    async def evaluate(self, script):
+        return self.zoom
+
+    async def new_cdp_session(self, page):
+        assert page is self
+        return self
+
+    async def send(self, method, params):
+        if method == "Input.dispatchTouchEvent":
+            self._record(params["type"], *[(p["x"], p["y"]) for p in params["touchPoints"]])
+        else:
+            self._record(method, params)
+
+    async def detach(self):
+        self._record("detach")
+
+
+class Events:
+    def __init__(self):
+        self.captured = []
+
+    def capture_event(self, name):
+        self.captured.append(name)
+
+
+def on_page(page, browser="chromium", touch=False):
+    driver = Playwright({"capabilities": {"browser": browser}}, event_sdk=Events())
+    driver.page = page
+    driver._touch = touch
+    return driver
+
+
+@pytest.mark.parametrize("touch, zoom, gesture, expected", [
+    (False, 1.0, lambda d: d.drag_coordinates(10, 20, 110, 20, duration_ms=100, hold_ms=300, event_name="dragged"),
+     [("move", 10, 20), ("down",), ("wait", 300), ("wait", 50.0), ("move", 60.0, 20.0), ("wait", 50.0),
+      ("move", 110.0, 20.0), ("up",)]),
+    (False, 1.0, lambda d: d.long_press_coordinates(10, 20, duration_ms=1200, event_name="dragged"),
+     [("move", 10, 20), ("down",), ("wait", 1200), ("up",)]),
+    (True, 0.5, lambda d: d.drag_coordinates(10, 20, 30, 20, duration_ms=100, hold_ms=200, event_name="dragged"),
+     [("touchStart", (20.0, 40.0)), ("wait", 200), ("wait", 50.0), ("touchMove", (40.0, 40.0)), ("wait", 50.0),
+      ("touchMove", (60.0, 40.0)), ("touchEnd",), ("detach",)]),
+    (True, 0.5, lambda d: d.long_press_coordinates(10, 20, duration_ms=1200, event_name="dragged"),
+     [("touchStart", (20.0, 40.0)), ("wait", 1200), ("touchEnd",), ("detach",)]),
+], ids=["desktop drag", "desktop long press", "zoomed phone drag", "zoomed phone long press"])
+def test_a_gesture_holds_then_moves_in_steps_at_page_points_and_records_its_event_once(touch, zoom, gesture, expected):
+    driver = on_page(Page(zoom=zoom), touch=touch)
+    gesture(driver)
+    assert driver.page.log == expected
+    assert driver.event_sdk.captured == ["dragged"]
+
+
+@pytest.mark.parametrize("touch, fail, release", [
+    (False, ("move", 2), [("up",)]),
+    (True, ("touchMove", 1), [("touchEnd",), ("detach",)]),
+    (True, ("touchEnd", 1), [("touchEnd",), ("touchCancel",), ("detach",)]),
+], ids=["mouse move fails", "touch move fails", "touch end fails"])
+def test_the_pointer_is_released_when_the_gesture_fails(touch, fail, release):
+    page = Page(fail=fail)
+    driver = on_page(page, touch=touch)
+    with pytest.raises(PlaywrightError):
+        driver.drag_coordinates(0, 0, 100, 0, duration_ms=100, hold_ms=0)
+    assert page.log[-len(release):] == release
+    assert driver.event_sdk.captured == []
+
+
+@pytest.mark.parametrize("touch, zoom, expected", [
+    (False, 1.0, {"x": 100, "y": 200, "scaleFactor": 0.5, "gestureSourceType": "mouse"}),
+    (True, 0.5, {"x": 200.0, "y": 400.0, "scaleFactor": 0.5, "gestureSourceType": "touch"}),
+], ids=["desktop", "zoomed phone"])
+def test_a_pinch_sends_the_finger_distance_ratio_as_the_scale_factor(touch, zoom, expected):
+    driver = on_page(Page(zoom=zoom), touch=touch)
+    driver.pinch_coordinates(100, 200, "in", 0.5, spread=300, event_name="pinched")
+    assert driver.page.log == [("Input.synthesizePinchGesture", expected), ("detach",)]
+    assert driver.event_sdk.captured == ["pinched"]
+
+
+GESTURES = {
+    "long_press_coordinates": lambda d: d.long_press_coordinates(10, 10, duration_ms=1),
+    "drag_coordinates": lambda d: d.drag_coordinates(10, 10, 20, 20, duration_ms=1, hold_ms=0),
+    "pinch_coordinates": lambda d: d.pinch_coordinates(10, 10, "out", 2.0),
+}
+
+
+@pytest.mark.parametrize("browser, touch, capability, supported, browser_named", [
+    ("firefox", False, "pinch_coordinates", False, "firefox"),
+    ("webkit", True, "pinch_coordinates", False, "webkit"),
+    ("webkit", True, "long_press_coordinates", False, "webkit"),
+    ("firefox", True, "drag_coordinates", False, "firefox"),
+    ("firefox", False, "drag_coordinates", True, None),
+    ("webkit", False, "long_press_coordinates", True, None),
+    ("chromium", True, "long_press_coordinates", True, None),
+    ("chromium", True, "pinch_coordinates", True, None),
+])
+def test_supports_agrees_with_what_the_gesture_does(browser, touch, capability, supported, browser_named):
+    driver = on_page(Page(), browser=browser, touch=touch)
+    assert driver.supports(capability) is supported
+    if supported:
+        GESTURES[capability](driver)
+        assert driver.page.log
+        return
+    with pytest.raises(OpticsError) as refused:
+        GESTURES[capability](driver)
+    assert refused.value.code == Code.E0105
+    assert browser_named in str(refused.value)
+    assert driver.page.log == []
