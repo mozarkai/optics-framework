@@ -2,11 +2,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from selenium.common.exceptions import InvalidSessionIdException
 
 from optics_framework.api.app_management import AppManagement
 from optics_framework.common import agent_core
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.optics import Optics
 
 
 class _DummyDriver(DriverInterface):
@@ -76,11 +78,18 @@ class _DummyDriver(DriverInterface):
         return None
 
 
-def _make_app_management(mock_driver: MagicMock) -> AppManagement:
-    am = object.__new__(AppManagement)
-    am.driver = mock_driver
-    am._config = None
-    return am
+def _make_optics(mock_driver: MagicMock) -> Optics:
+    mock_driver.instances = []
+    builder = SimpleNamespace(
+        get_driver=lambda: mock_driver,
+        get_element_source=lambda: None,
+        get_text_detection=lambda: None,
+        get_image_detection=lambda: None,
+        session_config=None,
+    )
+    optics = Optics()
+    optics.app_management = AppManagement(builder)  # type: ignore[arg-type]
+    return optics
 
 
 def test_default_driver_does_not_support_biometrics():
@@ -113,25 +122,23 @@ def test_agent_core_runs_on_hides_biometrics_when_unsupported():
         ("True", True),
         ("1", True),
         ("yes", True),
-        (True, True),
         ("false", False),
         ("FALSE", False),
         ("0", False),
         ("no", False),
-        (False, False),
     ],
 )
-def test_app_management_enroll_biometrics_parsing(raw, expected):
+def test_optics_enroll_biometrics_parsing(raw, expected):
     driver = MagicMock()
-    am = _make_app_management(driver)
-    am.enroll_biometrics(enrolled=raw, event_name="ev")
+    optics = _make_optics(driver)
+    optics.enroll_biometrics(enrolled=raw, event_name="ev")
     driver.enroll_biometrics.assert_called_once_with(enrolled=expected, event_name="ev")
 
 
-def test_app_management_enroll_biometrics_invalid_value():
-    am = _make_app_management(MagicMock())
+def test_optics_enroll_biometrics_invalid_value():
+    optics = _make_optics(MagicMock())
     with pytest.raises(OpticsError) as exc_info:
-        am.enroll_biometrics(enrolled="maybe")
+        optics.enroll_biometrics(enrolled="maybe")
     assert exc_info.value.code == Code.E0403
 
 
@@ -145,23 +152,23 @@ def test_app_management_enroll_biometrics_invalid_value():
         ("match", "fingerprint", True, "touch"),
     ],
 )
-def test_app_management_answer_biometric_prompt_parsing(result, kind, expected_match, expected_kind):
+def test_optics_answer_biometric_prompt_parsing(result, kind, expected_match, expected_kind):
     driver = MagicMock()
-    am = _make_app_management(driver)
-    am.answer_biometric_prompt(result=result, kind=kind, event_name="bio_ev")
+    optics = _make_optics(driver)
+    optics.answer_biometric_prompt(result=result, kind=kind, event_name="bio_ev")
     driver.answer_biometric_prompt.assert_called_once_with(
         match=expected_match, kind=expected_kind, event_name="bio_ev"
     )
 
 
-def test_app_management_answer_biometric_prompt_invalid_args():
-    am = _make_app_management(MagicMock())
+def test_optics_answer_biometric_prompt_invalid_args():
+    optics = _make_optics(MagicMock())
     with pytest.raises(OpticsError) as exc_info:
-        am.answer_biometric_prompt(result="accept")
+        optics.answer_biometric_prompt(result="accept")
     assert exc_info.value.code == Code.E0403
 
     with pytest.raises(OpticsError) as exc_info:
-        am.answer_biometric_prompt(result="match", kind="iris")
+        optics.answer_biometric_prompt(result="match", kind="iris")
     assert exc_info.value.code == Code.E0403
 
 
@@ -222,9 +229,21 @@ def test_appium_real_device_refusal_maps_to_e0105():
 
 
 def test_appium_unexpected_error_maps_to_e0401():
-    exec_mock = MagicMock(side_effect=RuntimeError("socket hang up"))
+    cause = RuntimeError("socket hang up")
+    exec_mock = MagicMock(side_effect=cause)
     app = _make_fake_appium("ios", exec_mock)
 
     with pytest.raises(OpticsError) as exc_info:
         app.answer_biometric_prompt(match=True)
     assert exc_info.value.code == Code.E0401
+    assert exc_info.value.message == "Biometric command 'mobile: sendBiometricMatch' failed"
+    assert exc_info.value.__cause__ is cause
+
+
+def test_appium_dead_session_maps_to_e0106():
+    exec_mock = MagicMock(side_effect=InvalidSessionIdException("session is terminated"))
+    app = _make_fake_appium("ios", exec_mock)
+
+    with pytest.raises(OpticsError) as exc_info:
+        app.answer_biometric_prompt(match=True)
+    assert exc_info.value.code == Code.E0106

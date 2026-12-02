@@ -2315,6 +2315,7 @@ class Appium(DriverInterface):
         except OpticsError:
             raise
         except Exception as e:
+            raise_if_session_dead(e)
             msg_lower = str(e).lower()
             if any(marker in msg_lower for marker in self._BIOMETRIC_UNSUPPORTED_MARKERS):
                 raise OpticsError(
@@ -2324,7 +2325,7 @@ class Appium(DriverInterface):
                 ) from e
             raise OpticsError(
                 Code.E0401,
-                message=f"Biometric command '{script}' failed: {e}",
+                message=f"Biometric command '{script}' failed",
                 cause=e,
             ) from e
 
