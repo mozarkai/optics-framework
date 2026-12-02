@@ -15,7 +15,7 @@ from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import keyword_outcome, test_context, utils
 from optics_framework.common.caller_policy import refuse_server_read
-from optics_framework.common.agent_core import bind, runner_params, signature_line
+from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
 )
@@ -1105,6 +1105,16 @@ class ActionKeyword:
 
         _raise_option_not_found(dropdown_element, option, self._safe_get_interactive_elements() or [])
 
+    @staticmethod
+    def _direction(value: Any) -> str:
+        """``value`` as up, down, left or right, in lower case; E0403 for anything else, before any driver moves."""
+        direction = value.strip().lower() if isinstance(value, str) else ""
+        if direction not in DIRECTIONS:
+            raise OpticsError(
+                Code.E0403, message=f"'direction' must be one of {', '.join(DIRECTIONS)}, got '{str(value)[:20]}'"
+            )
+        return direction
+
     # Swipe and Scroll actions
     def swipe(self, coor_x: str, coor_y: str, direction: str = 'right', swipe_length: str = "50", event_name: Optional[str] = None) -> None:
         """
@@ -1119,6 +1129,7 @@ class ActionKeyword:
         :param swipe_length: Swipe distance in pixels.
         :param event_name: The event triggering the swipe.
         """
+        direction = self._direction(direction)
         x, y, length = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y"), _pixel(swipe_length, "swipe_length")
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "swipe")
@@ -1138,6 +1149,7 @@ class ActionKeyword:
         :param swipe_length: Swipe distance as a percentage of screen height (up/down) or width (left/right).
         :param event_name: The event triggering the swipe.
         """
+        direction = self._direction(direction)
         x, y = _percent(percent_x, "percent_x", int), _percent(percent_y, "percent_y", int)
         length = _percent(swipe_length, "swipe_length", int)
         screenshot_np = self._capture_screenshot_safe()
@@ -1171,6 +1183,7 @@ class ActionKeyword:
         :param timeout: Timeout until element search is performed.
         :param event_name: The event triggering the swipe.
         """
+        direction = self._direction(direction)
         self._move_until_shown(
             element, timeout, f"swiping {direction}", "swipe_until_element_appears",
             lambda: self.driver.swipe_percentage(10, 50, direction, 25, event_name=event_name),
@@ -1192,6 +1205,7 @@ class ActionKeyword:
         :param event_name: The event triggering the swipe.
         :param index: Index of the element if multiple matches are found.
         """
+        direction = self._direction(direction)
         length = _pixel(swipe_length, "swipe_length")
 
         def act(located: Any) -> None:
@@ -1218,6 +1232,7 @@ class ActionKeyword:
         :param direction: up, down, left or right.
         :param event_name: The event triggering the scroll.
         """
+        direction = self._direction(direction)
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "scroll")
         internal_logger.info(f"Scrolling {direction} with event {event_name}")
@@ -1232,6 +1247,7 @@ class ActionKeyword:
         :param timeout: Timeout for the scroll operation.
         :param event_name: The event triggering the scroll.
         """
+        direction = self._direction(direction)
         self._move_until_shown(
             element, timeout, f"scrolling {direction}", "scroll_until_element_appears",
             lambda: self.driver.scroll(direction, 1000, event_name=event_name),
@@ -1269,6 +1285,7 @@ class ActionKeyword:
         :param event_name: The event triggering the scroll.
         :param index: Index of the element if multiple matches are found.
         """
+        direction = self._direction(direction)
         length = _pixel(scroll_length, "scroll_length")
 
         def act(located: Any) -> None:

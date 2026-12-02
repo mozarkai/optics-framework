@@ -95,3 +95,42 @@ class TestScrollUntilElementAppears:
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
+
+
+class TestDirections:
+    @pytest.mark.parametrize(("method", "args"), [
+        pytest.param("scroll", ("dwon",), id="Scroll,dwon"),
+        pytest.param("swipe", ("10", "20", "sideways"), id="a swipe"),
+        pytest.param("swipe_by_percentage", ("50", "50", "dwon"), id="a swipe by percentage"),
+        pytest.param("swipe_from_element", ("Terms", "diagonal", "100"), id="a swipe from an element"),
+        pytest.param("scroll_from_element", ("Terms", "", "100"), id="an empty direction"),
+        pytest.param("swipe_until_element_appears", ("Terms", "dwon", "10"), id="a swipe until an element already shown"),
+        pytest.param("scroll_until_element_appears", ("Terms", None, "10"), id="a missing direction"),
+        pytest.param("scroll", (3,), id="a number"),
+    ])
+    def test_an_unknown_direction_fails_before_anything_is_located_or_moved(self, keywords, method, args):
+        phone, action = keywords(Node("Terms", (50, 50)))
+        keyword = getattr(action, method)
+        with pytest.raises(OpticsError) as refused:
+            keyword(*args)
+        assert refused.value.code == Code.E0403
+        assert refused.value.message.startswith("'direction' must be one of up, down, left, right, got ")
+        assert (phone.swipes, phone.lookups, phone.captures) == ([], [], 0)
+
+    @pytest.mark.parametrize(("method", "args", "moved"), [
+        pytest.param("scroll", ("up",), ["up"], id="scroll up"),
+        pytest.param("scroll", ("down",), ["down"], id="scroll down"),
+        pytest.param("scroll", ("left",), ["left"], id="scroll left"),
+        pytest.param("scroll", ("right",), ["right"], id="scroll right"),
+        pytest.param("swipe", ("10", "20"), [(10, 20, "right", 50)], id="a swipe keeps its default direction"),
+        pytest.param("swipe_by_percentage", ("50", "50", "up", "25"), [(50, 50, "up", 25)], id="a swipe by percentage"),
+        pytest.param("swipe_from_element", ("Terms", "left", "100"), [(50, 50, "left", 100)], id="a swipe from an element"),
+        pytest.param("scroll_from_element", ("Terms", "down", "100"), [(50, 50, "down", 100)], id="a scroll from an element"),
+        pytest.param("scroll", ("Down",), ["down"], id="a capital letter"),
+        pytest.param("swipe_from_element", ("Terms", " UP ", "100"), [(50, 50, "up", 100)], id="capitals and spaces"),
+    ])
+    def test_the_direction_that_reaches_the_driver(self, keywords, method, args, moved):
+        # Located as a point, so a swipe from the element goes to the driver's swipe, which the phone records.
+        phone, action = keywords(Node("Terms", (50, 50), web=True))
+        getattr(action, method)(*args)
+        assert phone.swipes == moved
