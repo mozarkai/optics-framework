@@ -1,6 +1,10 @@
 import tempfile
 from xml.etree import ElementTree  # nosec B405
 
+import pytest
+
+pytestmark = pytest.mark.black_box
+
 
 def test_pytest_runner_ignores_test_selection_in_a_parent_conftest(tmp_path, cli, monkeypatch):
     project = tmp_path / "optics_project"
