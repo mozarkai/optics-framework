@@ -338,11 +338,12 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
     try:
         with open(file_path, "r", encoding="utf-8-sig") as f:
             first_line = f.readline()
-            if "\x00" in first_line:
-                raise OpticsError(
-                    Code.E0501,
-                    message=f"Invalid CSV '{file_path}' at line 1: unexpected NUL (\\x00) byte.",
-                )
+            for ch in first_line:
+                if ord(ch) < 0x20 and ch not in ("\t", "\n", "\r"):
+                    raise OpticsError(
+                        Code.E0501,
+                        message=f"Invalid CSV '{file_path}' at line 1: unexpected control character (0x{ord(ch):02x}).",
+                    )
             header = first_line.strip().split(",")
             return {h.strip().lower() for h in header}
     except (OSError, UnicodeDecodeError) as e:

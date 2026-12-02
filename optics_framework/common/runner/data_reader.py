@@ -322,19 +322,24 @@ def _overflow_names(header: list[str], count: int) -> list[str]:
     return names
 
 
-def _reject_nul_lines(lines: Iterable[str], source: str = "<csv>") -> Iterator[str]:
+_CSV_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _reject_control_chars(lines: Iterable[str], source: str = "<csv>") -> Iterator[str]:
     for line_no, line in enumerate(lines, 1):
-        if "\x00" in line:
+        match = _CSV_CONTROL_CHARS.search(line)
+        if match is not None:
+            code = ord(match.group())
             raise OpticsError(
                 Code.E0501,
-                message=f"Invalid CSV '{source}' at line {line_no}: unexpected NUL (\\x00) byte.",
+                message=f"Invalid CSV '{source}' at line {line_no}: unexpected control character (0x{code:02x}).",
             )
         yield line
 
 
 def csv_rows(lines: Iterable[str], source: str = "<csv>") -> list:
     """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column."""
-    reader = csv.reader(_reject_nul_lines(lines, source))
+    reader = csv.reader(_reject_control_chars(lines, source))
     header = [h.strip().lower() for h in next(reader, [])]
     rows = []
     for cells in reader:

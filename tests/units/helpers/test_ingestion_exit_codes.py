@@ -87,17 +87,19 @@ def test_valid_yaml_suite_still_exits_zero(tmp_path: Path, command: str) -> None
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+@pytest.mark.parametrize("bad_byte", [b"\x00", b"\x01"], ids=["nul", "soh"])
 @pytest.mark.parametrize("command", ["dry_run", "execute"])
-def test_csv_nul_byte_rejected_nonzero(tmp_path: Path, command: str) -> None:
-    """Bug 2 (#1252): NUL (\\x00) byte in CSV input must fail non-zero in both dry_run and execute."""
+def test_csv_control_byte_rejected_nonzero(tmp_path: Path, command: str, bad_byte: bytes) -> None:
+    """Bug 2 (#1252): NUL and non-whitespace C0 control bytes in CSV fail non-zero with file and line."""
     (tmp_path / "config.yaml").write_text(_DRIVER_FREE_YAML, encoding="utf-8")
     (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC1,M1\n", encoding="utf-8")
-    (tmp_path / "modules.csv").write_bytes(b"module_name,module_step,param_1,param_2\nM1,Sleep,1\x000,\n")
+    (tmp_path / "modules.csv").write_bytes(b"module_name,module_step,param_1,param_2\nM1,Sleep,1" + bad_byte + b"0,\n")
 
     proc = _run_cli(command, str(tmp_path), "--no-use-printer")
     output = proc.stdout + proc.stderr
-    assert proc.returncode != 0, f"{command} unexpectedly exited 0 on NUL byte CSV"
+    assert proc.returncode != 0, f"{command} unexpectedly exited 0 on control byte CSV"
     assert "modules.csv" in output
+    assert "line 2" in output
 
 
 def test_legitimate_bom_crlf_quoted_unicode_csv_accepted(tmp_path: Path) -> None:
@@ -210,7 +212,8 @@ def test_execute_writes_valid_junit_when_failure_contains_control_chars(tmp_path
     root = ET.fromstring(raw)
     assert root.tag == "testsuites"
     tc = root.find(".//testcase")
-    assert tc is not None and tc.attrib.get("name") == "TC__Bad"
+    assert tc is not None
+    assert tc.attrib.get("name") == "TC__Bad"
 
 
 def test_live_tolerant_discovery_and_scalar_yaml_handling(tmp_path: Path) -> None:
@@ -256,8 +259,8 @@ def test_junit_masks_secret_revealed_by_sanitization(tmp_path: Path) -> None:
 
 
 def test_live_save_aborts_before_writing_csvs_when_elements_discovery_fails(tmp_path: Path) -> None:
-    """Live save resolves elements CSV before appending modules.csv or test_cases.csv."""
-    (tmp_path / "bad.csv").write_bytes(b"col1\x00,col2\n")
+    """Live save validates elements CSV before appending modules.csv or test_cases.csv."""
+    (tmp_path / "elements.csv").write_bytes(b"Element_Name,Element_ID\nbtn,id\x001\n")
     ctrl = LiveController.__new__(LiveController)
     ctrl.folder_path = str(tmp_path)
     ctrl.recorded = [("Sleep", ["1"])]

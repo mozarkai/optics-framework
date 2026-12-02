@@ -803,7 +803,7 @@ class LiveController:
             if conflicts:
                 raise SaveConflictError(conflicts)
 
-        existing_elements = self._find_elements_csv()
+        existing_elements = self._validated_elements_csv()
         step_count = len(self.recorded)
         self._append_module_csv(modules_path, mod)
         self._append_test_case_csv(test_cases_path, tc, mod)
@@ -896,6 +896,12 @@ class LiveController:
             return
         with open(path, "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh).writerow(["Element_Name", "Element_ID"])
+
+    def _validated_elements_csv(self) -> Optional[str]:
+        existing = self._find_elements_csv()
+        if existing is not None:
+            self._read_rows(existing)
+        return existing
 
     def _write_elements(self, existing: Optional[str] = None, _discover: bool = True) -> str:
         """Append new session elements to the project's elements CSV, else write the agent's to a new one."""
