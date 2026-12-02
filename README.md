@@ -177,6 +177,17 @@ Each run writes to `my_test_project/execution_output/`:
 
 `optics execute` exits with `1` when a test fails, so CI marks the build as failed. See [Run in CI](https://optics-framework.org/docs/run/ci?ref=readme) for GitHub Actions and GitLab.
 
+For CI tools such as CircleCI that reject nested keyword details, set `junit_ci: true` in `config.yaml`. Optics also writes `execution_output/ci/junit_output.xml`, with the same test results and no nested `<kw>` elements. The detailed original stays in `execution_output/junit_output.xml`. This setting is off by default; simultaneous sessions keep their session-specific filenames in the `ci` folder too.
+
+Before executing the suite in CI, remove any report left by `dry_run` or an earlier execution:
+
+```bash
+rm -f my_test_project/execution_output/ci/junit_output.xml
+optics execute my_test_project
+```
+
+Upload only `execution_output/ci` as test results, and keep the full `execution_output` as artifacts. Require the execution's report with `test -s my_test_project/execution_output/ci/junit_output.xml` in an always-run step before uploading it. A missing report fails that check; report-write errors keep Optics' existing exit behavior.
+
 ## One suite, many targets
 
 | Target | Driver |

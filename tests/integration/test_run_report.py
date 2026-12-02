@@ -51,8 +51,8 @@ def _run(tmp_path, test_cases: str) -> tuple[bool, dict[str, ET.Element], ET.Ele
 
 @pytest.fixture
 def run_with(tmp_path, cli):
-    def run(runner: str, test_cases: str) -> tuple[bool, dict[str, ET.Element], ET.Element]:
-        _project(tmp_path, test_cases)
+    def run(runner: str, test_cases: str, config: str = _CONFIG) -> tuple[bool, dict[str, ET.Element], ET.Element]:
+        _project(tmp_path, test_cases, config=config)
         passed = cli("execute", str(tmp_path), "--runner", runner, "--output", "none").returncode == 0
         return passed, *_report(tmp_path)
     return run
@@ -62,14 +62,15 @@ _RUNNERS = pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 
 
 @_RUNNERS
-def test_failed_suite_setup_skips_every_test_but_runs_the_suite_teardown(run_with, runner):
+@pytest.mark.parametrize("junit_ci", [False, True])
+def test_failed_suite_setup_skips_every_test_but_runs_the_suite_teardown(run_with, runner, tmp_path, junit_ci):
     passed, cases, suite = run_with(runner, (
         "Suite Setup,Break\n"
         "Test Setup,Pass\n"
         "TC One,Pass\n"
         "Test Teardown,Pass\n"
         "Suite Teardown,Pass\n"
-    ))
+    ), config=_CONFIG + f"junit_ci: {str(junit_ci).lower()}\n")
     assert passed is False
     setup = cases["Suite Setup"]
     assert (setup.get("status"), setup.get("kind")) == ("FAIL", "suite_setup")
@@ -85,6 +86,28 @@ def test_failed_suite_setup_skips_every_test_but_runs_the_suite_teardown(run_wit
         assert [kw.get("status") for kw in case.iter("kw")] == ["NOT_RUN", "NOT_RUN"]
     assert (cases["Suite Teardown"].get("status"), cases["Suite Teardown"].get("kind")) == ("PASS", "suite_teardown")
     assert (suite.get("tests"), suite.get("failures"), suite.get("skipped")) == ("5", "1", "3")
+    ci_path = tmp_path / "execution_output" / "ci" / "junit_output.xml"
+    if not junit_ci:
+        assert not ci_path.exists()
+        return
+    ci_suite = ET.parse(ci_path).getroot().find("testsuite")  # nosec B314
+    assert ci_suite.attrib == suite.attrib
+    assert [case.attrib for case in ci_suite] == [case.attrib for case in suite]
+    assert ci_suite.find(".//kw") is None
+    ci_failure = ci_suite.find("testcase/failure")
+    assert (ci_failure.attrib, ci_failure.text) == (failure.attrib, failure.text)
+    assert [node.attrib for node in ci_suite.iter("skipped")] == [node.attrib for node in suite.iter("skipped")]
+
+
+def test_ci_report_write_error_keeps_the_test_result_and_detailed_report(tmp_path):
+    _project(tmp_path, "TC One,Pass\n", config=_CONFIG + "junit_ci: true\n")
+    output = tmp_path / "execution_output"
+    output.mkdir()
+    (output / "ci").write_text("occupied")
+    assert run_project(str(tmp_path), use_printer=False) is True
+    cases, suite = _report(tmp_path)
+    assert (suite.get("tests"), cases["TC One"].get("status")) == ("1", "PASS")
+    assert (output / "ci").read_text() == "occupied"
 
 
 @_RUNNERS
@@ -172,7 +195,7 @@ def slow_api(tmp_path):
         "          request:\n            method: GET\n"
     )
     _project(tmp_path, "TC Hang,Call Slow API\nSuite Teardown,Pass\n",
-             modules=_MODULES + "Call Slow API,Invoke API,slow.hang,\n")
+             config=_CONFIG + "junit_ci: true\n", modules=_MODULES + "Call Slow API,Invoke API,slow.hang,\n")
     yield server
     server.release.set()
     server.shutdown()
@@ -191,6 +214,9 @@ def test_a_stopped_run_gives_the_running_test_case_e0706(tmp_path, slow_api, sig
     assert hang.find("error").get("code") == "E0706"
     assert hang.find("kw/kw").get("code") == "E0706"
     assert cases["Suite Teardown"].get("status") == "NOT_RUN"
+    compatible = ET.parse(tmp_path / "execution_output" / "ci" / "junit_output.xml").getroot()  # nosec B314
+    assert compatible.find(".//testcase/error").get("code") == "E0706"
+    assert compatible.find(".//kw") is None
 
 
 @_RUNNERS

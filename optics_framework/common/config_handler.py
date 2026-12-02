@@ -232,6 +232,7 @@ class Config(BaseModel):
     llm_models: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     file_log: bool = False
     json_log: bool = False
+    junit_ci: bool = False
     save_captures: bool = True
     remote_caller: bool = False
     json_path: Optional[str] = None
