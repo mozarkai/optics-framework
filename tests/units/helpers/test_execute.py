@@ -194,9 +194,12 @@ class TestApiFile:
         (("order_id: $.order.id", 'order_id: "$.order["'), ["expected_result.extract.order_id: not a valid JSONPath"]),
         (("Elements:\n", "expected_result: {expected_status: 200}\nElements:\n"),
          ["'expected_result' is not a section of the file; API fields go under 'api'"]),
+        (("Elements:\n", "elements:\n"), ["'elements' is not a section of the file", "'Test Cases', 'Modules' and 'Elements'"]),
+        (("Elements:\n", "test_cases:\n"), ["'test_cases' is not a section of the file"]),
     ], ids=["expected_result", "expected_status", "jsonpath_assertions", "condition", "no path", "bad path",
             "blank condition", "request headers", "timeout type", "global_headers", "base_url", "top-level key",
-            "top-level key case", "top-level key beside api", "bad extract path", "check beside api"])
+            "top-level key case", "top-level key beside api", "bad extract path", "check beside api",
+            "section in another case", "section in another spelling"])
     @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
     def test_a_field_it_cannot_use_stops_the_run_before_any_request(
         self, tmp_path, api_server, monkeypatch, capsys, entry, edit, expected
