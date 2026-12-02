@@ -126,7 +126,9 @@ def test_install_refuses_the_http_transport(tmp_path, install, fake_claude):
 
 
 def test_install_without_claude_prints_the_config_for_any_client(tmp_path, install):
-    ran, entries = install(f"/usr/bin{os.pathsep}/bin")
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+    ran, entries = install(str(empty_bin))
 
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert not entries
