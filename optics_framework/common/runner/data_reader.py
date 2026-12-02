@@ -6,7 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache
 from typing import Iterable, Optional, Dict, Set, List, Tuple, cast
-from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.config_handler import load_suite_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
@@ -487,7 +487,7 @@ class YAMLDataReader(DataReader):
         :rtype: dict
         """
         try:
-            return load_project_yaml(file_path) or {}
+            return load_suite_yaml(file_path) or {}
         except yaml.YAMLError as e:
             internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
             return {}

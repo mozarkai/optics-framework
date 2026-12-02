@@ -94,6 +94,28 @@ class TestYAMLDataReader:
             "fallback": ["//a", "//b"],
         }
 
+    @pytest.mark.parametrize("written", ["0123", "012345", "10.50", "+91", "12:30", "NO", "yes", "1_000", "0x10", "2026-01-02T03:04:05Z"])
+    def test_an_element_keeps_the_text_of_its_suite(self, tmp_path, written):
+        path = _write(tmp_path, "e.yaml", f"Elements:\n  single: {written}\n  fallback:\n    - {written}\n    - //b\n")
+        assert self.reader.read_elements(path) == {"single": [written], "fallback": [written, "//b"]}
+
+    def test_a_name_and_a_step_keep_the_text_of_their_suite(self, tmp_path):
+        path = _write(tmp_path, "s.yaml", "Test Cases:\n  - 007:\n      - Off\nModules:\n  - Off:\n      - Sleep 1\n")
+        assert self.reader.read_test_cases(path) == {"007": ["Off"]}
+        assert self.reader.read_modules(path) == {"Off": [("Sleep", ["1"])]}
+
+    def test_a_section_merged_into_the_file_keeps_its_text(self, tmp_path):
+        path = _write(tmp_path, "m.yaml", "defaults: &suite\n  Elements:\n    pin: 0123\n<<: *suite\n")
+        assert self.reader.read_elements(path) == {"pin": ["0123"]}
+
+    def test_a_value_an_api_shares_keeps_its_type_there(self, tmp_path):
+        path = _write(tmp_path, "a.yaml", "Elements:\n  flag: &flag yes\napi:\n  shared: *flag\n")
+        assert self.reader.read_elements(path) == {"flag": ["yes"]}
+        assert self.reader.read_file(path)["api"]["shared"] is True
+
+    def test_read_file_swallows_a_key_that_is_not_text(self, tmp_path):
+        assert self.reader.read_file(_write(tmp_path, "k.yaml", "? [bad]\n: value\n")) == {}
+
     def test_read_api_data_invalid_structure_raises(self, tmp_path):
         path = _write(tmp_path, "api.yaml", "api:\n  collections:\n    col1:\n      missing: required\n")
         with pytest.raises(ValueError, match="Invalid API data structure"):
