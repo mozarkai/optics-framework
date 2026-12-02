@@ -4,6 +4,7 @@ import time
 import re
 import atexit
 import functools
+import itertools
 import json
 import threading
 import urllib.parse
@@ -207,29 +208,65 @@ def _reorder() -> None:
     _process_order = _ordered_forms({*_config_secrets, *_unscoped_secrets})
 
 
-_XML_SPECIAL = frozenset("&<>\"'")
+# How XML/HTML may write each character that page sources escape; ``&`` and ``<`` are always escaped. Android's
+# KXmlSerializer writes a tab, line feed or carriage return in an attribute as a character reference.
+_XML_REFS: dict[str, tuple[str, ...]] = {
+    '"': ('"', "&quot;", "&#34;"),
+    "'": ("'", "&apos;", "&#39;", "&#x27;"),
+    ">": (">", "&gt;"),
+    "\t": ("\t", "&#9;", "&#x9;"),
+    "\n": ("\n", "&#10;", "&#xA;", "&#xa;"),
+    "\r": ("\r", "&#13;", "&#xD;", "&#xd;"),
+}
+_XML_SPECIAL = frozenset("&<" + "".join(_XML_REFS))
+_PERCENT_TRIPLET = re.compile(r"%[0-9A-F]{2}")
+
+
+def _xml_forms(secret: str) -> set[str]:
+    if _XML_SPECIAL.isdisjoint(secret):
+        return set()
+    base = secret.replace("&", "&amp;").replace("<", "&lt;")
+    present = [char for char in _XML_REFS if char in base]
+    forms = set()
+    for choice in itertools.product(*(_XML_REFS[char] for char in present)):
+        form = base
+        for char, written in zip(present, choice):
+            form = form.replace(char, written)
+        forms.add(form)
+    return forms
+
+
+def _repr_forms(secret: str) -> set[str]:
+    # repr escapes ``'`` only when the whole text also holds ``"``, so a secret inside a larger repr may be
+    # written either way; the trailing ``"`` forces the escaped spelling.
+    return {repr(secret)[1:-1], repr(secret + '"')[1:-2]}
+
+
+def _url_forms(secret: str) -> set[str]:
+    try:
+        encoded = (urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret, safe=""))
+    except UnicodeEncodeError:  # a lone surrogate has no UTF-8 bytes, so no URL can carry it
+        return set()
+    # RFC 3986 treats %2f and %2F alike; only the hex digits are lowered, so literal letters still match exactly.
+    return {form for quoted in encoded for form in (quoted, _PERCENT_TRIPLET.sub(lambda m: m[0].lower(), quoted))}
 
 
 @functools.lru_cache(maxsize=1024)
 def _written_forms(secret: str) -> frozenset[str]:
-    """``secret`` as page sources, JSON bodies and reprs write it, so masking catches its escaped copies too.
+    """``secret`` as page sources, JSON bodies, reprs and URLs write it, so masking catches its escaped copies too.
 
-    A value with ``&``, ``<``, ``"``, a backslash or a space is not written raw in XML, HTML, JSON or a URL:
-    ``R&D-2026`` is ``R&amp;D-2026`` in an Android or browser page source, so a plain replace leaves it readable.
+    A value with ``&``, ``<``, a quote, a backslash, a control character or a space is not written raw in XML,
+    HTML, JSON, a repr or a URL: ``R&D-2026`` is ``R&amp;D-2026`` in an Android or browser page source, so a
+    plain replace leaves it readable.
     """
-    forms = {secret}
-    if not _XML_SPECIAL.isdisjoint(secret):
-        base = secret.replace("&", "&amp;").replace("<", "&lt;")
-        for gt in (">", "&gt;"):
-            for dq in ('"', "&quot;", "&#34;"):
-                for sq in ("'", "&apos;", "&#39;", "&#x27;"):
-                    forms.add(base.replace(">", gt).replace('"', dq).replace("'", sq))
-    forms.add(json.dumps(secret)[1:-1])
-    forms.add(json.dumps(secret, ensure_ascii=False)[1:-1])
-    forms.add(repr(secret)[1:-1])
-    forms.add(urllib.parse.quote(secret, safe=""))
-    forms.add(urllib.parse.quote_plus(secret, safe=""))
-    return frozenset(forms)
+    return frozenset({
+        secret,
+        *_xml_forms(secret),
+        json.dumps(secret)[1:-1],
+        json.dumps(secret, ensure_ascii=False)[1:-1],
+        *_repr_forms(secret),
+        *_url_forms(secret),
+    })
 
 
 @functools.lru_cache(maxsize=64)

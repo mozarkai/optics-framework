@@ -57,3 +57,42 @@ def test_text_without_the_secret_is_left_as_written():
     register_secret(elements.secrets, "token", "a&b<c>d")
 
     assert mask_secrets("<node text=\"a&amp;b\"/>") == "<node text=\"a&amp;b\"/>"
+
+
+@pytest.mark.parametrize("secret, written", [
+    ("pa\tss", '<node text="pa&#9;ss"/>'),
+    ("pa\nss", '<node text="pa&#xA;ss"/>'),
+    ("pa\rss", '<node text="pa&#13;ss"/>'),
+], ids=["tab", "line feed", "carriage return"])
+def test_a_secret_is_masked_where_an_attribute_writes_its_control_characters_as_references(secret, written):
+    elements = ElementData()
+    register_secret(elements.secrets, "password", secret)
+
+    assert mask_secrets(written) == '<node text="****"/>'
+
+
+def test_a_secret_is_masked_when_the_text_around_it_changes_how_repr_quotes_it():
+    elements = ElementData()
+    register_secret(elements.secrets, "password", "abc'def")
+
+    popup_text = "prefix\"abc'def"
+
+    masked = mask_secrets(f"popup: {popup_text!r}")
+
+    assert "def" not in masked
+    assert "****" in masked
+
+
+def test_a_secret_is_masked_in_a_url_that_writes_lowercase_percent_triplets():
+    elements = ElementData()
+    register_secret(elements.secrets, "token", "Ab/Cd")
+
+    assert mask_secrets("https://example.com/?t=Ab%2fCd") == "https://example.com/?t=****"
+
+
+def test_a_secret_no_url_can_carry_still_masks_and_never_stops_logging():
+    unencodable = "abcd\udcff"
+    register_config_secret("api_token", unencodable)
+
+    assert mask_secrets("unrelated line", extra=[unencodable]) == "unrelated line"
+    assert mask_secrets(f"value {unencodable}", extra=[unencodable]) == "value ****"
