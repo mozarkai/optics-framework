@@ -96,5 +96,6 @@ class TestDetectedErrorsBeforeTestCaseEvents:
         assert [failure.get("code") for failure in failures] == ["ERR_SESSION", "ERR_NETWORK"]
         assert failures[0].get("type") == "OnScreenError"
         assert failures[0].get("message").startswith("ERR_SESSION | high")
+        assert failures[1].get("message").startswith("ERR_NETWORK | high")
         assert cases["Login"].find("failure") is None
         assert cases["Checkout"].find("failure") is None
