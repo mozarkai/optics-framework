@@ -1,8 +1,10 @@
 """Project file writes that never follow a symlink out of the intended tree."""
 import os
+import re
 import secrets
 import shutil
 import stat
+from collections.abc import Mapping
 from pathlib import Path
 
 from optics_framework.common.error import Code, OpticsError
@@ -56,13 +58,70 @@ def write_text(path: str | os.PathLike, text: str, root: str | os.PathLike | Non
     return target
 
 
-def replace_tree(source: str | os.PathLike, destination: str | os.PathLike, root: str | os.PathLike) -> Path:
-    """Replace the directory ``destination`` under ``root`` with a copy of ``source``."""
+class RestoreFailed(OSError):
+    """``replace_dir`` failed and could not put the previous directory back; it is still at ``kept_at``."""
+
+    def __init__(self, message: str, kept_at: Path):
+        super().__init__(message)
+        self.kept_at = kept_at
+
+
+def _sibling(target: Path, kind: str) -> Path:
+    return target.with_name(f".{target.name}.{secrets.token_hex(8)}.{kind}")
+
+
+def in_replace_dir_sibling(path: Path, target: Path) -> bool:
+    """Whether ``path`` lies in a ``.new`` or ``.old`` folder that ``replace_dir`` made beside ``target``."""
+    if not path.is_relative_to(target.parent) or path.parent == target.parent:
+        return False
+    folder = path.relative_to(target.parent).parts[0]
+    return re.fullmatch(rf"\.{re.escape(target.name)}\.[0-9a-f]{{16}}\.(?:new|old)", folder) is not None
+
+
+def replace_dir(files: Mapping[str, str | os.PathLike], destination: str | os.PathLike, root: str | os.PathLike) -> Path:
+    """Replace the directory ``destination`` under ``root`` with one that holds each source file under its name.
+
+    The new directory is filled in a hidden ``.new`` sibling, so a failed copy leaves the old one as it was.
+    The old one is then renamed to a hidden ``.old`` sibling and the new one renamed into its place: two
+    renames, not one atomic step. If the second fails the old one is renamed back; if that fails too,
+    ``RestoreFailed`` says where it is. A sibling that cannot be removed, or that a crash leaves, stays;
+    ``in_replace_dir_sibling`` tells readers which files to skip.
+    """
     target = refuse_symlinks(destination, root)
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = _sibling(target, "new")
+    staging.mkdir()
+    old: Path | None = None
+    try:
+        for name, source in files.items():
+            shutil.copy2(source, staging / name)
+        if target.exists():
+            old = _sibling(target, "old")
+            os.rename(target, old)
+        os.rename(staging, target)
+    except BaseException as error:
+        shutil.rmtree(staging, ignore_errors=True)
+        if old is None or target.exists():
+            raise
+        try:
+            os.rename(old, target)
+        except OSError as restore_error:
+            note = f"The previous {target.name} could not be put back ({restore_error}) and is in {old}."
+            if isinstance(error, Exception):
+                raise RestoreFailed(f"{error}. {note}", old) from error
+            error.add_note(note)
+            raise error
+        raise
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
     return target
+
+
+def remove_tree(path: str | os.PathLike, root: str | os.PathLike) -> None:
+    """Delete the directory ``path`` under ``root`` if it is there, refusing symlinked components."""
+    target = refuse_symlinks(path, root)
+    if target.is_dir():
+        shutil.rmtree(target)
 
 
 def _regular_mode(path: Path) -> int | None:

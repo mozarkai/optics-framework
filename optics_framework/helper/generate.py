@@ -16,7 +16,7 @@ from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import GENERATED_TEMPLATES, discover_templates, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -486,19 +486,33 @@ class FileWriter:
         logger.info(f"Generated requirements file: {requirements_file}")
 
     def copy_input_templates(self, source_folder: str, generated_folder: str) -> None:
-        """Copy ``input_templates`` into ``generated/Tests/`` if the project has one."""
-        input_templates_path = os.path.join(source_folder, "input_templates")
-        if not os.path.isdir(input_templates_path):
-            logger.debug("No input_templates folder found - skipping copy")
+        """Put the project's source templates in ``generated/Tests/input_templates``, one file per name.
+
+        The source templates are the images in every folder of the project but ``generated/``,
+        ``execution_output/`` and hidden ones, the folders the project-file scan skips too; ``optics execute``
+        still reads those. Each name gets the file discovery resolves it to among them. The folder is rebuilt
+        on every run, so it keeps no template the project no longer has; a copy that fails leaves it as it was
+        and stops the generation.
+        """
+        templates = discover_templates(source_folder, skip_dir=_not_project_dir).templates
+        # generated_folder is absolute; a relative source_folder joined under it would land in a nested copy.
+        destination = os.path.join(generated_folder, *GENERATED_TEMPLATES.parts[1:])
+        if not templates:
+            safe_fs.remove_tree(destination, generated_folder)
             return
         try:
-            destination = safe_fs.replace_tree(
-                input_templates_path, os.path.join(generated_folder, "Tests", "input_templates"), generated_folder
-            )
+            bundle = safe_fs.replace_dir(templates, destination, generated_folder)
+        except safe_fs.RestoreFailed as e:
+            raise ValueError(
+                f"Cannot generate: could not copy the image templates into {destination}: {e}. "
+                f"Move {e.kept_at} back to {destination} to restore the previous templates."
+            ) from e
         except OSError as e:
-            logger.exception(f"Failed to copy input_templates folder: {e}")
-            return
-        logger.info(f"Copied input_templates folder to: {destination}")
+            raise ValueError(
+                f"Cannot generate: could not copy the image templates into {destination}: {e}. "
+                "The templates already there are unchanged."
+            ) from e
+        logger.info(f"Copied {len(templates)} image templates to: {bundle}")
 
 
 def detect_file_type(file_path: str) -> Optional[Tuple[str, str]]:
@@ -550,6 +564,10 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
 _SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output"}
 
 
+def _not_project_dir(name: str) -> bool:
+    return name in _SKIP_SCAN_DIRS or name.startswith(".")
+
+
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     """Yield ``(file_path, file_format, content_type)`` for every recognised file.
 
@@ -559,9 +577,7 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     generated code and run artefacts are skipped.
     """
     for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [
-            d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")
-        ]
+        dirs[:] = [d for d in dirs if not _not_project_dir(d)]
         for name in files:
             file_path = os.path.join(root, name)
             result = detect_file_type(file_path)
@@ -701,6 +717,6 @@ def generate_test_file(
     output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
     code = generator.generate(test_cases, modules, elements, config)
-    FileWriter().write(generated_folder, output_filename, code, framework)
-
+    # Templates first: a copy that fails stops the run before it replaces the code they go with.
     FileWriter().copy_input_templates(folder_path, generated_folder)
+    FileWriter().write(generated_folder, output_filename, code, framework)
