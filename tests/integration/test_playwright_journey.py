@@ -1,6 +1,7 @@
 """Web journeys against a local fixture site in headless Playwright browsers."""
 
 import asyncio
+import csv
 import json
 import os
 import pathlib
@@ -187,6 +188,84 @@ def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path):
 
     assert run_project(right, use_printer=False) is True
     assert run_project(wrong, use_printer=False) is False
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_is_element_reads_the_current_selection(tmp_path, engine):
+    page = tmp_path / "selection.html"
+    page.write_text("""<!doctype html>
+        <select id="delivery" size="2">
+          <option id="standard" selected>Standard</option>
+          <option id="express">Express</option>
+        </select>
+        <select multiple size="3">
+          <option id="multi-a" selected>A</option>
+          <option id="multi-b">B</option>
+          <option id="multi-c" selected>C</option>
+        </select>
+        <input id="checkbox" type="checkbox" checked>
+        <input id="empty-checkbox" type="checkbox">
+        <input id="radio" type="radio" name="choice" checked>
+        <input id="empty-radio" type="radio" name="choice">
+        <div id="aria-checkbox" role="checkbox" aria-checked="true">Accepted</div>
+        <div id="aria-empty-checkbox" role="checkbox" aria-checked="false">Not accepted</div>
+        <div id="aria-radio" role="radio" aria-checked="true">Chosen</div>
+        <div id="aria-empty-radio" role="radio" aria-checked="false">Not chosen</div>
+        <div id="aria-switch" role="switch" aria-checked="true">On</div>
+        <div id="aria-empty-switch" role="switch" aria-checked="false">Off</div>
+        """, encoding="utf-8")
+    project = tmp_path / "project"
+    _project(project, [], config=_browser_config(engine) + "\nsave_captures: false\n")
+    tests = [("Suite Setup", "Open Store")]
+    modules = [("Open Store", "Launch App", page.as_uri())]
+    expected = [("Suite Setup", None)]
+    phases = [
+        ("initial", [
+            ("standard", True), ("express", False),
+            ("multi-a", True), ("multi-b", False), ("multi-c", True),
+            ("checkbox", True), ("empty-checkbox", False),
+            ("radio", True), ("empty-radio", False),
+            ("aria-checkbox", True), ("aria-empty-checkbox", False),
+            ("aria-radio", True), ("aria-empty-radio", False),
+            ("aria-switch", True), ("aria-empty-switch", False),
+        ]),
+        ("changed", [
+            ("standard", False), ("express", True),
+            ("multi-a", False), ("multi-b", True), ("multi-c", True),
+        ]),
+    ]
+    for phase, selections in phases:
+        if phase == "changed":
+            tests.append(("Change selection", "Change selection"))
+            modules.extend([
+                ("Change selection", "Select Dropdown Option", "css=#delivery", "Express"),
+                ("Change selection", "Execute Script",
+                 "document.querySelector('#multi-a').selected = false; document.querySelector('#multi-b').selected = true"),
+            ])
+            expected.append(("Change selection", None))
+        for element, selected in selections:
+            for state, want_selected in (("checked", True), ("unchecked", False)):
+                name = f"{phase} {element} {state}"
+                tests.append((name, name))
+                modules.append((name, "Is Element", f"css=#{element}", state, "0"))
+                expected.append((name, None if selected == want_selected else "E0401"))
+    tests.append(("Suite Teardown", "Close Store"))
+    modules.append(("Close Store", "Close And Terminate App"))
+    expected.append(("Suite Teardown", None))
+    with (project / "test_cases/test_cases.csv").open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream).writerows([("test_case", "test_step"), *tests])
+    with (project / "modules/modules.csv").open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream).writerows([("module_name", "module_step", "param_1", "param_2", "param_3"), *modules])
+
+    assert run_project(str(project), use_printer=False) is False
+    report = ElementTree.parse(project / "execution_output" / "junit_output.xml")
+    results = []
+    for case in report.findall(".//testcase"):
+        failure = case.find("failure")
+        assert case.find("error") is None, case.attrib
+        assert case.find("skipped") is None, case.attrib
+        results.append((case.attrib["name"], None if failure is None else failure.attrib["code"]))
+    assert results == expected
 
 
 def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
