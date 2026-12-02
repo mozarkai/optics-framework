@@ -34,6 +34,7 @@ _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
 _DEFAULT_TEMPLATE_CACHE_SIZE = 64
+_DEFAULT_TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
 
 
 @dataclass
@@ -74,6 +75,17 @@ class _PreparedTemplate:
             kp, des = sift.detectAndCompute(self.get_gray(), None)
             self.sift_features = (tuple(kp), des)
         return self.sift_features
+
+    @property
+    def nbytes(self) -> int:
+        total = self.bgr.nbytes
+        if self.gray is not None:
+            total += self.gray.nbytes
+        if self.equalized is not None:
+            total += self.equalized.nbytes
+        if self.sift_features is not None and self.sift_features[1] is not None:
+            total += self.sift_features[1].nbytes
+        return total
 
 
 @dataclass(frozen=True)
@@ -221,6 +233,9 @@ class TemplateMatchingHelper(ImageInterface):
         self._template_cache_max = max(
             0, int(capabilities.get("template_cache_size", _DEFAULT_TEMPLATE_CACHE_SIZE))
         )
+        self._template_cache_max_bytes = max(
+            0, int(capabilities.get("template_cache_bytes", _DEFAULT_TEMPLATE_CACHE_BYTES))
+        )
         self._template_cache: OrderedDict[tuple[str, int, int], _PreparedTemplate] = (
             OrderedDict()
         )
@@ -245,7 +260,11 @@ class TemplateMatchingHelper(ImageInterface):
 
     def _get_prepared_template(self, image: str) -> _PreparedTemplate:
         """Load ``image`` once per (path, mtime_ns, size) and cache its derived artifacts."""
-        if self._template_cache_max == 0 or self.templates is None:
+        if (
+            self._template_cache_max == 0
+            or self._template_cache_max_bytes == 0
+            or self.templates is None
+        ):
             return _PreparedTemplate(bgr=load_template(image, self.templates))
 
         template_path = self.templates.get_template_path(image)
@@ -264,9 +283,17 @@ class TemplateMatchingHelper(ImageInterface):
             return cached
 
         prepared = _PreparedTemplate(bgr=load_template(image, self.templates))
+        if prepared.bgr.nbytes > self._template_cache_max_bytes:
+            return prepared
+
         self._template_cache[key] = prepared
-        while len(self._template_cache) > self._template_cache_max:
-            self._template_cache.popitem(last=False)
+        total_bytes = sum(entry.nbytes for entry in self._template_cache.values())
+        while self._template_cache and (
+            len(self._template_cache) > self._template_cache_max
+            or total_bytes > self._template_cache_max_bytes
+        ):
+            _, evicted = self._template_cache.popitem(last=False)
+            total_bytes -= evicted.nbytes
         return prepared
 
     def _match_template_fast(
