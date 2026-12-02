@@ -420,6 +420,8 @@ class Appium(DriverInterface):
     def supports(self, capability: str) -> bool:
         method = getattr(type(self), capability)
         platform, allowed = self._active_platform(), getattr(method, "_supported_platforms", None)
+        if capability == "enroll_biometrics" and platform == self.PLATFORM_ANDROID:
+            return False
         if allowed and platform and platform not in allowed:
             return self.is_web_ui() and getattr(method, "_runs_on_tv", False)
         return super().supports(capability)

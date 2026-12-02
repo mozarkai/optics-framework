@@ -196,6 +196,9 @@ def test_appium_android_enroll_refused_with_hint_and_answer_fingerprint():
     exec_mock = MagicMock()
     app = _make_fake_appium("android", exec_mock)
 
+    assert not app.supports("enroll_biometrics")
+    assert app.supports("answer_biometric_prompt")
+
     with pytest.raises(OpticsError) as exc_info:
         app.enroll_biometrics(enrolled=True)
     assert exc_info.value.code == Code.E0105
