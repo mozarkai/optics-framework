@@ -163,8 +163,8 @@ def test_final_screen_error_detection_ignores_hidden_web_text(tmp_path, show_err
     assert [failure.get("code") for failure in detections] == (["LOCKED"] if show_error else [])
 
 
-@pytest.mark.parametrize("close_browser", [True, False])
-def test_pytest_runner_reports_errors_on_the_final_screen(tmp_path, close_browser):
+@pytest.mark.parametrize(("close_browser", "blocked_source"), [(True, False), (False, False), (True, True)])
+def test_pytest_runner_reports_errors_on_the_final_screen(tmp_path, close_browser, blocked_source):
     page = tmp_path / "error.html"
     page.write_text("<h1>Session expired</h1>", encoding="utf-8")
     project = _project(tmp_path, [f"Launch App,{page.as_uri()}", "Assert Presence,Session expired,2"])
@@ -179,6 +179,9 @@ def test_pytest_runner_reports_errors_on_the_final_screen(tmp_path, close_browse
     run_temp = tmp_path / "run-temp"
     run_temp.mkdir()
     env = {**os.environ, **dict.fromkeys(("TMP", "TEMP", "TMPDIR"), str(run_temp))}
+    output = tmp_path / "execution_output"
+    if blocked_source:
+        (output / "page_sources_log.html").mkdir(parents=True)
 
     result = subprocess.run(
         [sys.executable, "-m", "optics_framework.helper.cli", "execute", project, "--runner", "pytest"],
@@ -186,7 +189,6 @@ def test_pytest_runner_reports_errors_on_the_final_screen(tmp_path, close_browse
     )
 
     assert result.returncode == 1, result.stdout + result.stderr
-    output = tmp_path / "execution_output"
     report = ElementTree.parse(output / "junit_output.xml")
     detections = report.findall(".//testcase[@name='on-screen-error-detection']/failure")
     assert [failure.get("code") for failure in detections] == ["EXPIRED"]

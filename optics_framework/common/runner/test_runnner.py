@@ -166,15 +166,16 @@ class Runner:
             return None, None, None
         try:
             (page_source, timestamp), source = strategy_manager.capture_pagesource_from()
-            if output_dir is None:
-                return page_source, timestamp, source
-            save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
-            save(mask_secrets(page_source), timestamp, output_dir)
-            internal_logger.debug("End-of-run page source saved.")
-            return page_source, timestamp, source
         except Exception as e:
-            internal_logger.warning("End-of-run page source skipped: %s", e)
+            internal_logger.warning("End-of-run page source capture skipped: %s", e)
             return None, None, None
+        if output_dir is not None:
+            save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
+            try:
+                save(mask_secrets(page_source), timestamp, output_dir)
+            except OSError as e:
+                internal_logger.warning("End-of-run page source could not be saved: %s", e)
+        return page_source, timestamp, source
 
     def _run_end_of_run_detection(
         self, page_source: Optional[str], timestamp: Optional[str], output_dir: str, source: Optional[ElementSourceInterface]
@@ -195,9 +196,11 @@ class Runner:
                     m.get("severity", ""), m.get("description", ""),
                 )
             out_path = os.path.join(output_dir, f"detected_errors_{self.session.session_id}.json")
-            with open(out_path, "w", encoding="utf-8") as f:
-                json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
-            internal_logger.debug("Detected errors written to %s", out_path)
+            try:
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
+            except OSError as e:
+                internal_logger.warning("Detected errors could not be saved: %s", e)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
             self.result_printer.print_tree_log(detection)
