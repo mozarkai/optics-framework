@@ -816,8 +816,14 @@ class Playwright(DriverInterface):
     def press_coordinates(self, x: int, y: int, event_name=None):
         self.run(self._press_at(x, y))
 
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
     def press_percentage_coordinates(self, px, py, repeat=1, event_name=None):
         self.run(self._press_percentage_async(px, py, repeat))
+
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     async def _viewport(self) -> dict:
         """The page's viewport; a browser's own context, adopted over CDP, emulates none."""
@@ -846,14 +852,23 @@ class Playwright(DriverInterface):
     def enter_text(self, text, event_name=None):
         self.run(self._type(self.page.keyboard, text))
 
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
     def enter_text_using_keyboard(self, text, event_name=None):
         self.run(self._type(self.page.keyboard, text))
+
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     def enter_text_element(self, element: str, text, event_name=None):
         self.run(
             self._enter_text_async(self._as_locator(element), text),
             timeout_s=self._call_budget_s(self.element_timeout_s()),
         )
+
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     async def _enter_text_async(self, locator, text):
         field = await self._field_for(locator)
@@ -917,8 +932,14 @@ class Playwright(DriverInterface):
         self.run(self.page.keyboard.press("ControlOrMeta+A"))
         self.run(self.page.keyboard.press("Backspace"))
 
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
     def clear_text_element(self, element: str, event_name=None):
         self.run(self._clear_async(self._as_locator(element)), timeout_s=self._call_budget_s(self.element_timeout_s()))
+
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     async def _clear_async(self, locator):
         await (await self._field_for(locator)).fill("")
@@ -937,8 +958,14 @@ class Playwright(DriverInterface):
         delta = swipe_length if direction == "down" else -swipe_length
         self.run(self._scroll_by(delta))
 
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
     def swipe_percentage(self, x_per: int, y_per: int, direction: str, swipe_length_percentage: int, event_name=None):
         self.run(self._swipe_percentage_async(direction, swipe_length_percentage))
+
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     async def _swipe_percentage_async(self, direction: str, swipe_length_percentage: int):
         vp = await self._viewport()
@@ -972,6 +999,9 @@ class Playwright(DriverInterface):
                 f"Use scroll_from_element instead. Root cause: {e}"
             ) from e
 
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
     async def _swipe_element_async(self, element: str, direction: str, swipe_length: int):
         locator = self._as_locator(element)
         await locator.wait_for(state="visible", timeout=self.element_timeout_s() * 1000)
@@ -1003,6 +1033,9 @@ class Playwright(DriverInterface):
         for _ in range(2):
             self.run(self._scroll_by(delta_y, delta_x))
             self.run(self.page.wait_for_timeout(120))
+
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
 
     # =====================================================

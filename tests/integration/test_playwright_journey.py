@@ -550,6 +550,62 @@ def test_a_launched_browser_does_not_announce_automation():
         driver.terminate()
 
 
+def test_web_actions_record_their_event_name(tmp_path):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    page = tmp_path / "events.html"
+    page.write_text(
+        """<!doctype html>
+        <body style="margin:0">
+        <input aria-label="First Name">
+        <div id="scroller" style="height:300px;overflow:auto"><div style="height:3000px">long</div></div>
+        </body>""",
+        encoding="utf-8",
+    )
+
+    class Events:
+        def __init__(self):
+            self.captured = []
+
+        def capture_event(self, name):
+            self.captured.append(name)
+
+        def send_all_events(self):
+            pass
+
+    events = Events()
+    driver = Playwright({"capabilities": {"headless": True}}, event_sdk=events)
+    try:
+        driver.launch_app(page.as_uri())
+        driver.press_coordinates(5, 5, event_name="tap")
+        driver.press_percentage_coordinates(10, 10, event_name="tap_pct")
+        driver.enter_text("Ava", event_name="typed")
+        driver.enter_text_using_keyboard("Bob", event_name="typed_kb")
+        driver.enter_text_element('input[aria-label="First Name"]', "Cara", event_name="typed_el")
+        driver.clear_text(event_name="cleared")
+        driver.clear_text_element('input[aria-label="First Name"]', event_name="cleared_el")
+        driver.swipe(100, 100, "down", 200, event_name="sw")
+        driver.swipe_percentage(50, 50, "down", 50, event_name="sw_pct")
+        driver.swipe_element("#scroller", "down", 200, event_name="sw_el")
+        driver.scroll("down", 100, event_name="scrolled")
+    finally:
+        driver.terminate()
+
+    assert events.captured == [
+        "tap",
+        "tap_pct",
+        "typed",
+        "typed_kb",
+        "typed_el",
+        "cleared",
+        "cleared_el",
+        "sw",
+        "sw_pct",
+        "sw_el",
+        "scrolled",
+    ]
+
+
 @pytest.mark.parametrize("locator, reaction", [
     ("alt=Company logo", "hit alt"),
     ("title=Close dialog", "hit title"),
