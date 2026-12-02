@@ -96,6 +96,9 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path, server_url):
         "Enter Text,text=First Name,John",
         "Enter Text,Last Name,Doe",
         "Assert Presence,text=9876543210/John/Doe,2",
+        f"Launch Other App,{(FIXTURE / 'labels.html').as_uri()}",
+        "Enter Text,Account,12345",
+        "Assert Text,css=#account-number,12345,2",
     ])
     assert run_project(project, use_printer=False) is True
 

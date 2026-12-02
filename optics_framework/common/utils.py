@@ -1729,7 +1729,8 @@ NEARBY_FIELD_JS = """(el, selector) => {
 }"""
 # The field a located caption names, for a driver without Playwright's get_by_label: the element if it is a
 # field, its <label>'s control, the one field labelled with its text (exactly, then ignoring case and as a
-# part), else the only field next to it. Null when none or several fit.
+# part), else the only field next to it. Null when none or several fit. A field's labels come from one source,
+# as in get_by_label: its aria-labelledby elements (each on its own), else its aria-label, else its <label>s.
 FIELD_FOR_JS = """(el, selector) => {
     if (el.matches(selector)) return el;
     const label = el.closest('label');
@@ -1737,12 +1738,14 @@ FIELD_FOR_JS = """(el, selector) => {
     const squash = (s) => (s || '').replace(/\\s+/g, ' ').trim();
     const text = squash(el.innerText);
     if (text) {
-        const names = (field) => [
-            field.getAttribute('aria-label'),
-            ...(field.getAttribute('aria-labelledby') || '').split(/\\s+/)
-                .map((id) => document.getElementById(id)).filter(Boolean).map((node) => node.innerText),
-            ...[...(field.labels || [])].map((node) => node.innerText),
-        ].map(squash).filter(Boolean);
+        const names = (field) => {
+            const labelledBy = (field.getAttribute('aria-labelledby') || '').split(/\\s+/)
+                .map((id) => id && document.getElementById(id)).filter(Boolean);
+            const texts = labelledBy.length ? labelledBy.map((node) => node.innerText)
+                : squash(field.getAttribute('aria-label')) ? [field.getAttribute('aria-label')]
+                : [...(field.labels || [])].map((node) => node.innerText);
+            return texts.map(squash).filter(Boolean);
+        };
         const fields = [...document.querySelectorAll(selector)];
         const tests = [(name) => name === text, (name) => name.toLowerCase().includes(text.toLowerCase())];
         for (const test of tests) {
