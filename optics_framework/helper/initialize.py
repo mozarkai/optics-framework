@@ -171,6 +171,30 @@ file_log: true
 """
 
 
+def _contains_cwd(project_path: str) -> bool:
+    """Return True if ``project_path`` is the current directory or an ancestor of it.
+
+    Checks both lexical containment and inode identity (``os.path.samestat``) so
+    case-insensitive filesystems (macOS APFS, Windows NTFS) cannot bypass the guard
+    with a differently cased path.
+    """
+    cwd = pathlib.Path.cwd().resolve()
+    target = pathlib.Path(project_path).resolve()
+    if cwd.is_relative_to(target):
+        return True
+    try:
+        target_stat = target.stat()
+    except OSError:
+        return False
+    for ancestor in (cwd, *cwd.parents):
+        try:
+            if os.path.samestat(target_stat, ancestor.stat()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _check_and_prepare_directory(project_path: str, force: bool) -> None:
     """Check if project directory exists and prepare it based on force flag.
 
@@ -179,7 +203,7 @@ def _check_and_prepare_directory(project_path: str, force: bool) -> None:
     exit instead of silently skipping creation."""
     if os.path.exists(project_path):
         if force:
-            if pathlib.Path.cwd().resolve().is_relative_to(pathlib.Path(project_path).resolve()):
+            if _contains_cwd(project_path):
                 raise ValueError(
                     f"--force cannot delete '{project_path}': it is the current folder or contains it,"
                     " so the files there would be lost. Run `optics init` from the folder that should"
