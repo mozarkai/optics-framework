@@ -127,9 +127,7 @@ class Runner:
             if hasattr(driver, attr)
         )
 
-    def _capture_end_of_run_artifacts(
-        self, save_source: Callable[[str, Optional[str], str], None] | None = None,
-    ) -> Event | None:
+    def _capture_end_of_run_artifacts(self) -> Event | None:
         if not self._screen_readable():
             internal_logger.debug(
                 "End-of-run artifact capture skipped: driver session unavailable."
@@ -141,8 +139,6 @@ class Runner:
             if config.capture_dir is not None:
                 self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
             page_source, timestamp, source = self._read_final_page_source(strategy_manager)
-            if save_source is not None and page_source is not None and config.capture_dir is not None:
-                save_source(page_source, timestamp, config.capture_dir)
             return self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path, source)
         except Exception as e:
             internal_logger.warning("End-of-run artifact capture failed: %s", e)
@@ -1175,18 +1171,24 @@ class TestRunner(Runner):
                 execution_logger.info(line)
         self.result_printer.stop_live()
 
-    async def _publish_final_screen(self) -> None:
-        event = self._capture_end_of_run_artifacts(self._save_final_page_source)
-        if event is not None:
-            await queue_event(event, self.event_manager)
-
-    @staticmethod
-    def _save_final_page_source(page_source: str, timestamp: Optional[str], output_dir: str) -> None:
-        save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
+    def _read_final_page_source(
+        self, strategy_manager: StrategyManager,
+    ) -> tuple[Optional[str], Optional[str], Optional[ElementSourceInterface]]:
+        page_source, timestamp, source = super()._read_final_page_source(strategy_manager)
+        output_dir = self.session.config.capture_dir
+        if output_dir is None or page_source is None:
+            return page_source, timestamp, source
         try:
+            save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
             save(mask_secrets(page_source), timestamp, output_dir)
         except OSError as error:
             internal_logger.warning("End-of-run page source could not be saved: %s", error)
+        return page_source, timestamp, source
+
+    async def _publish_final_screen(self) -> None:
+        event = self._capture_end_of_run_artifacts()
+        if event is not None:
+            await queue_event(event, self.event_manager)
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
         node.state = State.SKIPPED
