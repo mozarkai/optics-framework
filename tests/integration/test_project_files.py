@@ -1,4 +1,6 @@
 """optics dry_run on a project folder whose files are written wrong: the run stops and names the file to fix."""
+import re
+
 import pytest
 
 pytestmark = pytest.mark.black_box
@@ -83,3 +85,37 @@ def test_a_value_that_holds_a_reference_is_substituted_once(project, dry_run):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nsnippet,${literal}\n")
     (project / "modules.csv").write_text("module_name,module_step,param_1\nPress Seven,Enter Text Direct,prefix ${snippet}\n")
     assert dry_run(project).returncode == 0
+
+
+API_FILE = """api:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:9
+      apis:
+        login:
+          name: Sign in
+          endpoint: /login
+          request:
+            method: GET
+"""
+
+
+@pytest.mark.parametrize(("steps", "codes", "message"), [
+    ("Invoke API,shop.login", set(), ""),
+    ("Invoke API,${good_id}", set(), ""),
+    ("Evaluate,${picked},'shop.login'\nPress Seven,Invoke API,${picked}", set(), ""),
+    ("Invoke API,shop.logn", {"E0601"}, "API 'logn' not found in collection 'Shop'. Did you mean 'login'?"),
+    ("Invoke API,${bad_id}", {"E0601"}, "API 'logn' not found in collection 'Shop'. Did you mean 'login'?"),
+    ("Invoke API,shopp.login", {"E0601"}, "API collection 'shopp' not found. Did you mean 'shop'?"),
+    ("Invoke API,shop", {"E0403"}, "Invalid API identifier format: 'shop'"),
+], ids=["known", "variable", "defined_during_the_run", "unknown_api", "variable_naming_unknown_api", "unknown_collection", "no_dot"])
+def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, codes, message):
+    (project / "api.yaml").write_text(API_FILE)
+    (project / "elements.csv").write_text("Element_Name,Element_ID\ngood_id,shop.login\nbad_id,shop.logn\n")
+    (project / "modules.csv").write_text(f"module_name,module_step,param_1,param_2\nPress Seven,{steps}\n")
+    result = dry_run(project)
+    junit = (project / "execution_output" / "junit_output.xml").read_text()
+    assert (result.returncode != 0) == bool(codes)
+    assert set(re.findall(r'<failure[^>]* code="(\w+)"', junit)) == codes
+    assert message in junit

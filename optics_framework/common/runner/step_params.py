@@ -20,13 +20,13 @@ def readable_signature(method: Callable) -> Optional[inspect.Signature]:
         return None
 
 
-def bind_params(name: str, method: Callable, positional: List[Any], keywords: Dict[str, Any]) -> None:
+def bind_params(name: str, method: Callable, positional: List[Any], keywords: Dict[str, Any]) -> Optional[inspect.BoundArguments]:
     """Refuse params the keyword cannot take, before it runs, instead of a TypeError from inside it."""
     signature = readable_signature(method)
     if signature is None:
-        return
+        return None
     try:
-        signature.bind(*positional, **keywords)
+        return signature.bind(*positional, **keywords)
     except TypeError as e:
         raise OpticsError(
             Code.E0403, message=f"{name} cannot take these params: {e}", hint=f"Run 'optics list {name}' to see its params."
@@ -241,3 +241,11 @@ def resolve_scalar_param(session: Any, param: str) -> str:
     if not value:
         raise OpticsError(Code.E0201, message=f"{param} has no value in the project's elements")
     return str(value[0])
+
+
+def checked_in_dry_run(param: str, check: Callable[[Any, Any], None]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``check(instance, value)`` with the value bound to ``param``; what it raises fails the step."""
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._dry_run_check = (param, check)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator

@@ -20,7 +20,7 @@ from optics_framework.common.models import ApiData, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
-from optics_framework.common.runner.step_params import bind_params, resolve_scalar_param, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import bind_params, checked_in_dry_run, resolve_scalar_param, step_arguments, step_candidates
 
 
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
@@ -1032,6 +1032,7 @@ class FlowControl:
         self._get_or_create_session_elements().store(var_name, result)
         return result
 
+    @checked_in_dry_run("api_identifier", lambda self, identifier: self._api(identifier))
     def invoke_api(self, api_identifier: str) -> dict[str, Any]:
         """Invokes an API call based on a definition from the session's API data.
 
@@ -1069,6 +1070,12 @@ class FlowControl:
         except ValueError:
             return response.text
 
+    def _api(self, identifier: str) -> Tuple[Any, Any]:
+        """The collection and the definition ``collection.api_name`` names; raises as ``invoke_api`` would."""
+        collection_name, api_name = self._parse_api_identifier(identifier)
+        collection = self._get_api_collection(collection_name)
+        return collection, self._get_api_definition(collection, api_name)
+
     def _parse_api_identifier(self, identifier: str) -> Tuple[str, str]:
         """Parses 'collection.api' into a tuple."""
         parts = identifier.split(".", 1)
@@ -1084,14 +1091,14 @@ class FlowControl:
             raise OpticsError(Code.E0702, message="session instance does not have a valid 'apis' attribute.")
         collection = self.session.apis.collections.get(name)
         if not collection:
-            raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.")
+            raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.{utils.did_you_mean(name, self.session.apis.collections)}")
         return collection
 
     def _get_api_definition(self, collection, name: str):
         """Retrieves a specific API definition from a collection."""
         api_def = collection.apis.get(name)
         if not api_def:
-            raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection.name}'.")
+            raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection.name}'.{utils.did_you_mean(name, collection.apis)}")
         return api_def
 
     def _prepare_request_details(

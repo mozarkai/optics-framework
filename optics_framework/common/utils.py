@@ -1,4 +1,5 @@
 from datetime import datetime
+import difflib
 import hashlib
 from fuzzywuzzy import fuzz
 import re
@@ -13,7 +14,7 @@ from enum import Enum
 from datetime import timezone, timedelta
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
+from typing import Callable, Iterable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
 import inspect
 from skimage.metrics import structural_similarity as ssim
@@ -1560,3 +1561,9 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
 def appium_page_source(driver: Any) -> str:
     """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
     return driver.page_source() if hasattr(driver, "driver") else driver.page_source
+
+
+def did_you_mean(name: str, names: Iterable[str]) -> str:
+    """`` Did you mean '<closest>'?`` for a name not among ``names``, else empty."""
+    close = difflib.get_close_matches(name, sorted(names), n=1, cutoff=0.6)
+    return f" Did you mean '{close[0]}'?" if close else ""
