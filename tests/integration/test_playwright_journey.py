@@ -332,7 +332,7 @@ def remote_headless_chromium(tmp_path, full_chromium):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     browser = subprocess.Popen(
-        [asyncio.run(executable()), "--headless=new", f"--remote-debugging-port={port}",
+        [asyncio.run(executable()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
          f"--user-data-dir={tmp_path / 'remote-profile'}", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
