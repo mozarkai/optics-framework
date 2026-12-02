@@ -590,7 +590,7 @@ class YAMLDataReader(DataReader):
 
     @staticmethod
     def _redacted_api_json(api_data: ApiData) -> str:
-        dumped = redact_http_value(api_data.model_dump())
+        dumped = redact_http_value(api_data.model_dump(mode="json"))
         for collection in dumped.get("collections", {}).values():
             if isinstance(collection.get("base_url"), str):
                 collection["base_url"] = sanitize_url(collection["base_url"])

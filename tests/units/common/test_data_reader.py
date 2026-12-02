@@ -141,6 +141,45 @@ class TestYAMLDataReader:
         finally:
             internal_logger.setLevel(orig_level)
 
+    @pytest.mark.parametrize("log_level", [logging.DEBUG, logging.INFO])
+    def test_read_api_data_handles_unquoted_yaml_dates_and_keeps_redaction(self, tmp_path, internal_log, log_level):
+        path = _write(
+            tmp_path,
+            "date_api.yaml",
+            "api:\n"
+            "  global_defaults:\n"
+            "    release_date: 2026-12-02\n"
+            "    api_key: SYNTH_GLOBAL_KEY\n"
+            "  collections:\n"
+            "    c1:\n"
+            "      name: C1\n"
+            "      base_url: https://api.example.test\n"
+            "      global_headers:\n"
+            "        Authorization: Bearer SYNTH_DATE_AUTH\n"
+            "      apis:\n"
+            "        a1:\n"
+            "          name: A1\n"
+            "          endpoint: /items?sig=SYNTH_DATE_SIG&page=1\n"
+            "          request:\n"
+            "            method: POST\n"
+            "            body:\n"
+            "              credentials:\n"
+            "                value: SYNTH_DATE_CRED\n",
+        )
+        orig_level = internal_logger.level
+        internal_logger.setLevel(log_level)
+        try:
+            parsed = self.reader.read_api_data(path)
+            assert parsed.collections["c1"].global_headers["Authorization"] == "Bearer SYNTH_DATE_AUTH"
+            assert parsed.global_defaults["api_key"] == "SYNTH_GLOBAL_KEY"
+            if log_level == logging.DEBUG:
+                debug_text = "\n".join(msg for _, msg in internal_log)
+                assert "2026-12-02" in debug_text
+                for secret in ("SYNTH_GLOBAL_KEY", "SYNTH_DATE_AUTH", "SYNTH_DATE_SIG", "SYNTH_DATE_CRED"):
+                    assert secret not in debug_text
+        finally:
+            internal_logger.setLevel(orig_level)
+
 
 class TestMergeDicts:
     def test_second_source_wins_on_duplicate(self):

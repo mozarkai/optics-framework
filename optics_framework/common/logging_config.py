@@ -299,27 +299,37 @@ def sanitize_url(url: str) -> str:
 
 def sanitize_query_pairs(query: str) -> list[dict[str, str]]:
     """Parse ``query`` into HAR-shaped ``{name, value}`` dicts with sensitive parameters masked."""
-    return [
-        {"name": key, "value": _MASK if is_http_secret_name(key) else mask_secrets(val)}
-        for key, val in parse_qsl(query, keep_blank_values=True)
-    ]
+    pairs: list[dict[str, str]] = []
+    for part in re.split(r"[&;]", query):
+        if not part:
+            continue
+        for key, val in parse_qsl(part, keep_blank_values=True):
+            pairs.append({
+                "name": key,
+                "value": _MASK if is_http_secret_name(key) else mask_secrets(val),
+            })
+    return pairs
 
 
 def redact_http_headers(headers: Mapping[str, Any]) -> dict[str, str]:
     """Return a copy of ``headers`` with credential-bearing header values masked."""
     return {
-        str(key): _MASK if is_http_secret_name(str(key)) else mask_secrets(str(val))
+        str(key): _MASK if is_http_secret_name(str(key)) else sanitize_http_text(str(val))
         for key, val in headers.items()
     }
 
 
 def redact_http_value(value: Any, name: str = "") -> Any:
     """Recursively mask HTTP JSON/scalar payloads by secret field name and registered secrets."""
+    is_sensitive_parent = bool(name and not name.endswith("_env") and is_http_secret_name(name))
     if isinstance(value, Mapping):
-        return {key: redact_http_value(item, str(key)) for key, item in value.items()}
+        return {
+            key: redact_http_value(item, name if is_sensitive_parent else str(key))
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [redact_http_value(item, name) for item in value]
-    if value is not None and not name.endswith("_env") and is_http_secret_name(name):
+    if value is not None and is_sensitive_parent:
         return _MASK
     if isinstance(value, str):
         return f"{SENSITIVE_PREFIX}{_MASK}" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)

@@ -135,3 +135,85 @@ def test_plural_http_secret_names_redact_strings_and_arrays_without_changing_glo
         "credentials": ["****"],
         "labels": ["public", "safe"],
     }
+
+
+def test_redact_http_value_masks_nested_credentials_and_preserves_env_and_registered_secrets():
+    elements = ElementData()
+    register_secret(elements.secrets, "secret", "SYNTH_REG_NESTED")
+
+    payload = {
+        "credentials": {"value": "PRIVATE_VALUE"},
+        "auth": {
+            "items": ["SYNTH_A", "SYNTH_B"],
+            "deep": {"level2": [{"raw": "SYNTH_DEEP"}]},
+        },
+        "profile": {"display": "alice", "api_key": "SYNTH_CHILD_KEY"},
+        "pin": 1234,
+        "token_enabled": True,
+        "empty_token": None,
+        "auth_env": {"env_var": "MY_AUTH_ENV", "nested_secret": "SYNTH_INNER"},
+        "notes": ["ok", "contains SYNTH_REG_NESTED"],
+    }
+
+    redacted = redact_http_value(payload)
+
+    assert redacted == {
+        "credentials": {"value": "****"},
+        "auth": {
+            "items": ["****", "****"],
+            "deep": {"level2": [{"raw": "****"}]},
+        },
+        "profile": {"display": "alice", "api_key": "****"},
+        "pin": "****",
+        "token_enabled": "****",
+        "empty_token": None,
+        "auth_env": {"env_var": "MY_AUTH_ENV", "nested_secret": "****"},
+        "notes": ["ok", "contains ****"],
+    }
+    assert payload["credentials"]["value"] == "PRIVATE_VALUE"
+    assert payload["auth"]["deep"]["level2"][0]["raw"] == "SYNTH_DEEP"
+
+
+def test_redact_http_headers_sanitizes_signed_urls_without_mutating_originals():
+    elements = ElementData()
+    register_secret(elements.secrets, "token", "SYNTH_HDR_REG")
+
+    headers = {
+        "Authorization": "Bearer SYNTH_BEARER",
+        "Location": "https://auth.test/cb?sig=PRIVATE_VALUE&state=xyz",
+        "X-Webhook-Callback": "https://hook.test/notify?signature=SYNTH_SIG&id=42",
+        "X-Blob-Url": "https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig=SYNTH_SAS&sas=SYNTH_SAS_TOK",
+        "Referer": "https://docs.example.test/guide?page=2#sec",
+        "X-Note": "uses SYNTH_HDR_REG",
+    }
+
+    redacted = redact_http_headers(headers)
+
+    assert redacted == {
+        "Authorization": "****",
+        "Location": "https://auth.test/cb?sig=****&state=xyz",
+        "X-Webhook-Callback": "https://hook.test/notify?signature=****&id=42",
+        "X-Blob-Url": "https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig=****&sas=****",
+        "Referer": "https://docs.example.test/guide?page=2#sec",
+        "X-Note": "uses ****",
+    }
+    assert headers["Location"] == "https://auth.test/cb?sig=PRIVATE_VALUE&state=xyz"
+
+
+def test_sanitize_url_and_query_pairs_handle_semicolons_mixed_separators_encoded_names_and_blanks():
+    url = "https://api.example.test/v1/items?page=1;sig=PRIVATE_VALUE&api%5Fkey=KEY_1;api%5Fkey=KEY_2&flag=&empty;tag=ok"
+    sanitized_url = sanitize_url(url)
+    assert sanitized_url == (
+        "https://api.example.test/v1/items?page=1;sig=****&api%5Fkey=****;api%5Fkey=****&flag=&empty;tag=ok"
+    )
+
+    query = "page=1;sig=PRIVATE_VALUE&api%5Fkey=KEY_1;api%5Fkey=KEY_2&flag=&empty;tag=ok"
+    assert sanitize_query_pairs(query) == [
+        {"name": "page", "value": "1"},
+        {"name": "sig", "value": "****"},
+        {"name": "api_key", "value": "****"},
+        {"name": "api_key", "value": "****"},
+        {"name": "flag", "value": ""},
+        {"name": "empty", "value": ""},
+        {"name": "tag", "value": "ok"},
+    ]
