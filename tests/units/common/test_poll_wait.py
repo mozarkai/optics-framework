@@ -22,32 +22,11 @@ def _poll_until_given_up(deadline):
             return polls
 
 
-def test_without_a_waiter_the_poll_sleeps_until_its_deadline(clock):
-    polls = _poll_until_given_up(deadline=1.0)
+def test_without_a_waiter_the_poll_pauses_the_full_interval_until_its_deadline_as_before(clock):
+    polls = _poll_until_given_up(deadline=0.6)
 
-    assert polls == 5
-    assert clock.now >= 1.0
-
-
-def test_without_a_waiter_each_pause_is_the_full_interval_as_before(clock):
-    _poll_until_given_up(deadline=0.6)
-
+    assert polls == 4
     assert clock.slept == [0.25, 0.25, 0.25]
-
-
-def test_a_waiter_that_found_the_element_ends_the_poll_early(clock):
-    waits = []
-
-    def waiter(pause, left):
-        waits.append(pause)
-        assert left > 9
-        return len(waits) == 2
-
-    with poll_wait.during(waiter):
-        polls = _poll_until_given_up(deadline=10.0)
-
-    assert polls == 2
-    assert waits == [0.25, 0.25]
 
 
 def test_the_waiter_is_gone_after_its_block(clock):

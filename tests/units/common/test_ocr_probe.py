@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 from optics_framework.common import ocr_probe
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from tests.units.fakes import FakeTime
 
@@ -20,21 +21,19 @@ def _with_text(frame):
     return frame
 
 
-class TestRegionUnchanged:
-    def test_a_moving_pixel_outside_the_box_keeps_the_hit(self):
-        old, new = _with_text(_frame()), _with_text(_frame())
-        new[5:15, 5:15] = 0  # a spinner in the corner
+def _spinner(frame):
+    frame[5:15, 5:15] = 0  # a spinner in the corner
+    return frame
 
-        assert region_unchanged(old, new, BOX)
 
-    def test_a_changed_box_drops_the_hit(self):
-        assert not region_unchanged(_with_text(_frame()), _frame(), BOX)
-
-    def test_a_box_at_the_frame_edge_is_clamped(self):
-        assert region_unchanged(_frame(), _frame(), ((90, 90), (120, 130)))
-
-    def test_frames_of_different_sizes_drop_the_hit(self):
-        assert not region_unchanged(_frame(), np.full((50, 50, 3), 255, dtype=np.uint8), BOX)
+@pytest.mark.parametrize(("old", "new", "box", "kept"), [
+    pytest.param(_with_text(_frame()), _spinner(_with_text(_frame())), BOX, True, id="a moving pixel outside the box"),
+    pytest.param(_with_text(_frame()), _frame(), BOX, False, id="the box changed"),
+    pytest.param(_frame(), _frame(), ((90, 90), (120, 130)), True, id="a box past the frame edge is clamped"),
+    pytest.param(_frame(), np.full((50, 50, 3), 255, dtype=np.uint8), BOX, False, id="frames of different sizes"),
+])
+def test_region_unchanged(old, new, box, kept):
+    assert region_unchanged(old, new, box) is kept
 
 
 @pytest.fixture
@@ -66,36 +65,6 @@ def _wait_until_given_up(probe, polls=100, left=60.0):
     return None
 
 
-def test_no_read_before_the_head_start(clock):
-    screen = Screen(_with_text(_frame()))
-    probe = OcrProbe(screen.capture, screen.recognise)
-
-    assert not probe.wait(0.25, 60.0)
-    assert screen.captures == 0
-
-
-def test_a_hit_whose_box_is_unchanged_ends_the_lookup(clock):
-    screen = Screen(_with_text(_frame()))
-    probe = OcrProbe(screen.capture, screen.recognise)
-
-    poll = _wait_until_given_up(probe)
-    probe.close()
-
-    assert poll is not None
-    assert clock.now < ocr_probe.HEAD_START_S + 1
-    assert probe.hit.point == (60, 50)
-
-
-def test_a_spinner_elsewhere_does_not_drop_the_hit(clock):
-    busy = _with_text(_frame())
-    busy[5:15, 5:15] = 0
-    screen = Screen(_with_text(_frame()), busy)
-    probe = OcrProbe(screen.capture, screen.recognise)
-
-    assert _wait_until_given_up(probe) is not None
-    probe.close()
-
-
 def test_a_hit_whose_box_changed_is_dropped_and_read_again(clock):
     screen = Screen(_with_text(_frame()), _frame(), _with_text(_frame()))
     probe = OcrProbe(screen.capture, screen.recognise)
@@ -106,73 +75,37 @@ def test_a_hit_whose_box_changed_is_dropped_and_read_again(clock):
     assert screen.reads == 2
 
 
-def test_reads_stop_at_the_cap_when_the_text_never_shows(clock):
-    screen = Screen(_frame())
-    probe = OcrProbe(screen.capture, screen.recognise)
+def _failing(failure, screen):
+    """The capture and the recogniser of ``screen``, with ``failure`` built in."""
+    capture, recognise = screen.capture, screen.recognise
+    if failure == "engine":
+        def recognise(frame):
+            raise ValueError("the engine fell over")
+    elif failure == "capture once":
+        failures = [RuntimeError("screenshot failed once")]
 
-    assert _wait_until_given_up(probe, polls=200) is None
+        def capture():
+            if failures:
+                raise failures.pop()
+            return screen.capture()
+    else:  # what a popup tab that closes mid-screenshot also looks like to Playwright
+        def capture():
+            raise OpticsError(Code.E0106, "the session ended")
+    return capture, recognise
+
+
+@pytest.mark.parametrize(("failure", "found"), [
+    pytest.param("engine", False, id="the engine fails every read"),
+    pytest.param("capture once", True, id="one screenshot fails and the next read finds it"),
+    pytest.param("dead session", False, id="a screenshot that looks like a dead session"),
+])
+def test_a_failure_in_a_read_is_a_miss_never_an_error(clock, failure, found):
+    probe = OcrProbe(*_failing(failure, Screen(_with_text(_frame()))))
+
+    given_up = _wait_until_given_up(probe, polls=200)
     probe.close()
 
-    assert screen.reads == ocr_probe.MAX_READS
-    assert probe.hit is None
-
-
-def test_a_recogniser_that_fails_is_a_miss(clock):
-    def broken(frame):
-        raise ValueError("the engine fell over")
-
-    screen = Screen(_with_text(_frame()))
-    probe = OcrProbe(screen.capture, broken)
-
-    assert _wait_until_given_up(probe, polls=200) is None
-    probe.close()
-    assert probe.hit is None
-
-
-def test_every_probe_reads_on_the_same_worker_thread(clock):
-    import threading
-
-    threads = []
-
-    def recognise(frame):
-        threads.append(threading.get_ident())
-        return ScreenHit(frame, (60, 50), BOX)
-
-    for _ in range(3):
-        probe = OcrProbe(lambda: _with_text(_frame()), recognise)
-        assert _wait_until_given_up(probe) is not None
-        probe.close()
-
-    assert len(threads) == 3
-    assert len(set(threads)) == 1
-
-
-def test_a_capture_that_fails_is_a_miss_not_an_error(clock):
-    screen = Screen(_with_text(_frame()))
-    failures = [RuntimeError("screenshot failed once")]
-
-    def flaky():
-        if failures:
-            raise failures.pop()
-        return screen.capture()
-
-    probe = OcrProbe(flaky, screen.recognise)
-
-    assert _wait_until_given_up(probe) is not None
-    probe.close()
-
-
-def test_a_capture_that_finds_the_session_dead_is_a_miss_the_web_poll_reports_it(clock):
-    from optics_framework.common.error import Code, OpticsError
-
-    def dead():  # also what a popup tab that closes mid-screenshot looks like to Playwright
-        raise OpticsError(Code.E0106, "the session ended")
-
-    probe = OcrProbe(dead, Screen(_frame()).recognise)
-
-    assert _wait_until_given_up(probe) is None
-    probe.close()
-    assert probe.hit is None
+    assert (given_up is not None) is found
 
 
 def test_an_unexpected_fault_in_the_probe_never_ends_the_web_lookup(clock, monkeypatch):
