@@ -480,6 +480,49 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, dev
     assert run_project(project, use_printer=False) is True
 
 
+_SCROLLED = "() => [scrollX, scrollY, document.querySelector('#pane').scrollLeft, document.querySelector('#pane').scrollTop]"
+_SCROLL_TO_START = "() => { scrollTo(300, 300); document.querySelector('#pane').scrollTo(300, 300); }"
+
+
+@pytest.mark.parametrize("engine,device", [*((engine, None) for engine in JOURNEY_ENGINES), *TOUCH_PROFILES])
+@pytest.mark.parametrize(("start", "moves"), [((20, 100), "window"), ((200, 400), "pane")])
+def test_a_swipe_scrolls_what_lies_under_its_start_against_the_finger(engine, device, start, moves):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    capabilities = {"headless": True, "browser": engine, **({"device": device} if device else {})}
+    driver = Playwright({"capabilities": capabilities})
+    scrolled = {}
+    try:
+        driver.launch_app((FIXTURE / "swipe.html").as_uri())
+        for direction in ("up", "down", "left", "right"):
+            driver.execute_script(_SCROLL_TO_START)
+            driver.swipe(*start, direction, 100)
+            scrolled[direction] = [offset - 300 for offset in driver.execute_script(_SCROLLED)]
+    finally:
+        driver.terminate()
+    # A finger moving up shows what is further down, so the content scrolls the other way.
+    content = {"up": [0, 100], "down": [0, -100], "left": [100, 0], "right": [-100, 0]}
+    still = [0, 0]
+    assert scrolled == {
+        direction: (step + still if moves == "window" else still + step) for direction, step in content.items()
+    }
+
+
+def test_a_swipe_by_percentage_starts_at_its_point_and_measures_a_sideways_swipe_on_the_width():
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    try:
+        driver.launch_app((FIXTURE / "swipe.html").as_uri())
+        driver.execute_script(_SCROLL_TO_START)
+        width = driver.execute_script("() => innerWidth")
+        driver.swipe_percentage(10, 50, "left", 10)  # inside the pane on a 1280 x 720 page
+        scrolled = [offset - 300 for offset in driver.execute_script(_SCROLLED)]
+    finally:
+        driver.terminate()
+    assert scrolled == [0, 0, round(width / 10), 0]
+
+
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
 @pytest.mark.parametrize("overlay", ["center-column", "center-row", "right-edge"])
 def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):

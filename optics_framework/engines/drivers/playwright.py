@@ -42,6 +42,29 @@ _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
+# A swipe names the way the finger moves, so the content scrolls the other way: "up" shows what is further down.
+_SWIPE_WHEEL = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}
+# Without a mouse wheel, scroll what a finger at a screen point would drag: the nearest scrollable box under it.
+_SCROLL_AT_POINT_JS = """([x, y, dx, dy]) => {
+    const {offsetLeft, offsetTop, scale} = visualViewport;
+    let node = document.elementFromPoint(offsetLeft + x / scale, offsetTop + y / scale);
+    // The body and root usually hand their overflow to the window.
+    for (; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        const room = dx ? node.scrollWidth > node.clientWidth : node.scrollHeight > node.clientHeight;
+        if (room && /auto|scroll/.test(dx ? style.overflowX : style.overflowY)) return node.scrollBy(dx, dy);
+    }
+    window.scrollBy(dx, dy);
+}"""
+# A wheel scroll lands frames after the wheel event: wait for two frames, then until scrolling stays quiet.
+_SCROLL_SETTLED_JS = """() => new Promise((resolve) => {
+    let timer;
+    const done = () => { removeEventListener('scroll', quiet, true); resolve(); };
+    const quiet = () => { clearTimeout(timer); timer = setTimeout(done, 50); };
+    addEventListener('scroll', quiet, true);
+    requestAnimationFrame(() => requestAnimationFrame(quiet));
+    setTimeout(done, 1000);
+})"""
 # The only field in the nearest container that holds one; none when that container holds several.
 _NEARBY_FIELD_JS = """(el, selector) => {
     for (let node = el; node; node = node.parentElement) {
@@ -934,18 +957,30 @@ class Playwright(DriverInterface):
     # =====================================================
 
     def swipe(self, x, y, direction, swipe_length, event_name=None):
-        delta = swipe_length if direction == "down" else -swipe_length
-        self.run(self._scroll_by(delta))
+        self.run(self._swipe_async(x, y, direction, swipe_length))
 
     def swipe_percentage(self, x_per: int, y_per: int, direction: str, swipe_length_percentage: int, event_name=None):
-        self.run(self._swipe_percentage_async(direction, swipe_length_percentage))
+        self.run(self._swipe_percentage_async(x_per, y_per, direction, swipe_length_percentage))
 
-    async def _swipe_percentage_async(self, direction: str, swipe_length_percentage: int):
+    async def _swipe_percentage_async(self, x_per, y_per, direction: str, swipe_length_percentage: int):
         vp = await self._viewport()
-        delta = int(vp["height"] * swipe_length_percentage / 100)
-        if direction != "down":
-            delta = -delta
-        await self._scroll_by(delta)
+        span = vp["width"] if direction in ("left", "right") else vp["height"]
+        await self._swipe_async(
+            vp["width"] * x_per / 100, vp["height"] * y_per / 100, direction, span * swipe_length_percentage / 100
+        )
+
+    async def _swipe_async(self, x, y, direction: str, length):
+        """Scroll what lies under ``(x, y)`` as a finger moving ``direction`` by ``length`` would."""
+        if direction not in _SWIPE_WHEEL:
+            raise OpticsError(Code.E0403, f"Unknown swipe direction {direction!r}; use up, down, left or right")
+        dx, dy = (step * length for step in _SWIPE_WHEEL[direction])
+        # Mobile WebKit has no mouse wheel.
+        if self._touch:
+            await self.page.evaluate(_SCROLL_AT_POINT_JS, [x, y, dx, dy])
+        else:
+            await self.page.mouse.move(x, y)
+            await self.page.mouse.wheel(dx, dy)
+        await self.page.evaluate(_SCROLL_SETTLED_JS)
 
     def swipe_element(self, element: str, direction: str, swipe_length: int, event_name=None):
         """
