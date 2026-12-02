@@ -131,6 +131,22 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_sign_in_can_replace_a_cleared_password(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Enter Text,${email_field},ava@example.com",
+        "Enter Text,${password_field},@:wrong-password",
+        "Assert Presence,css=#password:not(:placeholder-shown),2",
+        "Clear Element Text,${password_field}",
+        "Assert Presence,css=#password:placeholder-shown,2",
+        "Enter Text,${password_field},@:secret",
+        "Press Element,${sign_in}",
+        'Assert Text,css=#welcome > p,"Welcome, ava@example.com",3',
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
