@@ -10,7 +10,7 @@ import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import poll_wait, utils
-from optics_framework.common.ocr_probe import OcrProbe, ScreenHit
+from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
@@ -964,30 +964,21 @@ class StrategyManager:
         last_error: Exception | None = None
         blind: Exception | None = None
         strategies = self._locate_strategies(text_only)
-        poller, ocr = (None, None) if use_aoi else _ocr_during_polls(strategies, element_type, effective_element)
-        screen_hit: Optional[ScreenHit] = None
+        reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
-                if strategy is ocr and screen_hit is not None:
-                    locate_result, screen_hit = _from_screen_hit(ocr, effective_element, screen_hit), None
-                elif strategy is poller:
-                    locate_result, screen_hit = self._poll_while_reading(poller, ocr, effective_element, element_type, index)
-                else:
-                    locate_result = self._try_strategy_locate(
-                        strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
-                    )
+                locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
+                    strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+                )
             except Exception as e:
                 raise_if_session_dead(e)
-                # A missing OCR engine explains nothing when a native lookup also ran.
-                if text_only or not _is_unconfigured_ocr(strategy):
-                    last_error = e
-                blind = e if _is_blind(e) else blind
+                last_error, blind = _missed(e, strategy, text_only, last_error, blind)
                 continue
             if locate_result:
                 yielded = True
                 yield locate_result
-                screen_hit = None  # the act on this result failed: a frame from before it must not be used after it
+                reading.hit = None  # the act on this result failed: a frame from before it must not be used after it
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
@@ -1391,3 +1382,46 @@ def _reads_locally(strategy: "TextDetectionStrategy") -> bool:
     engines = getattr(strategy.text_detection, "instances", None) or [strategy.text_detection]
     return strategy.text_detection is not None and not _is_unconfigured_ocr(strategy) \
         and all(getattr(engine, "runs_locally", True) is True for engine in engines)
+
+
+def _missed(error: Exception, strategy: Any, text_only: bool, last: Optional[Exception], blind: Optional[Exception]
+            ) -> tuple[Optional[Exception], Optional[Exception]]:
+    """The miss to report and the blind-camera error to raise, after ``strategy`` failed with ``error``."""
+    # A missing OCR engine explains nothing when a native lookup also ran.
+    if text_only or not _is_unconfigured_ocr(strategy):
+        last = error
+    return last, (error if _is_blind(error) else blind)
+
+
+class _ReadDuringPolls:
+    """The web lookup that OCR reads beside (see ``_ocr_during_polls``) and the hit that read left for the OCR rung."""
+
+    def __init__(self, manager: "StrategyManager", strategies: list, element: str, element_type: str, index: int, use_aoi: bool):
+        self._manager, self._element, self._element_type, self._index = manager, element, element_type, index
+        self.poller, self.ocr = (None, None) if use_aoi else _ocr_during_polls(strategies, element_type, element)
+        self.hit: Optional[ScreenHit] = None
+
+    def handles(self, strategy: Any) -> bool:
+        return strategy is self.poller or (strategy is self.ocr and self.hit is not None)
+
+    def look(self, strategy: Any) -> Optional[LocateResult]:
+        if strategy is self.poller:
+            found, self.hit = self._manager._poll_while_reading(self.poller, self.ocr, self._element, self._element_type, self._index)
+            return found
+        hit, self.hit = self.hit, None
+        if _still_shown(self.ocr, hit):
+            return _from_screen_hit(self.ocr, self._element, hit)
+        # A lookup between the poll and here moved the screen (a scroll): read it again, as the ladder always did.
+        return self._manager._try_strategy_locate(
+            self.ocr, self._element, self._element_type, False, None, None, None, None, self._index
+        )
+
+
+def _still_shown(ocr: "TextDetectionStrategy", hit: ScreenHit) -> bool:
+    """Whether a new capture still shows ``hit``'s box as it was read."""
+    try:
+        frame = ocr.element_source.capture()
+    except Exception as e:
+        raise_if_session_dead(e)
+        return False
+    return region_unchanged(hit.frame, frame, hit.box)
