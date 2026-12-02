@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hold</title>
+</head>
+<body>
+<button id="delete">Hold to delete</button>
+<p id="status">Ready</p>
+<script>
+  const button = document.getElementById("delete");
+  const status = document.getElementById("status");
+  let hold = null;
+  button.addEventListener("pointerdown", () => {
+    hold = setTimeout(() => { status.textContent = "Deleted"; }, 600);
+  });
+  button.addEventListener("pointerup", () => clearTimeout(hold));
+  button.addEventListener("pointerleave", () => clearTimeout(hold));
+</script>
+</body>
+</html>

@@ -147,6 +147,9 @@ class AppiumServer:
             def get_window_size(self):
                 return server.received("get_window_size") or {"width": 1000, "height": 2000}
 
+            def tap(self, positions, duration=None):
+                server.received("tap", positions, duration)
+
             def press_keycode(self, keycode, metastate=None):
                 server.received("press_keycode", keycode)
 

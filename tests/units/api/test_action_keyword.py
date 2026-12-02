@@ -50,6 +50,26 @@ class TestPressElement:
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
 
 
+class TestLongPressElement:
+    def test_the_hold_and_event_reach_the_driver(self, keywords):
+        phone, action = keywords(Node("Hold to delete", (60, 80)))
+        action.long_press_element("Hold to delete", duration="1500", event_name="held")
+        assert (phone.holds, phone.named) == ([("element", (60, 80), 1500)], ["held"])
+
+    def test_a_point_on_a_web_page_is_held(self, keywords):
+        phone, action = keywords(Node("Hold to delete", (60, 80), web=True))
+        action.long_press_element("Hold to delete", duration="800")
+        assert phone.holds == [("point", (60, 80), 800)]
+
+    @pytest.mark.parametrize("duration", ["0", "60001", "soon"])
+    def test_a_duration_outside_the_bounds(self, keywords, duration):
+        phone, action = keywords(Node("Hold to delete", (60, 80)))
+        with pytest.raises(OpticsError) as failure:
+            action.long_press_element("Hold to delete", duration=duration)
+        assert failure.value.code == Code.E0403
+        assert phone.holds == []
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 

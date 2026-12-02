@@ -131,6 +131,17 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("engine,device", [("chromium", None), *TOUCH_PROFILES])
+def test_long_pressing_a_button_runs_its_hold_action(tmp_path, engine, device):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'hold.html').as_uri()}",
+        "Long Press Element,Hold to delete,800",
+        "Assert Presence,Deleted,3",
+    ], config=_browser_config(engine, device))
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
