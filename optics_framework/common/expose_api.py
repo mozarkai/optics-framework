@@ -2,6 +2,7 @@ import base64
 import csv
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -20,7 +21,8 @@ from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import (
-    SessionManager, Session, SessionNotPublished, StartNotKept, bind_publisher, publishing, session_owner,
+    SessionManager, Session, SessionNotPublished, StartNotKept, bind_close_accounting, bind_publisher,
+    publishing, session_owner,
 )
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
@@ -48,6 +50,23 @@ from optics_framework.helper.version import VERSION
 session_manager = SessionManager()
 
 
+async def _sweep_sessions() -> None:
+    """Close published sessions on a thread of their own, not behind construction workers."""
+    loop = asyncio.get_running_loop()
+    finished: asyncio.Future = loop.create_future()
+
+    def run() -> None:
+        try:
+            session_manager.terminate_all()
+        except Exception as exc:
+            loop.call_soon_threadsafe(finished.set_exception, exc)
+            return
+        loop.call_soon_threadsafe(finished.set_result, None)
+
+    threading.Thread(target=run, name="optics-shutdown-sweep", daemon=False).start()
+    await finished
+
+
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout.
@@ -65,7 +84,7 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
         try:
             await _finish_start_cleanups()
         finally:
-            await asyncio.to_thread(session_manager.terminate_all)
+            await _sweep_sessions()
 
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
@@ -80,6 +99,7 @@ MSG_INVALID_KEYWORD_REQUEST = "Invalid mode, missing keyword, or invalid templat
 MSG_KEYWORD_FAILED = "Keyword execution failed"
 MSG_INVALID_API_DATA = "Invalid api_data:"
 MSG_SESSION_CREATION_FAILED = "Session creation failed:"
+MSG_NOT_AUTHENTICATED = "Not authenticated"
 MSG_EXECUTION_FAILED = "Execution failed:"
 MSG_INVALID_BASE64_IMAGE = "Invalid base64 image data:"
 
@@ -618,7 +638,19 @@ def _signal_cleanup_done() -> None:
         hook()
 
 
+def _finish_worker(task: asyncio.Task) -> None:
+    """Retrieve the construction task's outcome. The worker thread has already finished."""
+    _worker_tasks.discard(task)
+    if task.cancelled():
+        internal_logger.warning("Session start task was cancelled before the worker finished")
+        return
+    failure = task.exception()
+    if failure is not None:
+        internal_logger.warning("Session start task failed: %s", failure)
+
+
 _cleanup_tasks: set[asyncio.Task] = set()
+_worker_tasks: set[asyncio.Task] = set()
 
 
 def _cleanup_timeout_s() -> float:
@@ -631,8 +663,11 @@ def _cleanup_timeout_s() -> float:
     except ValueError:
         internal_logger.warning("%s is not a number; waiting %s seconds", _ENV_START_CLEANUP_TIMEOUT, _START_CLEANUP_TIMEOUT_S)
         return _START_CLEANUP_TIMEOUT_S
-    if value < 0:
-        internal_logger.warning("%s is negative; waiting %s seconds", _ENV_START_CLEANUP_TIMEOUT, _START_CLEANUP_TIMEOUT_S)
+    if not math.isfinite(value) or value < 0:
+        internal_logger.warning(
+            "%s must be a finite number that is not negative; waiting %s seconds",
+            _ENV_START_CLEANUP_TIMEOUT, _START_CLEANUP_TIMEOUT_S,
+        )
         return _START_CLEANUP_TIMEOUT_S
     return value
 
@@ -732,8 +767,8 @@ class StartOperation:
     The request can mark the operation abandoned while the worker is still in ``Session``
     construction. The worker looks again before and after publication. Exactly one side releases
     the reservation, and only after construction has finished or failed. A loop closing underneath
-    the worker does not release the slot or leave the session published: the worker is not an
-    asyncio task.
+    the worker does not release the slot or leave the session published. Cancelling the request
+    does not cancel the construction task, and that task is kept until the worker thread returns.
     """
 
     def __init__(self, caller: str | None) -> None:
@@ -750,6 +785,13 @@ class StartOperation:
         self.finished = threading.Event()
         self._ready: asyncio.Future | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._worker: asyncio.Task | None = None
+
+    def retain_worker(self, task: asyncio.Task) -> None:
+        """Hold the construction task until it finishes. Dropping it early lets the loop collect it."""
+        self._worker = task
+        _worker_tasks.add(task)
+        task.add_done_callback(_finish_worker)
 
     def bind(self, loop: asyncio.AbstractEventLoop, ready: asyncio.Future) -> None:
         self._loop = loop
@@ -807,8 +849,17 @@ class StartOperation:
             self._handoff.set()
             return True
 
+    def _absorb_transferred(self) -> None:
+        """A published session already counts as active or closing. Do not release its pending slot again."""
+        session = self._session
+        if session is None or not session.reservation_transferred:
+            return
+        with self._lock:
+            self._held = False
+
     def release_for_request(self) -> None:
         """Release the reservation if this request still owns it. A worker cleanup already did not."""
+        self._absorb_transferred()
         with self._lock:
             if not self._held or self._phase in (_Phase.ABANDONED, _Phase.CLEANING, _Phase.CLEANED):
                 return
@@ -884,8 +935,27 @@ class StartOperation:
                 self._fail(exc)
 
     async def watch(self) -> None:
-        """Lifespan wait. Cancelling this task does not release the reservation or stop the worker."""
-        await asyncio.to_thread(self.finished.wait)
+        """Lifespan wait. Cancelling this task does not release the reservation or stop the worker.
+
+        The wait runs on its own thread, so a saturated default executor cannot postpone shutdown.
+        """
+        loop = asyncio.get_running_loop()
+        finished: asyncio.Future = loop.create_future()
+
+        def wait() -> None:
+            self.finished.wait()
+
+            def mark() -> None:
+                if not finished.done():
+                    finished.set_result(None)
+
+            try:
+                loop.call_soon_threadsafe(mark)
+            except RuntimeError:
+                return
+
+        threading.Thread(target=wait, name="optics-start-watch", daemon=False).start()
+        await finished
 
     def _take_back_now(self, session_id: str) -> bool:
         with self._lock:
@@ -933,6 +1003,7 @@ class StartOperation:
             internal_logger.warning("Could not close the session an abandoned start built: %s", exc)
 
     def _finish_cleanup(self) -> None:
+        self._absorb_transferred()
         with self._lock:
             release = self._held
             self._held = False
@@ -987,6 +1058,9 @@ async def _finish_start(
         await _end_after(launch, session_id)
         operation.note_request_closed()
         raise
+    if operation.was_revoked():
+        operation.note_request_closed()
+        raise HTTPException(status_code=401, detail=MSG_NOT_AUTHENTICATED, headers={"WWW-Authenticate": "Bearer"})
     return SessionResponse(session_id=session_id, driver_id=(driver_session.data or {}).get(KEY_RESULT))
 
 
@@ -1009,7 +1083,7 @@ async def _run_claimed(operation: StartOperation, session_id: str, prepared) -> 
     operation.release_for_request()
     if operation.was_revoked():
         operation.note_request_closed()
-        raise HTTPException(status_code=401, detail="Not authenticated", headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(status_code=401, detail=MSG_NOT_AUTHENTICATED, headers={"WWW-Authenticate": "Bearer"})
     try:
         await _pause_after_publish()
         return await _finish_start(operation, session_id, prepared[1], prepared[0])
@@ -1057,7 +1131,8 @@ async def create_session(config: SessionConfig):
     loop = asyncio.get_running_loop()
     ready: asyncio.Future = loop.create_future()
     operation.bind(loop, ready)
-    asyncio.ensure_future(asyncio.to_thread(operation._construct, caller, *prepared[1:]))
+    worker = asyncio.ensure_future(asyncio.to_thread(operation._construct, caller, *prepared[1:]))
+    operation.retain_worker(worker)
     if _on_operation is not None:
         _on_operation(operation)
     try:
@@ -1067,7 +1142,7 @@ async def create_session(config: SessionConfig):
         raise
     except SessionNotPublished:
         operation.release_for_request()
-        raise HTTPException(status_code=401, detail="Not authenticated", headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(status_code=401, detail=MSG_NOT_AUTHENTICATED, headers={"WWW-Authenticate": "Bearer"})
     except Exception as exc:
         operation.release_for_request()
         raise _fail_start(exc) from exc
@@ -1919,33 +1994,57 @@ async def workspace_generator(
             # Wait before retrying to avoid tight error loops
             await asyncio.sleep(interval_seconds)
 
+def _stream_live(session: Session) -> bool:
+    """The stream may send only while this same session is still registered."""
+    return session_manager.get_session(session.session_id) is session and not session.was_revoked()
+
+
+def _wake_event_stream(session: Session) -> None:
+    """Unblock a stream waiting on the queue. ``None`` is not an event."""
+    session.event_queue.put_nowait(None)
+
+
+def _sse(payload: dict) -> dict:
+    return {KEY_DATA: json.dumps(payload)}
+
+
+async def _await_stream_event(session: Session, timeout: float) -> tuple[dict | None, bool]:
+    """The next SSE frame, and whether the stream stops after it. No frame means stop now."""
+    try:
+        event = await asyncio.wait_for(session.event_queue.get(), timeout=timeout)
+        if not _stream_live(session) or event is None:
+            return None, True
+        internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
+        return _sse(event), False
+    except asyncio.TimeoutError:
+        if not _stream_live(session):
+            return None, True
+        internal_logger.debug(f"Heartbeat for session {session.session_id}")
+        frame = ExecutionEvent(
+            execution_id=EXECUTION_ID_HEARTBEAT, status=STATUS_HEARTBEAT, message="No new event, sending heartbeat",
+        )
+        return _sse(frame.model_dump()), False
+    except Exception as exc:
+        internal_logger.error(f"Unexpected error while waiting for event: {exc}")
+        frame = ExecutionEvent(
+            execution_id=EXECUTION_ID_UNKNOWN, status=STATUS_ERROR,
+            message=f"Unexpected error while waiting for event: {exc}",
+        )
+        return _sse(frame.model_dump()), True
+
+
 async def event_generator(session: Session):
     """
     Generator for streaming execution events and heartbeats for a session.
     Yields events as SSE data.
     """
-    HEARTBEAT_INTERVAL = 15  # seconds
-    while True:
+    heartbeat_interval = 15  # seconds
+    while _stream_live(session):
         try:
-            try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
-                internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
-                yield {KEY_DATA: json.dumps(event)}
-            except asyncio.TimeoutError:
-                # Send heartbeat if no event in interval
-                internal_logger.debug(f"Heartbeat for session {session.session_id}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_HEARTBEAT,
-                    status=STATUS_HEARTBEAT,
-                    message="No new event, sending heartbeat"
-                ).model_dump())}
-            except Exception as exc:
-                internal_logger.error(f"Unexpected error while waiting for event: {exc}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_UNKNOWN,
-                    status=STATUS_ERROR,
-                    message=f"Unexpected error while waiting for event: {exc}"
-                ).model_dump())}
+            frame, stop = await _await_stream_event(session, heartbeat_interval)
+            if frame is not None:
+                yield frame
+            if stop:
                 break
         except AttributeError as attr_err:
             internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
@@ -2025,16 +2124,19 @@ def _close_revoked_later(taken: list[Session]) -> None:
     """Stop drivers off the event-loop thread. The sessions are already invisible to HTTP."""
 
     def close() -> None:
-        for session in taken:
-            try:
-                session_manager.close_detached(session)
-            except Exception as exc:
-                internal_logger.warning(
-                    "Failed to end session %s after a credential change: %s", session.session_id, exc,
-                )
-        hook = _on_revoke_closed
-        if hook is not None:
-            hook()
+        try:
+            for session in taken:
+                try:
+                    session_manager.close_detached(session)
+                except Exception as exc:
+                    internal_logger.warning(
+                        "Failed to end session %s after a credential change: %s", session.session_id, exc,
+                    )
+            hook = _on_revoke_closed
+            if hook is not None:
+                hook()
+        finally:
+            _revoke_threads.discard(threading.current_thread())
 
     thread = threading.Thread(target=close, name="optics-revoke-cleanup", daemon=False)
     _revoke_threads.add(thread)
@@ -2047,7 +2149,8 @@ def _end_revoked(callers: set[str], drop_unowned: bool) -> None:
         owner = getattr(session, "caller_id", None)
         if owner in callers or (drop_unowned and not owner):
             session.mark_revoked()
-            popped = session_manager.sessions.pop(session.session_id, None)
+            _wake_event_stream(session)
+            popped = session_manager.take(session.session_id)
             if popped is not None:
                 taken.append(popped)
                 workspace_hashes.pop(session.session_id, None)
@@ -2057,3 +2160,4 @@ def _end_revoked(callers: set[str], drop_unowned: bool) -> None:
 
 http_guard.configure_sessions(_sessions_for, _end_revoked)
 bind_publisher(http_guard.publish_session)
+bind_close_accounting(http_guard.take_registered, http_guard.closing_session, http_guard.finish_closing)

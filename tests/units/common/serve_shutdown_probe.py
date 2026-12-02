@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
+import tempfile
 import threading
 import time
 
@@ -49,7 +51,8 @@ def _install_timing() -> None:
         global _loop
         await real_startup(self, sockets)
         _loop = asyncio.get_running_loop()
-        mark("READY")
+        bound = self.servers[0].sockets[0].getsockname()[1]
+        mark("READY", str(bound))
 
     real_shutdown = uvicorn.Server.shutdown
 
@@ -110,6 +113,16 @@ def _block_init() -> None:
 
 
 def _serve(port: int) -> None:
+    allocated: list[str] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def tracking(*args, **kwargs):
+        path = real_mkdtemp(*args, **kwargs)
+        if str(kwargs.get("prefix", "")).startswith("optics_session_"):
+            allocated.append(path)
+        return path
+
+    tempfile.mkdtemp = tracking
     set_creation_hooks(during_init=_block_init)
     expose_api._on_cleanup_scheduled = lambda: mark("CLEANUP_SCHEDULED")
     expose_api._on_cleanup_done = lambda: mark("CLEANUP_DONE")
@@ -117,6 +130,7 @@ def _serve(port: int) -> None:
         expose_api.app,
         host="127.0.0.1",
         port=port,
+        loop="asyncio",
         log_level="warning",
         access_log=False,
         timeout_graceful_shutdown=None,
@@ -147,7 +161,7 @@ def _serve(port: int) -> None:
                 "pending": sum(http_guard._pending.values()),
                 "active": expose_api._sessions_for("shared"),
                 "terminates": _terminate_calls,
-                "dirs": [session._session_dir for session in sessions],
+                "dirs": [path for path in allocated if os.path.isdir(path)],
             }
         ),
         flush=True,

@@ -213,7 +213,8 @@ def reserve_session(caller: str | None) -> bool:
             internal_logger.warning("Could not count sessions while reserving a slot")
             return False
         pending = _pending.get(caller, 0)
-        if active + pending >= cap:
+        closing = _closing.get(caller, 0)
+        if active + pending + closing >= cap:
             return False
         _pending[caller] = pending + 1
         return True
@@ -224,11 +225,73 @@ def release_reservation(caller: str | None) -> None:
     if not caller:
         return
     with _lock:
-        left = _pending.get(caller, 0) - 1
-        if left > 0:
-            _pending[caller] = left
-        else:
-            _pending.pop(caller, None)
+        _release_count(_pending, caller)
+
+
+def _release_count(counts: dict[str, int], caller: str) -> None:
+    left = counts.get(caller, 0) - 1
+    if left > 0:
+        counts[caller] = left
+    else:
+        counts.pop(caller, None)
+
+
+def _consume_pending_locked(caller: str | None) -> bool:
+    """Turn one pending slot into a registered session. The caller holds ``_lock``."""
+    if not caller or _pending.get(caller, 0) <= 0:
+        return False
+    _release_count(_pending, caller)
+    return True
+
+
+def _restore_pending_locked(caller: str | None) -> None:
+    """The caller holds ``_lock``. A publication that did not keep the session returns its slot."""
+    if caller:
+        _pending[caller] = _pending.get(caller, 0) + 1
+
+
+def _place_session(caller: str | None, insert: Callable[[], Any]) -> None:
+    """Insert the session and consume its pending slot as one account."""
+    with _lock:
+        placed = insert()
+        if placed is not None and _consume_pending_locked(caller):
+            placed.reservation_transferred = True
+
+
+def _withdraw_session(caller: str | None, retract: Callable[[], Any]) -> None:
+    """Drop an insert that did not stay published, and return its slot unless another closer took it."""
+    with _lock:
+        removed = retract()
+        if removed is None or not getattr(removed, "reservation_transferred", False):
+            return
+        removed.reservation_transferred = False
+        _restore_pending_locked(caller)
+
+
+def take_registered(pop: Callable[[], Any]) -> Any:
+    """Pop a session and, when its slot already left pending, count it as closing until its driver stops."""
+    with _lock:
+        session = pop()
+        if session is None:
+            return None
+        _closing_sessions[session.session_id] = session
+        if getattr(session, "reservation_transferred", False) and session.caller_id:
+            _closing[session.caller_id] = _closing.get(session.caller_id, 0) + 1
+        return session
+
+
+def closing_session(session_id: str) -> Any:
+    """The session whose driver is stopping, so another closer can wait for that one stop."""
+    with _lock:
+        return _closing_sessions.get(session_id)
+
+
+def finish_closing(session: Any) -> None:
+    """The driver stop finished. The slot it held while closing is free."""
+    with _lock:
+        _closing_sessions.pop(getattr(session, "session_id", None), None)
+        if getattr(session, "reservation_transferred", False) and getattr(session, "caller_id", None):
+            _release_count(_closing, session.caller_id)
 
 
 def set_publication_hooks(
@@ -242,16 +305,21 @@ def set_publication_hooks(
 
 def reset_for_tests() -> None:
     """Clear process-local credentials, limits and revocation memory."""
-    global _cache_key, _material, _previous
+    global _cache_key, _material, _previous, _material_generation, _applied_generation, _applied_material
     _cache_key = None
     _material = _EMPTY
     _previous = None
+    _material_generation = 0
+    _applied_generation = -1
+    _applied_material = _EMPTY
     set_publication_hooks()
     _logged.clear()
     with _lock:
         _requests.clear()
         _failures.clear()
         _pending.clear()
+        _closing.clear()
+        _closing_sessions.clear()
 
 
 class TokenGuard:
@@ -334,10 +402,16 @@ _lock = threading.Lock()
 _requests: dict[str, deque[float]] = {}
 _failures: dict[str, deque[float]] = {}
 _pending: dict[str, int] = {}
+_closing: dict[str, int] = {}
+_closing_sessions: dict[str, Any] = {}
 _logged: set[str] = set()
 _cache_key: tuple | None = None
 _material = _EMPTY
+_material_generation = 0
+_applied_generation = -1
+_applied_material = _EMPTY
 _previous: set[str] | None = None
+_load_lock = threading.Lock()
 _publish_lock = threading.Lock()
 _before_publish_check: Callable[[], None] | None = None
 _after_publish_insert: Callable[[], None] | None = None
@@ -436,36 +510,68 @@ def _caller_current(caller: str | None, material: _Material) -> bool:
     return caller in _names(material)
 
 
-def publish_session(caller: str | None, insert: Callable[[], None], retract: Callable[[], None]) -> bool:
+def _adopt(material: _Material, generation: int) -> tuple[set[str], bool, _Material]:
+    """Apply a credential snapshot when it is newer than the one already recorded.
+
+    The caller holds ``_publish_lock``. An older snapshot must not put a removed name back.
+    """
+    global _applied_generation, _applied_material
+    if generation <= _applied_generation:
+        return set(), False, _applied_material
+    gone, drop = _note_callers(material)
+    _applied_generation = generation
+    _applied_material = material
+    return gone, drop, material
+
+
+def _handoff(gone: set[str], drop: bool) -> None:
+    """End sessions for callers who lost access. Never call this while holding ``_publish_lock``."""
+    if gone or drop:
+        _on_revoked(gone, drop)
+
+
+def publish_session(caller: str | None, insert: Callable[[], Any], retract: Callable[[], Any]) -> bool:
     """Insert ``caller``'s session only while that caller is still authorized. False: do not keep it.
 
-    The check and the insert share the lock with revocation, so a key removed before insert cannot
-    leave a session that the next refresh no longer knows to end. A same-name hash change keeps the
-    caller. ``retract`` runs only when the caller was removed after the insert, still under the lock.
+    The check and the insert share the lock with the credential record, so a key removed before
+    insert cannot be forgotten. The removal is handed to revocation after the lock is released.
+    A same-name hash change keeps the caller. The key file is read outside the lock. ``retract``
+    runs only when the caller was removed after the insert.
     """
     with _publish_lock:
         if _before_publish_check is not None:
             _before_publish_check()
-        material = _load()
-        _note_callers(material)
-        if not _caller_current(caller, material):
-            return False
-        insert()
-        if _after_publish_insert is not None:
-            _after_publish_insert()
-        material = _load()
-        _note_callers(material)
-        if _caller_current(caller, material):
-            return True
-        retract()
-        return False
-
-
-def _sync(material: _Material) -> None:
+    material, generation = _read_material()
     with _publish_lock:
-        gone, drop = _note_callers(material)
-    if gone or drop:
-        _on_revoked(gone, drop)
+        gone, _drop, current = _adopt(material, generation)
+        if not _caller_current(caller, current):
+            allowed = False
+        else:
+            _place_session(caller, insert)
+            if _after_publish_insert is not None:
+                _after_publish_insert()
+            allowed = True
+    _handoff(gone, False)
+    if not allowed:
+        return False
+    material, generation = _read_material()
+    with _publish_lock:
+        gone, _drop, current = _adopt(material, generation)
+        kept = _caller_current(caller, current)
+        if not kept:
+            _withdraw_session(caller, retract)
+    _handoff(gone, False)
+    return kept
+
+
+def _sync(material: _Material, generation: int) -> _Material:
+    """Record a snapshot and revoke outside the lock. A named-key server still drops unowned sessions."""
+    with _publish_lock:
+        gone, drop, current = _adopt(material, generation)
+        if not drop:
+            drop = _drops_unowned(current)
+    _handoff(gone, drop)
+    return current
 
 
 def _read_key_file(path: str) -> tuple[str, str | None]:
@@ -543,24 +649,30 @@ def _assemble(token: str, raw: str, path: str, file_text: str, file_error: str |
     return _Material(shared, keys, False, bool(token or raw or path))
 
 
+def _read_material() -> tuple[_Material, int]:
+    """The current credentials and the generation of that snapshot. The file is not read under the publish lock."""
+    global _cache_key, _material, _material_generation
+    with _load_lock:
+        token = os.environ.get(ENV_API_TOKEN, "").strip()
+        raw = os.environ.get(ENV_API_KEYS, "").strip()
+        path = os.environ.get(ENV_API_KEYS_FILE, "").strip()
+        file_text, file_error = _read_key_file(path)
+        key = (_digest(token), _digest(raw), path, _digest(file_text), file_error)
+        if key != _cache_key:
+            _material = _assemble(token, raw, path, file_text, file_error)
+            _cache_key = key
+            _material_generation += 1
+        return _material, _material_generation
+
+
 def _load() -> _Material:
-    global _cache_key, _material
-    token = os.environ.get(ENV_API_TOKEN, "").strip()
-    raw = os.environ.get(ENV_API_KEYS, "").strip()
-    path = os.environ.get(ENV_API_KEYS_FILE, "").strip()
-    file_text, file_error = _read_key_file(path)
-    key = (_digest(token), _digest(raw), path, _digest(file_text), file_error)
-    if key == _cache_key:
-        return _material
-    _material = _assemble(token, raw, path, file_text, file_error)
-    _cache_key = key
-    return _material
+    material, _generation = _read_material()
+    return material
 
 
 def _refresh() -> _Material:
-    material = _load()
-    _sync(material)
-    return material
+    material, generation = _read_material()
+    return _sync(material, generation)
 
 
 def _match(digest: bytes, keys: tuple[_Key, ...]) -> str | None:

@@ -1,5 +1,6 @@
 """Shared optics serve: hashed caller keys, session ownership and in-process rate limits."""
 import asyncio
+import gc
 import hashlib
 import logging
 import threading
@@ -47,10 +48,24 @@ _ROUTES = [
 _BAD_CREDENTIALS = [None, "Bearer", "Bearer ", "Basic s3cret-token-value", "Bearer not-the-token"]
 
 
+def _reap_finished_workers() -> None:
+    finished = {task for task in expose_api._worker_tasks if task.done()}
+    expose_api._worker_tasks.difference_update(finished)
+
+
+async def _worker_left_the_pending_set(task: asyncio.Task) -> None:
+    for _ in range(5):
+        if task not in expose_api._worker_tasks:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("construction task was still pending after it finished")
+
+
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
     for name in _GUARD_ENV:
         monkeypatch.delenv(name, raising=False)
+    _reap_finished_workers()
     http_guard.reset_for_tests()
     sessions.clear_creation_hooks()
     for name in (
@@ -68,6 +83,7 @@ def _isolated(monkeypatch):
         else:
             expose_api.session_manager.sessions.pop(session_id, None)
     expose_api.finish_revocation_cleanup()
+    _reap_finished_workers()
 
 
 @pytest.fixture
@@ -182,7 +198,7 @@ def test_a_key_that_has_not_expired_works(monkeypatch, client):
     assert client.get("/v1/keywords", headers=_bearer(token)).status_code == 200
 
 
-def test_tokens_are_not_written_to_logs_or_errors(monkeypatch, client, internal_log):
+def test_tokens_are_not_written_to_logs_or_errors(monkeypatch, client, internal_log, caplog):
     token = http_guard.new_token()
     wrong = http_guard.new_token()
     digest = http_guard.hash_token(token)
@@ -193,7 +209,8 @@ def test_tokens_are_not_written_to_logs_or_errors(monkeypatch, client, internal_
 
     assert allowed.status_code == 200
     assert rejected.status_code == 401
-    visible = " ".join(message for _level, message in internal_log) + rejected.text
+    caplog.set_level(logging.DEBUG)
+    visible = " ".join(message for _level, message in internal_log) + caplog.text + rejected.text
     assert token not in visible
     assert wrong not in visible
     assert digest not in visible
@@ -550,6 +567,167 @@ def test_a_key_removed_as_the_session_is_inserted_is_not_returned(monkeypatch, c
     assert expose_api.session_manager.sessions == {}
 
 
+def test_a_publication_that_observes_a_removed_key_ends_that_callers_sessions(monkeypatch, client):
+    _install_launch(monkeypatch)
+    alice, bob = http_guard.new_token(), http_guard.new_token()
+    _use_keys(monkeypatch, alice=alice, bob=bob)
+    alice_id = _start(client, alice)
+
+    def remove_alice() -> None:
+        _use_keys(monkeypatch, bob=bob)
+
+    http_guard.set_publication_hooks(before=remove_alice)
+    response = client.post("/v1/sessions/start", json={}, headers=_bearer(bob))
+
+    assert response.status_code == 200
+    assert expose_api.session_manager.get_session(alice_id) is None
+    assert expose_api.session_manager.get_session(response.json()["session_id"]).caller_id == "bob"
+    assert "alice" not in http_guard._previous
+
+
+def test_a_stale_refresh_cannot_restore_a_removed_caller(monkeypatch, client):
+    _install_launch(monkeypatch)
+    alice, bob = http_guard.new_token(), http_guard.new_token()
+    _use_keys(monkeypatch, alice=alice, bob=bob)
+    alice_id = _start(client, alice)
+    entered, release = threading.Event(), threading.Event()
+    real_read = http_guard._read_material
+    first = True
+
+    def delayed():
+        nonlocal first
+        material, generation = real_read()
+        if first:
+            first = False
+            entered.set()
+            assert release.wait(5)
+        return material, generation
+
+    monkeypatch.setattr(http_guard, "_read_material", delayed)
+    refresher = threading.Thread(target=http_guard._refresh)
+    refresher.start()
+    try:
+        assert entered.wait(5)
+        _use_keys(monkeypatch, bob=bob)
+        http_guard._refresh()
+    finally:
+        release.set()
+    refresher.join(5)
+
+    assert not refresher.is_alive()
+    assert expose_api.session_manager.get_session(alice_id) is None
+    assert "alice" not in http_guard._previous
+    http_guard._refresh()
+    assert "alice" not in http_guard._previous
+
+
+class _Streamed:
+    def __init__(self) -> None:
+        self.session_id = "stream-1"
+        self.event_queue: asyncio.Queue = asyncio.Queue()
+        self._revoked = False
+
+    def was_revoked(self) -> bool:
+        return self._revoked
+
+    def mark_revoked(self) -> None:
+        self._revoked = True
+
+
+async def test_revocation_ends_an_event_stream_and_rotation_does_not(monkeypatch):
+    session = _Streamed()
+    monkeypatch.setitem(expose_api.session_manager.sessions, session.session_id, session)
+    gen = expose_api.event_generator(session)
+    await session.event_queue.put({"kept": True})
+    first = await gen.__anext__()
+    await session.event_queue.put({"still": True})
+    second = await gen.__anext__()
+    session.mark_revoked()
+    expose_api.session_manager.sessions.pop(session.session_id)
+    expose_api._wake_event_stream(session)
+    await session.event_queue.put({"secret": True})
+    with pytest.raises(StopAsyncIteration):
+        await gen.__anext__()
+    await gen.aclose()
+
+    assert "kept" in first[expose_api.KEY_DATA]
+    assert "still" in second[expose_api.KEY_DATA]
+    assert "secret" not in first[expose_api.KEY_DATA] + second[expose_api.KEY_DATA]
+
+
+async def test_revocation_during_launch_does_not_return_the_session(monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def launch(_session_id):
+        entered.set()
+        await release.wait()
+        return expose_api.ExecutionResponse(
+            execution_id="launch", status=expose_api.STATUS_SUCCESS, data={expose_api.KEY_RESULT: "driver"},
+        )
+
+    monkeypatch.setattr(expose_api, "_launch_new_session", launch)
+    alice = http_guard.new_token()
+    _use_keys(monkeypatch, alice=alice)
+    marker = http_guard._caller.set("alice")
+    task = asyncio.create_task(expose_api.create_session(expose_api.SessionConfig()))
+    http_guard._caller.reset(marker)
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        _use_keys(monkeypatch, bob=http_guard.new_token())
+        http_guard._refresh()
+        release.set()
+        with pytest.raises(HTTPException) as denied:
+            await task
+    finally:
+        release.set()
+
+    assert denied.value.status_code == 401
+    assert expose_api.session_manager.sessions == {}
+
+
+def test_a_non_finite_cleanup_timeout_uses_the_default(monkeypatch):
+    monkeypatch.setenv(expose_api._ENV_START_CLEANUP_TIMEOUT, "inf")
+    assert expose_api._cleanup_timeout_s() == expose_api._START_CLEANUP_TIMEOUT_S
+    monkeypatch.setenv(expose_api._ENV_START_CLEANUP_TIMEOUT, "nan")
+    assert expose_api._cleanup_timeout_s() == expose_api._START_CLEANUP_TIMEOUT_S
+    monkeypatch.setenv(expose_api._ENV_START_CLEANUP_TIMEOUT, "0")
+    assert expose_api._cleanup_timeout_s() == 0
+
+
+def test_a_finished_revocation_thread_is_forgotten(monkeypatch):
+    done = threading.Event()
+    monkeypatch.setattr(expose_api, "_on_revoke_closed", done.set)
+    expose_api._close_revoked_later([])
+    assert done.wait(5)
+    expose_api.finish_revocation_cleanup()
+    assert expose_api._revoke_threads == set()
+
+
+async def test_mcp_observer_and_shutdown_use_the_in_process_path(monkeypatch):
+    from optics_framework.helper import mcp_server
+
+    monkeypatch.setattr(mcp_server, "_owned", lambda _sid: object())
+    seen: list[str] = []
+
+    async def execute(_sid, request):
+        seen.append(request.keyword)
+        if request.keyword == expose_api.KEYWORD_CLOSE_AND_TERMINATE_APP:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return expose_api.ExecutionResponse(
+            execution_id="observe", status=expose_api.STATUS_SUCCESS, data={expose_api.KEY_RESULT: "png"},
+        )
+
+    terminated: list[str] = []
+    monkeypatch.setattr(expose_api, "execute_in_process", execute)
+    monkeypatch.setattr(expose_api.session_manager, "terminate_session", lambda sid: terminated.append(sid))
+
+    assert await mcp_server._observe("sid", "capture_screenshot") == "png"
+    await mcp_server._end("sid")
+
+    assert seen == ["capture_screenshot", expose_api.KEYWORD_CLOSE_AND_TERMINATE_APP]
+    assert terminated == ["sid"]
+
+
 def test_a_same_name_rotation_during_publication_keeps_the_session(monkeypatch, client):
     _install_launch(monkeypatch)
     old, new = http_guard.new_token(), http_guard.new_token()
@@ -657,6 +835,98 @@ async def test_cancelling_during_session_init_keeps_the_slot_until_cleanup(monke
     retry = await _start_as_shared()
     assert retry.session_id
     assert len(expose_api.session_manager.sessions) == 1
+
+
+async def test_the_construction_task_is_kept_until_the_worker_finishes(monkeypatch):
+    _cap_one(monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    abandoned, done = threading.Event(), threading.Event()
+    operations: list[expose_api.StartOperation] = []
+
+    def during_init() -> None:
+        entered.set()
+        assert release.wait(5)
+
+    sessions.set_creation_hooks(during_init=during_init)
+    monkeypatch.setattr(expose_api, "_on_start_abandoned", abandoned.set)
+    monkeypatch.setattr(expose_api, "_on_cleanup_done", done.set)
+    monkeypatch.setattr(expose_api, "_on_operation", operations.append)
+    first = asyncio.create_task(_start_as_shared())
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        worker = operations[0]._worker
+        assert worker is not None
+        assert worker in expose_api._worker_tasks
+        assert not worker.done()
+        assert worker.cancelling() == 0
+        gc.collect()
+        assert worker in expose_api._worker_tasks
+        assert not worker.done()
+        first.cancel()
+        assert await asyncio.to_thread(abandoned.wait, 5)
+        assert worker in expose_api._worker_tasks
+        assert not worker.done()
+        assert worker.cancelling() == 0
+        with pytest.raises(HTTPException) as blocked:
+            await _start_as_shared()
+        assert blocked.value.status_code == 429
+        release.set()
+        assert await asyncio.to_thread(done.wait, 5)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await asyncio.wait([worker])
+    await _worker_left_the_pending_set(worker)
+
+    assert worker.done()
+    assert not worker.cancelled()
+    assert worker.exception() is None
+    assert operations[0]._worker is worker
+    assert expose_api.session_manager.sessions == {}
+    assert http_guard.SHARED_ID not in http_guard._pending
+    sessions.clear_creation_hooks()
+    published = await _start_as_shared()
+    published_worker = operations[1]._worker
+    assert published_worker is not None
+    await asyncio.wait([published_worker])
+    await _worker_left_the_pending_set(published_worker)
+
+    assert published.session_id in expose_api.session_manager.sessions
+    assert published_worker.done()
+    assert not published_worker.cancelled()
+    assert published_worker.exception() is None
+    assert http_guard.SHARED_ID not in http_guard._pending
+    with pytest.raises(HTTPException) as full:
+        await _start_as_shared()
+    assert full.value.status_code == 429
+
+
+async def test_an_escaped_construction_failure_is_retrieved(monkeypatch, internal_log):
+    _cap_one(monkeypatch)
+    operations: list[expose_api.StartOperation] = []
+
+    def escape(self, *_args):
+        self._deliver(None, RuntimeError("worker escaped"))
+        raise RuntimeError("worker escaped")
+
+    monkeypatch.setattr(expose_api.StartOperation, "_construct", escape)
+    monkeypatch.setattr(expose_api, "_on_operation", operations.append)
+    with pytest.raises(HTTPException) as failed:
+        await _start_as_shared()
+    worker = operations[0]._worker
+    assert worker is not None
+    await asyncio.wait([worker])
+    await _worker_left_the_pending_set(worker)
+
+    assert failed.value.status_code == 500
+    assert worker.done()
+    assert not worker.cancelled()
+    assert isinstance(worker.exception(), RuntimeError)
+    assert operations[0]._worker is worker
+    assert any(message == "Session start task failed: worker escaped" for _level, message in internal_log)
+    assert expose_api.session_manager.sessions == {}
+    assert http_guard.SHARED_ID not in http_guard._pending
 
 
 async def test_cancelling_before_publication_never_returns_the_session(monkeypatch):
@@ -836,8 +1106,7 @@ async def test_shutdown_waits_for_every_cancelled_start(monkeypatch):
     assert http_guard.SHARED_ID not in http_guard._pending
 
 
-async def test_a_cleanup_that_fails_still_releases_its_reservation(monkeypatch, caplog):
-    caplog.set_level(logging.WARNING, logger="optics.internal")
+async def test_a_cleanup_that_fails_still_releases_its_reservation(monkeypatch, internal_log):
     _cap(monkeypatch, "1")
     drivers = _record_drivers(monkeypatch)
     entered, release = threading.Event(), threading.Event()
@@ -879,7 +1148,7 @@ async def test_a_cleanup_that_fails_still_releases_its_reservation(monkeypatch, 
     assert expose_api.session_manager.sessions == {}
     assert [driver.terminated for driver in drivers] == [True]
     assert http_guard.SHARED_ID not in http_guard._pending
-    assert any("close failed" in record.message for record in caplog.records)
+    assert any("close failed" in message for _level, message in internal_log)
 
 
 async def test_a_cleanup_timeout_leaves_the_worker_running_and_keeps_the_reservation(monkeypatch):
@@ -947,7 +1216,7 @@ async def test_cancelling_just_after_publication_closes_before_the_request_claim
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         assert len(expose_api.session_manager.sessions) == 1
-        assert http_guard._pending.get(http_guard.SHARED_ID) == 1
+        assert http_guard.SHARED_ID not in http_guard._pending
         first.cancel()
         assert await asyncio.to_thread(abandoned.wait, 5)
         assert len(expose_api.session_manager.sessions) == 1
@@ -963,6 +1232,109 @@ async def test_cancelling_just_after_publication_closes_before_the_request_claim
     retry = await _start_as_shared()
     assert len(expose_api.session_manager.sessions) == 1
     assert retry.session_id
+
+
+async def test_a_published_session_is_counted_once(monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret-token-value")
+    monkeypatch.setenv(http_guard.ENV_MAX_SESSIONS, "2")
+    _install_launch(monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    held = True
+
+    def published() -> None:
+        nonlocal held
+        if not held:
+            return
+        held = False
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(expose_api, "_on_published", published)
+    first = asyncio.create_task(_start_as_shared())
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert len(expose_api.session_manager.sessions) == 1
+        assert http_guard.SHARED_ID not in http_guard._pending
+        second = await _start_as_shared()
+    finally:
+        release.set()
+    opened = await first
+
+    assert opened.session_id != second.session_id
+    assert len(expose_api.session_manager.sessions) == 2
+
+
+async def test_driver_teardown_keeps_the_slot_and_stops_once(monkeypatch):
+    _cap_one(monkeypatch)
+    hook_entered, hook_release = threading.Event(), threading.Event()
+    term_entered, term_release = threading.Event(), threading.Event()
+    abandoned, done = threading.Event(), threading.Event()
+    calls = 0
+
+    class _Blocking:
+        def terminate(self) -> None:
+            nonlocal calls
+            calls += 1
+            term_entered.set()
+            assert term_release.wait(5)
+
+    def get_driver(_self):
+        return InstanceFallback([_Blocking()])
+
+    def published() -> None:
+        hook_entered.set()
+        assert hook_release.wait(5)
+
+    monkeypatch.setattr(OpticsBuilder, "get_driver", get_driver)
+    monkeypatch.setattr(expose_api, "_on_published", published)
+    monkeypatch.setattr(expose_api, "_on_start_abandoned", abandoned.set)
+    monkeypatch.setattr(expose_api, "_on_cleanup_done", done.set)
+    first = asyncio.create_task(_start_as_shared(expose_api.SessionConfig(driver_sources=["appium"])))
+    try:
+        assert await asyncio.to_thread(hook_entered.wait, 5)
+        first.cancel()
+        assert await asyncio.to_thread(abandoned.wait, 5)
+        monkeypatch.delenv(http_guard.ENV_API_TOKEN)
+        http_guard._refresh()
+        assert await asyncio.to_thread(term_entered.wait, 5)
+        assert http_guard._closing.get(http_guard.SHARED_ID) == 1
+        with pytest.raises(HTTPException) as blocked:
+            await _start_as_shared()
+        assert blocked.value.status_code == 429
+        assert calls == 1
+        hook_release.set()
+        term_release.set()
+        assert await asyncio.to_thread(done.wait, 5)
+    finally:
+        hook_release.set()
+        term_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    expose_api.finish_revocation_cleanup()
+
+    assert calls == 1
+    assert expose_api.session_manager.sessions == {}
+    assert http_guard.SHARED_ID not in http_guard._pending
+    assert http_guard.SHARED_ID not in http_guard._closing
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret-token-value")
+    retry = await _start_as_shared()
+    assert retry.session_id
+
+
+async def test_same_name_rotation_does_not_close_the_event_stream(monkeypatch):
+    _cap_one(monkeypatch)
+    opened = await _start_as_shared()
+    session = expose_api.session_manager.get_session(opened.session_id)
+    gen = expose_api.event_generator(session)
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "rotated-token-value")
+    http_guard._refresh()
+    await session.event_queue.put({"still": True})
+    delivered = await gen.__anext__()
+    await gen.aclose()
+
+    assert "still" in delivered[expose_api.KEY_DATA]
+    assert expose_api.session_manager.get_session(opened.session_id) is session
+    assert not session.was_revoked()
 
 
 async def test_a_repeated_cancel_releases_the_reservation_once(monkeypatch):
@@ -1171,7 +1543,11 @@ async def test_a_frame_captured_while_the_session_is_revoked_is_not_emitted(monk
     monkeypatch.setattr(expose_api, "_gather_workspace_data", gather)
     gen = expose_api.workspace_generator(session, 30)
     task = asyncio.create_task(gen.__anext__())
-    await entered.wait()
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+    except TimeoutError:
+        task.cancel()
+        raise AssertionError("workspace capture did not start") from None
     expose_api.session_manager.sessions.pop(session.session_id)
     release.set()
     with pytest.raises(StopAsyncIteration):

@@ -19,12 +19,6 @@ _CLEANUP_TIMEOUT_S = 0.5
 _DEADLINE_S = 60.0
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def _reader(stream, lines: queue.Queue) -> None:
     for line in stream:
         lines.put(line)
@@ -83,14 +77,13 @@ def _state(seen: list[str]) -> dict:
 
 
 def test_cleanup_timeout_does_not_bound_process_exit():
-    port = _free_port()
     env = {key: value for key, value in os.environ.items() if not key.startswith("OPTICS_")}
     env["OPTICS_START_CLEANUP_TIMEOUT_S"] = str(_CLEANUP_TIMEOUT_S)
     env["OPTICS_API_TOKEN"] = "probe-token"
     env["OPTICS_MAX_SESSIONS_PER_CALLER"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
     proc = subprocess.Popen(
-        [sys.executable, str(_PROBE), str(port)],
+        [sys.executable, str(_PROBE), "0"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -103,6 +96,7 @@ def test_cleanup_timeout_does_not_bound_process_exit():
     marks: dict = {}
     try:
         _wait(proc, lines, marks, "READY")
+        port = int(marks["READY_EXTRA"])
         client = _post_start(port)
         _wait(proc, lines, marks, "BLOCKED")
         client.close()

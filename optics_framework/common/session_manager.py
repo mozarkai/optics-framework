@@ -7,7 +7,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
@@ -124,8 +124,10 @@ class Session:
                  error_definitions: Optional[ErrorDefinitions] = None):
         self.session_id = session_id
         self.caller_id: str | None = None
+        self.reservation_transferred = False
         self._close_lock = threading.Lock()
         self._closed = False
+        self._close_done = threading.Event()
         self._revoked = False
         if _during_init is not None:
             _during_init()
@@ -197,6 +199,14 @@ class Session:
             self._closed = True
             return True
 
+    def mark_close_finished(self) -> None:
+        """The driver stop has finished. Another closer waiting on it can continue."""
+        self._close_done.set()
+
+    def wait_closed(self) -> None:
+        """Block until the closer that won :meth:`claim_close` has finished the driver stop."""
+        self._close_done.wait()
+
 
 class SessionManager(SessionHandler):
     """Manages sessions in memory for both local and hosted execution."""
@@ -222,11 +232,12 @@ class SessionManager(SessionHandler):
         if gate is not None and not gate(session, False):
             raise StartNotKept(session, False)
 
-        def insert() -> None:
+        def insert() -> Session:
             self.sessions[session_id] = session
+            return session
 
-        def retract() -> None:
-            self.sessions.pop(session_id, None)
+        def retract() -> Session | None:
+            return self.sessions.pop(session_id, None)
 
         if _publisher is None:
             insert()
@@ -241,22 +252,35 @@ class SessionManager(SessionHandler):
         """Retrieves a session by ID, or None if not found."""
         return self.sessions.get(session_id)
 
+    def take(self, session_id: str) -> Session | None:
+        """Remove a session and account for its slot. None when another closer already removed it."""
+        def pop() -> Session | None:
+            return self.sessions.pop(session_id, None)
+
+        if _take is None:
+            return pop()
+        return _take(pop)
+
     def terminate_session(self, session_id: str) -> None:
         """Terminates a session and cleans up resources."""
-        session: Session | None = self.sessions.pop(session_id, None)
-        if session:
+        session = self.take(session_id)
+        if session is not None:
             _stop_session(session)
+            return
+        waiting = _closing_of(session_id) if _closing_of is not None else None
+        if waiting is not None:
+            waiting.wait_closed()
         else:
             _release(session_id, None)
 
     def discard_unpublished(self, session: Session) -> None:
         """Close a session that never became visible, or one retracted at publication."""
-        self.sessions.pop(session.session_id, None)
+        self.take(session.session_id)
         _stop_session(session)
 
     def close_detached(self, session: Session) -> None:
         """Close a session already removed from the registry. A second caller does not stop it again."""
-        self.sessions.pop(session.session_id, None)
+        self.take(session.session_id)
         _stop_session(session)
 
     def terminate_all(self) -> None:
@@ -269,20 +293,33 @@ class SessionManager(SessionHandler):
 
 
 def _stop_session(session: Session) -> None:
-    """Close the drivers and files a session holds. The caller has already taken it out of the map."""
+    """Close the drivers and files a session holds. The caller has already taken it out of the map.
+
+    The loser of the close waits until the winner has stopped the driver, and does not stop it again.
+    """
     if not session.claim_close():
+        session.wait_closed()
         return
-    for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
-        try:
-            driver.terminate()
-        except Exception as e:
-            internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
     try:
-        session.optics.close_element_sources()
-    except Exception as e:
-        internal_logger.warning("Failed to close the element sources: %s", e)
-    session.inline_templates.clear()
-    _release(session.session_id, session._session_dir)
+        for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+            try:
+                driver.terminate()
+            except Exception as e:
+                internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+        try:
+            session.optics.close_element_sources()
+        except Exception as e:
+            internal_logger.warning("Failed to close the element sources: %s", e)
+        session.inline_templates.clear()
+        _release(session.session_id, session._session_dir)
+    finally:
+        finished = _on_close_finished
+        if finished is not None:
+            try:
+                finished(session)
+            except Exception as exc:
+                internal_logger.warning("Failed to finish closing session %s: %s", session.session_id, exc)
+        session.mark_close_finished()
 
 
 class SessionNotPublished(Exception):
@@ -297,11 +334,17 @@ class StartNotKept(Exception):
         self.published = published
 
 
-_Publish = Callable[[str | None, Callable[[], None], Callable[[], None]], bool]
+_Publish = Callable[[str | None, Callable[[], Any], Callable[[], Any]], bool]
+_Take = Callable[[Callable[[], Optional[Session]]], Optional[Session]]
+_ClosingOf = Callable[[str], Optional[Session]]
+_Closed = Callable[[Session], None]
 _Gate = Callable[[Session, bool], bool]
 _during_init: Callable[[], None] | None = None
 _before_insert: Callable[[], None] | None = None
 _publisher: _Publish | None = None
+_take: _Take | None = None
+_closing_of: _ClosingOf | None = None
+_on_close_finished: _Closed | None = None
 _owner: ContextVar[str | None] = ContextVar("optics_session_owner", default=None)
 _keep_published: ContextVar[_Gate | None] = ContextVar("optics_keep_published", default=None)
 
@@ -333,6 +376,16 @@ def bind_publisher(publisher: _Publish | None) -> None:
     """Gate insertion. Unset, a session is inserted as soon as it is built."""
     global _publisher
     _publisher = publisher
+
+
+def bind_close_accounting(
+    take: _Take | None, closing_of: _ClosingOf | None, on_finished: _Closed | None,
+) -> None:
+    """Count a removed session, find one that is already closing, and release that count when it stops."""
+    global _take, _closing_of, _on_close_finished
+    _take = take
+    _closing_of = closing_of
+    _on_close_finished = on_finished
 
 
 @contextmanager

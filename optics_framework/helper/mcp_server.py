@@ -554,13 +554,18 @@ async def _end(sid: str, lost: bool = False, why: str = "") -> None:
     if slot is not None:
         _keep_steps(sid, slot, why or ("Its driver session ended." if lost else ""))
     if not lost:
+        request = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD,
+            keyword=expose_api.KEYWORD_CLOSE_AND_TERMINATE_APP,
+            params=[],
+        )
         try:
-            await expose_api.delete_session(sid)
-            return
+            await expose_api.execute_in_process(sid, request)
         except HTTPException as exc:
-            if exc.status_code == 404:
-                return
-            internal_logger.warning("Ending MCP session %s: %s", sid, exc.detail)
+            if exc.status_code != 404:
+                internal_logger.warning("Ending MCP session %s: %s", sid, exc.detail)
+        except Exception as exc:
+            internal_logger.warning("Ending MCP session %s: %s", sid, exc)
     await asyncio.to_thread(expose_api.session_manager.terminate_session, sid)
 
 
@@ -948,7 +953,7 @@ def _steps(session: AgentSession) -> dict[str, Any]:
 
 
 def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[..., Any]:
-    """A str-typed wrapper that dispatches ``slug`` through execute_keyword; element refs expand."""
+    """A str-typed wrapper that dispatches ``slug`` in-process after the MCP ownership check; element refs expand."""
 
     async def wrapper(**kwargs: Any) -> Any:
         session_id = kwargs.pop("session_id")
@@ -989,8 +994,11 @@ async def _observe(session_id: str, keyword: str, params: dict[str, Any] | None 
     """Run a read-only observer keyword and return its unwrapped result."""
     if _owned(session_id) is None:
         raise ToolError(str(_unknown_session(session_id)))
+    request = expose_api.ExecuteRequest(
+        mode=expose_api.MODE_KEYWORD, keyword=keyword, params=params or {},
+    )
     try:
-        return _result(await expose_api.run_keyword_endpoint(session_id, keyword, params))
+        return _result(await expose_api.execute_in_process(session_id, request))
     except HTTPException as exc:
         raise _tool_error(exc) from exc
 
