@@ -47,10 +47,15 @@ def controller(tmp_path):
         "          request:\n            method: GET\n"
         "          expected_result:\n            extract:\n              order_status: $.order.status\n"
     )
-    controller = LiveController(str(tmp_path))
-    yield controller
-    controller.manager.terminate_session(controller.session_id)
-    server.shutdown()
+    try:
+        controller = LiveController(str(tmp_path))
+        try:
+            yield controller
+        finally:
+            controller.teardown()
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_live_calls_a_project_api_and_keeps_its_extract(controller):
