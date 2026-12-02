@@ -1402,6 +1402,31 @@ class Appium(DriverInterface):
             )
 
     @supported_on(*POINTER)
+    def long_press(self, element: Any, duration: float, event_name: Optional[str] = None) -> None:
+        location, size = element.location, element.size
+        x = location["x"] + size["width"] // 2
+        y = location["y"] + size["height"] // 2
+        self._long_press_at(x, y, duration, event_name)
+
+    @supported_on(*POINTER)
+    def long_press_coordinates(self, x: int, y: int, duration: float, event_name: Optional[str] = None) -> None:
+        self._long_press_at(int(x), int(y), duration, event_name)
+
+    def _long_press_at(self, x: int, y: int, duration: float, event_name: Optional[str]) -> None:
+        driver = self._require_driver()
+        pointer = interaction.POINTER_MOUSE if self._is_desktop() else interaction.POINTER_TOUCH
+        timestamp = self.event_sdk.get_current_time_for_events()
+        actions = ActionChains(driver)
+        actions.w3c_actions = ActionBuilder(driver, mouse=PointerInput(pointer, "long_press"))
+        actions.w3c_actions.pointer_action.move_to_location(x, y)
+        actions.w3c_actions.pointer_action.pointer_down()
+        actions.w3c_actions.pointer_action.pause(duration)
+        actions.w3c_actions.pointer_action.pointer_up()
+        actions.perform()
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    @supported_on(*POINTER)
     def scroll(
         self,
         direction: str,

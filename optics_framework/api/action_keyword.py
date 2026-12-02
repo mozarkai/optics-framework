@@ -196,6 +196,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 MAX_REPEAT = 100
 _MAX_SCREEN_PX = 16_384
+MAX_PRESS_DURATION_S = 300
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -223,6 +224,13 @@ def _offset(value: Any, name: str) -> int:
 
 def _percent(value: Any, name: str, parse: Callable[[Any], Any] = float) -> Any:
     return _bounded(value, name, 0, 100, parse)
+
+
+def _duration(value: Any) -> float:
+    seconds = _bounded(value, "duration", 0, MAX_PRESS_DURATION_S, float)
+    if seconds <= 0:
+        raise OpticsError(Code.E0403, message=f"'duration' must be greater than 0 seconds, got '{str(value)[:20]}'")
+    return float(seconds)
 
 
 HEAL_GUIDE = HealGuide(
@@ -898,6 +906,37 @@ class ActionKeyword:
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
         self.driver.press_coordinates(x, y, event_name=event_name)
 
+    def long_press_element(
+        self, element: str, duration: str = "1", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
+        aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Press and hold a specified element for a duration, as for a context menu or a drag handle.
+
+        :param element: The element to long press (text, xpath or image).
+        :param duration: Seconds to hold the press. Default: 1.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the long press.
+        """
+        seconds = _duration(duration)
+
+        def act(located: Any) -> None:
+            if isinstance(located, tuple):
+                x, y = located
+                internal_logger.info(f"Long pressing at coordinates ({x}, {y}) for {seconds}s")
+                self.driver.long_press_coordinates(x, y, seconds, event_name=event_name)
+            else:
+                internal_logger.info(f"Long pressing element '{element}' for {seconds}s")
+                self.driver.long_press(located, seconds, event_name=event_name)
+
+        self._locate_and_act(
+            element, "long_press_element", act, (duration,),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
 
     def detect_and_press(self, element: str, timeout: str = "30", event_name: Optional[str] = None) -> None:
         """

@@ -716,6 +716,42 @@ class Optics:
             event_name=event_name,
         )
 
+    @keyword("Long Press Element")
+    @fallback_params
+    def long_press_element(
+        self,
+        element: fallback_str,
+        duration: fallback_str = "1",
+        index: fallback_str = "0",
+        aoi_x: Optional[fallback_str] = None,
+        aoi_y: Optional[fallback_str] = None,
+        aoi_width: Optional[fallback_str] = None,
+        aoi_height: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """
+        Press and hold an element for ``duration`` seconds, with an optional Area of Interest.
+        Supports fallback for any param as a list or single string.
+        """
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+
+        def _parse_aoi_value(val: Optional[str], default: str) -> str:
+            if val is not None and str(val).strip() not in ('', 'None', 'none'):
+                return str(val)
+            return default
+
+        self.action_keyword.long_press_element(
+            element=cast(str, element),
+            duration=cast(str, duration),
+            index=cast(str, index),
+            aoi_x=_parse_aoi_value(aoi_x, "0"),
+            aoi_y=_parse_aoi_value(aoi_y, "0"),
+            aoi_width=_parse_aoi_value(aoi_width, "100"),
+            aoi_height=_parse_aoi_value(aoi_height, "100"),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Press By Percentage")
     @fallback_params
     def press_by_percentage(

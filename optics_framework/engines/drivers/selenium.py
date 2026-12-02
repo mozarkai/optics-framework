@@ -4,6 +4,10 @@ from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.actions.pointer_input import PointerInput
+from selenium.webdriver.common.actions import interaction
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
@@ -294,6 +298,27 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to press element: {e}")
             raise
 
+
+    def long_press(self, element, duration: float, event_name: str | None = None) -> None:
+        """Press and hold a located element, then release."""
+        driver = self.require_webdriver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        ActionChains(driver).click_and_hold(element).pause(duration).release().perform()
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    def long_press_coordinates(self, x: int, y: int, duration: float, event_name: str | None = None) -> None:
+        """Press and hold at viewport coordinates, then release."""
+        driver = self.require_webdriver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        actions = ActionBuilder(driver, mouse=PointerInput(interaction.POINTER_MOUSE, "long_press"))
+        actions.pointer_action.move_to_location(int(x), int(y))
+        actions.pointer_action.pointer_down()
+        actions.pointer_action.pause(duration)
+        actions.pointer_action.pointer_up()
+        actions.perform()
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
     # Placeholder implementations for remaining abstract methods
     def get_app_version(self) -> str:

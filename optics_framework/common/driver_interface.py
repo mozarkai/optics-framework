@@ -322,6 +322,14 @@ class DriverInterface(ABC):
         """Show the pointer at ``point``, as fractions of the screen's width and height, without pressing; ``None`` moves it off the screen."""
         self._unsupported("point_at")
 
+    def long_press(self, element: Any, duration: float, event_name: Optional[str] = None) -> None:
+        """Press and hold ``element`` for ``duration`` seconds, then release."""
+        self._unsupported("long_press")
+
+    def long_press_coordinates(self, x: int, y: int, duration: float, event_name: Optional[str] = None) -> None:
+        """Press and hold the point ``(x, y)`` for ``duration`` seconds, then release."""
+        self._unsupported("long_press_coordinates")
+
     def window_titles(self) -> list[str]:
         """The titles of the app's windows, or a browser's tabs, the one the session acts on first."""
         self._unsupported("window_titles")

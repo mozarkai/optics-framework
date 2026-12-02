@@ -813,6 +813,28 @@ class Playwright(DriverInterface):
             return self.page.evaluate("([x, y]) => window.scrollBy(x, y)", [delta_x, delta_y])
         return self.page.mouse.wheel(delta_x, delta_y)
 
+    def long_press(self, element: str, duration: float, event_name=None):
+        timeout_s = self.element_timeout_s()
+        self.run(
+            self._long_press_async(element, duration, timeout_s, event_name=event_name),
+            timeout_s=self._call_budget_s(timeout_s) + duration,
+        )
+
+    async def _long_press_async(self, element, duration, timeout_s, event_name):
+        locator = self._as_locator(element)
+        await locator.click(delay=duration * 1000, timeout=timeout_s * 1000)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    def long_press_coordinates(self, x: int, y: int, duration: float, event_name=None):
+        self.run(self._long_press_at(x, y, duration))
+
+    async def _long_press_at(self, x, y, duration):
+        await self.page.mouse.move(x, y)
+        await self.page.mouse.down()
+        await asyncio.sleep(duration)
+        await self.page.mouse.up()
+
     def press_coordinates(self, x: int, y: int, event_name=None):
         self.run(self._press_at(x, y))
 

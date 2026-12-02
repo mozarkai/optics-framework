@@ -50,6 +50,25 @@ class TestPressElement:
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
 
 
+class TestLongPressElement:
+    def test_the_duration_and_event_reach_the_driver(self, keywords):
+        phone, action = keywords(Node("Note", (60, 80)))
+        action.long_press_element("Note", duration="2", event_name="held")
+        assert (phone.long_presses, phone.named) == ([((60, 80), 2.0)], ["held"])
+
+    def test_a_point_the_camera_reads_is_held(self, keywords):
+        phone, action = keywords(Node("Note", (60, 80)), camera=True, ocr=True)
+        action.long_press_element("Note")
+        assert phone.long_presses == [((60, 80), 1.0)]
+
+    @pytest.mark.parametrize("duration", ["0", "-1", "abc"])
+    def test_a_non_positive_or_unparsable_duration_is_refused(self, keywords, duration):
+        phone, action = keywords(Node("Note", (60, 80)))
+        with pytest.raises(OpticsError) as refused:
+            action.long_press_element("Note", duration=duration)
+        assert (refused.value.code, phone.long_presses) == (Code.E0403, [])
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 
