@@ -7,9 +7,12 @@ import pytest
 
 from optics_framework.common.Junit_eventhandler import (
     JUnitHandlerRegistry,
+    get_junit_handler_registry,
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.events import Event, EventStatus, get_event_manager
+from optics_framework.common.models import TestCaseNode as CaseNode
+from optics_framework.common.runner.test_runnner import PytestRunner
 from optics_framework.common.session_manager import SessionManager
 
 
@@ -67,6 +70,30 @@ async def test_active_sessions_keep_separate_reports(tmp_path, custom_path):
     ]:
         report = ET.parse(xml_path)
         assert [case.get("name") for case in report.findall(".//testcase")] == [name]
+
+
+async def test_pytest_preserves_report_from_a_session_that_closed_first(tmp_path):
+    sessions = SessionManager()
+    try:
+        first = sessions.create_session(_config(tmp_path), None, None, None, None)
+        second = sessions.create_session(_config(tmp_path), CaseNode(name="Sign in"), None, None, None)
+        handler = get_junit_handler_registry().get_handler(first)
+        await _run_testcase(handler, first, "checkout", "Checkout")
+        sessions.terminate_session(first)
+        first_path = tmp_path / "junit_output.xml"
+        first_report = first_path.read_bytes()
+
+        runner = PytestRunner(sessions.get_session(second), {}, get_event_manager(second))
+        await runner.run_all()
+
+        assert first_path.read_bytes() == first_report
+        second_path = tmp_path / f"junit_output_{second}.xml"
+        assert second_path.is_file()
+    finally:
+        sessions.terminate_all()
+
+    report = ET.parse(second_path)
+    assert [case.get("name") for case in report.findall(".//testcase")] == ["Sign in"]
 
 
 class TestKeywordFailureMessage:

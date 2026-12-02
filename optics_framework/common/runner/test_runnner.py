@@ -1567,7 +1567,8 @@ def runner():
             if module_name.startswith("test_generated"):
                 del sys.modules[module_name]
 
-        junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
+        handler = get_junit_handler_registry().get_handler(self.session.session_id)
+        junit_path = handler.output_path if handler else f"{self.config.execution_output_path}/junit_output.xml"
         # stdout carries the run's progress lines, bound before pytest starts: pytest
         # reports on stderr and captures at sys level, so neither one lands in it.
         with contextlib.redirect_stdout(sys.stderr):
