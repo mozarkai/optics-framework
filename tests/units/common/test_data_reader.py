@@ -38,6 +38,17 @@ class TestCSVDataReader:
     def test_cells_past_the_header_are_kept_in_order(self, tmp_path, content, read, expected):
         assert getattr(self.reader, read)(_write(tmp_path, "f.csv", content)) == expected
 
+    def test_read_modules_preserves_empty_middle_parameters(self, tmp_path):
+        path = _write(
+            tmp_path,
+            "m.csv",
+            "module_name,module_step,param_1,param_2,param_3\n"
+            "Login,Enter Text,username,,password\n",
+        )
+        assert self.reader.read_modules(path) == {
+            "Login": [("Enter Text", ["username", "", "password"])]
+        }
+
     def test_read_error_definitions_parses_and_skips_incomplete(self, tmp_path):
         path = _write(
             tmp_path, "err.csv",

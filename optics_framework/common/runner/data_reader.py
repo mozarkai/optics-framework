@@ -370,9 +370,10 @@ def modules_from_rows(rows: list) -> dict:
         params = [
             unescape_csv_value(str(row[key]).strip())
             for key in row
-            if key is not None
-            if key.startswith("param_") and row[key] and str(row[key]).strip()
+            if key is not None and key.startswith("param_")
         ]
+        while params and not params[-1]:
+            params.pop()
         modules.setdefault(row["module_name"].strip(), []).append((row["module_step"].strip(), params))
     return modules
 
