@@ -1573,3 +1573,45 @@ def test_foreign_owner_conflict_routes_and_concurrent_override_isolation(tmp_pat
     rehydrated = rehydrated_mgr.get_or_rehydrate("sid-stale-busy")
     assert rehydrated is not None
     assert not rehydrated.is_busy()
+
+    created_dirs: list[pathlib.Path] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def _tracking_mkdtemp(*args, **kwargs):
+        d = pathlib.Path(real_mkdtemp(*args, **kwargs))
+        created_dirs.append(d)
+        return str(d)
+
+    monkeypatch.setattr(expose_api.tempfile, "mkdtemp", _tracking_mkdtemp)
+    write_calls = 0
+
+    def _fail_second_write(path: str, data: bytes) -> None:
+        nonlocal write_calls
+        write_calls += 1
+        if write_calls == 2:
+            raise OSError("disk full")
+        pathlib.Path(path).write_bytes(data)
+
+    monkeypatch.setattr(expose_api, "_write_bytes_to_path", _fail_second_write)
+    with TestClient(expose_api.app) as client:
+        resp_err = client.post(
+            f"/v1/sessions/{action_sid}/action",
+            json={
+                "mode": "keyword",
+                "keyword": "slow_kw",
+                "params": ["tpl_a"],
+                "template_images": {"tpl_a": png_b64, "tpl_b": png_b64},
+            },
+        )
+        assert resp_err.status_code == 500
+    assert created_dirs and not created_dirs[-1].exists()
+    assert action_session.request_template_overrides == {}
+
+    def _cancel_write(_path: str, _data: bytes) -> None:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(expose_api, "_write_bytes_to_path", _cancel_write)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(expose_api._setup_request_template_overrides(action_session, {"tpl_a": png_b64}))
+    assert not created_dirs[-1].exists()
+    assert action_session.request_template_overrides == {}

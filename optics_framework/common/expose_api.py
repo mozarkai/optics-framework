@@ -1041,21 +1041,23 @@ async def _setup_request_template_overrides(
         return []
     temp_dir = tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
     staged: Dict[str, str] = {}
-    for name, b64_value in template_images.items():
-        try:
-            _safe_template_filename(name)
-        except ValueError as e:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            raise HTTPException(status_code=400, detail=str(e)) from e  # NOSONAR delete_session turns this into a 500
-        try:
-            raw = _decode_template_base64(b64_value)
-        except (ValueError, OpticsError) as e:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
-        path = os.path.join(temp_dir, f"{uuid.uuid4().hex}{TEMPLATE_EXT_PNG}")
-        await asyncio.to_thread(_write_bytes_to_path, path, raw)
-        staged[name] = path
-    session.request_template_overrides.update(staged)
+    try:
+        for name, b64_value in template_images.items():
+            try:
+                _safe_template_filename(name)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e  # NOSONAR delete_session turns this into a 500
+            try:
+                raw = _decode_template_base64(b64_value)
+            except (ValueError, OpticsError) as e:
+                raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
+            path = os.path.join(temp_dir, f"{uuid.uuid4().hex}{TEMPLATE_EXT_PNG}")
+            await asyncio.to_thread(_write_bytes_to_path, path, raw)
+            staged[name] = path
+        session.request_template_overrides.update(staged)
+    except BaseException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
     return [temp_dir]
 
 
