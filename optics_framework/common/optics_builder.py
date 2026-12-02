@@ -2,6 +2,7 @@ from typing import List, Dict, Optional, Type, TypeVar, Any
 from pydantic import BaseModel
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.models import DriverBinding
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
@@ -176,6 +177,67 @@ class OpticsBuilder:
         if "driver" not in self._instances:
             self.instantiate_driver()
         return self._instances["driver"]
+
+    def _select_reattach_target(
+        self, driver_fallback: InstanceFallback[DriverInterface], binding: DriverBinding, *, strict: bool
+    ) -> DriverInterface:
+        instances = getattr(driver_fallback, "instances", [])
+        matching = [drv for drv in instances if getattr(drv, "NAME", None) == binding.driver_type]
+        if binding.driver_index is not None:
+            indexed = (
+                instances[binding.driver_index]
+                if 0 <= binding.driver_index < len(instances)
+                else None
+            )
+            if indexed is not None and getattr(indexed, "NAME", None) == binding.driver_type:
+                return indexed
+            if strict:
+                raise OpticsError(
+                    Code.E0102,
+                    message=f"Configured driver entry #{binding.driver_index} does not match '{binding.driver_type}'.",
+                )
+        if strict and len(matching) > 1:
+            raise OpticsError(
+                Code.E0102,
+                message=f"Ambiguous '{binding.driver_type}' driver entries for strict reattachment without driver_index.",
+            )
+        if matching:
+            target = matching[0]
+        elif strict:
+            target = None
+        else:
+            target = driver_fallback.active_instance
+        if target is None:
+            raise OpticsError(Code.E0102, message=f"No driver instance matches '{binding.driver_type}' for reattachment.")
+        return target
+
+    def reattach_driver(self, binding: DriverBinding, *, strict: bool = True) -> InstanceFallback[DriverInterface]:
+        """Instantiate configured drivers and strictly reattach to an existing backend session."""
+        driver_fallback = self.get_driver()
+        if not binding.migratable or not binding.reattach_handle:
+            return driver_fallback
+
+        target = self._select_reattach_target(driver_fallback, binding, strict=strict)
+        reattach_params = {
+            "session_id": binding.reattach_handle,
+            "executor_url": binding.endpoint,
+            "capabilities": dict(binding.capabilities),
+        }
+        try:
+            target.attach_to_existing(reattach_params, strict=strict)
+        except OpticsError as exc:
+            if strict and exc.code == Code.E0105:
+                raise OpticsError(Code.E0102, message=exc.message, cause=exc) from exc
+            raise
+        if strict and hasattr(driver_fallback, "instances"):
+            instances = list(getattr(driver_fallback, "instances", []))
+            orig_idx = next((idx for idx, cand in enumerate(instances) if cand is target), None)
+            # Pin strict rehydration to the reattached driver so fallback calls never launch a secondary driver.
+            driver_fallback.instances = [target]
+            if hasattr(driver_fallback, "pinned_index"):
+                driver_fallback.pinned_index = orig_idx
+        driver_fallback.current_instance = target
+        return driver_fallback
 
     def get_element_source(self) -> InstanceFallback[ElementSourceInterface]:
         if "element_source" not in self._instances:

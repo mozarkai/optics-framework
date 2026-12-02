@@ -13,6 +13,7 @@ class InstanceFallback(BaseModel, Generic[T]):
     """Manages fallback instances for dynamic method invocation."""
     instances: List[T] = Field(default_factory=list)
     current_instance: Optional[T] = None
+    pinned_index: Optional[int] = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
