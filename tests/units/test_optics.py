@@ -28,7 +28,7 @@ def _load_api_yaml_pointed_at(base_url):
     return api_yaml_dict
 
 
-FIELDS_BEYOND_THE_SOURCES = {"ai_self_heal": True, "strict_element_match": True, "halt_duration": 0.5}
+FIELDS_BEYOND_THE_SOURCES = {"ai_self_heal": True, "strict_element_match": True, "ocr_while_waiting": True, "halt_duration": 0.5}
 
 
 def test_setup_from_file_keeps_every_config_key(tmp_path):

@@ -367,3 +367,21 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert body["description"] == "tap did nothing; mail me at [email]"
     assert body["transport"] == "stdio"
     assert "Carry on with your task" in reply.content[0].text
+
+
+@pytest.mark.parametrize(("extra", "expected"), [({}, False), ({"ocr_while_waiting": True}, True)], ids=["omitted", "on"])
+def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, expected):
+    started = []
+
+    async def start(driver, app, config, setup=()):
+        started.append(config)
+        return "started"
+
+    monkeypatch.setattr(mcp_server, "_start", start)
+
+    async def go():
+        async with Client(mcp_server.build_server("full")) as client:
+            return await client.call_tool("start_session", {"driver": "playwright", "app": "about:blank", **extra})
+
+    _run(go())
+    assert started[0].ocr_while_waiting is expected

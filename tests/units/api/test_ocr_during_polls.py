@@ -59,12 +59,13 @@ def web(tmp_path, fake_time, monkeypatch):
 
     monkeypatch.setattr(PhoneOCR, "detect_text", counted)
 
-    def build(*nodes, extra_sources=(), remote=False, polling_cls=None, **polling):
+    def build(*nodes, extra_sources=(), remote=False, polling_cls=None, setting=True, **polling):
         phone = Phone(list(nodes))
-        config = Config(execution_output_path=str(tmp_path))
+        config = Config(execution_output_path=str(tmp_path), ocr_while_waiting=setting)
         builder = PhoneBuilder(phone, config, ocr=True)
         builder._ocr.instances[0].runs_locally = not remote
         driver = builder._driver.instances[0]
+        driver.event_sdk = SimpleNamespace(config_handler=ConfigHandler(config))  # where a source reads its session's config
         poller = (polling_cls or PollingSource)(phone, driver, **polling)
         builder._source = InstanceFallback([poller, *(make(phone, driver) for make in extra_sources)])
         session = SimpleNamespace(optics=builder, modules=ModuleData(modules={}), elements=ElementData(),
@@ -189,3 +190,13 @@ def test_a_lookup_that_scrolls_before_ocr_is_used_makes_ocr_read_again(web):
     action.press_element("Pay")
 
     assert phone.taps == [moved]
+
+
+def test_with_the_setting_off_the_step_waits_out_the_lookup_as_before(web):
+    phone, action = web.build(Node("Pay", PAY, ocr=True), setting=False)
+
+    action.press_element("Pay")
+
+    assert phone.taps == [PAY]
+    assert web.clock.now >= TIMEOUT_S
+    assert web.reads == [pytest.approx(TIMEOUT_S, abs=0.1)]  # only the ladder's own read, after the timeout

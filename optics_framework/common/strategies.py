@@ -1362,7 +1362,7 @@ def _ocr_during_polls(strategies: list, element_type: str, element: str) -> tupl
         return None, None
     for place, strategy in enumerate(strategies):
         if isinstance(strategy, TextElementStrategy) and getattr(strategy.element_source, "polls_for_element", False) is True \
-                and strategy.supports(element_type, strategy.element_source):
+                and _ocr_while_waiting(strategy.element_source) and strategy.supports(element_type, strategy.element_source):
             ocr = next((s for s in strategies[place + 1:] if isinstance(s, TextDetectionStrategy) and _reads_locally(s)
                         and s.supports(element_type, s.element_source) and s.can_assert(element)), None)
             return (strategy, ocr) if ocr is not None else (None, None)
@@ -1382,6 +1382,14 @@ def _reads_locally(strategy: "TextDetectionStrategy") -> bool:
     engines = getattr(strategy.text_detection, "instances", None) or [strategy.text_detection]
     return strategy.text_detection is not None and not _is_unconfigured_ocr(strategy) \
         and all(getattr(engine, "runs_locally", True) is True for engine in engines)
+
+
+def _ocr_while_waiting(source: Any) -> bool:
+    """Whether the session of ``source`` asked for OCR during web lookups (Config.ocr_while_waiting)."""
+    try:
+        return source.driver.event_sdk.config_handler.config.ocr_while_waiting is True
+    except AttributeError:
+        return False
 
 
 def _missed(error: Exception, strategy: Any, text_only: bool, last: Optional[Exception], blind: Optional[Exception]
