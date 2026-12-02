@@ -1,10 +1,13 @@
 """End-to-end smoke tests for the public ``Optics`` SDK facade."""
 import os
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.models import ErrorDefinitions
 from optics_framework.optics import Optics
 from tests.units.popup_helpers import rule, rule_dict
 
@@ -87,3 +90,188 @@ class TestAddPopupRules:
         with pytest.raises(OpticsError) as caught:
             optics.add_popup_rules(rules)
         assert (caught.value.code, caught.value.message) == (Code.E0101, "Setup not complete. Call setup() first.")
+
+
+class TestAddErrorDefinitions:
+    def test_merges_dicts_overwrites_existing_code_and_defaults_metadata(self, optics):
+        optics.add_error_definitions({
+            "ERR_AUTH": {"match_string": "old banner", "description": "Old", "severity": "low"},
+        })
+        optics.add_error_definitions({
+            "ERR_CRASH": {"match_string": "App crashed"},
+        })
+
+        stored = optics.session_manager.sessions[optics.session_id].error_definitions.get_all()
+        assert stored == {
+            "ERR_AUTH": {"match_string": "old banner", "description": "Old", "severity": "low"},
+            "ERR_CRASH": {"match_string": "App crashed", "description": "", "severity": ""},
+        }
+
+        optics.add_error_definitions({
+            "ERR_AUTH": {"match_string": "new banner", "description": "Updated", "severity": "high"},
+        })
+        assert stored == {
+            "ERR_AUTH": {"match_string": "new banner", "description": "Updated", "severity": "high"},
+            "ERR_CRASH": {"match_string": "App crashed", "description": "", "severity": ""},
+        }
+
+    def test_accepts_error_definitions_model(self, optics):
+        defs = ErrorDefinitions()
+        defs.add_error("E1", match_string="Session expired", description="Auth lost", severity="high")
+        defs.add_error("E2", match_string="Network error")
+
+        optics.add_error_definitions(defs)
+
+        stored = optics.session_manager.sessions[optics.session_id].error_definitions.get_all()
+        assert stored == {
+            "E1": {"match_string": "Session expired", "description": "Auth lost", "severity": "high"},
+            "E2": {"match_string": "Network error", "description": "", "severity": ""},
+        }
+
+    @pytest.mark.parametrize("bad_source", [["ERR"], "ERR", 123])
+    def test_rejects_unsupported_input_types(self, optics, bad_source):
+        with pytest.raises(TypeError, match="source must be a dict or ErrorDefinitions instance"):
+            optics.add_error_definitions(bad_source)
+
+    @pytest.mark.parametrize("after_quit", [False, True], ids=["before setup", "after quit"])
+    def test_requires_active_session(self, optics, after_quit):
+        if after_quit:
+            optics.quit()
+            target = optics
+        else:
+            target = Optics()
+
+        with pytest.raises(OpticsError) as caught:
+            target.add_error_definitions({"E1": {"match_string": "Crash"}})
+        assert (caught.value.code, caught.value.message) == (Code.E0101, "Setup not complete. Call setup() first.")
+
+
+def _set_page_source(optics, monkeypatch, get_page_source):
+    session = optics.session_manager.sessions[optics.session_id]
+    source = SimpleNamespace(get_page_source=get_page_source)
+    monkeypatch.setattr(session.optics, "get_element_source", lambda: InstanceFallback([source]))
+
+
+def _raise_page_source_error():
+    raise RuntimeError("source offline")
+
+
+class TestCaptureAndDetect:
+    @pytest.mark.parametrize("after_quit", [False, True], ids=["before setup", "after quit"])
+    def test_returns_empty_without_active_session(self, optics, after_quit):
+        if after_quit:
+            optics.quit()
+            target = optics
+        else:
+            target = Optics()
+
+        assert target.capture_and_detect() == []
+
+    @pytest.mark.parametrize(
+        ("definitions", "reader"),
+        [
+            pytest.param(None, lambda: ("<html><body>App crashed</body></html>", "ts"), id="none definitions"),
+            pytest.param(ErrorDefinitions(), lambda: ("<html><body>App crashed</body></html>", "ts"), id="empty definitions"),
+            pytest.param(
+                {"E1": {"match_string": "App crashed"}},
+                _raise_page_source_error,
+                id="capture raises",
+            ),
+        ],
+    )
+    def test_returns_empty_when_definitions_missing_or_capture_fails(self, optics, monkeypatch, definitions, reader):
+        if definitions is not None:
+            optics.add_error_definitions(definitions)
+        _set_page_source(optics, monkeypatch, reader)
+
+        assert optics.capture_and_detect() == []
+
+    @pytest.mark.parametrize(
+        ("page_source", "expected"),
+        [
+            pytest.param(
+                '<!DOCTYPE html><html><body><div class="noise-attr"></div><p>Session expired</p></body></html>',
+                [{
+                    "error_code": "ERR_BANNER",
+                    "matched_on": "match_string",
+                    "match_string": "Session Expired",
+                    "description": "Auth lost",
+                    "severity": "high",
+                    "detected_at": "end_of_run",
+                }],
+                id="visible html",
+            ),
+            pytest.param(
+                '<hierarchy><node resource-id="noise-attr" bounds="[0,0][10,10]" content-desc="Session Expired"/></hierarchy>',
+                [{
+                    "error_code": "ERR_BANNER",
+                    "matched_on": "match_string",
+                    "match_string": "Session Expired",
+                    "description": "Auth lost",
+                    "severity": "high",
+                    "detected_at": "end_of_run",
+                }],
+                id="mobile xml content-desc",
+            ),
+            pytest.param(
+                '<hierarchy><node data-text="noise-attr" aria-label="noise-attr" label="Session Expired"',
+                [{
+                    "error_code": "ERR_BANNER",
+                    "matched_on": "match_string",
+                    "match_string": "Session Expired",
+                    "description": "Auth lost",
+                    "severity": "high",
+                    "detected_at": "end_of_run",
+                }],
+                id="malformed xml fallback",
+            ),
+            pytest.param("<html><body><p>Welcome home</p></body></html>", [], id="clean screen"),
+        ],
+    )
+    def test_detects_visible_errors_across_page_sources(self, optics, monkeypatch, page_source, expected):
+        defs = ErrorDefinitions()
+        defs.add_error("ERR_NOISE", match_string="noise-attr")
+        defs.add_error("ERR_BANNER", match_string="Session Expired", description="Auth lost", severity="high")
+        optics.add_error_definitions(defs)
+        _set_page_source(optics, monkeypatch, lambda: (page_source, "ts"))
+
+        assert optics.capture_and_detect() == expected
+
+    @pytest.mark.parametrize(
+        ("page_source", "expected"),
+        [
+            pytest.param(
+                '<hierarchy><node text="Notice [e.1] and err_code_only"/></hierarchy>',
+                [
+                    {
+                        "error_code": "ERR_REGEX",
+                        "matched_on": "match_string",
+                        "match_string": "[E.1]",
+                        "description": "Literal brackets",
+                        "severity": "medium",
+                        "detected_at": "after_checkout",
+                        "test_case": "TC_Pay",
+                    },
+                    {
+                        "error_code": "ERR_CODE_ONLY",
+                        "matched_on": "code",
+                        "match_string": "never-shown",
+                        "description": "Code fallback",
+                        "severity": "low",
+                        "detected_at": "after_checkout",
+                        "test_case": "TC_Pay",
+                    },
+                ],
+                id="literal match_string and code fallback",
+            ),
+            pytest.param('<hierarchy><node text="Notice EX1"/></hierarchy>', [], id="regex metacharacters are literal"),
+        ],
+    )
+    def test_matches_literal_substrings_code_fallback_and_context(self, optics, monkeypatch, page_source, expected):
+        defs = ErrorDefinitions()
+        defs.add_error("ERR_REGEX", match_string="[E.1]", description="Literal brackets", severity="medium")
+        defs.add_error("ERR_CODE_ONLY", match_string="never-shown", description="Code fallback", severity="low")
+        optics.add_error_definitions(defs)
+        _set_page_source(optics, monkeypatch, lambda: (page_source, "ts"))
+
+        assert optics.capture_and_detect(context_label="after_checkout", test_case="TC_Pay") == expected
