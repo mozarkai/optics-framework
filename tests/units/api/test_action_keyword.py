@@ -15,6 +15,17 @@ def keywords(tmp_path, fake_time):
     return build
 
 
+class TestTimeoutParameter:
+    @pytest.mark.parametrize("keyword", ["detect_and_press", "scroll_until_element_appears"])
+    def test_a_decimal_timeout_is_refused_instead_of_skipping_the_step(self, keywords, keyword):
+        phone, action = keywords(Node("Pay", (60, 80)))
+        args = ("Pay", "2.5") if keyword == "detect_and_press" else ("Pay", "down", "2.5")
+        press = getattr(action, keyword)
+        with pytest.raises(OpticsError) as refusal:
+            press(*args)
+        assert (refusal.value.code, phone.taps) == (Code.E0403, [])
+
+
 class TestPressElement:
     def test_the_event_name_reaches_the_driver(self, keywords):
         phone, action = keywords(Node("Pay", (60, 80)))

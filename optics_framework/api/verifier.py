@@ -15,6 +15,7 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 # E0601: a popup rule names a module this session does not have, so the screen was never checked.
 _POPUP_ENDS = (*POPUP_STOPS, Code.E0601)
 _GONE_POLL_S = 0.5
+MAX_TIMEOUT_SECONDS = 86_400
 
 
 def _one_line_ending(text: str) -> str:
@@ -24,6 +25,19 @@ def _one_line_ending(text: str) -> str:
 
 def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
+
+
+def timeout_seconds(value: Any, name: str = "timeout") -> int:
+    """``value`` as whole seconds; E0403 unless it is a whole number from 0 to ``MAX_TIMEOUT_SECONDS``."""
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        seconds = None
+    if seconds is None or not 0 <= seconds <= MAX_TIMEOUT_SECONDS:
+        raise OpticsError(
+            Code.E0403, message=f"'{name}' must be a whole number of seconds from 0 to {MAX_TIMEOUT_SECONDS}, got '{str(value)[:20]}'"
+        )
+    return seconds
 
 
 class Verifier:
@@ -72,7 +86,7 @@ class Verifier:
         """
         internal_logger.debug(f"Validating element: {element}")
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
-        seconds, rule = int(timeout), checked_rule(rule)
+        seconds, rule = timeout_seconds(timeout), checked_rule(rule)
         self._popup_step("validate_element", element, lambda: self._assert_common(
             element, seconds, rule, event_name, True, method_name="assert_presence"))
 
@@ -117,7 +131,7 @@ class Verifier:
             return False
 
     def _check_visibility(self, element: str, state: str, timeout: int) -> None:
-        seconds = int(timeout)
+        seconds = timeout_seconds(timeout)
         if state == "visible":
             present = self._present(element, seconds)
         else:
@@ -270,7 +284,7 @@ class Verifier:
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
+        seconds, rule = timeout_seconds(timeout_str), checked_rule(rule)
         return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_presence"))
 
@@ -289,7 +303,7 @@ class Verifier:
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
+        seconds, rule = timeout_seconds(timeout_str), checked_rule(rule)
         return self._soft_assert("assert_visibility", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_visibility"))
 
@@ -404,8 +418,9 @@ class Verifier:
         """
         internal_logger.debug(f"Validating screen for elements: {elements}")
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
+        seconds = timeout_seconds(timeout)
         try:
-            seconds, rule = int(timeout), checked_rule(rule)
+            rule = checked_rule(rule)
             self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
             return True

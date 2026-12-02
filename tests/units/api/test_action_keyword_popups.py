@@ -168,9 +168,9 @@ BAD_ARGUMENTS = [
     pytest.param(lambda v: v.assert_presence("Balance card", "0", rule="both"), OpticsError, id="assert_presence rule"),
     pytest.param(lambda v: v.assert_visibility("Balance card", "0", rule="both"), OpticsError, id="assert_visibility rule"),
     pytest.param(lambda v: v.validate_element("Balance card", "0", rule="both"), OpticsError, id="validate_element rule"),
-    pytest.param(lambda v: v.assert_presence("Balance card", "soon"), ValueError, id="assert_presence timeout"),
+    pytest.param(lambda v: v.assert_presence("Balance card", "soon"), OpticsError, id="assert_presence timeout"),
     pytest.param(lambda v: v.assert_text("Balance card", "Balance card", "soon"), ValueError, id="assert_text timeout"),
-    pytest.param(lambda v: v.is_element("Balance card", "visible", "soon"), ValueError, id="is_element timeout"),
+    pytest.param(lambda v: v.is_element("Balance card", "visible", "soon"), OpticsError, id="is_element timeout"),
 ]
 
 

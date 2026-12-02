@@ -20,6 +20,24 @@ def expect_failure(check, code, message):
     assert (failure.value.code, failure.value.message) == (code, message)
 
 
+class TestTimeoutParameter:
+    @pytest.mark.parametrize("timeout", ["2.5", "abc", "-1", "86401"])
+    @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility", "validate_element", "validate_screen"])
+    def test_a_timeout_that_is_not_whole_seconds_is_refused(self, verifier, check, timeout):
+        keyword = getattr(verifier(Node("Login", SUBMIT)), check)
+        with pytest.raises(OpticsError) as refusal:
+            keyword("Login", timeout)
+        assert refusal.value.code == Code.E0403
+        assert "'timeout" in refusal.value.message
+
+    @pytest.mark.parametrize("state", ["visible", "invisible"])
+    def test_is_element_refuses_a_decimal_timeout(self, verifier, state):
+        is_element = verifier(Node("Login", SUBMIT)).is_element
+        with pytest.raises(OpticsError) as refusal:
+            is_element("Login", state, "2.5")
+        assert refusal.value.code == Code.E0403
+
+
 class TestAssertVisibility:
     def test_an_element_not_shown(self, verifier):
         expect_failure(lambda: verifier().assert_visibility("Option 47", "0"), Code.E0201, "'Option 47' is not on the screen.")

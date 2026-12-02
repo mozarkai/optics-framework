@@ -23,7 +23,7 @@ from optics_framework.common.error import Code, ElementNotFound, OpticsError, el
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
-from .verifier import Verifier
+from .verifier import Verifier, timeout_seconds
 
 # Class/tag substrings (case-insensitive) that identify a scrollable dropdown-list
 # container in a UI hierarchy dump, used by select_dropdown_option's scroll-to-find path.
@@ -911,6 +911,7 @@ class ActionKeyword:
         :param timeout: Seconds to wait for the element to appear.
         :param event_name: The event triggering the press.
         """
+        timeout_seconds(timeout)
         try:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
@@ -1240,7 +1241,7 @@ class ActionKeyword:
     def _move_until_shown(self, element: str, timeout: str, moving: str, func_name: str, move: Callable[[], None]) -> None:
         """Move the screen until ``element`` shows, checking after every move, the last one included."""
         self._save_screenshot_if_available(self._capture_screenshot_safe(), func_name)
-        deadline = time.monotonic() + int(timeout)
+        deadline = time.monotonic() + timeout_seconds(timeout)
         while True:
             try:
                 if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
