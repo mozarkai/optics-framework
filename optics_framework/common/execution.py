@@ -377,7 +377,7 @@ class ExecutionEngine:
 
     async def execute(self, params: ExecutionParams) -> Any:
         event_manager = get_event_manager(params.session_id)
-        session = self.session_manager.get_or_rehydrate(params.session_id)
+        session = self.session_manager.get_session(params.session_id)
         await self._validate_execution_params(session, params, event_manager)
         if session is None:
             raise RuntimeError("session must not be None after _validate_execution_params")

@@ -279,8 +279,8 @@ class SessionManager(SessionHandler):
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
-        """The live session in this process, or None. Does not rebuild one."""
-        return self.sessions.get(session_id)
+        """The live session, rebuilding a driverless recipe this process does not have open."""
+        return self.get_or_rehydrate(session_id)
 
     def get_or_rehydrate(self, session_id: str) -> Optional[Session]:
         """The live session, or a rebuilt one when the recipe has no driver to resume.
@@ -301,8 +301,7 @@ class SessionManager(SessionHandler):
         session = _session_from_state(session_id, state)
         self.sessions[session_id] = session
         state.status = SessionStatus.ACTIVE
-        state.updated_at = time.time()
-        self.store.put_state(state)
+        self.record_recipe(session)
         return session
 
     def terminate_session(self, session_id: str) -> None:
@@ -323,6 +322,25 @@ class SessionManager(SessionHandler):
         self.store.release_lease(session_id, self.instance_id)
         self.store.delete_state(session_id)
         _release(session_id, getattr(session, "_session_dir", None))
+
+    def record_recipe(self, session: Session) -> None:
+        """Point the stored recipe at the objects the session is using now.
+
+        Modules, APIs and popup rules are replaced on the live session after it
+        starts. A later rebuild reads the store, so the store has to follow.
+        """
+        session_id = getattr(session, "session_id", None)
+        state = self.store.get_state(session_id) if session_id else None
+        if state is None:
+            return
+        state.modules = session.modules
+        state.elements = session.elements
+        state.apis = session.apis
+        state.templates = session.templates
+        state.error_definitions = session.error_definitions
+        state.config["popup_rules"] = [rule.model_dump(mode="json") for rule in session.config.popup_rules]
+        state.updated_at = time.time()
+        self.store.put_state(state)
 
     def terminate_all(self) -> None:
         """Terminates every session; one session failing to close does not spare the rest."""

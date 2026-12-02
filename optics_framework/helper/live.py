@@ -352,7 +352,7 @@ class LiveController:
             ApiData(),
             self.templates,
         )
-        session = self.manager.get_or_rehydrate(self.session_id)
+        session = self.manager.get_session(self.session_id)
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to create live session")
         self.session: Session = session
@@ -1126,7 +1126,7 @@ class LiveController:
             ApiData(),
             self.templates,
         )
-        session = self.manager.get_or_rehydrate(self.session_id)
+        session = self.manager.get_session(self.session_id)
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
         self.session = session

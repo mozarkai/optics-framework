@@ -6,8 +6,12 @@ import pytest
 from fastapi import HTTPException
 
 from optics_framework.common import expose_api
-from optics_framework.common.expose_api import AppiumSettingsUpdate, PopupRulesUpdate, SessionConfig, SessionModulesUpdate
-from optics_framework.common.models import ElementData
+from optics_framework.common.config_handler import Config
+from optics_framework.common.expose_api import (
+    AppiumSettingsUpdate, ExecuteRequest, PopupRulesUpdate, SessionConfig, SessionModulesUpdate,
+)
+from optics_framework.common.models import ElementData, SessionState
+from optics_framework.common.session_manager import SessionManager
 from tests.units.popup_helpers import rule_dict
 
 
@@ -127,6 +131,31 @@ def test_the_modules_of_a_running_session_are_replaced_and_its_elements_added_to
     assert session.elements.elements == {"kept": ["Kept"], "maybe_later": ["Maybe Later"]}
     asyncio.run(expose_api.replace_session_modules("s1", SessionModulesUpdate()))
     assert session.modules is None, "empty text removes the modules"
+
+
+def test_rules_modules_and_a_calculation_survive_on_a_session_with_no_driver(monkeypatch, tmp_path):
+    manager = SessionManager()
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    session_id = manager.create_session(
+        Config(execution_output_path=str(tmp_path / "output")), None, None, ElementData(), None,
+    )
+    asyncio.run(expose_api.replace_popup_rules(session_id, PopupRulesUpdate(popup_rules=[rule_dict("Rate us")])))
+    asyncio.run(expose_api.replace_session_modules(
+        session_id, SessionModulesUpdate(modules_csv=MODULES_CSV, elements_csv=ELEMENTS_CSV),
+    ))
+    response = asyncio.run(expose_api.execute_keyword(
+        session_id, ExecuteRequest(mode="keyword", keyword="Evaluate", params=["${result}", "1 + 1"]),
+    ))
+    recipe = SessionState.model_validate(manager.store.get_state(session_id).model_dump(mode="json"))
+    manager.terminate_session(session_id)
+    manager.store.put_state(recipe)
+    session = manager.get_session(session_id)
+    assert response.data["result"] == 2
+    assert session is not None
+    assert [rule.name for rule in session.config.popup_rules] == ["Rate us"]
+    assert list(session.modules.modules) == ["Dismiss Rate Us"]
+    assert session.elements.get_first("maybe_later") == "Maybe Later"
+    manager.terminate_session(session_id)
 
 
 def test_an_unknown_session_is_a_404_for_the_modules_route(monkeypatch):

@@ -41,15 +41,22 @@ def test_another_manager_rebuilds_a_driverless_recipe_and_leaves_a_driver_where_
 
     store.put_state(recipe)
     moved = SessionManager(store)
-    session = moved.get_or_rehydrate(session_id)
+    session = moved.get_session(session_id)
     assert session is not None
     assert (session.session_id, session.elements.get_first("login"), session.elements.get_first("balance"), session.driver) == (
         session_id, "id:login", "42", None,
     )
-    assert moved.get_session(session_id) is session
+    session.elements.store("after", "1")
+    kept = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
     moved.terminate_session(session_id)
+    store.put_state(kept)
+    again = SessionManager(store)
+    rebuilt = again.get_session(session_id)
+    assert rebuilt is not None
+    assert rebuilt.elements.get_first("after") == "1"
+    again.terminate_session(session_id)
 
     store.put_state(sticky)
-    assert SessionManager(store).get_or_rehydrate(session_id) is None
+    assert SessionManager(store).get_session(session_id) is None
     assert store.get_state(session_id).driver_binding.driver_type == "appium"
     store.delete_state(session_id)
