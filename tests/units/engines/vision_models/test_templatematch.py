@@ -230,3 +230,42 @@ class TestTemplateCache:
 
         helper.find_element(frame, "b.png")
         assert loads["b.png"] == 2  # Evicted and reloaded.
+
+    def test_template_cache_enforces_byte_budget(self, rng, tmp_path, monkeypatch):
+        # 20x20x3 BGR template = 1200 bytes (+ 400 bytes gray = 1600 bytes).
+        # Budget of 2000 bytes holds one template, evicts on a second, and skips oversized ones.
+        helper = make_helper(template_cache_size=64, template_cache_bytes=2000)
+        frame = noise(rng, 140, 180, 3)
+
+        for name, pos, shape in [
+            ("a.png", (10, 10), (20, 20, 3)),
+            ("b.png", (10, 60), (20, 20, 3)),
+            ("huge.png", (60, 10), (30, 30, 3)),  # 2700 BGR bytes > 2000 budget
+        ]:
+            tpl = noise(rng, *shape)
+            path = tmp_path / name
+            cv2.imwrite(str(path), tpl)
+            helper.templates.add_template(name, str(path))
+            frame_with(frame, tpl, [pos])
+
+        loads: dict[str, int] = {}
+        orig_load = tm_mod.load_template
+
+        def counted_load(element, template_data=None):
+            loads[element] = loads.get(element, 0) + 1
+            return orig_load(element, template_data)
+
+        monkeypatch.setattr(tm_mod, "load_template", counted_load)
+
+        helper.find_element(frame, "a.png")
+        helper.find_element(frame, "b.png")  # Exceeds byte budget -> evicts a.png.
+        helper.find_element(frame, "huge.png")  # Oversized -> skipped, keeps b.png cached.
+
+        helper.find_element(frame, "b.png")
+        assert loads["b.png"] == 1  # Still cached.
+
+        helper.find_element(frame, "a.png")
+        assert loads["a.png"] == 2  # Evicted by byte budget.
+
+        helper.find_element(frame, "huge.png")
+        assert loads["huge.png"] == 2  # Never cached.
