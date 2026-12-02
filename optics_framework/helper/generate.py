@@ -64,7 +64,7 @@ _CONFIG_SECTIONS = {
 }
 _PYTEST_RESERVED = frozenset(
     {"os", "pytest", "Optics", "load_config", "optics", "request", "case_lifecycle", "CONFIG", "ELEMENTS", "POPUP_MODULES", "PROJECT_PATH",
-     "EXECUTION_OUTPUT_PATH", "finish_wrappers"}
+     "EXECUTION_OUTPUT_PATH", "finish_wrappers", "name", "steps", "values", "value"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _ROBOT_CONTROL_WORDS = frozenset(

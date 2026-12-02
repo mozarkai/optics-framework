@@ -172,6 +172,55 @@ def test_generated_pytest_runs_suite_wrappers_for_a_selected_case(tmp_path, mode
         assert "#missing-in-teardown" in result.stdout
 
 
+@pytest.mark.parametrize("setup_fails", [False, True], ids=["success", "setup-fails"])
+def test_generated_pytest_runs_wrappers_for_each_case(tmp_path, setup_fails):
+    config = CONFIG + """\
+popup_rules:
+  - name: Example popup
+    detect: {text_contains: [Example popup]}
+    action: {type: module, target: Steps}
+"""
+    page = tmp_path / "shop.html"
+    page.write_text(
+        '<label>Email <input type="email" placeholder="Email" oninput="statusText.textContent = this.value"></label>'
+        '<p id="statusText"></p>',
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Assert Presence,text=ready@example.com,1"], config)
+    (tmp_path / "test_cases/test_cases.csv").write_text(
+        "test_case,test_step\nSuite Setup,Steps\nTest Setup,Prepare\n"
+        "Shop,Journey\nBrowse,Journey\nTest Teardown,Reset\n",
+        encoding="utf-8",
+    )
+    modules = tmp_path / "modules/modules.csv"
+    with modules.open("a", encoding="utf-8") as file:
+        file.write(
+            f"Steps,Launch App,{page.as_uri()}\n"
+            "Prepare,Assert Presence,css=input[type=email]:placeholder-shown,1\n"
+            "Prepare,Enter Text,${email_field},ready@example.com\n"
+            "Reset,Clear Element Text,${email_field}\n"
+        )
+        if setup_fails:
+            file.write("Prepare,Assert Presence,#missing-in-setup,1\nReset,Assert Presence,#missing-in-teardown,1\n")
+    generate_test_file(project, output_filename="test_exported.py")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "generated/Tests/test_exported.py", "--junitxml=pytest-results.xml"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+
+    assert result.returncode == int(setup_fails), result.stdout + result.stderr
+    cases = ElementTree.parse(tmp_path / "pytest-results.xml").findall(".//testcase")
+    assert {case.get("name") for case in cases} == {"test_shop", "test_browse"}
+    for case in cases:
+        errors = [error.get("message", "") for error in case.findall("error")]
+        if setup_fails:
+            assert any("#missing-in-setup" in message for message in errors)
+            assert any("#missing-in-teardown" in message for message in errors)
+        else:
+            assert not errors
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 
