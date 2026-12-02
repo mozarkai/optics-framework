@@ -203,10 +203,10 @@ _MAX_THOUGHT_CHARS = 160
 
 # Small models pick the screen's main button when the target name is not spelled out; these two aids keep them on the name.
 ROW_MATCH_HINT = (
-    "Choose the row whose text or #id matches the TARGET ELEMENT name. "
+    "Choose the row whose text, field name or #id matches the TARGET ELEMENT name. "
     "Do not choose a row only because it is the main button on the screen."
 )
-CLOSEST_ROWS_HEADER = "Rows whose text or #id share the most words with the TARGET ELEMENT (best first):"
+CLOSEST_ROWS_HEADER = "Rows whose text, field name or #id share the most words with the TARGET ELEMENT (best first):"
 _WORD = re.compile(r"[a-z0-9]+")
 _PART = re.compile(r"[a-z]+|[0-9]+")
 _RESOURCE_ID = re.compile(r"id/([^'\"\]]+)")
@@ -244,6 +244,7 @@ def closest_rows(rows: tuple[screen_snapshot.Row, ...], ctx: HealContext, limit:
     for row in rows:
         own_id = row.rid.rsplit("/", 1)[-1]
         words = word_keys(screen_snapshot.clean_label(row.label)) | word_keys(own_id)
+        words |= word_keys(screen_snapshot.clean_label(row.name or ""))
         if hits := len(words & wanted):
             scored.append((not rid or own_id != rid, -hits, not row.act, len(words - wanted), row))
     return [entry[-1] for entry in sorted(scored, key=lambda entry: entry[:4])[:limit]]
@@ -297,7 +298,13 @@ def row_aids(snap: screen_snapshot.Snapshot, ctx: HealContext) -> list[str]:
     if not snap.rows:
         return []
     closest = closest_rows(snap.rows, ctx)
-    return [ROW_MATCH_HINT, *([CLOSEST_ROWS_HEADER, *map(screen_snapshot.render_row, closest)] if closest else [])]
+    lines = []
+    for row in closest:
+        rendered = screen_snapshot.render_row(row)
+        if row.name and row.name != row.label:
+            rendered += f' (field name: "{screen_snapshot.clean_label(row.name)}")'
+        lines.append(rendered)
+    return [ROW_MATCH_HINT, *([CLOSEST_ROWS_HEADER, *lines] if lines else [])]
 
 
 class AISelfHealHandler:
