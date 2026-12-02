@@ -81,6 +81,21 @@ def _require_chromium():
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
+@pytest.fixture(scope="module")
+def full_chromium():
+    """Skip where only the headless shell is installed: it names itself HeadlessChrome in its client hints."""
+    async def launch():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, channel="chromium")
+            await browser.close()
+    try:
+        asyncio.run(launch())
+    except Exception as e:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"the full Chromium build is not installed for Playwright: {e}")
+
+
 def _project(tmp_path, steps, config=CONFIG):
     modules = [
         "module_name,module_step,param_1,param_2",
@@ -259,7 +274,7 @@ def site_headers():
     server.server_close()
 
 
-def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, site_headers):
+def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, site_headers, full_chromium):
     url, received = site_headers
     project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
 
@@ -289,7 +304,7 @@ def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cann
 
 
 @pytest.fixture
-def remote_headless_chromium(tmp_path):
+def remote_headless_chromium(tmp_path, full_chromium):
     """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
     async def executable():
         async with playwright_api.async_playwright() as pw:
@@ -314,7 +329,11 @@ def remote_headless_chromium(tmp_path):
         yield f"http://127.0.0.1:{port}"
     finally:
         browser.terminate()
-        browser.wait()
+        try:
+            browser.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            browser.kill()
+            browser.wait()
 
 
 def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, site_headers, remote_headless_chromium):
