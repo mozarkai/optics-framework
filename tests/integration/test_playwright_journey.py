@@ -158,15 +158,16 @@ def test_generated_pytest_runs_suite_wrappers_for_a_selected_case(tmp_path, mode
 
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "generated/Tests/test_exported.py",
-         "-k", "shop or test_startup or suite_lifecycle"],
+         "-k", "shop or test_startup or suite_lifecycle", "--junitxml=pytest-results.xml"],
         cwd=tmp_path, capture_output=True, text=True, timeout=60,
     )
 
     assert result.returncode == (1 if mode == "fail" else 0), result.stdout + result.stderr
+    suite = ElementTree.parse(tmp_path / "pytest-results.xml").getroot().find("testsuite")
     if mode != "fail":
-        assert "1 passed" in result.stdout
+        assert (suite.get("tests"), suite.get("failures"), suite.get("errors")) == ("1", "0", "0")
     else:
-        assert "1 failed, 1 error" in result.stdout
+        assert (suite.get("failures"), suite.get("errors")) == ("1", "1")
         assert "#missing-in-test" in result.stdout
         assert "#missing-in-teardown" in result.stdout
 
