@@ -29,6 +29,7 @@ playwright_api = pytest.importorskip("playwright.async_api")
 
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.helper.live import ActionStatus, LiveController  # noqa: E402
 from optics_framework.optics import Optics  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -225,6 +226,35 @@ def test_a_browser_that_never_answers_close_still_ends_the_run(tmp_path, monkeyp
         "Get Clipboard Text,store_as=copied",
     ], config=config)
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_live_recording_replays_in_a_fresh_browser(tmp_path, cli):
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    page = (FIXTURE / "locators.html").as_uri()
+    controller = LiveController(str(tmp_path))
+    try:
+        for command in (
+            f'launch_app "{page}"',
+            'press_element "Save changes"',
+            'assert_text "#status" "hit save"',
+        ):
+            result = controller.run_keyword(command)
+            assert result.status is ActionStatus.PASS, (command, result.message)
+        controller.save("Save_Changes", "Record_Save")
+    finally:
+        controller.manager.terminate_session(controller.session_id)
+
+    replay = cli("execute", str(tmp_path), "--output", "plain")
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    case = report.find(".//testcase[@name='Save_Changes']")
+    assert case is not None
+    assert case.attrib["status"] == "PASS"
+    assert [(step.attrib["name"], step.attrib["status"]) for step in case.findall("./kw/kw")] == [
+        ("Launch App", "PASS"),
+        ("Press Element", "PASS"),
+        ("Assert Text", "PASS"),
+    ]
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
