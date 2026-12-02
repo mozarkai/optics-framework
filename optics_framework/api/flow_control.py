@@ -866,20 +866,71 @@ class FlowControl:
                     internal_logger.debug(f"[READ_DATA] Filter expression: {filter_expr}")
         return select_cols, filter_expr
 
+    @staticmethod
+    def _advance_quote_state(
+        fragment: str, quote: Optional[str], escaped: bool = False
+    ) -> tuple[Optional[str], bool]:
+        """Advance active quote (', \", or `) and backslash-escape state across literal text."""
+        for ch in fragment:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote in ("'", '"'):
+                escaped = True
+            elif ch in ("'", '"', "`") and quote in (None, ch):
+                quote = None if quote == ch else ch
+        return quote, escaped
+
+    @staticmethod
+    def _format_query_value(value: Any, quote: Optional[str], raw_select: bool) -> str:
+        """Format a resolved variable value for a ``Read Data`` query clause."""
+        if raw_select:
+            return str(value)
+        if quote == "`":
+            text = str(value)
+            if "`" in text:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Backtick-quoted identifier value '{text}' cannot contain '`'.",
+                )
+            return text
+        if not isinstance(value, str):
+            return str(value)
+        active_quote = quote or "'"
+        escaped = value.replace("\\", "\\\\").replace(active_quote, f"\\{active_quote}")
+        return escaped if quote is not None else f"'{escaped}'"
+
     def _resolve_query_vars(self, q):
         runner_elements = self._get_or_create_session_elements()
-        def replacer(ref: utils.VarRef) -> str:
+        is_select = q.lstrip().startswith("select=")
+        parts = []
+        pos = 0
+        quote: Optional[str] = None
+        escaped = False
+        for ref in utils.var_refs(q):
+            literal_end = ref.start - 1 if ref.escaped else ref.start
+            literal = q[pos:literal_end]
+            if not is_select:
+                quote, escaped = self._advance_quote_state(literal, quote, escaped)
+                if escaped:
+                    # Neutralize a trailing backslash before an interpolated reference inside quotes
+                    # so dynamic text (e.g. "n" or "'") cannot form an escape sequence or break quoting.
+                    literal = f"{literal}\\"
+                    escaped = False
+            if ref.escaped:
+                written = f"${{{ref.name}}}"
+                emitted = written if is_select or quote is None else self._format_query_value(written, quote, is_select)
+                parts.extend((literal, emitted))
+                pos = ref.end
+                continue
             var_name = ref.name.strip()
             value = runner_elements.get_first(var_name)
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
-            if not isinstance(value, str):
-                return str(value)
-            text = value.replace("\\", "\\\\").replace("'", "\\'")
-            quoted = q[ref.start - 1:ref.start] == "'" and q[ref.end:ref.end + 1] == "'"
-            return text if quoted else f"'{text}'"
-        return utils.substitute_vars(q, replacer)
+            parts.extend((literal, self._format_query_value(value, quote, is_select)))
+            pos = ref.end
+        parts.append(q[pos:])
+        return "".join(parts)
 
     def _apply_filter(self, df, filter_expr, query):
         if filter_expr:
@@ -1119,13 +1170,29 @@ class FlowControl:
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
 
-        def replace_var(ref: utils.VarRef) -> str:
-            value = runner_elements.get_first(ref.name)
-            if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
-            return str(value)
-
-        return self._safe_eval(utils.substitute_vars(param2, replace_var))
+        parts = []
+        pos = 0
+        quote: Optional[str] = None
+        escaped = False
+        for ref in utils.var_refs(param2):
+            literal_end = ref.start - 1 if ref.escaped else ref.start
+            literal = param2[pos:literal_end]
+            quote, escaped = self._advance_quote_state(literal, quote, escaped)
+            if escaped and ref.escaped:
+                literal = f"{literal}\\"
+            escaped = False
+            parts.append(literal)
+            if ref.escaped:
+                written = f"${{{ref.name}}}"
+                parts.append(self._format_query_value(written, quote, raw_select=False) if quote in ("'", '"') else written)
+            else:
+                value = runner_elements.get_first(ref.name)
+                if value is None:
+                    raise OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
+                parts.append(str(value))
+            pos = ref.end
+        parts.append(param2[pos:])
+        return self._safe_eval("".join(parts))
 
     def _safe_eval(self, text: str, values: dict[str, Any] | None = None) -> Any:
         """Evaluate ``text`` with session variables and ``values`` as names, through the restricted evaluator."""
