@@ -38,9 +38,12 @@
         document.getElementById('outcome').textContent = 'Created order';
       });
     }
+    let activeStream = null;
     function startStream() {
-      new EventSource('/api/stream');
-      document.getElementById('outcome').textContent = 'Stream opened';
+      activeStream = new EventSource('/api/stream');
+      activeStream.onopen = function () {
+        document.getElementById('outcome').textContent = 'Stream opened';
+      };
     }
     load('/api/orders', 'on arrival');
   </script>

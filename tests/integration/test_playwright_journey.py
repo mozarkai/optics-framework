@@ -667,6 +667,7 @@ class _Shop(BaseHTTPRequestHandler):
             ),
             "/api/legacy": (200, "application/json; charset=iso-8859-1", '{"name": "café"}'.encode("iso-8859-1"), None),
             "/api/binary": (200, "application/octet-stream", b"\x89PNG\r\n\x1a\n\x00\x01", None),
+            "/api/deep": (200, "application/json", b"[" * 10_000 + b"]" * 10_000, None),
             "/api/large": (200, "application/json", json.dumps({"blob": "x" * 1_100_000}).encode(), None),
             "/api/compressed": (
                 200,
@@ -693,9 +694,19 @@ class _Shop(BaseHTTPRequestHandler):
             "/api/v2/items/42": lambda: self._send_json(200, {"id": 42}),
             "/api/fail": lambda: self._send_json(500, {"error": "boom"}),
             "/api/secret": lambda: self._send_json(
-                200, {"owner": TEXT_SECRET, "pin": int(PIN_SECRET)}, extra_headers={"X-Secret": TEXT_SECRET}
+                200,
+                {"owner": TEXT_SECRET, "pin": int(PIN_SECRET)},
+                extra_headers={
+                    "X-Secret": TEXT_SECRET,
+                    "X-Api-Key": "unregistered-api-key-987",
+                    "Authorization": "Bearer live-bearer-token-555",
+                    "Proxy-Authorization": "Basic proxy-creds-777",
+                    "WWW-Authenticate": "Bearer realm=\"secret-realm\"",
+                    "X-Public": "visible-header-value",
+                },
             ),
             "/api/empty": self._handle_empty,
+            "/api/binary-stream": self._handle_binary_stream,
             "/api/slow": self._handle_slow,
             "/api/stream": self._handle_stream,
         }
@@ -723,6 +734,14 @@ class _Shop(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Set-Cookie", COOKIE)
         self.end_headers()
+
+    def _handle_binary_stream(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b"\x89PNG\r\n\x1a\n\x00\x01")
+        self.close_connection = True
 
     def _handle_slow(self) -> None:
         self.server.stop.wait(0.5)
@@ -1037,7 +1056,7 @@ def test_sdk_response_consumption_bodies_headers_validation_and_secret_errors(sh
         optics.press_element("Load my orders")
         queried = optics.wait_for_response(f"{shop}/api/orders?ticket=*", timeout=2)
         assert queried["url"] == f"{shop}/api/orders"
-        assert TICKET not in json.dumps(queried)
+        assert TICKET not in json.dumps(queried, ensure_ascii=False)
 
         # Set-Cookie mismatch never echoes expected secret cookie value.
         cookie_guess = "session=secret-cookie-value"
@@ -1045,21 +1064,47 @@ def test_sdk_response_consumption_bodies_headers_validation_and_secret_errors(sh
         with pytest.raises(OpticsError) as cookie_err:
             optics.wait_for_response("/api/orders", headers={"set-cookie": cookie_guess})
         assert cookie_guess not in str(cookie_err.value)
-        assert cookie_guess not in json.dumps(cookie_err.value.to_payload())
+        assert cookie_guess not in json.dumps(cookie_err.value.to_payload(), ensure_ascii=False)
+
+        # Credential-bearing headers mask both actual and expected token values in E0401 errors.
+        optics.press_element("Load secret")
+        key_guess = "expected-api-key-000"
+        with pytest.raises(OpticsError) as api_key_err:
+            optics.wait_for_response("/api/secret", headers={"x-api-key": key_guess})
+        assert api_key_err.value.code == Code.E0401
+        assert "unregistered-api-key-987" not in str(api_key_err.value)
+        assert "unregistered-api-key-987" not in json.dumps(api_key_err.value.to_payload(), ensure_ascii=False)
+        assert key_guess not in str(api_key_err.value)
+        assert key_guess not in json.dumps(api_key_err.value.to_payload(), ensure_ascii=False)
 
         # Timeout, pattern, and condition errors mask registered secrets in str() and to_payload().
-        optics.press_element("Load secret")
         with pytest.raises(OpticsError) as cond_secret_err:
             optics.wait_for_response("/api/secret", path="$.owner", condition=f"$ == '{TEXT_SECRET}' and False")
         assert TEXT_SECRET not in str(cond_secret_err.value)
-        assert TEXT_SECRET not in json.dumps(cond_secret_err.value.to_payload())
+        assert TEXT_SECRET not in json.dumps(cond_secret_err.value.to_payload(), ensure_ascii=False)
+
+        # Returned response dictionary and serialized payload mask credential headers while keeping non-sensitive ones.
+        secret_resp = optics.wait_for_response("/api/secret", timeout=2)
+        for cred_header in ("set-cookie", "authorization", "proxy-authorization", "www-authenticate", "x-api-key", "x-secret"):
+            assert secret_resp["headers"][cred_header] == "***"
+        assert secret_resp["headers"]["x-public"] == "visible-header-value"
+        serialized_headers = json.dumps(secret_resp["headers"], ensure_ascii=False)
+        for token in (
+            COOKIE,
+            TEXT_SECRET,
+            "unregistered-api-key-987",
+            "live-bearer-token-555",
+            "proxy-creds-777",
+            "secret-realm",
+        ):
+            assert token not in serialized_headers
 
         with pytest.raises(OpticsError) as url_secret_err:
             optics.wait_for_response(f"/never/{TEXT_SECRET}", timeout=0.1)
         assert TEXT_SECRET not in str(url_secret_err.value)
-        assert TEXT_SECRET not in json.dumps(url_secret_err.value.to_payload())
+        assert TEXT_SECRET not in json.dumps(url_secret_err.value.to_payload(), ensure_ascii=False)
 
-        # Empty, binary, oversized, compressed oversized, and non-JSON HTML body handling.
+        # Empty, binary, deeply nested JSON fallback, oversized, compressed oversized, and non-JSON HTML body handling.
         optics.execute_script("fetch('/api/empty')")
         empty_resp = optics.wait_for_response("/api/empty", status=204, timeout=2)
         assert empty_resp["body"] is None
@@ -1069,6 +1114,16 @@ def test_sdk_response_consumption_bodies_headers_validation_and_secret_errors(sh
         bin_resp = optics.wait_for_response("/api/binary", timeout=2)
         assert bin_resp["body"] is None
         assert bin_resp["reason"] == "binary"
+
+        optics.execute_script("fetch('/api/binary-stream')")
+        bin_stream_resp = optics.wait_for_response("/api/binary-stream", timeout=2)
+        assert bin_stream_resp["body"] is None
+        assert bin_stream_resp["reason"] == "binary"
+
+        optics.execute_script("fetch('/api/deep')")
+        deep_resp = optics.wait_for_response("/api/deep", timeout=2)
+        assert isinstance(deep_resp["body"], str)
+        assert deep_resp["body"].startswith("[[[[")
 
         optics.execute_script("fetch('/api/large')")
         large_resp = optics.wait_for_response("/api/large", timeout=2)
@@ -1086,18 +1141,30 @@ def test_sdk_response_consumption_bodies_headers_validation_and_secret_errors(sh
         assert html_err.value.code == Code.E0401
         assert "not parsed JSON" in str(html_err.value)
 
-        # Invalid non-string and invalid header parameters raise E0403.
+        # Invalid non-string, float status, overflow, and invalid header parameters raise E0403.
         for bad_call in (
             lambda: optics.wait_for_response(123),  # type: ignore[arg-type]
             lambda: optics.wait_for_response("/api/orders", method=123),  # type: ignore[arg-type]
             lambda: optics.wait_for_response("/api/orders", path=123),  # type: ignore[arg-type]
             lambda: optics.wait_for_response("/api/orders", condition=123),  # type: ignore[arg-type]
             lambda: optics.wait_for_response("/api/orders", headers=123),  # type: ignore[arg-type]
+            lambda: optics.wait_for_response("/api/orders", status=200.0),  # type: ignore[arg-type]
+            lambda: optics.wait_for_response("/api/orders", status="200.0"),
+            lambda: optics.wait_for_response("/api/orders", status=200.5),  # type: ignore[arg-type]
+            lambda: optics.wait_for_response("/api/orders", status=float("inf")),  # type: ignore[arg-type]
+            lambda: optics.wait_for_response("/api/orders", timeout=float("inf")),
             lambda: optics.wait_for_response("/api/orders", timeout=-1),
             lambda: optics.wait_for_response("/api/orders", status=99),
         ):
             with pytest.raises(OpticsError) as val_err:
                 bad_call()
             assert val_err.value.code == Code.E0403
+
+        # Re-launching after clear() keeps monotonic capture working cleanly.
+        optics.close_and_terminate_app()
+        optics.launch_app(f"{shop}/network.html")
+        optics.press_element("Load orders")
+        restarted = optics.wait_for_response("/api/orders", timeout=2)
+        assert restarted["status"] == 200
     finally:
         optics.quit()

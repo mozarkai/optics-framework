@@ -212,13 +212,13 @@ _SHOWN_CHARS = 200
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
-    """``value`` parsed by ``parse``; E0403 unless it is a number from ``low`` to ``high`` (NaN/bool never are)."""
-    if isinstance(value, bool):
+    """``value`` parsed by ``parse``; E0403 unless it is a number from ``low`` to ``high`` (NaN/bool/float-for-int never are)."""
+    if isinstance(value, bool) or (parse is int and isinstance(value, float)):
         number = None
     else:
         try:
             number = parse(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             number = None
     if number is None or not low <= number <= high:
         raise OpticsError(Code.E0403, message=f"'{name}' must be a number from {low} to {high}, got '{str(value)[:20]}'")
@@ -911,7 +911,7 @@ class ActionKeyword:
         Every user action (launch, press, enter text, scroll, execute script) moves the cut-off, so an earlier
         response never satisfies a wait after a later action. A pattern without ``*`` matches as a substring;
         a pattern with ``*`` is a glob over the whole URL including query string (``**`` crosses ``/``, ``*`` does not).
-        Streaming responses (such as server-sent events) are never delivered, and ``Set-Cookie`` headers are redacted.
+        Streaming responses (such as server-sent events) are never delivered, and cookie or credential headers are redacted.
 
         :param url: Substring or glob matching the response URL.
         :param method: Optional HTTP method filter; any when omitted or blank.

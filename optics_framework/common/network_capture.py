@@ -11,7 +11,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.logging_config import internal_logger, mask_secrets
+from optics_framework.common.logging_config import internal_logger, is_secret_name, mask_secrets
 
 DEFAULT_MAX_RESPONSES = 200
 DEFAULT_MAX_TOTAL_BYTES = 20_000_000
@@ -22,6 +22,45 @@ _TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 _CHARSET = re.compile(r'charset="?([\w.:-]+)', re.IGNORECASE)
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _SENSITIVE_HEADERS = frozenset({"set-cookie", "set-cookie2"})
+_CREDENTIAL_HEADERS = frozenset({
+    *_SENSITIVE_HEADERS,
+    "authorization",
+    "proxy-authorization",
+    "www-authenticate",
+    "proxy-authenticate",
+})
+
+
+def is_text_content_type(content_type: str) -> bool:
+    """Whether ``content_type`` represents a text-decodable HTTP body."""
+    lowered = content_type.lower()
+    return any(kind in lowered for kind in _TEXT_TYPES)
+
+
+def is_credential_header(name: str) -> bool:
+    """Whether ``name`` can carry credentials or tokens that must be redacted."""
+    return name.lower() in _CREDENTIAL_HEADERS or is_secret_name(name)
+
+
+def body_skip_reason(
+    headers: Mapping[str, str],
+    *,
+    redirected: bool = False,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+) -> str | None:
+    """Pre-read skip reason (``redirect``, ``too large``, ``empty``, or ``binary``) from metadata, else None."""
+    if redirected:
+        return "redirect"
+    lowered = {k.lower(): v for k, v in headers.items()}
+    length = lowered.get("content-length", "").strip()
+    if length.isdigit() and int(length) > max_body_bytes:
+        return "too large"
+    if length == "0":
+        return "empty"
+    content_type = lowered.get("content-type", "").lower()
+    if content_type and not is_text_content_type(content_type):
+        return "binary"
+    return None
 
 
 def without_query(url: str) -> str:
@@ -34,9 +73,9 @@ def without_query(url: str) -> str:
 
 
 def mask_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    """Return a copy of ``headers`` with sensitive cookie headers redacted."""
+    """Return a copy of ``headers`` with cookie and credential-bearing headers redacted."""
     return {
-        name: "***" if name.lower() in _SENSITIVE_HEADERS else value
+        name: "***" if is_credential_header(name) else value
         for name, value in headers.items()
     }
 
@@ -96,25 +135,20 @@ def parse_body(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> tuple[Any, str | None, int]:
     """Parse a response body as JSON or text, or return ``(None, reason, 0)`` when skipped."""
-    if redirected:
-        return None, "redirect", 0
-    lowered = {k.lower(): v for k, v in headers.items()}
-    length = lowered.get("content-length", "").strip()
-    if length.isdigit() and int(length) > max_body_bytes:
-        return None, "too large", 0
+    skip = body_skip_reason(headers, redirected=redirected, max_body_bytes=max_body_bytes)
+    if skip is not None:
+        return None, skip, 0
     if not raw:
         return None, "empty", 0
     raw_bytes = raw.encode("utf-8", errors="replace") if isinstance(raw, str) else raw
     if len(raw_bytes) > max_body_bytes:
         return None, "too large", 0
-    content_type = lowered.get("content-type", "").lower()
-    if content_type and not any(kind in content_type for kind in _TEXT_TYPES):
-        return None, "binary", 0
+    content_type = next((v for k, v in headers.items() if k.lower() == "content-type"), "").lower()
     text = raw if isinstance(raw, str) else decode_body(raw_bytes, content_type)
     if "json" in content_type:
         try:
             return json.loads(text), None, len(raw_bytes)
-        except ValueError:
+        except (ValueError, RecursionError):
             internal_logger.debug("[NetworkCapture] A %s response body is not valid JSON; keeping it as text", content_type)
     return text, None, len(raw_bytes)
 
@@ -208,8 +242,12 @@ def check_response_headers(
             )
         actual = by_lower[key]
         if expected is not None and not _header_matches(actual, expected):
-            shown_actual = mask_secrets(actual)
-            shown_expected = "***" if key in _SENSITIVE_HEADERS else mask_secrets(expected)
+            if is_credential_header(name):
+                shown_actual = "***"
+                shown_expected = "***"
+            else:
+                shown_actual = mask_secrets(actual)
+                shown_expected = mask_secrets(expected)
             raise OpticsError(
                 Code.E0401,
                 message=f"Response header '{shown_name}' was '{shown_actual}', expected '{shown_expected}'",
@@ -243,7 +281,7 @@ class CapturedResponse:
             "url": without_query(self.url),
             "method": self.method,
             "status": self.status,
-            "headers": self.headers,
+            "headers": mask_headers(self.headers),
             "body": self.body,
         }
         return found if self.reason is None else {**found, "reason": self.reason}
@@ -309,11 +347,14 @@ class NetworkCapture:
         *,
         redirected: bool = False,
         unavailable: bool = False,
+        skip_reason: str | None = None,
     ) -> CapturedResponse:
         """Mask headers, decode/parse body, and store a captured response ordered by start sequence."""
         masked = mask_headers(headers)
         if unavailable:
             body, reason, size = None, "unavailable", 0
+        elif skip_reason is not None:
+            body, reason, size = None, skip_reason, 0
         else:
             body, reason, size = parse_body(
                 raw_body, masked, redirected=redirected, max_body_bytes=self.max_body_bytes
@@ -409,10 +450,9 @@ class NetworkCapture:
         )
 
     def clear(self) -> None:
-        """Drop all buffered responses and reset stream counters."""
+        """Drop buffered responses and advance cutoff while keeping stream sequence monotonic."""
         with self._lock:
             self._responses.clear()
             self._inflight.clear()
             self._total_bytes = 0
-            self._next_seq = 0
-            self._cutoff_seq = 0
+            self._cutoff_seq = self._next_seq

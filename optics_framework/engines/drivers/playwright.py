@@ -27,7 +27,7 @@ from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.async_utils import run_async
-from optics_framework.common.network_capture import NetworkCapture
+from optics_framework.common.network_capture import NetworkCapture, body_skip_reason
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
@@ -359,11 +359,12 @@ class Playwright(DriverInterface):
     async def _record_response(self, seq: int, request: Request, response: Response) -> None:
         headers = dict(await response.all_headers())
         redirected = request.redirected_to is not None
-        length = headers.get("content-length", "").strip()
-        oversized = length.isdigit() and int(length) > self._network.max_body_bytes
+        skip_reason = body_skip_reason(
+            headers, redirected=redirected, max_body_bytes=self._network.max_body_bytes
+        )
         raw_body: bytes = b""
         unavailable = False
-        if not redirected and not oversized:
+        if skip_reason is None:
             try:
                 raw_body = await asyncio.wait_for(
                     response.body(), timeout=max(self._navigation_timeout_ms() / 1000, 1.0)
@@ -380,6 +381,7 @@ class Playwright(DriverInterface):
             raw_body,
             redirected=redirected,
             unavailable=unavailable,
+            skip_reason=skip_reason,
         )
 
     async def _on_dialog(self, dialog: Dialog):
