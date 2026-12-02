@@ -176,3 +176,41 @@ def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
         for each, earlier in before.items():
             signal.signal(each, earlier)
     assert after == [caller] * len(stops)
+
+
+def test_pool_worker_cleanup_ignores_late_stop_on_stop_pipe():
+    """A late stop or EOF on the stop pipe while a device worker cleans up must not cut terminate_session short."""
+    import multiprocessing
+    import threading
+    from types import SimpleNamespace
+
+    from optics_framework.helper.pool_worker import _DeviceRun, _Stops
+
+    parent_link, child_link = multiprocessing.Pipe()
+    stops = _Stops(child_link)
+    stops.running.set()
+    waiter = threading.Thread(target=stops._wait, name="pool stops test", daemon=True)
+    waiter.start()
+
+    terminated = []
+    runner = _DeviceRun.__new__(_DeviceRun)
+    runner.stops = stops
+    runner.session_id = "s-cleanup"
+
+    def terminate(sid):
+        parent_link.close()
+        waiter.join(timeout=5)
+        terminated.append(sid)
+
+    runner.manager = SimpleNamespace(terminate_session=terminate)
+
+    async def finish_run():
+        runner.cleanup()
+
+    try:
+        execute_module.run_until_stopped(finish_run())
+    finally:
+        parent_link.close()
+        child_link.close()
+
+    assert terminated == ["s-cleanup"]
