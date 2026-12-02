@@ -225,14 +225,14 @@ def escape_control(text: str) -> str:
     return _CONTROL_CHARS.sub(lambda char: char.group().encode("unicode_escape").decode("ascii"), text)
 
 
-def mask_secret_values(value: Any) -> Any:
+def mask_secret_values(value: Any, extra: Collection[str] = ()) -> Any:
     """``value`` with every string in it, including those nested in dicts and lists, passed through ``mask_secrets``."""
     if isinstance(value, str):
-        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
+        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value, extra)
     if isinstance(value, dict):
-        return {key: mask_secret_values(item) for key, item in value.items()}
+        return {key: mask_secret_values(item, extra) for key, item in value.items()}
     if isinstance(value, list):
-        return [mask_secret_values(item) for item in value]
+        return [mask_secret_values(item, extra) for item in value]
     return value
 
 

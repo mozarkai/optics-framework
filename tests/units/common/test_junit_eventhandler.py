@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import xml.etree.ElementTree as ET  # nosec B405
 
 
@@ -8,6 +9,8 @@ from optics_framework.common.Junit_eventhandler import (
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.events import Event, EventStatus
+from optics_framework.common.logging_config import register_secret
+from optics_framework.common.models import ElementData
 
 
 def _config(output_dir, json_log=False, json_path=None):
@@ -93,3 +96,38 @@ class TestDetectedErrorsBeforeTestCaseEvents:
         assert failures[0].get("message").startswith("ERR_SESSION | high")
         assert cases["Login"].find("failure") is None
         assert cases["Checkout"].find("failure") is None
+
+
+class TestSecretsHeldOnlyByTheSession:
+    """`optics mcp` writes the report from a task that never set the log context's secret set (#1185)."""
+
+    async def test_a_secret_the_session_registered_is_masked_whatever_task_writes_the_report(self, tmp_path):
+        registry = JUnitHandlerRegistry()
+        sid = "shutdown"
+        elements = ElementData()
+        session = contextvars.copy_context()
+        session.run(register_secret, elements.secrets, "password", "at-setup-secret")
+        registry.setup_junit_for_session(sid, _config(tmp_path, json_log=True), elements.secrets)
+        session.run(register_secret, elements.secrets, "api_key", "after-setup-secret")
+        handler = registry.get_handler(sid)
+
+        await handler.on_event(_tc_event(sid, "tc-1", "Login", EventStatus.RUNNING))
+        await handler.on_event(Event(
+            entity_type="module", entity_id="mod-1", name="Mod",
+            status=EventStatus.RUNNING, parent_id="tc-1",
+            extra={"session_id": sid}))
+        await handler.on_event(Event(
+            entity_type="keyword", entity_id="kw-1", name="Enter Text",
+            status=EventStatus.FAIL, message="rejected 'at-setup-secret'",
+            args=["at-setup-secret", "after-setup-secret"], parent_id="mod-1",
+            extra={"session_id": sid}))
+
+        # `terminate_all()` closes the report outside the session's task, so no secret is in that context.
+        contextvars.Context().run(registry.cleanup_session, sid)
+
+        root = ET.parse(tmp_path / "junit_output.xml").getroot()
+        assert [arg.text for arg in root.iter("arg")] == ["****", "****"]
+        assert "at-setup-secret" not in (tmp_path / "junit_output.xml").read_text(encoding="utf-8")
+        logs = (tmp_path / "logs.json").read_text(encoding="utf-8")
+        assert "at-setup-secret" not in logs
+        assert "after-setup-secret" not in logs
