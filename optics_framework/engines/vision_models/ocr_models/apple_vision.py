@@ -25,8 +25,14 @@ def _languages(configured, level: str) -> list[str]:
     names = [configured] if isinstance(configured, str) else list(configured)
     request = Vision.VNRecognizeTextRequest.alloc().init()
     request.setRecognitionLevel_(RECOGNITION_LEVELS[level])
-    supported, _ = request.supportedRecognitionLanguagesAndReturnError_(None)
-    by_key = {str(code).replace("_", "-").casefold(): str(code) for code in supported or []}
+    supported, error = request.supportedRecognitionLanguagesAndReturnError_(None)
+    if supported is None:
+        raise OpticsError(
+            Code.E0801,
+            message=f"apple_vision: Vision could not list the languages it reads at recognition_level {level!r}.",
+            details=str(error),
+        )
+    by_key = {str(code).replace("_", "-").casefold(): str(code) for code in supported}
     unknown = [name for name in names if str(name).replace("_", "-").casefold() not in by_key]
     if unknown:
         raise OpticsError(

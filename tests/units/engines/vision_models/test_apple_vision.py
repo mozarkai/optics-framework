@@ -41,3 +41,27 @@ def test_refuses_a_language_it_cannot_read(capabilities, refused):
     assert caught.value.code == Code.E0501
     assert repr(refused) in caught.value.message
     assert "en-US" in caught.value.message
+
+
+def test_reports_a_failed_language_lookup_instead_of_blaming_the_config(monkeypatch):
+    from optics_framework.engines.vision_models.ocr_models import apple_vision
+
+    class FailingRequest:
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            return self
+
+        def setRecognitionLevel_(self, level):
+            self.level = level
+
+        def supportedRecognitionLanguagesAndReturnError_(self, error):
+            return None, "Vision request revision unavailable"
+
+    monkeypatch.setattr(apple_vision.Vision, "VNRecognizeTextRequest", FailingRequest)
+    with pytest.raises(OpticsError) as caught:
+        AppleVisionHelper({"capabilities": {"languages": ["en-US"]}})
+    assert caught.value.code == Code.E0801
+    assert caught.value.details == "Vision request revision unavailable"
