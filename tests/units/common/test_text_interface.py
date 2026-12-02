@@ -65,3 +65,36 @@ def test_detect_text_reads_each_frame_once(frames, reads):
     for each in frames:
         engine.detect_text(each)
     assert engine.reads == reads
+
+
+class Held(TextInterface):
+    """An engine whose read waits for ``release``; it records how many reads run at once."""
+
+    def __init__(self, release):
+        self.release, self.running, self.most = release, 0, 0
+
+    def detect_text(self, input_data):
+        self.running += 1
+        self.most = max(self.most, self.running)
+        self.release.wait(5)
+        self.running -= 1
+        return "", []
+
+
+def test_one_engine_reads_one_frame_at_a_time_while_another_engine_is_not_held_up():
+    import threading
+
+    release = threading.Event()
+    engine, other = Held(release), Replay(("Home", (0, 0, 80, 20)))
+    first = threading.Thread(target=engine.detect_text, args=(frame(1),))
+    second = threading.Thread(target=engine.detect_text, args=(frame(2),))
+    first.start()
+    second.start()
+    second.join(0.3)  # the second read of the same engine waits for the first
+
+    assert engine.most == 1
+    assert other.detect_text(frame(3)) is not None  # a different engine reads at once
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert engine.most == 1

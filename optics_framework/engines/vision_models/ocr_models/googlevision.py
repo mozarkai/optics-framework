@@ -9,14 +9,14 @@ from google.cloud.vision_v1 import ImageAnnotatorClient
 
 
 class GoogleVisionHelper(TextInterface):
-    runs_locally = False  # each read is a call to a remote service
-
     """
     Helper class for Optical Character Recognition (OCR) using EasyOCR.
 
     This class uses EasyOCR to detect text in images and optionally locate
     specific reference text.
     """
+
+    runs_locally = False  # each read is a call to a remote service
 
     def __init__(self, config=None):
         """Use ``capabilities.api_key`` or the service account file in ``capabilities.credentials_path``, else Application Default Credentials."""

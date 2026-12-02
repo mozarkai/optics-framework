@@ -162,17 +162,47 @@ def test_a_capture_that_fails_is_a_miss_not_an_error(clock):
     probe.close()
 
 
-def test_a_capture_that_finds_the_session_dead_stops_the_lookup(clock):
+def test_a_capture_that_finds_the_session_dead_is_a_miss_the_web_poll_reports_it(clock):
     from optics_framework.common.error import Code, OpticsError
 
-    def dead():
+    def dead():  # also what a popup tab that closes mid-screenshot looks like to Playwright
         raise OpticsError(Code.E0106, "the session ended")
 
     probe = OcrProbe(dead, Screen(_frame()).recognise)
 
-    with pytest.raises(OpticsError) as caught:
-        _wait_until_given_up(probe)
-    assert caught.value.code == Code.E0106
+    assert _wait_until_given_up(probe) is None
+    probe.close()
+    assert probe.hit is None
+
+
+def test_an_unexpected_fault_in_the_probe_never_ends_the_web_lookup(clock, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("the worker is gone")
+
+    monkeypatch.setattr(ocr_probe._worker, "submit", broken)
+    screen = Screen(_with_text(_frame()))
+    probe = OcrProbe(screen.capture, screen.recognise)
+
+    assert _wait_until_given_up(probe) is None
+    probe.close()
+
+
+def test_an_error_the_engine_logs_on_the_worker_is_not_the_steps_error(clock):
+    from optics_framework.common import keyword_outcome
+    from optics_framework.common.logging_config import internal_logger
+
+    screen = Screen(_with_text(_frame()))
+
+    def logs_then_reads(frame):
+        internal_logger.error("Error calling 'detect_text' on the first engine: it fell over")
+        return screen.recognise(frame)
+
+    with keyword_outcome.capture() as outcome:
+        probe = OcrProbe(screen.capture, logs_then_reads)
+        assert _wait_until_given_up(probe) is not None
+        probe.close()
+
+    assert outcome.errors == []
 
 
 def test_no_read_starts_when_the_lookup_ends_before_it_could_finish(clock):

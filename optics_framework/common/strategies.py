@@ -260,9 +260,13 @@ class TextDetectionStrategy(LocatorStrategy):
         hit = self.read(screen_of(self.element_source), element, index)
         return self.located(hit) if hit is not None else None
 
-    def read(self, screenshot: Any, element: str, index: int = 0) -> Optional[ScreenHit]:
-        """Where OCR finds ``element`` in ``screenshot``. Only the engine runs, so a worker thread may call it."""
-        found = self.text_detection.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
+    def read(self, screenshot: Any, element: str, index: int = 0, on_worker: bool = False) -> Optional[ScreenHit]:
+        """Where OCR finds ``element`` in ``screenshot``. Only the engine runs, so a worker thread may call it, with
+        ``on_worker``: it then fails over on its own copy of the engines, so the caller's ``current_instance`` stays."""
+        engines = self.text_detection
+        if on_worker and isinstance(engines, InstanceFallback):
+            engines = engines.model_copy()
+        found = engines.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
         if found is None:
             return None
         _, coor, bbox = found
@@ -987,17 +991,18 @@ class StrategyManager:
         self, poller: "LocatorStrategy", ocr: "TextDetectionStrategy", element: str, element_type: str, index: int
     ) -> tuple[Optional[LocateResult], Optional[ScreenHit]]:
         """The web lookup, with OCR reading the screen in its idle polls; a checked OCR hit ends the lookup early."""
-        probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index))
-        found = None
+        probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index, on_worker=True))
         try:
             with poll_wait.during(probe.wait):
                 found = self._try_strategy_locate(poller, element, element_type, False, None, None, None, None, index)
-        finally:
-            if found:
-                probe.close()
-            else:
-                probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
-        return found, (None if found else probe.hit)
+        except BaseException:
+            probe.close()  # the step is failing or stopping: no wait for the read, no capture of a dead session
+            raise
+        if found:
+            probe.close()
+            return found, None
+        probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
+        return None, probe.hit
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""

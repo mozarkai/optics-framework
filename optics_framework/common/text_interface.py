@@ -21,18 +21,31 @@ def _frame_key(frame: Any) -> bytes | None:
     return digest.digest()
 
 
+def _engine_lock(engine: Any) -> Any:
+    """The lock of one engine instance: engines are shared across steps and sessions, and their models (RapidOCR,
+    EasyOCR) are not safe to call from two threads at once. Other engines and cache hits are not held up."""
+    with _reads_lock:
+        return engine.__dict__.setdefault("_read_lock", threading.RLock())
+
+
 def _once_per_frame(detect_text):
     @wraps(detect_text)
     def read(self, input_data, *args, **kwargs):
         key = None if args or kwargs else _frame_key(input_data)
         if key is None:
-            return detect_text(self, input_data, *args, **kwargs)
+            with _engine_lock(self):
+                return detect_text(self, input_data, *args, **kwargs)
         with _reads_lock:
             reads = self.__dict__.setdefault("_frame_reads", OrderedDict())
             if key in reads:
                 reads.move_to_end(key)
                 return reads[key]
-        result = detect_text(self, input_data)
+        with _engine_lock(self):
+            with _reads_lock:  # another thread may have read this frame while this one waited for the engine
+                if key in reads:
+                    reads.move_to_end(key)
+                    return reads[key]
+            result = detect_text(self, input_data)
         with _reads_lock:
             reads[key] = result
             while len(reads) > FRAMES_REMEMBERED:

@@ -123,13 +123,41 @@ def test_a_failed_screenshot_during_the_polls_does_not_end_the_web_lookup(web, m
     assert web.clock.now >= 3.0
 
 
-def test_a_session_that_ends_during_the_polls_stops_the_step(web):
-    phone, action = web.build(Node("Pay", PAY, ocr=True), capture_errors=[OpticsError(Code.E0106, "the session ended")])
+def test_a_session_that_ends_during_the_polls_stops_the_step_without_waiting_for_the_read(web, monkeypatch):
+    import threading
+    import time as real_time
 
-    with pytest.raises(OpticsError) as caught:
-        action.press_element("Pay")
+    release = threading.Event()
+    detect = PhoneOCR.detect_text
+
+    def held(self, frame):
+        release.wait(5)  # the OCR read is still running when the session ends
+        return detect(self, frame)
+
+    monkeypatch.setattr(PhoneOCR, "detect_text", held)
+
+    class EndingSource(PollingSource):
+        def locate(self, element, index=None):
+            deadline = poll_wait.time.monotonic() + TIMEOUT_S
+            while not poll_wait.give_up(0.25, deadline):
+                if self.phone.captures >= 2:  # the step's screenshot, then the probe's: its read is now running
+                    self.captures_at_end = self.phone.captures
+                    raise OpticsError(Code.E0106, "the session ended")
+            return None
+
+    phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=EndingSource)
+    source = action.strategy_manager.locator_strategies[0].element_source
+    started = real_time.monotonic()
+    try:
+        with pytest.raises(OpticsError) as caught:
+            action.press_element("Pay")
+        waited = real_time.monotonic() - started
+    finally:
+        release.set()
 
     assert caught.value.code == Code.E0106
+    assert waited < 2.0  # not FINISH_WAIT_S
+    assert phone.captures == source.captures_at_end  # no screenshot of a dead session
     assert phone.taps == []
 
 
