@@ -68,7 +68,7 @@ _CONFIG_SECTIONS = {
     "permissions": {},
 }
 _PYTEST_RESERVED = frozenset(
-    {"os", "pytest", "Optics", "load_config", "optics", "CONFIG", "ELEMENTS", "APIS", "POPUP_MODULES", "PROJECT_PATH",
+    {"os", "pytest", "Optics", "load_config", "optics", "CONFIG", "ELEMENTS", "APIS", "SESSION_DATA", "PROJECT_PATH",
      "EXECUTION_OUTPUT_PATH"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
@@ -206,16 +206,22 @@ def _positional(param: str, elements: Mapping[str, Any], looks_named: bool) -> _
     return _Arg(param, looks_named=looks_named)
 
 
-def _popup_modules(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
-    """Every module and element once a rule runs a module, since its steps may reach any other module."""
-    if not any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or []):
+def _session_data(modules: Modules, elements: Elements, config: Config, apis: bool) -> Dict[str, Any]:
+    """What the session must hold, as the runner's does, for steps that read it rather than take it inline.
+
+    A popup rule that runs a module needs every module, since its steps may reach any other. That module and an API
+    definition read the project's elements as ``${name}``.
+    """
+    popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or [])
+    if not popup_modules and not apis:
         return {}
     named = {
         name: [str(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
         for name, value in elements.items()
     }
     return {
-        "modules": {name: [[keyword, list(params)] for keyword, params in steps] for name, steps in modules.items()},
+        "modules": {name: [[keyword, list(params)] for keyword, params in steps]
+                    for name, steps in modules.items()} if popup_modules else {},
         "elements": {name: values for name, values in named.items() if values},
     }
 
@@ -230,13 +236,13 @@ _PYTEST_SETUP = """@pytest.fixture(scope='module')
 def optics():
     optics = Optics()
     optics.setup(config=CONFIG)
-{apis}{popup}    yield optics
+{apis}{session}    yield optics
     optics.quit()
 """
 _PYTEST_API_SETUP = "    optics.add_api(APIS)\n"
-_PYTEST_POPUP_SETUP = """    for name, steps in POPUP_MODULES['modules'].items():
+_PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items():
         optics.add_module(name, steps)
-    for name, values in POPUP_MODULES['elements'].items():
+    for name, values in SESSION_DATA['elements'].items():
         for value in values:
             optics.add_element(name, value)
 """
@@ -254,14 +260,14 @@ class PytestGenerator(TestFrameworkGenerator):
         apis: Optional[Apis] = None,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        popup = _popup_modules(modules, elements, config)
+        session = _session_data(modules, elements, config, bool(apis))
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(config),
             self._generate_elements(elements),
             *([f"APIS = {_python_literal(apis)}\n"] if apis else []),
-            *([f"POPUP_MODULES = {_python_literal(popup)}\n"] if popup else []),
-            _PYTEST_SETUP.format(apis=_PYTEST_API_SETUP if apis else "", popup=_PYTEST_POPUP_SETUP if popup else ""),
+            *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
+            _PYTEST_SETUP.format(apis=_PYTEST_API_SETUP if apis else "", session=_PYTEST_SESSION_SETUP if session else ""),
             "# Module functions\n",
         ]
         module_funcs = {name: names.module(name) for name in modules}
@@ -352,12 +358,12 @@ class RobotGenerator(TestFrameworkGenerator):
     ) -> str:
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
-        popup = _popup_modules(modules, elements, config)
+        session = _session_data(modules, elements, config, bool(apis))
         code_parts = [
             self._generate_header(),
-            self._generate_variables(elements, keys, config, popup, apis),
+            self._generate_variables(elements, keys, config, session, apis),
             self._generate_test_cases(test_cases),
-            self._generate_keywords(modules, keys, popup, bool(apis)),
+            self._generate_keywords(modules, keys, session, bool(apis)),
         ]
         return "\n".join(code_parts)
 
@@ -390,7 +396,7 @@ class RobotGenerator(TestFrameworkGenerator):
         return transformed
 
     def _generate_variables(
-        self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any], apis: Optional[Apis]
+        self, elements: Elements, keys: dict[str, str], config: Config, session: Dict[str, Any], apis: Optional[Apis]
     ) -> str:
         lists = {name: f"LOCATORS_{n}" for n, name in enumerate(
             (name for name, value in elements.items() if isinstance(value, list)), 1)}
@@ -412,9 +418,9 @@ class RobotGenerator(TestFrameworkGenerator):
         if apis:
             apis_json = json.dumps(_plain(apis), separators=(",", ":"))
             lines.extend([f"${{OPTICS_APIS_JSON}}=    {_robot_cell(apis_json)}", ""])
-        if popup:
-            popup_json = json.dumps(_plain(popup), separators=(",", ":"))
-            lines.extend([f"${{OPTICS_POPUP_JSON}}=    {_robot_cell(popup_json)}", ""])
+        if session:
+            session_json = json.dumps(_plain(session), separators=(",", ":"))
+            lines.extend([f"${{OPTICS_SESSION_JSON}}=    {_robot_cell(session_json)}", ""])
         return "\n".join(lines)
 
     def _generate_test_cases(self, test_cases: TestCases) -> str:
@@ -440,7 +446,7 @@ class RobotGenerator(TestFrameworkGenerator):
         # The name part is an identifier, so the first "=" is the one Robot would split on.
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
-    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any], apis: bool) -> str:
+    def _generate_keywords(self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], apis: bool) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
@@ -448,7 +454,7 @@ class RobotGenerator(TestFrameworkGenerator):
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._api_setup() if apis else []),
-            *(self._popup_setup() if popup else []),
+            *(self._session_setup() if session else []),
             "",
             "Quit Optics",
             "    Quit",
@@ -472,13 +478,13 @@ class RobotGenerator(TestFrameworkGenerator):
         ]
 
     @staticmethod
-    def _popup_setup() -> List[str]:
+    def _session_setup() -> List[str]:
         return [
-            "    ${popup}=    BuiltIn.Evaluate    json.loads($OPTICS_POPUP_JSON)    modules=json",
-            "    FOR    ${name}    ${steps}    IN    &{popup}[modules]",
+            "    ${session_data}=    BuiltIn.Evaluate    json.loads($OPTICS_SESSION_JSON)    modules=json",
+            "    FOR    ${name}    ${steps}    IN    &{session_data}[modules]",
             "        Add Module    ${name}    ${steps}",
             "    END",
-            "    FOR    ${name}    ${values}    IN    &{popup}[elements]",
+            "    FOR    ${name}    ${values}    IN    &{session_data}[elements]",
             "        FOR    ${value}    IN    @{values}",
             "            Add Element    ${name}    ${value}",
             "        END",

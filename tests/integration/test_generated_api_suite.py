@@ -51,7 +51,8 @@ api:
               token: $.token
 """
 
-# ${token} is the value login extracted while the suite ran, so the export must keep the reference.
+# ${order_id} comes from the elements file and ${token} from login's response while the suite runs, so the export
+# must keep both references and give the session what they read.
 _ORDERS = """\
 api:
   collections:
@@ -61,7 +62,7 @@ api:
       apis:
         order_status:
           name: order_status
-          endpoint: /orders/42
+          endpoint: /orders/${{order_id}}
           request:
             method: GET
             headers:
@@ -99,7 +100,7 @@ def _project(folder: Path, base_url: str, expected_status: int) -> Path:
         "config.yaml": _CONFIG,
         "test_cases/test_cases.csv": "test_case,test_step\nCheck Shop,Shop Checks\n",
         "modules/modules.csv": _MODULES,
-        "test_data/elements.csv": "Element_Name,Element_ID\n",
+        "test_data/elements.csv": "Element_Name,Element_ID\norder_id,42\n",
         "apis/auth.yaml": _AUTH.format(base_url=base_url),
         "apis/orders.yaml": _ORDERS.format(base_url=base_url, expected_status=expected_status),
     }
