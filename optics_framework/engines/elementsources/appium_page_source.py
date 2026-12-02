@@ -9,6 +9,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
+from optics_framework.engines.elementsources.appium_find_element import find_nth
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 
@@ -110,19 +111,21 @@ class AppiumPageSource(ElementSourceInterface):
             internal_logger.exception("Error finding element by text: %s: %s", xpath, e)
             raise RuntimeError("Error finding element by text.") from e
 
-    def _locate_by_xpath(self, driver: WebDriver, element: str, _element_type: str) -> Any:
+    def _locate_by_xpath(self, driver: WebDriver, element: str, _element_type: str, index: Optional[int] = None) -> Any:
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
             xpath, _ = self.driver.ui_helper.find_xpath(element, strict=self._strict_element_match())
             if not xpath:
                 raise ElementNotFound(element)
             try:
-                element_obj = driver.find_element(AppiumBy.XPATH, xpath)
-                return element_obj
+                element_obj = find_nth(driver, AppiumBy.XPATH, xpath, 0 if index is None else index)
             except NoSuchElementException as e:
                 raise ElementNotFound(element, cause=e) from e
             except Exception as e:
                 internal_logger.exception("Error finding element by xpath: %s: %s", xpath, e)
                 raise RuntimeError("Error finding element by xpath.") from e
+            if element_obj is None:
+                raise ElementNotFound(element)
+            return element_obj
         else:
             internal_logger.error(APPIUM_NOT_INITIALISED_MSG)
             raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
@@ -157,7 +160,7 @@ class AppiumPageSource(ElementSourceInterface):
         elif element_type == 'Text':
             return self._locate_by_text(driver, element, element_type, index)
         elif element_type == 'XPath':
-            return self._locate_by_xpath(driver, utils.without_prefix(element, utils.XPATH_PREFIX), element_type)
+            return self._locate_by_xpath(driver, utils.without_prefix(element, utils.XPATH_PREFIX), element_type, index)
         raise RuntimeError("Unknown element type.")
 
     def count(self, element: str) -> Optional[int]:
