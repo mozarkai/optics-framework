@@ -822,3 +822,29 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_an_error_on_the_final_screen_fails_the_run(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Enter Text,${email_field},ava@example.com",
+        "Enter Text,${password_field},@:secret",
+        "Press Element,${sign_in}",
+        "Press Element,${orders_link}",
+    ], config=_browser_config(engine))
+    # Read before the suite teardown closes the browser, as a user-defined error would be.
+    (tmp_path / "error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\n"
+        "E_ORDERS_EMPTY,Your orders,The orders page is empty,error\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    cases = {case.get("name"): case for case in report.getroot().iter("testcase")}
+    # The steps themselves pass: the run fails on the error found on the final screen.
+    assert cases["Shop"].get("status") == "PASS"
+    failure = cases["on-screen-error-detection"].find("failure")
+    assert cases["on-screen-error-detection"].get("status") == "FAIL"
+    assert failure.get("code") == "E_ORDERS_EMPTY"
+    assert "The orders page is empty" in failure.get("message")
