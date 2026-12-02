@@ -392,7 +392,7 @@ class SessionConfig(BaseModel):
     permissions: Dict[str, Literal["allow", "deny"]] = {}  # Android only, applied as the session starts
     api_data: Optional[Dict[str, Any]] = None  # Inline API definitions only; file path not supported in REST
 
-    def _normalize_item(self, item: str | Dict[str, Any], top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
+    def _normalize_item(self, field: str, item: str | Dict[str, Any], top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
         """Normalize a single source item into {name: DependencyConfig}.
 
         - If item is a string, return {item: DependencyConfig(enabled=True)}.
@@ -403,7 +403,12 @@ class SessionConfig(BaseModel):
             return _make_dependency_entry(item, None, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities)
 
         if isinstance(item, dict):
-            # Expect single key mapping name -> config
+            if len(item) != 1:
+                # Only the first key was read, so a second source in the same entry was silently dropped.
+                raise OpticsError(
+                    Code.E0501,
+                    f'each {field} entry names one source, as {{"<name>": {{...}}}}; got {sorted(item) or "none"}',
+                )
             name = next(iter(item.keys()))
             cfg = item[name]
             return _make_dependency_entry(name, cfg, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities)
@@ -416,10 +421,10 @@ class SessionConfig(BaseModel):
 
         Each list item will be a dict mapping source name to a DependencyConfig instance.
         """
-        driver = [self._normalize_item(i, top_level_url=self.appium_url, top_level_capabilities=self.appium_config) for i in (self.driver_sources or [])]
-        elements = [self._normalize_item(i) for i in (self.elements_sources or [])]
-        text = [self._normalize_item(i) for i in (self.text_detection or [])]
-        image = [self._normalize_item(i) for i in (self.image_detection or [])]
+        driver = [self._normalize_item(KEY_DRIVER_SOURCES, i, top_level_url=self.appium_url, top_level_capabilities=self.appium_config) for i in (self.driver_sources or [])]
+        elements = [self._normalize_item(KEY_ELEMENTS_SOURCES, i) for i in (self.elements_sources or [])]
+        text = [self._normalize_item(KEY_TEXT_DETECTION, i) for i in (self.text_detection or [])]
+        image = [self._normalize_item(KEY_IMAGE_DETECTION, i) for i in (self.image_detection or [])]
         return {
             KEY_DRIVER_SOURCES: driver,
             KEY_ELEMENTS_SOURCES: elements,

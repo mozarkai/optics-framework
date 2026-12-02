@@ -107,6 +107,22 @@ def test_add_session_api_invalid_data_returns_400(client, session):
     assert expose_api.MSG_INVALID_API_DATA in resp.json()["detail"]
 
 
+@pytest.mark.parametrize(("field", "entry"), [
+    ("driver_sources", {}),
+    ("driver_sources", {"playwright": {}, "selenium": {}}),
+    ("elements_sources", {}),
+])
+def test_a_source_entry_that_does_not_name_one_source_is_refused(client, field, entry):
+    before = set(expose_api.session_manager.sessions)
+
+    resp = client.post("/v1/sessions/start", json={field: [entry]})
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "E0501"
+    assert f"each {field} entry names one source" in resp.json()["detail"]["message"]
+    assert set(expose_api.session_manager.sessions) == before
+
+
 @pytest.mark.parametrize(
     "path", ["/v1/sessions/missing/events", "/v1/sessions/missing/workspace/stream"]
 )
