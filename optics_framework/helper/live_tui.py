@@ -56,8 +56,10 @@ _RUNNING = "class:running"
 # Commands typed while one runs wait in a queue of at most this many.
 _QUEUE_LIMIT = 20
 
+_QUIT = "/quit"
 # Commands that only open a view or end the session, so they never wait behind a running command.
-_AT_ONCE = ("/help", "/elements", "/quit", "quit", "exit")
+_AT_ONCE = ("/help", "/elements", _QUIT, "quit", "exit")
+_STATUS_SEP = ("class:status.sep", "  ·  ")
 
 # Popup body bounds; the terminal is the real bound, these only cap it.
 _POPUP_MAX_ROWS = 30
@@ -375,10 +377,10 @@ class LiveTUI:
             mode = (_RUNNING, "AI …" if self._nl_running else "AI ●")
         else:
             mode = ("class:status.rec", "rec ●")
-        fragments: StyleAndTextTuples = [("class:status.device", device), ("class:status.sep", "  ·  "), mode]
+        fragments: StyleAndTextTuples = [("class:status.device", device), _STATUS_SEP, mode]
         if self._queue:
-            fragments += [("class:status.sep", "  ·  "), (_RUNNING, f"{len(self._queue)} queued")]
-        return fragments + [("class:status.sep", "  ·  "), ("class:status", _STATUS_HINT)]
+            fragments += [_STATUS_SEP, (_RUNNING, f"{len(self._queue)} queued")]
+        return fragments + [_STATUS_SEP, ("class:status", _STATUS_HINT)]
 
     # -- Overlay (selection list) -------------------------------------------------
 
@@ -694,7 +696,7 @@ class LiveTUI:
             self._drop(entry)
             self._handle_command(text)
         elif text.lower() in ("quit", "exit"):
-            self._handle_command("/quit")
+            self._handle_command(_QUIT)
         elif nl:
             self._run_nl_async(text, entry)
         else:
@@ -868,7 +870,7 @@ class LiveTUI:
             "/elements": self._cmd_elements,
             "/screenshot": self._cmd_screenshot,
             "/help": self._cmd_help,
-            "/quit": self._cmd_quit,
+            _QUIT: self._cmd_quit,
             "/exit": self._cmd_quit,
         }
         handler = handlers.get(command)
