@@ -8,7 +8,7 @@ from selenium.webdriver.support.ui import Select
 from typing import Any, ClassVar, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, redact_url, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
-from optics_framework.common.session_liveness import is_webdriver_server_unreachable
+from optics_framework.common.session_liveness import close_webdriver_client, is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError
@@ -485,6 +485,9 @@ class SeleniumDriver(DriverInterface):
     supports_session_migration: ClassVar[bool] = True
     REATTACH_HANDLE = "reattach_handle"
 
+    def session_location(self) -> tuple[str | None, str | None]:
+        return self.selenium_server_url, None
+
     def get_reattach_params(self) -> dict[str, Any]:
         session_id = self.get_driver_session_id()
         if not session_id:
@@ -508,7 +511,7 @@ class SeleniumDriver(DriverInterface):
             # Attaching sends nothing to the server, so ask it whether the session still runs.
             _ = self.driver.current_url
         except Exception as e:  # a server that is down fails in urllib3, not as a WebDriverException
-            self.driver = None
+            self.detach()
             raise OpticsError(
                 Code.E0102,
                 message=f"Selenium session {session_id} is gone from {redact_url(self.selenium_server_url)}; "
@@ -523,7 +526,8 @@ class SeleniumDriver(DriverInterface):
         if self.driver is None:
             return
         internal_logger.info("Detached from Selenium session %s; it stays open on the server.", self.driver.session_id)
-        self.driver = None
+        client, self.driver = self.driver, None
+        close_webdriver_client(client)
         self.event_sdk.send_all_events()
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:

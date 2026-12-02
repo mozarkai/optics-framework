@@ -255,6 +255,31 @@ The server gives the agent 11 tools: `start_session`, `observe`, `tap`, `type_te
 
 </details>
 
+### Move an HTTP session between servers
+
+On a single host, give every worker the same local SQLite file. An idle Appium or remote Selenium session then keeps its Optics ID, backend session, variables, modules, pending events, and uploaded templates across requests and server restarts.
+
+```bash
+optics serve --workers 3 --session-store /var/lib/optics/sessions.db
+```
+
+For a move between hosts, each host keeps its own store. Both must reach the same driver endpoint and trust the same operator-provisioned `OPTICS_SESSION_TRANSFER_KEY`. Use a random secret for that key and set `OPTICS_API_TOKEN` for bearer authentication. The example uses Bash, `jq`, HTTPS server URLs in `SOURCE` and `TARGET`, the same API token on both hosts, and the Optics session ID in `SID`.
+
+```bash
+umask 077
+auth=(-H "Authorization: Bearer $OPTICS_API_TOKEN")
+destination=$(curl -fsS "${auth[@]}" "$TARGET/v1/sessions/store" | jq -er .store_id)
+curl -fsS "${auth[@]}" -X POST "$SOURCE/v1/sessions/$SID/export" > snapshot.json
+jq --arg destination "$destination" '{destination: $destination, digest}' snapshot.json |
+  curl -fsS "${auth[@]}" --json @- "$SOURCE/v1/sessions/$SID/migrate" > release.json
+jq -s '{snapshot: .[0].snapshot, release: .[1]}' snapshot.json release.json |
+  curl -fsS "${auth[@]}" --json @- "$TARGET/v1/sessions/import"
+```
+
+Close streams and wait for active operations before exporting. If the session changes before release, `migrate` returns HTTP 409 and the source still owns it. After release, direct requests for the session to the destination. Both release and import can be retried with the same inputs after a dropped response. Keep the snapshot private until import succeeds, then remove both files. Its 10 MiB limit includes inline template bytes encoded as base64 and the snapshot can contain credentials.
+
+A bodyless `POST /v1/sessions/{id}/migrate` drops the local client within one store. The next request on that store attaches to the same backend. Drivers with process-local state and sessions with several drivers stay on their original worker. The backend's idle timeout still applies. Recovery resumes from the last checkpoint, and an interrupted device command can require reconciliation. Use `DELETE /v1/sessions/{id}/stop` to end a live session.
+
 ## Keywords
 
 In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they are in snake case (`press_element`).

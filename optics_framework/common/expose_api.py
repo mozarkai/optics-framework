@@ -11,23 +11,27 @@ import inspect
 import asyncio
 import warnings
 import hashlib
-import threading
+from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
+from fastapi.responses import JSONResponse, Response
+from starlette.types import Receive, Scope, Send
+from anyio import CancelScope
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, SessionParts, Session
-from optics_framework.common.session_store import store_from_env
+from optics_framework.common.session_store import InMemorySessionStore, SessionStore, store_from_env
+from optics_framework.common.session_transfer import ExportedSession, MoveSession, SessionTransfer, TransferError
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards, current_caller
+from optics_framework.common.http_guard import add_http_guards, api_token
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -50,20 +54,24 @@ session_manager = SessionManager()
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Shares sessions through the store the operator named, and at shutdown releases remote browsers and
     devices now instead of at their provider's idle timeout; with a store, only those no other server can take up."""
-    store = store_from_env()
-    if store is not None:
-        session_manager.share(store, _rebuild_session)
-        internal_logger.info("Sharing sessions through %s as server %s.", store.path, session_manager.server_id)
+    store = store_from_env() or InMemorySessionStore()
+    session_manager.share(store, _rebuild_session)
     try:
         yield
     finally:
         await asyncio.to_thread(session_manager.terminate_all)
+        session_manager.shared = None
+        if isinstance(store, InMemorySessionStore):
+            store.close()
 
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
 
-# Store last workspace hash per session for change detection
-workspace_hashes: Dict[str, str] = {}
+
+@app.exception_handler(TransferError)
+async def _transfer_error(_request, exc: TransferError):
+    return JSONResponse(status_code=exc.status, content={"detail": str(exc)}, headers={"Cache-Control": "no-store"})
+
 
 # --- API / HTTP messages ---
 SESSION_NOT_FOUND = "Session not found"
@@ -535,7 +543,9 @@ def _env_self_heal_defaults() -> Tuple[bool, Optional[str], Optional[str]]:
     return enabled, provider, model
 
 
-def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[str, DependencyConfig]]]:
+def _resolve_self_heal_settings(
+    config: SessionConfig, defaults: tuple[bool, str | None, str | None] | None = None
+) -> Tuple[bool, List[Dict[str, DependencyConfig]]]:
     """Resolve a session's effective self-heal enablement and llm_models config.
 
     Precedence, per field: explicit per-session request value > service-level env-var
@@ -545,7 +555,7 @@ def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[
     flow through here — each engine reads its own credentials and endpoint from the
     process environment — so exposing provider/model per session adds no credential surface.
     """
-    env_enabled, env_provider, env_model = _env_self_heal_defaults()
+    env_enabled, env_provider, env_model = defaults if defaults is not None else _env_self_heal_defaults()
     enabled = config.ai_self_heal if config.ai_self_heal is not None else env_enabled
     if not enabled:
         return False, []
@@ -577,7 +587,9 @@ def _session_apis(config: SessionConfig) -> Optional[ApiData]:
         raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
 
 
-def _session_parts(config: SessionConfig) -> Tuple[SessionParts, Dict[str, List[Dict[str, DependencyConfig]]]]:
+def _session_parts(
+    config: SessionConfig, defaults: tuple[bool, str | None, str | None] | None = None
+) -> Tuple[SessionParts, Dict[str, List[Dict[str, DependencyConfig]]]]:
     """What a session is built from, with every check a remote caller's request goes through.
 
     A server that takes up a session another server started rebuilds it from the same request
@@ -585,7 +597,7 @@ def _session_parts(config: SessionConfig) -> Tuple[SessionParts, Dict[str, List[
     """
     # Normalize incoming session config (supports deprecated string lists and new dict format)
     normalized = config.normalize_sources()
-    ai_self_heal, llm_models = _resolve_self_heal_settings(config)
+    ai_self_heal, llm_models = _resolve_self_heal_settings(config, defaults)
     if config.project_path and not server_reads_allowed:
         raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
     session_config = Config(
@@ -611,14 +623,32 @@ def _session_parts(config: SessionConfig) -> Tuple[SessionParts, Dict[str, List[
 
 
 def _rebuild_session(recipe: Dict[str, Any]) -> SessionParts:
-    return _session_parts(SessionConfig(**recipe))[0]
+    return _session_parts(SessionConfig(**recipe), recipe.get("self_heal_defaults"))[0]
+
+
+async def _finish_before_release[T](operation: Awaitable[T]) -> T:
+    """A disconnected client cannot cancel a driver command already running on a thread."""
+    task = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with CancelScope(shield=True):
+            await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+        raise
 
 
 @asynccontextmanager
 async def _held(session_id: str):
-    """The session, held for one request: with a shared store, no other server runs a step of it meanwhile."""
+    """Keep the runtime leased until every thread this request started is finished."""
+    manager = session_manager
+    acquire = asyncio.create_task(manager.take(session_id))
     try:
-        session = await session_manager.take(session_id)
+        session = await asyncio.shield(acquire)
+    except asyncio.CancelledError:
+        with CancelScope(shield=True):
+            if await acquire is not None:
+                await manager.give_back(session_id)
+        raise
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     if session is None:
@@ -626,7 +656,11 @@ async def _held(session_id: str):
     try:
         yield session
     finally:
-        await session_manager.give_back(session_id)
+        with CancelScope(shield=True):
+            try:
+                await _finish_before_release(manager.give_back(session_id))
+            except OpticsError as e:
+                raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
 
 async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
@@ -653,7 +687,8 @@ async def create_session(config: SessionConfig):
     """
     try:
         _warn_on_start(config)
-        parts, normalized = _session_parts(config)
+        defaults = _env_self_heal_defaults()
+        parts, normalized = _session_parts(config, defaults)
         session_id = await asyncio.to_thread(
             session_manager.create_session,
             parts.config,
@@ -662,7 +697,7 @@ async def create_session(config: SessionConfig):
             elements=parts.elements,
             apis=parts.apis,
             templates=parts.templates,
-            recipe=config.model_dump(mode="json"),
+            recipe={**config.model_dump(mode="json"), "self_heal_defaults": defaults},
         )
         launch: Optional[asyncio.Future] = None
         try:
@@ -980,7 +1015,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Returns execution status and result.
     """
     async with _held(session_id) as session:
-        return await _execute_in(session, session_id, request)
+        return await _finish_before_release(_execute_in(session, session_id, request))
 
 
 async def _execute_in(session: Session, session_id: str, request: ExecuteRequest) -> ExecutionResponse:
@@ -1063,7 +1098,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-        await asyncio.to_thread(_write_bytes_to_path, path, raw)
+        await _finish_before_release(asyncio.to_thread(_write_bytes_to_path, path, raw))
         session.inline_templates[body.name] = path
     return {"name": body.name, "status": STATUS_OK}
 
@@ -1158,7 +1193,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
         if update is None:
             raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
         try:
-            await asyncio.to_thread(update, body.settings)
+            await _finish_before_release(asyncio.to_thread(update, body.settings))
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
@@ -1313,6 +1348,21 @@ async def screen_elements(session_id: str):
     """
     return await run_keyword_endpoint(session_id, "get_screen_elements")
 
+class SessionStream(Response):
+    """Hold the lease until SSE finishes, including cancellation before the first event."""
+
+    media_type = "text/event-stream"
+
+    def __init__(self, session_id: str, events: Callable):
+        super().__init__()
+        self.session_id = session_id
+        self.events = events
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        async with _held(self.session_id) as session:
+            await EventSourceResponse(self.events(session))(scope, receive, send)
+
+
 @app.get(
     "/v1/sessions/{session_id}/events",
     responses={
@@ -1323,9 +1373,8 @@ async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
     """
-    async with _held(session_id) as session:
-        internal_logger.info(f"Starting event stream for session {session_id}")
-    return EventSourceResponse(event_generator(session))
+    return SessionStream(session_id, event_generator)
+
 
 @app.get("/v1/sessions/{session_id}/workspace/stream", responses={404: {"description": SESSION_NOT_FOUND}})
 async def stream_workspace(
@@ -1338,14 +1387,9 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
-    async with _held(session_id) as session:
-        internal_logger.info(f"Starting workspace stream for session {session_id}")
-
-    # Enforce minimum interval to prevent tight loops
     interval_seconds = max(0.5, interval_ms / 1000.0)
+    return SessionStream(session_id, lambda session: workspace_generator(session, interval_seconds, include_source, filter_config))
 
-    internal_logger.info(f"Starting workspace stream for session {session_id}, interval={interval_seconds}s, include_source={include_source}")
-    return EventSourceResponse(workspace_generator(session, interval_seconds, include_source, filter_config))
 
 @app.get("/v1/keywords", response_model=List[KeywordInfo])
 async def list_keywords():
@@ -1443,6 +1487,7 @@ async def workspace_generator(
     """
     HEARTBEAT_INTERVAL = 15.0  # seconds
     last_heartbeat = asyncio.get_event_loop().time()
+    first_frame = True
 
     while True:
         try:
@@ -1452,15 +1497,16 @@ async def workspace_generator(
                 break
 
             # Gather workspace data
-            workspace_data = await _gather_workspace_data(session, include_source, filter_config)
+            workspace_data = await _finish_before_release(_gather_workspace_data(session, include_source, filter_config))
 
             # Compute hash for change detection
             current_hash = _compute_workspace_hash(workspace_data)
-            last_hash = workspace_hashes.get(session.session_id)
+            last_hash = session.workspace_hash
 
             # Only emit if data changed
-            if last_hash is None or current_hash != last_hash:
-                workspace_hashes[session.session_id] = current_hash
+            if first_frame or current_hash != last_hash:
+                first_frame = False
+                session.workspace_hash = current_hash
                 internal_logger.debug(f"Workspace data changed for session {session.session_id}, emitting update")
                 yield {KEY_DATA: json.dumps(workspace_data)}
                 last_heartbeat = asyncio.get_event_loop().time()
@@ -1496,7 +1542,7 @@ async def event_generator(session: Session):
     Yields events as SSE data.
     """
     HEARTBEAT_INTERVAL = 15  # seconds
-    while True:
+    while session_manager.get_session(session.session_id) is session:
         try:
             try:
                 event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
@@ -1566,8 +1612,56 @@ async def delete_session(session_id: str):
         except Exception as e:
             internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
         session_manager.terminate_session(session_id)
-    workspace_hashes.pop(session_id, None)
-    with _owners_lock:
-        _session_owners.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
+
+
+def _transfer_store() -> SessionStore:
+    if session_manager.shared is None:
+        raise TransferError(409, "Start optics serve to use session handoff.")
+    return session_manager.shared.store
+
+
+def _transfer_key() -> bytes:
+    key = os.environ.get("OPTICS_SESSION_TRANSFER_KEY", "").encode()
+    if not api_token() or not key:
+        raise TransferError(403, "Cross-store transfers require OPTICS_API_TOKEN and OPTICS_SESSION_TRANSFER_KEY.")
+    return key
+
+
+@app.get("/v1/sessions/store")
+async def session_store_info():
+    """Identify the destination for a cross-store handoff."""
+    return {"store_id": _transfer_store().store_id}
+
+
+@app.post("/v1/sessions/{session_id}/export", response_model=ExportedSession)
+async def export_session(session_id: str, response: Response):
+    """Snapshot an idle session. Its source still owns the session until migrate succeeds."""
+    _transfer_key()
+    snapshot = await asyncio.to_thread(_transfer_store().export, session_id)
+    response.headers["Cache-Control"] = "no-store"
+    return ExportedSession(snapshot=snapshot, digest=await asyncio.to_thread(snapshot.digest))
+
+
+@app.post("/v1/sessions/{session_id}/migrate")
+async def migrate_session(session_id: str, response: Response, move: MoveSession | None = None):
+    """Detach within the store, or release an exported snapshot to one destination store."""
+    key = _transfer_key() if move else b""
+    release = await _finish_before_release(session_manager.detach(session_id, move, key))
+    response.headers["Cache-Control"] = "no-store"
+    return release or {"session_id": session_id, "status": "detached"}
+
+
+@app.post("/v1/sessions/import", response_model=SessionResponse)
+async def import_session(transfer: SessionTransfer, response: Response):
+    """Verify the release, then use the same strict attachment as a load-balanced request."""
+    store = _transfer_store()
+    await asyncio.to_thread(transfer.verify, _transfer_key(), store.store_id)
+    await asyncio.to_thread(store.accept, transfer)
+    sid = str(transfer.snapshot.session_id)
+    async with _held(sid) as session:
+        driver = session.driver.active_instance
+        driver_id = driver.get_driver_session_id()
+    response.headers["Cache-Control"] = "no-store"
+    return SessionResponse(session_id=sid, driver_id=driver_id, status="active")

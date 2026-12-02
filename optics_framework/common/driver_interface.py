@@ -387,6 +387,10 @@ class DriverInterface(ABC):
     # session migration (#351): a driver opts in only when its backend keeps the session and a new client can attach
     supports_session_migration: ClassVar[bool] = False
 
+    def session_location(self) -> tuple[str | None, str | None]:
+        """The resolved backend endpoint and device identifier, when the driver knows them."""
+        return None, None
+
     def get_reattach_params(self) -> dict[str, Any]:
         """What another process needs to ``reattach`` to this live backend session; holds no server URL or secret."""
         self._unsupported("get_reattach_params")

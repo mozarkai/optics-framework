@@ -66,7 +66,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_RC_NAMED,
 )
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+from optics_framework.common.session_liveness import close_webdriver_client, is_webdriver_server_unreachable, raise_if_session_dead
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
@@ -2300,6 +2300,11 @@ class Appium(DriverInterface):
     supports_session_migration: ClassVar[bool] = True
     REATTACH_HANDLE = "reattach_handle"
 
+    def session_location(self) -> tuple[str | None, str | None]:
+        caps = self._session_capabilities()
+        device = caps.get("appium:udid") or caps.get("udid") or caps.get("deviceUDID")
+        return self.appium_server_url, str(device) if device else None
+
     def get_reattach_params(self) -> dict[str, Any]:
         session_id = self.get_session_id()
         if not session_id:
@@ -2318,13 +2323,15 @@ class Appium(DriverInterface):
         if held != session_id:
             self.attach_to_session(session_id, executor_url=self.appium_server_url)
         # neither attaching nor a held id asks the server, and a held session may have hit its newCommandTimeout
-        if not self._is_session_alive():
-            self.driver = None
+        try:
+            self._require_driver().get_window_size()
+        except Exception as exc:
+            self.detach()
             raise OpticsError(
                 Code.E0102,
-                message=f"Appium session {session_id} is gone from {redact_url(self.appium_server_url)}; "
-                        "no new session was started in its place.",
-            )
+                message=f"Could not verify Appium session {session_id} at {redact_url(self.appium_server_url)}.",
+                cause=exc,
+            ) from exc
         internal_logger.info("Reattached to Appium session %s.", session_id)
         return session_id
 
@@ -2333,5 +2340,11 @@ class Appium(DriverInterface):
         if self.driver is None:
             return
         internal_logger.info("Detached from Appium session %s; it stays open on the server.", self.get_session_id())
-        self.driver = None
+        client, self.driver = self.driver, None
+        self.ui_helper = self._tv = None
+        self._attached_tabs.clear()
+        self._known_web_contexts.clear()
+        self._frozen_web_contexts.clear()
+        self._ios_web_context = None
+        close_webdriver_client(client)
         self.event_sdk.send_all_events()
