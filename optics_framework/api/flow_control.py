@@ -1,4 +1,5 @@
 from typing import Optional, Any, Tuple, Callable, List
+from contextvars import ContextVar
 import ast
 import itertools
 import operator
@@ -136,6 +137,33 @@ class StepFailed(OpticsError):
         return cls((module, step), error)
 
 
+# Each module that runs inside another (a step naming a module, Run Loop, Condition, a popup rule's module) adds about
+# ten Python frames. 50 levels leave room under Python's default recursion limit of 1000 for the deepest step's own
+# calls, so a module that runs itself again stops here with an error that names the loop, not with a RecursionError.
+MAX_MODULE_DEPTH = 50
+_running_modules: ContextVar[tuple[str, ...]] = ContextVar("optics_running_modules", default=())
+
+
+class ModulesNestedTooDeep(OpticsError):
+    """Modules ran inside each other past ``MAX_MODULE_DEPTH``; ``chain`` runs from the outermost down to the one refused.
+
+    It is not wrapped in ``StepFailed``, whose path would repeat the loop on every level, and a condition module that
+    raises it fails the step rather than counting as false."""
+
+    def __init__(self, chain: tuple[str, ...]):
+        self.chain = chain
+        refused = chain[-1]
+        earlier = [i for i, name in enumerate(chain[:-1]) if name == refused]
+        if earlier:
+            loop = " › ".join(chain[earlier[-1]:])
+            message = f"Modules nested more than {MAX_MODULE_DEPTH} deep: '{refused}' runs itself again through {loop}."
+            hint = f"End the loop with a Condition that stops it within {MAX_MODULE_DEPTH} levels, or repeat '{refused}' with Run Loop and a count."
+        else:
+            message = f"Modules nested more than {MAX_MODULE_DEPTH} deep, from '{chain[0]}' down to '{refused}'."
+            hint = f"Run at most {MAX_MODULE_DEPTH} modules inside each other."
+        super().__init__(Code.E0401, message=message, hint=hint)
+
+
 class FlowControl:
     """Manages control flow operations (loops, conditions, data) for a session."""
 
@@ -231,14 +259,23 @@ class FlowControl:
         :return: Results of each keyword call in the module, in order.
         """
         module_def = self._get_validated_module_def(module_name)
+        running = _running_modules.get()
+        if len(running) >= MAX_MODULE_DEPTH:
+            raise ModulesNestedTooDeep((*running, module_name))
+        token = _running_modules.set((*running, module_name))
         results = []
         execution_logger.info(f"Executing module: {module_name}")
-        for keyword, params in module_def:
-            try:
-                results.append(self._execute_single_keyword(module_name, keyword, params))
-            except Exception as e:
-                internal_logger.error(f"Step '{keyword}' of module '{module_name}' failed: {e}")
-                raise StepFailed.inside(module_name, keyword, e) from e
+        try:
+            for keyword, params in module_def:
+                try:
+                    results.append(self._execute_single_keyword(module_name, keyword, params))
+                except ModulesNestedTooDeep:
+                    raise
+                except Exception as e:
+                    internal_logger.error(f"Step '{keyword}' of module '{module_name}' failed: {e}")
+                    raise StepFailed.inside(module_name, keyword, e) from e
+        finally:
+            _running_modules.reset(token)
         return results
 
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
@@ -454,7 +491,7 @@ class FlowControl:
             return None
         try:
             return self.execute_module(target)
-        except StepFailed:
+        except (StepFailed, ModulesNestedTooDeep):
             raise
         except Exception as e:
             execution_logger.warning(f"[_EVALUATE_CONDITIONS] Target module '{target}' raised error: {e}.")
@@ -463,6 +500,8 @@ class FlowControl:
     def _module_passes(self, module: str) -> bool:
         try:
             self.execute_module(module)
+        except ModulesNestedTooDeep:
+            raise
         except Exception as e:
             internal_logger.warning(f"[_EVALUATE_CONDITIONS] Module '{module}' raised error: {e}.")
             return False
@@ -497,6 +536,8 @@ class FlowControl:
     def _module_succeeds(self, module: str) -> bool:
         try:
             return bool(self.execute_module(module))
+        except ModulesNestedTooDeep:
+            raise
         except Exception as e:
             internal_logger.warning(f"[_is_condition_true] Module '{module}' raised error: {e}. Treating as false condition.")
             return False
