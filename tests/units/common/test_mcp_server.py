@@ -142,6 +142,18 @@ def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, or
     assert initialized.headers.get("access-control-expose-headers") == exposed
 
 
+
+@pytest.mark.parametrize(("allowed", "host", "status"), [
+    ("mcp.example.com", "mcp.example.com:8090", 200),
+    ("*.example.com", "mcp.example.com:8090", 200),
+    ("*.example.com", "example.org", 421),
+], ids=["exact_host", "wildcard_host", "other_host"])
+def test_the_http_transport_answers_the_allowed_host_patterns(monkeypatch, allowed, host, status):
+    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    with _served_http_app(monkeypatch) as client:
+        assert client.post("/mcp", json=_INITIALIZE, headers=_MCP_ACCEPT | {"Host": host}).status_code == status
+
 def _served_http_app(monkeypatch):
     served = []
 
