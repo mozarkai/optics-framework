@@ -804,7 +804,8 @@ class ActionKeyword:
         Press a specified element.
 
         :param element: The element to be pressed (text, xpath or image).
-        :param repeat: Number of times to repeat the press.
+        :param repeat: Number of times to repeat the press. If a coordinate press fails after an earlier press
+            completed, the keyword raises E0405 instead of retrying the action and duplicating input.
         :param offset_x: X offset of the press.
         :param offset_y: Y offset of the press.
         :param index: Index of the element if multiple matches are found.
@@ -820,8 +821,33 @@ class ActionKeyword:
             if isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
+                completed = 0
                 for _ in range(count):
-                    self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+                    try:
+                        self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+                    except OpticsError as error:
+                        if completed and error.code not in (Code.E0405, Code.E0106):
+                            raise OpticsError(
+                                Code.E0405,
+                                message=(
+                                    "A repeated coordinate press failed after earlier presses completed; "
+                                    "the action will not be retried."
+                                ),
+                                cause=error,
+                            ) from error
+                        raise
+                    except Exception as error:
+                        if completed:
+                            raise OpticsError(
+                                Code.E0405,
+                                message=(
+                                    "A repeated coordinate press failed after earlier presses completed; "
+                                    "the action will not be retried."
+                                ),
+                                cause=error,
+                            ) from error
+                        raise
+                    completed += 1
             else:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
@@ -925,6 +951,8 @@ class ActionKeyword:
         try:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False

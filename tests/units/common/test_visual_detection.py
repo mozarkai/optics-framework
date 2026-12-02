@@ -192,6 +192,54 @@ def test_press_element_repeats_visual_coordinate_presses_with_offsets_and_events
     assert len(model.calls) == 1
 
 
+def test_partial_coordinate_repeat_does_not_retry_another_locator_result(tmp_path, monkeypatch):
+    model = FakeVisionModel(_found_box())
+    phone = Phone([Node("Pay", (30, 40))])
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+    locate = action.strategy_manager.locate
+
+    def duplicate_locate_result(*args, **kwargs):
+        result = next(iter(locate(*args, **kwargs)))
+        yield result
+        yield result
+
+    monkeypatch.setattr(action.strategy_manager, "locate", duplicate_locate_result)
+    driver = action.driver.instances[0]
+    press = driver.press_coordinates
+    calls = []
+
+    def fail_on_second_press(x, y, event_name=None):
+        calls.append((x, y, event_name))
+        if len(calls) == 1:
+            return press(x, y, event_name=event_name)
+        raise RuntimeError("driver failed during repeated press")
+
+    monkeypatch.setattr(driver, "press_coordinates", fail_on_second_press)
+
+    with pytest.raises(OpticsError) as caught:
+        action.press_element("visual:the blue Pay button", repeat="3")
+
+    assert caught.value.code == Code.E0405
+    assert calls == [(30, 40, None), (30, 40, None)]
+    assert phone.taps == [(30, 40)]
+
+
+@pytest.mark.parametrize("error_code", [Code.E0501, Code.E0801])
+def test_detect_and_press_propagates_visual_provider_and_configuration_errors(tmp_path, error_code):
+    phone = Phone([])
+    if error_code == Code.E0501:
+        action = phone_keywords(phone, tmp_path).action_keyword
+    else:
+        failure = OpticsError(error_code, message="vision endpoint unavailable")
+        action = phone_keywords(phone, tmp_path, llm=FakeVisionModel(failure)).action_keyword
+
+    with pytest.raises(OpticsError) as caught:
+        action.detect_and_press("visual:the blue Pay button", timeout="1")
+
+    assert caught.value.code == error_code
+    assert phone.taps == []
+
+
 def test_ambiguous_visual_action_does_not_use_ai_self_heal(tmp_path, monkeypatch, fake_time):
     ambiguous = {
         "found": True,
