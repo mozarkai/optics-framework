@@ -20,6 +20,11 @@ on:
   schedule:
     - cron: '18 1 * * 2'
 
+concurrency:
+  # One run per PR: a new push cancels the superseded one. Merge-queue and main runs are never cancelled mid-run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
