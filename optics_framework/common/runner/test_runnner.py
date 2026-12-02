@@ -52,7 +52,7 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, check_in_dry_run, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import bind_params, dry_run_check, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
@@ -1025,6 +1025,7 @@ class TestRunner(Runner):
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+        check = dry_run_check(method, written, self.elements)
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
@@ -1039,12 +1040,13 @@ class TestRunner(Runner):
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
-        check_in_dry_run(method, self._check_params(keyword_node.name, method, written), self.elements)
+        self._check_params(keyword_node.name, method, written)
+        check()
 
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> Any:
+    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
         """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
         positional, keywords = step_arguments(method, params, self.elements)
-        return bind_params(name, method, positional, keywords)
+        bind_params(name, method, positional, keywords)
 
     async def _dry_run_module(
         self,

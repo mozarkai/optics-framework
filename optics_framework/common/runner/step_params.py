@@ -20,13 +20,13 @@ def readable_signature(method: Callable) -> Optional[inspect.Signature]:
         return None
 
 
-def bind_params(name: str, method: Callable, positional: List[Any], keywords: Dict[str, Any]) -> Optional[inspect.BoundArguments]:
+def bind_params(name: str, method: Callable, positional: List[Any], keywords: Dict[str, Any]) -> None:
     """Refuse params the keyword cannot take, before it runs, instead of a TypeError from inside it."""
     signature = readable_signature(method)
     if signature is None:
-        return None
+        return
     try:
-        return signature.bind(*positional, **keywords)
+        signature.bind(*positional, **keywords)
     except TypeError as e:
         raise OpticsError(
             Code.E0403, message=f"{name} cannot take these params: {e}", hint=f"Run 'optics list {name}' to see its params."
@@ -251,13 +251,19 @@ def checked_in_dry_run(param: str, check: Callable[[Any, Any], None]) -> Callabl
     return decorator
 
 
-def check_in_dry_run(method: Callable, bound: Optional[inspect.BoundArguments], elements: Any) -> None:
-    """Run the keyword's ``checked_in_dry_run`` check on its bound value, unless the dry run only stands in for that value."""
+def dry_run_check(method: Any, params: List[Any], elements: Any) -> Callable[[], None]:
+    """The keyword's ``checked_in_dry_run`` check on the value its params hold before the step defines its own names."""
     param, check = getattr(method, "_dry_run_check", (None, None))
-    value = bound.arguments.get(param) if bound is not None and param else None
-    if check is None or value is None or _dry_run_placeholder(value, elements):
-        return
-    check(method.__self__, value)
+    signature = readable_signature(method) if check is not None else None
+    try:
+        positional, keywords = step_arguments(method, params, elements)
+        value = signature.bind(*positional, **keywords).arguments.get(param) if signature is not None else None
+    except (OpticsError, TypeError):
+        # The step fails on these params anyway, after it defines its names.
+        return lambda: None
+    if value is None or _dry_run_placeholder(value, elements):
+        return lambda: None
+    return lambda: check(method.__self__, value)
 
 
 def _dry_run_placeholder(value: Any, elements: Any) -> bool:
