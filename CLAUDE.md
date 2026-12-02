@@ -305,7 +305,7 @@ When a change breaks a test, either the test found a regression (fix the code) o
 - **Async re-entrancy.** `ExecutionEngine.execute` must run inside `asyncio.run(...)` via `BaseRunner.run`. `PytestRunner` (`test_runnner.py:1203`) uses `queue_event_sync` (`:134`), which runs each subscriber in its own `asyncio.run`, on a worker thread when `pytest.main` runs inside the batch's loop; don't mix the two paths.
 - **`Session` mutates the passed-in `Config`** (`json_path`, `execution_output_path`); don't share a `Config` across sessions.
 - **Truncated JUnit XML on long runs** → raise `OPTICS_EVENT_DRAIN_TIMEOUT_S` (default `2.0`) before debugging logic.
-- **`Invoke API` registers what a call sends or gets as a session secret** (`_remember_secrets`): secret-named `${name}`s and extracts, secret-looking fields at any depth, and cookies; a value the server chooses only from `LEARNED_SECRET_MIN_LENGTH` characters.
+- **A secret `Invoke API` learns is masked wherever its text appears.** What the test names secret (a secret-named `${name}` or extract) counts from 4 characters; a value only guessed from a secret-looking key needs that key itself, 8 characters and more than plain words, because `key`, `token` and `auth` also name ordinary fields.
 - **Robot Framework is optional.** Don't hard-import `robot.api`; mirror the try/except in `optics.py`.
 - **Stubbed source methods hide strategies.** `LocatorStrategy._is_method_implemented` (`strategies.py:135`) excludes a source whose method only raises `NotImplementedError`, so a badly stubbed source silently drops out.
 - **Two test trees.** `tests/units/` and `tests/integration/` run under one `pytest` (`testpaths = ["tests"]`). Markers: `white_box`, `black_box`, `hybrid`, `generate`.

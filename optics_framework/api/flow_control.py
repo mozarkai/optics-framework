@@ -14,7 +14,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, holding_logs_for_secret, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
@@ -1109,7 +1109,7 @@ class FlowControl:
         resolved_headers = self._resolve_placeholders(headers)
 
         body = self._resolve_placeholders(api_def.request.body)
-        self._remember_secrets(self._sent_secrets(resolved_headers, body), MIN_SECRET_LENGTH)
+        self._remember_secrets(self._sent_secrets(resolved_headers, body), self.LEARNED_SECRET_MIN_LENGTH)
         return full_url, resolved_headers, body
 
     def _resolve_placeholders(self, data: Any) -> Any:
@@ -1172,40 +1172,63 @@ class FlowControl:
             internal_logger.error(f"API request to {url} failed: {e}")
             raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
 
-    # Shorter values the server chooses, such as "true", would mask every later "true".
+    # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
     LEARNED_SECRET_MIN_LENGTH = 8
     AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
+    # A word or phrase under a secret-looking key ("key": "environment") names a thing; a credential mixes in digits, symbols or case.
+    PLAIN_WORDS = re.compile(r"(?:[A-Z]?[a-z]+|[A-Z]+)(?:[ ._-](?:[A-Z]?[a-z]+|[A-Z]+))*")
+
+    @staticmethod
+    def _scalar_text(value: Any) -> Optional[str]:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+        return None
 
     @staticmethod
     def _secret_texts(value: Any, secret: bool = False) -> set[str]:
-        """Each text or number under a secret-looking name or parent; a ``Bearer <token>`` also yields the token alone."""
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            value = str(value)
+        """Each value whose own key reads as a secret, unless it is plain words; a ``Bearer <token>`` also yields the token."""
         if isinstance(value, dict):
-            return {text for key, item in value.items() for text in FlowControl._secret_texts(item, secret or is_secret_name(str(key)))}
+            return {text for key, item in value.items() for text in FlowControl._secret_texts(item, is_secret_name(str(key)))}
         if isinstance(value, list):
             return {text for item in value for text in FlowControl._secret_texts(item, secret)}
-        if not (secret and isinstance(value, str)):
+        text = FlowControl._scalar_text(value)
+        if not secret or text is None or FlowControl.PLAIN_WORDS.fullmatch(text.strip()):
             return set()
-        scheme, _, credential = value.strip().partition(" ")
+        scheme, _, credential = text.strip().partition(" ")
         if scheme.lower() in FlowControl.AUTH_SCHEMES:
-            return {value, credential.strip()} if credential.strip() else set()
-        return {value}
+            return {text, credential.strip()} if credential.strip() else set()
+        return {text}
+
+    @staticmethod
+    def _named_texts(value: Any) -> set[str]:
+        """Every text and number in a value the test stores under a secret name."""
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            return {text for item in value for text in FlowControl._named_texts(item)}
+        text = FlowControl._scalar_text(value)
+        return set() if text is None else {text}
 
     @staticmethod
     def _sent_secrets(headers: dict, body: Any) -> set[str]:
-        """What a request sends under a secret-looking name, and its cookies."""
-        cookies = (text for name, value in headers.items() if name.lower() == "cookie" for pair in str(value).split(";") for text in FlowControl._cookie_value(pair))
-        return {*FlowControl._secret_texts(headers), *FlowControl._secret_texts(body), *cookies}
+        """What a request sends under a secret-looking key, and its cookies."""
+        found = {*FlowControl._secret_texts(headers), *FlowControl._secret_texts(body)}
+        for name, value in headers.items():
+            if name.lower() == "cookie":
+                for pair in str(value).split(";"):
+                    found |= FlowControl._cookie_value(pair)
+        return found
 
     @staticmethod
     def _cookie_value(pair: str) -> set[str]:
-        """A ``name=value`` cookie's value as sent, and without the quotes it may carry."""
+        """A cookie's value as sent, and without the quotes RFC 6265 allows."""
         value = pair.partition("=")[2].strip()
         return {value, value.strip('"')}
 
     def _received_secrets(self, response: requests.Response) -> set[str]:
-        """What a response holds under a secret-looking name, and each cookie it sets."""
+        """What a response holds under a secret-looking key, and each cookie it sets."""
         body = self._response_body(response)
         if isinstance(body, str) and "x-www-form-urlencoded" in response.headers.get("Content-Type", "").lower():
             fields: dict[str, list[str]] = {}
@@ -1213,14 +1236,15 @@ class FlowControl:
             for name, _, value in (pair.partition("=") for pair in body.split("&")):
                 fields.setdefault(unquote_plus(name), []).extend({value, unquote_plus(value)})
             body = fields
-        cookies = set()
+        found = {*self._secret_texts(dict(response.headers)), *self._secret_texts(body)}
         # The raw headers, since the cookie jar drops a cookie it refuses while its header still reaches the logs.
         for answer in (*getattr(response, "history", ()), response):
             raw = getattr(getattr(answer, "raw", None), "headers", None)
             set_cookies = raw.getlist("Set-Cookie") if hasattr(raw, "getlist") else [answer.headers.get("Set-Cookie", "")]
             # A folded line holds several cookies; an Expires date's comma yields a piece with no value.
-            cookies.update(text for header in set_cookies for piece in header.split(",") for text in self._cookie_value(piece.split(";", 1)[0]))
-        return {*self._secret_texts(dict(response.headers)), *self._secret_texts(body), *cookies}
+            for piece in (piece for header in set_cookies for piece in header.split(",")):
+                found |= self._cookie_value(piece.split(";", 1)[0])
+        return found
 
     @staticmethod
     def _read_quietly(data: Any, path: str) -> list[Any]:
@@ -1231,7 +1255,7 @@ class FlowControl:
             return []
 
     def _remember_secrets(self, values: set[str], min_length: int) -> None:
-        """Mask each value of at least ``min_length`` in later logs, also as Python and JSON escape it and as a URL carries it."""
+        """Mask each value in later logs, also as Python, JSON and a URL write it."""
         elements = self._get_or_create_session_elements()
         for value in values:
             if len(value) >= min_length:
@@ -1364,16 +1388,12 @@ class FlowControl:
 
     def _extract_values_from_response(self, response_data, extract_paths):
         """Extracts values from response data using specified paths."""
-        elements = self._get_or_create_session_elements()
         # Before any extract logs what it read, as an earlier one may hold a later one's value.
-        named = {text for name, path in extract_paths.items() if is_secret_name(name) for text in self._secret_texts(self._read_quietly(response_data, path), True)}
-        self._remember_secrets(named, self.LEARNED_SECRET_MIN_LENGTH)
+        for name, path in extract_paths.items():
+            if is_secret_name(name):
+                self._remember_secrets(self._named_texts(self._read_quietly(response_data, path)), MIN_SECRET_LENGTH)
         for element_name, path in extract_paths.items():
-            # A token is logged as it is stored; hold those lines until it is a known secret.
-            with holding_logs_for_secret(element_name):
-                self._extract_and_store_single_value(response_data, element_name, path)
-                learned = self._secret_texts(elements.get_element(element_name) or [], is_secret_name(element_name))
-                self._remember_secrets(learned, self.LEARNED_SECRET_MIN_LENGTH)
+            self._extract_and_store_single_value(response_data, element_name, path)
 
     def _extract_and_store_single_value(self, response_data, element_name: str, path: str):
         """Extracts a single value and stores it in session elements."""
