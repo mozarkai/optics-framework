@@ -336,13 +336,15 @@ class ScriptedModel(LLMInterface):
 
 
 class PhoneBuilder:
-    """The builder a session gives the API classes, over ``phone``'s driver and element source. An ``llm`` that is an
-    exception is what building the LLM raises."""
+    """The builder a session gives the API classes, over ``phone``'s driver and element source, and a ``second``
+    phone's after them, as a session with two drivers enabled. An ``llm`` that is an exception is what building the LLM
+    raises."""
 
-    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False):
-        driver = PhoneDriver(phone)
+    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, second=None):
+        drivers = [PhoneDriver(each) for each in (phone, *([second] if second else []))]
         self.session_config, self.event_sdk, self.session = config, None, None
-        self._driver, self._source = InstanceFallback([driver]), InstanceFallback([(PhoneCamera if camera else PhoneSource)(phone, driver)])
+        self._driver = InstanceFallback(drivers)
+        self._source = InstanceFallback([(PhoneCamera if camera else PhoneSource)(d.phone, d) for d in drivers])
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
         self._ocr = InstanceFallback([PhoneOCR(phone)]) if ocr else None
         self._images = InstanceFallback([PhoneImages(phone)]) if images else None
@@ -375,10 +377,12 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False):
-    """The keywords of a session on ``phone``, built by build_keywords as every entry point builds them."""
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None):
+    """The keywords of a session on ``phone``, and on a ``second`` phone's driver too, built by build_keywords as every
+    entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera), modules=ModuleData(modules=modules or {}),
+    builder = PhoneBuilder(phone, config, llm, ocr, images, camera, second)
+    session = SimpleNamespace(optics=builder, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     return build_keywords(session)
 

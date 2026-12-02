@@ -177,6 +177,14 @@ class TestDragElement:
         assert (missed.value.code, missed.value.message) == (Code.E0201, f"'{missing}' is not on the screen.")
         assert (phone.drags, model.prompts) == ([], [])
 
+    def test_a_target_that_another_driver_found_is_never_handed_to_the_driver_that_drags(self, keywords):
+        web = Phone([Node("Done", DONE)])
+        phone, action = keywords(Node("Groceries", GROCERIES), second=web)
+        with pytest.raises(OpticsError) as refused:
+            action.drag_element("Groceries", "Done")
+        assert (refused.value.code, refused.value.__cause__.code) == (Code.X0201, Code.E0401)
+        assert (phone.drags, web.drags) == ([], [])
+
     # While the list loads, Done shows higher up and Groceries not at all; the camera sees Groceries on a later frame.
     LOADING = (Node("Done", (50, 40)),)
 
