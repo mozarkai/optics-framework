@@ -153,7 +153,7 @@ def test_final_screen_error_detection_ignores_hidden_web_text(tmp_path, show_err
         "error_code,match_string,description,severity\n"
         "TITLE,Service offline,Page title,high\n"
         "HIDDEN,Session expired,Hidden dialog,high\n"
-        "LOCKED,Account locked,Account dialog,high\n",
+        "LOCKED,Account  locked,Account dialog,high\n",
         encoding="utf-8",
     )
 

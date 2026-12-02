@@ -109,12 +109,13 @@ def detect_errors_in_text(
     triggered the match, or ``"code"`` when only the ``error_code`` substring
     was present.
     """
-    searchable_lower = searchable.lower()
+    searchable_lower = " ".join(searchable.lower().split())
     matched: List[Dict] = []
     for code, meta in error_definitions.items():
         match_string = meta.get("match_string", "")
+        comparison = " ".join(match_string.lower().split())
         matched_on: Optional[str] = None
-        if match_string and match_string.lower() in searchable_lower:
+        if comparison and comparison in searchable_lower:
             matched_on = "match_string"
         elif code and code.lower() in searchable_lower:
             matched_on = "code"
