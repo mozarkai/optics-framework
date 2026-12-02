@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
 from appium import webdriver
@@ -2297,28 +2297,27 @@ class Appium(DriverInterface):
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
 
     # the Appium server holds the session, so any process that reaches the same server can attach to it
-    supports_session_migration = True
+    supports_session_migration: ClassVar[bool] = True
     REATTACH_HANDLE = "reattach_handle"
 
-    def get_reattach_params(self) -> Dict[str, Any]:
+    def get_reattach_params(self) -> dict[str, Any]:
         session_id = self.get_session_id()
         if not session_id:
             raise OpticsError(Code.E0101, message="There is no live Appium session to hand over.")
         # the server URL stays in the session's driver config: it can carry credentials, and the handle is enough
         return {self.REATTACH_HANDLE: session_id}
 
-    def reattach(self, params: Dict[str, Any]) -> str:
+    def reattach(self, params: dict[str, Any]) -> str:
         session_id = params.get(self.REATTACH_HANDLE)
         if not isinstance(session_id, str) or not session_id:
             raise OpticsError(Code.E0104, message=f"Reattach needs the '{self.REATTACH_HANDLE}' of a live Appium session.")
         held = self.get_session_id()
-        if held == session_id:
-            return session_id
-        if held:
+        if held and held != session_id:
             # attaching quits the session this driver holds, which may be the one a test is still running on
             raise OpticsError(Code.E0102, message=f"This driver still holds Appium session {held}; detach it first.")
-        self.attach_to_session(session_id, executor_url=self.appium_server_url)
-        # attaching sends nothing to the server, so ask it whether the session still lives before taking it on
+        if held != session_id:
+            self.attach_to_session(session_id, executor_url=self.appium_server_url)
+        # neither attaching nor a held id asks the server, and a held session may have hit its newCommandTimeout
         if not self._is_session_alive():
             self.driver = None
             raise OpticsError(

@@ -1,4 +1,3 @@
-"""A live Appium session moves to another driver through the reattach contract, and a reattach never starts a new one."""
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException
 
@@ -51,6 +50,17 @@ def test_a_driver_holding_another_session_refuses_to_reattach_and_keeps_it(monke
     assert err.value.code == Code.E0102
     assert (driver.get_session_id(), server.commands("quit")) == ("session-1", [])
     assert driver.reattach({"reattach_handle": "session-1"}) == "session-1"
+
+
+def test_a_held_session_the_server_has_dropped_is_not_taken_back(monkeypatch):
+    server = AppiumServer()
+    driver = started_driver(monkeypatch, server, ANDROID)
+    server.answers["get_window_size"] = InvalidSessionIdException("A session is either terminated or not started")
+
+    with pytest.raises(OpticsError) as err:
+        driver.reattach({"reattach_handle": "session-1"})
+
+    assert (err.value.code, driver.get_session_id()) == (Code.E0102, None)
 
 
 def test_a_driver_with_no_session_has_nothing_to_hand_over(monkeypatch):
