@@ -80,6 +80,13 @@ class TestEvaluate:
         with pytest.raises(OpticsError):
             flow_control.evaluate("${result}", expr)
 
+    @pytest.mark.parametrize("expr", ["${ num } + 1", "${num } + 1", "${ num} + 1"])
+    def test_spaces_inside_the_braces_still_name_the_variable(self, flow_control, expr):
+        """Condition and the runner's own forms all strip the name, so an expression reads the same reference."""
+        flow_control.session.elements.add_element("num", "5")
+        flow_control.evaluate("${total}", expr)
+        assert flow_control.session.elements.get_first("total") == "6"
+
 
 class TestReadData:
     def test_json_single_object(self, tmp_path, flow_control):

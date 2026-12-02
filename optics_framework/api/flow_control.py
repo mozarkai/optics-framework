@@ -214,7 +214,7 @@ def _every_run_condition(pairs: List[Tuple[Optional[str], Any]]) -> Optional[str
 
 def _unknown_in_expression(ref: utils.VarRef, _expression: str) -> OpticsError:
     """What ``Evaluate`` raises for a ``${name}`` in its expression that has no value."""
-    return OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
+    return OpticsError(Code.E0702, message=f"Variable '{ref.name.strip()}' not found in elements.")
 
 
 def _unknown_in_query(ref: utils.VarRef, _query: str) -> OpticsError:
@@ -1092,7 +1092,8 @@ class FlowControl:
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
 
         def replace_var(ref: utils.VarRef) -> str:
-            value = runner_elements.get_first(ref.name)
+            var_name = ref.name.strip()
+            value = runner_elements.get_first(var_name)
             if value is None:
                 raise _unknown_in_expression(ref, param2)
             return str(value)
