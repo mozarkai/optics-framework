@@ -688,6 +688,9 @@ class ActionKeyword:
     def _heal_after_popup_check(
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None
     ) -> bool:
+        if isinstance(element, str) and utils.determine_element_type(element) == "Visual":
+            self._popup_before_self_heal(retry=not act_ran)
+            return False
         seed = screenshot_np
         if self._popup_before_self_heal(retry=not act_ran):
             seed = self._fresh_screenshot()
@@ -818,7 +821,8 @@ class ActionKeyword:
             if isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
-                self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+                for _ in range(count):
+                    self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
             else:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)

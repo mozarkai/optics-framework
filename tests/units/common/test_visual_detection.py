@@ -10,8 +10,9 @@ from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_keywo
 
 
 class FakeVisionModel:
-    def __init__(self, *responses):
+    def __init__(self, *responses, repeat_last=False):
         self.responses = list(responses)
+        self.repeat_last = repeat_last
         self.calls = []
 
     def generate_json(self, prompt, response_schema, images=None, system=None, *, temperature=None):
@@ -22,7 +23,7 @@ class FakeVisionModel:
             "system": system,
             "temperature": temperature,
         })
-        response = self.responses.pop(0)
+        response = self.responses[0] if self.repeat_last and len(self.responses) == 1 else self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
         return response
@@ -177,15 +178,30 @@ def test_press_element_uses_visual_coordinates_through_the_existing_action_path(
     assert len(model.calls) == 1
 
 
-def test_ambiguous_visual_action_does_not_use_ai_self_heal(tmp_path, monkeypatch):
-    model = FakeVisionModel({
+def test_press_element_repeats_visual_coordinate_presses_with_offsets_and_events(tmp_path):
+    model = FakeVisionModel(_found_box())
+    phone = Phone([Node("Pay", (30, 40))])
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+
+    action.press_element(
+        "visual:the blue Pay button", repeat="3", offset_x="2", offset_y="3", event_name="visual-pay"
+    )
+
+    assert phone.taps == [(32, 43)] * 3
+    assert phone.named == ["visual-pay"] * 3
+    assert len(model.calls) == 1
+
+
+def test_ambiguous_visual_action_does_not_use_ai_self_heal(tmp_path, monkeypatch, fake_time):
+    ambiguous = {
         "found": True,
         "ambiguous": True,
         "x_min": 0.1,
         "y_min": 0.1,
         "x_max": 0.5,
         "y_max": 0.5,
-    })
+    }
+    model = FakeVisionModel(ambiguous, repeat_last=True)
     phone = Phone([])
     action = phone_keywords(phone, tmp_path, llm=model).action_keyword
     heal_calls = []
@@ -197,6 +213,52 @@ def test_ambiguous_visual_action_does_not_use_ai_self_heal(tmp_path, monkeypatch
     assert caught.value.code == Code.E0201
     assert heal_calls == []
     assert phone.taps == []
+    assert len(model.calls) > 1
+    assert fake_time.now >= 5
+
+
+def test_failed_visual_action_does_not_use_ai_self_heal_but_keeps_popup_check(tmp_path, monkeypatch):
+    model = FakeVisionModel(_found_box())
+    phone = Phone([Node("Pay", (30, 40))])
+    action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+    heal_calls, popup_checks = [], []
+
+    def fail_press(*_args, **_kwargs):
+        raise OpticsError(Code.E0401, message="coordinate press failed")
+
+    monkeypatch.setattr(action.driver.instances[0], "press_coordinates", fail_press)
+    monkeypatch.setattr(action, "_ai_self_heal", lambda *args, **kwargs: heal_calls.append(args) or True)
+    monkeypatch.setattr(
+        action, "_popup_before_self_heal", lambda retry=True: popup_checks.append(retry) or False
+    )
+
+    with pytest.raises(OpticsError) as caught:
+        action.press_element("visual:the blue Pay button")
+
+    assert caught.value.code == Code.X0201
+    assert heal_calls == []
+    assert popup_checks == [False]
+    assert phone.taps == []
+
+
+def test_nonvisual_validate_screen_keeps_legacy_false_result_for_invalid_rule(tmp_path):
+    verifier = phone_keywords(Phone([]), tmp_path).verifier
+
+    assert verifier.validate_screen("Submit", timeout="1", rule="some") is False
+
+
+def test_nonvisual_visible_check_keeps_legacy_not_visible_result_after_lookup_error(tmp_path, monkeypatch):
+    verifier = phone_keywords(Phone([]), tmp_path).verifier
+
+    def fail_lookup(*_args, **_kwargs):
+        raise OpticsError(Code.E0801, message="non-visual lookup error")
+
+    monkeypatch.setattr(verifier, "_assert_common", fail_lookup)
+
+    with pytest.raises(OpticsError) as caught:
+        verifier.is_element("Submit", "visible", 1)
+
+    assert caught.value.code == Code.E0401
 
 
 def test_visual_action_preserves_provider_errors(tmp_path):
