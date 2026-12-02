@@ -7,6 +7,7 @@ import re
 import time
 from urllib.parse import urlparse, parse_qsl
 import os.path
+import threading
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
@@ -43,6 +44,14 @@ class _Gap:
 
     def __init__(self, detail: str) -> None:
         self.detail = detail
+
+
+def _invalid_expression(error: OpticsError) -> bool:
+    """A condition that is refused, unparsable, or names something it cannot see. A value of the wrong shape is not one."""
+    if error.code == Code.E0406:
+        return True
+    text = error.message
+    return text.startswith("Invalid expression") or "is not defined" in text
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1104,6 +1113,7 @@ class FlowControl:
         seconds = self._poll_seconds(timeout)
         self._require_repeatable(api_def)
         self._check_path(path)
+        self._check_condition(condition)
         response, attempts = self._poll_api(collection, api_def, path, condition, seconds)
         return self._response_record(response, attempts)
 
@@ -1151,6 +1161,9 @@ class FlowControl:
 
     def _poll_api(self, collection, api_def, path: str, condition: str, seconds: float) -> tuple[requests.Response, int]:
         """Send the call until it matches or the deadline passes. Returns the matching response and the attempts."""
+        # A missing ${name} is a step error. Resolving it on every attempt would hide it until the timeout
+        # and stop the fallback ladder from trying the next API.
+        url, headers, body = self._prepare_request_details(collection, api_def)
         started = time.monotonic()
         deadline = started + seconds
         attempts = 0
@@ -1162,11 +1175,9 @@ class FlowControl:
                 break
             attempts += 1
             try:
-                response = self._send_api(collection, api_def, self._request_timeout(seconds, deadline))
+                response = self._attempt_request(url, headers, body, api_def.request.method, seconds, deadline)
             except OpticsError as error:
                 last_error = error
-                last_value = _NOT_READY
-                last_detail = ""
             else:
                 matched, last_value, last_detail = self._matches(response, api_def, path, condition)
                 if matched:
@@ -1176,6 +1187,32 @@ class FlowControl:
             if self._wait_for_next_attempt(deadline):
                 break
         self._raise_unmet(api_def, path, condition, attempts, started, last_value, last_detail, last_error)
+
+    def _attempt_request(self, url, headers, body, method: str, seconds: float, deadline: float) -> requests.Response:
+        """One try. A single attempt uses the normal request timeout. A wait does not use a response that outlives it."""
+        if seconds == 0:
+            return self._execute_request(url, headers, body, method, _HTTP_TIMEOUT_S)
+        return self._execute_until(url, headers, body, method, deadline)
+
+    def _execute_until(self, url, headers, body, method: str, deadline: float) -> requests.Response:
+        """Send one request and ignore it when it is still running at the deadline. Invoke API does not use this."""
+        box: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                box["response"] = self._execute_request(url, headers, body, method, max(deadline - time.monotonic(), 0.1))
+            except Exception as exc:
+                box["error"] = exc
+            box["done"] = time.monotonic()
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(max(0.0, deadline - time.monotonic()))
+        if worker.is_alive() or box.get("done", deadline + 1) > deadline:
+            raise OpticsError(Code.E0401, message="The request did not finish before the timeout.")
+        if "error" in box:
+            raise box["error"]
+        return box["response"]
 
     def _request_timeout(self, seconds: float, deadline: float) -> float:
         """One request must not outlive the wait. A single attempt keeps the normal request timeout."""
@@ -1192,10 +1229,6 @@ class FlowControl:
         time.sleep(min(_API_POLL_S, remaining))
         return False
 
-    def _send_api(self, collection, api_def, timeout: float) -> requests.Response:
-        url, headers, body = self._prepare_request_details(collection, api_def)
-        return self._execute_request(url, headers, body, api_def.request.method, timeout)
-
     def _matches(self, response: requests.Response, api_def, path: str, condition: str) -> tuple[bool, Any, str]:
         """Whether this response is the one the step is waiting for, the value it saw, and a note when it has none."""
         status = self._status_gap(response, api_def)
@@ -1204,9 +1237,26 @@ class FlowControl:
         value = self._value_at(response, path)
         if isinstance(value, _Gap):
             return False, _NOT_READY, value.detail
-        if not expression.check_condition(condition, value):
+        if not self._condition_holds(condition, value):
             return False, value, ""
         return True, value, ""
+
+    def _check_condition(self, condition: str) -> None:
+        """Refuse a condition that cannot be parsed, before a request. Comparing an empty value is left for the wait."""
+        try:
+            expression.check_condition(condition, None)
+        except OpticsError as error:
+            if _invalid_expression(error):
+                raise
+
+    def _condition_holds(self, condition: str, value: Any) -> bool:
+        """True when the value matches. A value that cannot be compared yet does not, and the wait continues."""
+        try:
+            return bool(expression.check_condition(condition, value))
+        except OpticsError as error:
+            if _invalid_expression(error):
+                raise
+            return False
 
     def _status_gap(self, response: requests.Response, api_def) -> str | None:
         """A note when the status is not the one the definition requires. None when it is acceptable."""
@@ -1250,21 +1300,19 @@ class FlowControl:
         noun = "attempt" if attempts == 1 else "attempts"
         waited = time.monotonic() - started
         shown_wait = f"{waited:.1f}s" if waited < 10 else f"{waited:.0f}s"
-        if last_error is not None and last_value is _NOT_READY and not last_detail:
+        error_note = f" Last error: {mask_secrets(plain(last_error))}." if last_error is not None else ""
+        # The cause is left off. Its text still holds the raw URL, and summary would append it after masking.
+        if last_value is _NOT_READY and not last_detail:
             raise OpticsError(
                 Code.E0401,
-                message=(
-                    f"API '{api_def.name}' could not be reached after {attempts} {noun} in {shown_wait}. "
-                    f"Last error: {mask_secrets(plain(last_error))}."
-                ),
+                message=f"API '{api_def.name}' could not be reached after {attempts} {noun} in {shown_wait}.{error_note}",
                 hint="Check the base URL and that the host is up, or raise timeout=.",
-                cause=last_error,
             )
         raise OpticsError(
             Code.X0401,
             message=(
                 f"API '{api_def.name}' did not match {path} with {condition} "
-                f"after {attempts} {noun} in {shown_wait}. Last value: {self._last_seen(last_value, last_detail)}."
+                f"after {attempts} {noun} in {shown_wait}. Last value: {self._last_seen(last_value, last_detail)}.{error_note}"
             ),
             hint="Raise timeout=, or change the condition to the value the API returns while it is not ready.",
         )
@@ -1480,6 +1528,9 @@ class FlowControl:
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
+        # A status check has nothing to read from the body. Text and empty responses stay valid.
+        if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
+            return
         response_data = self._parse_response_json(response)
         if response_data is None:
             return

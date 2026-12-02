@@ -1,6 +1,7 @@
 """Assert API waits for a response, and it does not repeat a request that would write a new row."""
 import json
 import threading
+import time
 import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -30,6 +31,11 @@ Repeat Safe Write,Assert API,shop.again,$.ready,$ == 'yes',timeout=5
 Create Is Not Repeated,Assert API,shop.once_only,$.ready,$ == 'yes',timeout=5
 Bad Timeout,Assert API,shop.unused,$.status,$ == 'shipped',timeout=later
 Bad Path,Assert API,shop.unused,$.[,$ == 'shipped',timeout=5
+Bad Expression,Assert API,shop.unused,$.status,$$$,timeout=5
+Text Is Ready,Assert API,shop.ready,$,$ == 'ready',timeout=5
+Count Becomes Positive,Assert API,shop.count,$.count,$ > 0,timeout=5
+Use The Next API,Assert API,${api_choice},$,$ == 'ready',timeout=5
+Slow Answer,Assert API,shop.slow,$.status,$ == 'shipped',timeout=1
 """
 
 _CASES = """\
@@ -41,6 +47,11 @@ Repeat a safe write,Repeat Safe Write
 A create is not repeated,Create Is Not Repeated
 Bad timeout,Bad Timeout
 Bad path,Bad Path
+Bad expression,Bad Expression
+Text is ready,Text Is Ready
+Count becomes positive,Count Becomes Positive
+Use the next API,Use The Next API
+Slow answer,Slow Answer
 """
 
 
@@ -102,26 +113,73 @@ api:
           endpoint: /unused
           request:
             method: GET
+        missing:
+          name: Missing
+          endpoint: /need/${{absent}}
+          request:
+            method: GET
+        ready:
+          name: Ready
+          endpoint: /ready
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
+        count:
+          name: Count
+          endpoint: /count
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
+        slow:
+          name: Slow
+          endpoint: /slow
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
 """
 
 
 class _Shop(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - the stdlib server calls this name
         self.server.calls.append(("GET", self.path))
-        if self.path == "/pending" or self.path == "/once":
+        if self.path in ("/pending", "/once"):
             self._reply(200, {"status": "pending"})
+        elif self.path == "/ready":
+            self._raw(200, b"ready", "text/plain")
+        elif self.path == "/count":
+            self._count()
+        elif self.path == "/slow":
+            self._slow()
+        elif self.path.startswith("/orders/"):
+            self._order()
+        else:
+            self._reply(404, {"status": "missing"})
+
+    def _count(self) -> None:
+        self.server.counts += 1
+        value = None if self.server.counts < 3 else 1
+        self._reply(200, {"count": value})
+
+    def _slow(self) -> None:
+        for _ in range(40):
+            time.sleep(0.1)
+        try:
+            self._reply(200, {"status": "shipped"})
+        except OSError:
             return
-        if self.path.startswith("/orders/"):
-            self.server.order_gets += 1
-            seen = self.server.order_gets
-            if seen == 1:
-                self._reply(404, {"status": "missing"})
-            elif seen == 2:
-                self._reply(200, {"status": "pending"})
-            else:
-                self._reply(200, {"status": "shipped"})
-            return
-        self._reply(404, {"status": "missing"})
+
+    def _order(self) -> None:
+        self.server.order_gets += 1
+        seen = self.server.order_gets
+        if seen == 1:
+            self._reply(404, {"status": "missing"})
+        elif seen == 2:
+            self._reply(200, {"status": "pending"})
+        else:
+            self._reply(200, {"status": "shipped"})
 
     def do_POST(self):  # noqa: N802 - the stdlib server calls this name
         length = int(self.headers.get("Content-Length", "0") or 0)
@@ -138,9 +196,11 @@ class _Shop(BaseHTTPRequestHandler):
         self._reply(200, {"ready": "yes"})
 
     def _reply(self, status: int, body: dict) -> None:
-        raw = json.dumps(body).encode()
+        self._raw(status, json.dumps(body).encode(), "application/json")
+
+    def _raw(self, status: int, raw: bytes, content_type: str) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -156,6 +216,7 @@ def _project(tmp_path, port: int) -> None:
     (tmp_path / "apis.yaml").write_text(_api_yaml(port))
     (tmp_path / "modules" / "modules.csv").write_text(_MODULES)
     (tmp_path / "test_cases" / "test_cases.csv").write_text(_CASES)
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\napi_choice,shop.missing\napi_choice,shop.ready\n")
 
 
 def _cases(tmp_path) -> dict[str, ET.Element]:
@@ -177,7 +238,7 @@ def _step(case: ET.Element, name: str) -> ET.Element:
 @pytest.mark.black_box
 def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
-    server.calls, server.order_gets, server.again = [], 0, 0
+    server.calls, server.order_gets, server.again, server.counts = [], 0, 0, 0
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         _project(tmp_path, server.server_port)
@@ -218,6 +279,19 @@ def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(t
         bad_path = _step(cases["Bad path"], "Assert API")
         assert (cases["Bad path"].get("status"), bad_path.get("code")) == ("FAIL", "E0403")
         assert "not valid" in bad_path.get("message", "")
+        bad_expression = _step(cases["Bad expression"], "Assert API")
+        assert (cases["Bad expression"].get("status"), bad_expression.get("code")) == ("FAIL", "E0403")
         assert _calls(server, "GET", "/unused") == 0
+
+        assert cases["Text is ready"].get("status") == "PASS"
+        assert cases["Count becomes positive"].get("status") == "PASS"
+        assert _calls(server, "GET", "/count") == 3
+        assert cases["Use the next API"].get("status") == "PASS"
+        assert _calls(server, "GET", "/ready") == 2
+        assert not any(path.startswith("/need") for _, path in server.calls)
+
+        slow = _step(cases["Slow answer"], "Assert API")
+        assert cases["Slow answer"].get("status") == "FAIL"
+        assert float(slow.get("elapsed")) < 3
     finally:
         server.shutdown()
