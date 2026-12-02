@@ -14,9 +14,10 @@ import json
 
 from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.error import OpticsError
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import categorize_test_cases, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -342,24 +343,36 @@ class RobotGenerator(TestFrameworkGenerator):
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
         popup = _popup_modules(modules, elements, config)
+        try:
+            suite_setup, suite_teardown, setup, teardown, tests = categorize_test_cases(test_cases)
+        except OpticsError as e:
+            # The CLI words a ValueError as the project's mistake, like the other things generate refuses.
+            raise ValueError(str(e)) from e
         code_parts = [
-            self._generate_header(),
+            self._generate_header(setup, teardown),
             self._generate_variables(elements, keys, config, popup),
-            self._generate_test_cases(test_cases),
-            self._generate_keywords(modules, keys, popup),
+            self._generate_test_cases(tests),
+            self._generate_keywords(modules, keys, popup, suite_setup, suite_teardown),
         ]
         return "\n".join(code_parts)
 
-    def _generate_header(self) -> str:
-        return "\n".join(
-            [
-                "*** Settings ***",
-                "Library    optics_framework.optics.Optics",
-                "Library    Collections",
-                "Library    optics_framework.common.utils",
-                "",
-            ]
+    def _generate_header(self, setup: Optional[Tuple[str, List[str]]], teardown: Optional[Tuple[str, List[str]]]) -> str:
+        # One session for the suite, as the runner keeps one for the run: a test sees what the suite setup opened.
+        lines = [
+            "*** Settings ***",
+            "Library    optics_framework.optics.Optics",
+            "Library    Collections",
+            "Library    optics_framework.common.utils",
+            "Suite Setup    Setup Optics",
+            "Suite Teardown    Quit Optics",
+        ]
+        lines.extend(
+            f"{setting}    {_wrapper_cell(case[1])}"
+            for setting, case in (("Test Setup", setup), ("Test Teardown", teardown))
+            if case
         )
+        lines.append("")
+        return "\n".join(lines)
 
     def _transform_config_structure(self, config: Config) -> Dict[str, Any]:
         """Keep the config sections Optics setup reads, dropping empty optional ones."""
@@ -405,10 +418,11 @@ class RobotGenerator(TestFrameworkGenerator):
         lines = ["*** Test Cases ***"]
         for test_case_name, module_names in test_cases.items():
             lines.append(_robot_cell(str(test_case_name)))
-            lines.append("    [Setup]    Setup Optics")
             lines.extend(f"    {_robot_cell(str(module_name))}" for module_name in module_names)
-            lines.append("    [Teardown]    Quit Optics")
             lines.append("")
+        if not test_cases:
+            # Robot refuses a suite without tests, and the runner still runs the suite wrappers of such a project.
+            lines.extend(["Suite Lifecycle", "    [Setup]    NONE", "    [Teardown]    NONE", "    BuiltIn.No Operation", ""])
         return "\n".join(lines)
 
     def _resolve_params(self, params: list[str], keys: dict[str, str], method_name: str) -> list[str]:
@@ -424,7 +438,15 @@ class RobotGenerator(TestFrameworkGenerator):
         # The name part is an identifier, so the first "=" is the one Robot would split on.
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
-    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any]) -> str:
+    def _generate_keywords(
+        self,
+        modules: Modules,
+        keys: dict[str, str],
+        popup: Dict[str, Any],
+        suite_setup: Optional[Tuple[str, List[str]]],
+        suite_teardown: Optional[Tuple[str, List[str]]],
+    ) -> str:
+        # Robot runs every step of a teardown even after one fails, so Quit still ends the session.
         lines = [
             "*** Keywords ***",
             "Setup Optics",
@@ -432,8 +454,10 @@ class RobotGenerator(TestFrameworkGenerator):
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._popup_setup() if popup else []),
+            *(f"    {_robot_cell(str(module_name))}" for module_name in (suite_setup[1] if suite_setup else [])),
             "",
             "Quit Optics",
+            *(f"    {_robot_cell(str(module_name))}" for module_name in (suite_teardown[1] if suite_teardown else [])),
             "    Quit",
             "",
         ]
@@ -460,6 +484,17 @@ class RobotGenerator(TestFrameworkGenerator):
             "        END",
             "    END",
         ]
+
+
+def _wrapper_cell(module_names: List[str]) -> str:
+    """The Robot setting value that runs a wrapper case's modules in order; the readers drop a case without modules."""
+    # Run Keywords splits its keywords at a bare AND, so a module of that name is escaped.
+    cells = [r"\AND" if str(name) == "AND" else _robot_cell(str(name)) for name in module_names]
+    # A setting reads a lone NONE, in any case, as "no setup", so that module goes through Run Keywords too.
+    if len(cells) == 1 and cells[0].upper() != "NONE":
+        return cells[0]
+    # Named in full: a module may be called Run Keywords, and Robot would run that one instead.
+    return "BuiltIn.Run Keywords    " + "    AND    ".join(cells)
 
 
 class FileWriter:

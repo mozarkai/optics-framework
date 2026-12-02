@@ -129,6 +129,12 @@ class TestGenerateTestFile:
         assert "Verify Module" in code or "verify_module" in code
 
 
+    def test_two_suite_setups_are_refused_as_the_runner_refuses_them(self, csv_project):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nSuite Setup,Login Module\nApp Suite Setup,Verify Module\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="E0503.*'Suite Setup' and 'App Suite Setup'"):
+            generate_test_file(folder, framework="robot")
+
     def test_copies_input_templates(self, csv_project):
         templates = csv_project / "input_templates"
         templates.mkdir()
