@@ -203,3 +203,54 @@ def test_race_mode_propagates_contextvars_to_lane_threads():
         ctx_var.reset(tok)
 
     assert observed == ["caller_value"]
+
+
+def test_session_config_locate_mode_default_and_validation():
+    from optics_framework.common.expose_api import SessionConfig
+
+    assert SessionConfig().locate_mode == "ordered"
+    assert SessionConfig(locate_mode="race").locate_mode == "race"
+    with pytest.raises(ValidationError):
+        SessionConfig(locate_mode="invalid")  # type: ignore[arg-type]
+
+
+def test_race_mode_fallback_retries_vision_that_initially_missed():
+    native = _FakeNativeStrategy(_FakeSource(), delay_s=0.05, result="native_first")
+    vision = _FakeVisionStrategy(_FakeSource(), delay_s=0.01, result=None)
+
+    def _dynamic_locate(element: str, index: int = 0):
+        vision.calls += 1
+        time.sleep(0.01)
+        return ((42, 84), None) if vision.calls >= 2 else None
+
+    vision.locate = _dynamic_locate  # type: ignore[method-assign]
+    sm = _make_manager([native, vision], locate_mode="race")
+    results = list(sm.locate("RetryMe"))
+
+    assert [r.value for r in results] == ["native_first", (42, 84)]
+    assert vision.calls == 2
+
+
+def test_race_mode_serializes_same_driver_native_lookups_across_invocations():
+    shared_driver = object()
+    events: list[tuple[str, int]] = []
+    native = _FakeNativeStrategy(_FakeSource(shared_driver), delay_s=0.12, result=None, tracker=events)
+    vision = _FakeVisionStrategy(_FakeSource(shared_driver), delay_s=0.01, result=(9, 9))
+
+    sm = _make_manager([native, vision], locate_mode="race")
+    # First keyword returns quickly on vision while native is still in flight.
+    g1 = sm.locate("First")
+    assert next(g1).value == (9, 9)
+    g1.close()
+
+    # Second keyword starts immediately; its native lookup must wait for the first native call to end.
+    g2 = sm.locate("Second")
+    assert next(g2).value == (9, 9)
+    g2.close()
+
+    # Wait briefly for any in-flight native calls to finish so we can inspect the full trace.
+    time.sleep(0.30)
+    starts = [i for i, (ev, _) in enumerate(events) if ev == "start"]
+    ends = [i for i, (ev, _) in enumerate(events) if ev == "end"]
+    if len(starts) >= 2:
+        assert ends[0] < starts[1]

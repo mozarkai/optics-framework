@@ -5,6 +5,7 @@ from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 import inspect
 import queue
+import threading
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
@@ -807,6 +808,8 @@ class StrategyManager:
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
         self.locate_mode = locate_mode
+        self._driver_locks: dict[int, threading.Lock] = {}
+        self._driver_locks_guard = threading.Lock()
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
         self.screenshot_factory = ScreenshotFactory()
         self.pagesource_factory = PagesourceFactory()
@@ -1020,10 +1023,25 @@ class StrategyManager:
 
         return lanes if len(lanes) > 1 else None
 
+    def _get_driver_lock(self, element_source: Any) -> threading.Lock:
+        driver_key = id(getattr(element_source, "driver", element_source))
+        guard = getattr(self, "_driver_locks_guard", None)
+        if guard is None:
+            guard = threading.Lock()
+            self._driver_locks_guard = guard
+            self._driver_locks = {}
+        with guard:
+            lock = self._driver_locks.get(driver_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._driver_locks[driver_key] = lock
+            return lock
+
     def _run_race_lane(
         self,
         lane: list[tuple[int, Any]],
         out_q: queue.Queue[tuple[str, Any]],
+        cancel_event: threading.Event,
         effective_element: str,
         element_type: str,
         use_aoi: bool,
@@ -1032,14 +1050,20 @@ class StrategyManager:
     ) -> None:
         try:
             for prio, strategy in lane:
+                if cancel_event.is_set():
+                    return
                 execution_logger.debug(
                     f"Trying strategy (race): {type(strategy).__name__} for element: {effective_element}"
                 )
+                lock_ctx = nullcontext() if _is_vision(strategy) else self._get_driver_lock(strategy.element_source)
                 try:
-                    res = self._try_strategy_locate(
-                        strategy, effective_element, element_type, use_aoi,
-                        aoi_x, aoi_y, aoi_width, aoi_height, index,
-                    )
+                    with lock_ctx:
+                        if cancel_event.is_set():
+                            return
+                        res = self._try_strategy_locate(
+                            strategy, effective_element, element_type, use_aoi,
+                            aoi_x, aoi_y, aoi_width, aoi_height, index,
+                        )
                 except Exception as exc:
                     out_q.put(("error", (prio, strategy, exc)))
                     try:
@@ -1118,6 +1142,7 @@ class StrategyManager:
         element_type: str, text_only: bool, use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
     ) -> Generator[LocateResult, None, None]:
         out_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        cancel_event = threading.Event()
         executor = ThreadPoolExecutor(max_workers=len(lanes))
         try:
             for lane in lanes:
@@ -1125,7 +1150,7 @@ class StrategyManager:
                 executor.submit(
                     ctx.run,
                     self._run_race_lane,
-                    lane, out_q, effective_element, element_type, use_aoi,
+                    lane, out_q, cancel_event, effective_element, element_type, use_aoi,
                     aoi_x, aoi_y, aoi_width, aoi_height, index,
                 )
 
@@ -1151,18 +1176,21 @@ class StrategyManager:
                 return
 
             pending_results = self._drain_remaining_lanes(out_q, remaining_lanes, winner_prio, errors_by_prio)
-            for prio in sorted(pending_results):
-                strategy, res = pending_results[prio]
-                if not _is_vision(strategy):
-                    yield res
-                    continue
-                fresh = self._refresh_vision_fallback(
-                    strategy, effective_element, element_type, use_aoi,
-                    aoi_x, aoi_y, aoi_width, aoi_height, index,
-                )
-                if fresh is not None:
-                    yield fresh
+            all_eligible = sorted(
+                (prio, strategy) for lane in lanes for prio, strategy in lane if prio != winner_prio
+            )
+            for prio, strategy in all_eligible:
+                if _is_vision(strategy):
+                    fresh = self._refresh_vision_fallback(
+                        strategy, effective_element, element_type, use_aoi,
+                        aoi_x, aoi_y, aoi_width, aoi_height, index,
+                    )
+                    if fresh is not None:
+                        yield fresh
+                elif prio in pending_results:
+                    yield pending_results[prio][1]
         finally:
+            cancel_event.set()
             executor.shutdown(wait=False, cancel_futures=True)
 
     def only_vision_finds(self, element: str) -> bool:
