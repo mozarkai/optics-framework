@@ -1,5 +1,6 @@
 import functools
 import json
+import math
 import re
 import shlex
 import subprocess  # nosec
@@ -31,6 +32,7 @@ from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
 from selenium.webdriver.common.actions.action_builder import ActionBuilder  # type: ignore
 from selenium.webdriver.common.actions.pointer_input import PointerInput  # type: ignore
 from selenium.webdriver.common.actions import interaction  # type: ignore
+from selenium.webdriver.common.actions.mouse_button import MouseButton  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from optics_framework.common.driver_interface import DriverInterface
@@ -75,6 +77,9 @@ _CDP_EXECUTE = "opticsExecuteCdp"
 # A swipe drags the content with the finger, so on a desktop the wheel turns the other way from the swipe.
 _SWIPE_WHEEL = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}
 _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+MIN_FINGER_GAP_PX = 40
+_PINCH_DEFAULT_SPREAD = 0.4
+_PINCH_MS = 500
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
@@ -263,6 +268,26 @@ def _on_tv(method: Callable[..., Any]) -> Callable[..., Any]:
 
     wrapper._runs_on_tv = True  # type: ignore[attr-defined]
     return wrapper
+
+
+def _pinch_fingers(
+    center_x: int, center_y: int, direction: str, scale: float, spread: int | None, width: int, height: int
+) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]]:
+    """Start and end pixels of the two fingers on the horizontal line through the centre, kept inside the window."""
+    wide = min(int(spread if spread is not None else width * _PINCH_DEFAULT_SPREAD), width - 2)
+    ratio = scale if direction == "in" else 1 / scale
+    narrow = max(round(wide * ratio), MIN_FINGER_GAP_PX)
+    wide = min(max(wide, math.ceil(narrow / ratio)), width - 2)
+    half = (wide + 1) // 2
+    x = min(max(center_x, half), width - 1 - half)
+    y = min(max(center_y, 0), height - 1)
+
+    def fingers(gap: int) -> tuple[tuple[int, int], tuple[int, int]]:
+        left = x - gap // 2
+        return (left, y), (left + gap, y)
+
+    start, end = fingers(wide if direction == "in" else narrow), fingers(narrow if direction == "in" else wide)
+    return *start, *end
 
 
 def _wheel(driver: WebDriver, x: float, y: float, dx: float, dy: float) -> None:
@@ -1235,6 +1260,97 @@ class Appium(DriverInterface):
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         internal_logger.debug(f"Tapped at coordinates ({x}, {y})")
+
+    def _pointer_input(self, name: str = "pointer") -> PointerInput:
+        return PointerInput(interaction.POINTER_MOUSE if self._is_desktop() else interaction.POINTER_TOUCH, name)
+
+    def _perform_gesture(self, actions: ActionBuilder, what: str) -> None:
+        try:
+            actions.perform()
+        except WebDriverException as e:
+            try:
+                actions.clear_actions()
+            except WebDriverException as release_error:
+                internal_logger.warning(f"Could not release the pointer after a failed {what}: {release_error}")
+            raise OpticsError(Code.E0401, message=f"Failed to {what}", cause=e) from e
+
+    @supported_on(*POINTER)
+    def long_press_coordinates(
+        self, x: int, y: int, duration_ms: int = 1000, event_name: Optional[str] = None
+    ) -> None:
+        """Press at the screen coordinates, hold for duration_ms, release."""
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        pointer = self._pointer_input()
+        actions = ActionBuilder(driver, mouse=pointer, duration=0)
+        actions.pointer_action.move_to_location(x, y)
+        actions.pointer_action.pointer_down()
+        actions.pointer_action.pause(duration_ms / 1000)
+        actions.pointer_action.pointer_up()
+        self._perform_gesture(actions, f"long press at ({x}, {y})")
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug(f"Long pressed at coordinates ({x}, {y}) for {duration_ms} ms")
+
+    @supported_on(*POINTER)
+    def drag_coordinates(
+        self,
+        start_x: int,
+        start_y: int,
+        end_x: int,
+        end_y: int,
+        duration_ms: int = 800,
+        hold_ms: int = 500,
+        event_name: Optional[str] = None,
+    ) -> None:
+        """Press at the start, hold for hold_ms, move to the end over duration_ms, release."""
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        pointer = self._pointer_input()
+        actions = ActionBuilder(driver, mouse=pointer, duration=0)
+        actions.pointer_action.move_to_location(start_x, start_y)
+        actions.pointer_action.pointer_down()
+        if hold_ms > 0:
+            actions.pointer_action.pause(hold_ms / 1000)
+        pointer.create_pointer_move(duration=duration_ms, x=int(end_x), y=int(end_y), origin="viewport")
+        actions.pointer_action.pointer_up()
+        self._perform_gesture(actions, f"drag from ({start_x}, {start_y}) to ({end_x}, {end_y})")
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug(f"Dragged from ({start_x}, {start_y}) to ({end_x}, {end_y})")
+
+    @supported_on(*MOBILE)
+    def pinch_coordinates(
+        self,
+        center_x: int,
+        center_y: int,
+        direction: str,
+        scale: float,
+        spread: int | None = None,
+        event_name: Optional[str] = None,
+    ) -> None:
+        """Two fingers on the horizontal line through the centre move together ("in") or apart ("out")."""
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            window = driver.get_window_size()
+        except WebDriverException as e:
+            raise OpticsError(Code.E0401, message=f"Failed to pinch {direction} at ({center_x}, {center_y})", cause=e) from e
+        start1, start2, end1, end2 = _pinch_fingers(
+            int(center_x), int(center_y), direction, scale, spread, window["width"], window["height"]
+        )
+        finger1 = PointerInput(interaction.POINTER_TOUCH, "finger1")
+        actions = ActionBuilder(driver, mouse=finger1, duration=0)
+        finger2 = actions.add_pointer_input(interaction.POINTER_TOUCH, "finger2")
+        for finger, start, end in ((finger1, start1, end1), (finger2, start2, end2)):
+            finger.create_pointer_move(duration=0, x=start[0], y=start[1], origin="viewport")
+            finger.create_pointer_down(button=MouseButton.LEFT)
+            finger.create_pointer_move(duration=_PINCH_MS, x=end[0], y=end[1], origin="viewport")
+            finger.create_pointer_up(MouseButton.LEFT)
+        self._perform_gesture(actions, f"pinch {direction} at ({center_x}, {center_y})")
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug(f"Pinched {direction} at ({center_x}, {center_y}) from {start1}/{start2} to {end1}/{end2}")
 
     @supported_on(*POINTER)
     def swipe(
