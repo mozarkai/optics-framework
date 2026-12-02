@@ -368,6 +368,43 @@ class TestVisualGroundingStrategy:
             )
         assert caught.value.code == Code.E0801
 
+    @pytest.mark.parametrize("error_code", [Code.E0501, Code.E0801])
+    def test_invisible_visual_assertion_propagates_provider_and_configuration_errors(
+        self, tmp_path, error_code
+    ):
+        class BrokenModel(_GroundingModel):
+            def generate(self, *args, **kwargs):
+                raise OpticsError(error_code, message="visual provider unavailable")
+
+        phone = Phone([])
+        model = BrokenModel({"found": False, "bbox": None})
+        verifier = phone_keywords(phone, tmp_path, llm=model).verifier
+
+        with pytest.raises(OpticsError) as caught:
+            verifier.is_element("visual:the blue Pay button", "invisible", 0)
+
+        assert caught.value.code == error_code
+
+    def test_invisible_visual_assertion_accepts_a_valid_not_found_response(self, tmp_path):
+        phone = Phone([])
+        model = _GroundingModel({"found": False, "bbox": None})
+        verifier = phone_keywords(phone, tmp_path, llm=model).verifier
+
+        verifier.is_element("visual:the blue Pay button", "invisible", 0)
+
+        assert len(model.calls) == 1
+
+    def test_invisible_visual_assertion_propagates_invalid_locator_errors(self, tmp_path):
+        phone = Phone([])
+        model = _GroundingModel({"found": False, "bbox": None})
+        verifier = phone_keywords(phone, tmp_path, llm=model).verifier
+
+        with pytest.raises(OpticsError) as caught:
+            verifier.is_element("visual:", "invisible", 0)
+
+        assert caught.value.code == Code.E0205
+        assert model.calls == []
+
     @pytest.mark.parametrize(
         "locator",
         ["visual:the blue Pay button", "  visual:the blue Pay button  "],
