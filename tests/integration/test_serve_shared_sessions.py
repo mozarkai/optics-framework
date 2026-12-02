@@ -1,9 +1,9 @@
 """Journeys of `optics serve` processes that share their sessions through one store, driving a real Chrome."""
 
 import base64
-import contextlib
 import functools
 import os
+import re
 import shutil
 import secrets
 import signal
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -50,10 +51,12 @@ class Server:
         env.pop("OPTICS_API_TOKEN", None)
         env.pop("OPTICS_SESSION_TRANSFER_KEY", None)
         env.update(credentials)
-        self.process = subprocess.Popen(
-            [OPTICS, "serve", "--port", str(self.port), "--session-store", str(store), *extra],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=OWN_GROUP,
-        )
+        self.access_log = store.parent / f"serve-{self.port}.log"
+        with self.access_log.open("w") as log:
+            self.process = subprocess.Popen(
+                [OPTICS, "serve", "--port", str(self.port), "--session-store", str(store), *extra],
+                env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=OWN_GROUP,
+            )
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60)
         if "OPTICS_API_TOKEN" in credentials:
             self.http.headers["Authorization"] = f"Bearer {credentials['OPTICS_API_TOKEN']}"
@@ -114,23 +117,25 @@ def servers(tmp_path):
     for server in started:
         server.http.close()
         if server.process.poll() is None:
+            server.stop()
+
+
+def _crash_during_streamed_step(server: Server, observer: Server, sid: str) -> None:
+    with observer.http.stream("GET", f"/v1/sessions/{sid}/events") as events, ThreadPoolExecutor(1) as pool:
+        events.raise_for_status()
+        assert server.http.post(f"/v1/sessions/{sid}/migrate").status_code == 409
+        action = pool.submit(server.run, sid, "Sleep", "60")
+        try:
+            for line in events.iter_lines():
+                assert not action.done(), "the subscriber must see the start before the action returns"
+                if "Starting keyword: Sleep" in line:
+                    break
+            else:
+                pytest.fail("event stream closed before the command started")
+        finally:
             server.kill()
-
-
-def _send_and_crash_while_it_runs(server: Server, session_id: str, *step: str) -> None:
-    """Send a step, wait until the session's events say it runs, then kill the server mid-step."""
-    def send() -> None:
-        with contextlib.suppress(httpx.TransportError):
-            server.run(session_id, *step)
-
-    threading.Thread(target=send, daemon=True).start()
-    _wait_until_it_runs(server, session_id, step[0])
-    server.kill()
-
-
-def _wait_until_it_runs(server: Server, session_id: str, keyword: str) -> None:
-    with server.http.stream("GET", f"/v1/sessions/{session_id}/events") as events:
-        next(line for line in events.iter_lines() if f"Starting keyword: {keyword}" in line)
+        with pytest.raises(httpx.TransportError):
+            action.result(timeout=10)
 
 
 def _wait_for_page_text(chromedriver: str, webdriver_id: str, text: str) -> None:
@@ -164,8 +169,8 @@ def test_a_session_moves_between_servers_and_survives_a_restart_and_a_crash(serv
     refused = b.run(session, "Launch Other App", "file:///etc/hosts")
     assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "E0501"), "a taken-up session is still a remote caller's"
 
-    _send_and_crash_while_it_runs(b, session, "Sleep", "60")
     restarted = servers()
+    _crash_during_streamed_step(b, restarted, session)
     taken_up = restarted.run(session, "Enter Text", "css=input[aria-label^='Last']", "Lovelace")
     assert taken_up.status_code == 200, "a crashed server holds the session only until its lease runs out"
     assert restarted.run(session, "Get Text", "css=#typed").json()["data"]["result"] == "/Ada/Lovelace"
@@ -188,15 +193,15 @@ def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, 
         "Hold,Sleep,5\n"
     )
     assert a.http.put(f"/v1/sessions/{session}/modules", json={"modules_csv": hold}).status_code == 200
-    holding = threading.Thread(target=b.run, args=(session, "Execute Module", "Hold"))
-    holding.start()
-    _wait_for_page_text(server_url, browser, "/held/")
-    b.process.send_signal(signal.SIGSTOP)
-
-    assert a.run(session, "Evaluate", "${written}", "1 + 1").status_code == 200
-    b.process.send_signal(signal.SIGCONT)
-    holding.join(timeout=60)
-    assert not holding.is_alive()
+    with ThreadPoolExecutor(1) as pool:
+        holding = pool.submit(b.run, session, "Execute Module", "Hold")
+        _wait_for_page_text(server_url, browser, "/held/")
+        b.process.send_signal(signal.SIGSTOP)
+        try:
+            assert a.run(session, "Evaluate", "${written}", "1 + 1").status_code == 200
+        finally:
+            b.process.send_signal(signal.SIGCONT)
+        assert holding.result(timeout=60).status_code == 409
 
     for server in (a, b):
         variables = server.http.get(f"/v1/sessions/{session}/variables").json()["variables"]
@@ -210,11 +215,21 @@ def test_every_worker_serves_every_session(servers, server_url, site):  # noqa: 
     server.http.headers["Connection"] = "close"
     session = server.start(server_url, f"{site}/fields.html")
 
-    answers = [server.run(session, "Evaluate", f"${{n{i}}}", f"{i} * 2").status_code for i in range(20)]
-
-    assert answers == [200] * 20
-    variables = server.http.get(f"/v1/sessions/{session}/variables").json()["variables"]
-    assert [variables[f"n{i}"] for i in range(20)] == [[str(i * 2)] for i in range(20)]
+    server.run(session, "Evaluate", "${answer}", "6 * 7").raise_for_status()
+    # Uvicorn logs the handling PID and request path together at the HTTP boundary.
+    path = f"/v1/sessions/{session}"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        reply = server.http.get(f"{path}/variables").raise_for_status()
+        assert reply.json()["variables"]["answer"] == ["42"]
+        lines = server.access_log.read_text(errors="replace")
+        writers = set(re.findall(rf'pid=(\d+).*"POST {path}/action HTTP', lines))
+        readers = set(re.findall(rf'pid=(\d+).*"GET {path}/variables HTTP', lines))
+        if writers and readers - writers:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("no second worker served the variable written by the first")
     assert server.http.delete(f"/v1/sessions/{session}/stop").status_code == 200
 
 
@@ -268,6 +283,15 @@ def test_an_idle_browser_moves_between_independent_stores_once(servers, server_u
         assert source.http.post(f"{path}/migrate").status_code == 409
         assert source.http.post(f"{path}/export").status_code == 409
 
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        idle = source.http.post(f"{path}/export")
+        if idle.status_code != 409:
+            idle.raise_for_status()
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the server did not release the disconnected stream")
     source.run(sid, "Evaluate", "${saved}", "40 + 2").raise_for_status()
     exported = source.http.post(f"{path}/export").raise_for_status().json()
     image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7V8AAAAASUVORK5CYII="
