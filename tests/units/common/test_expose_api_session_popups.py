@@ -18,11 +18,11 @@ def _start(monkeypatch, **fields):
         captured["config"] = config
         return "session-1"
 
-    async def launch_app(session_id, request):
+    async def launch_app(session_id):
         return SimpleNamespace(data={"result": "driver-1"})
 
     monkeypatch.setattr(expose_api.session_manager, "create_session", create_session)
-    monkeypatch.setattr(expose_api, "execute_keyword", launch_app)
+    monkeypatch.setattr(expose_api, "_launch_new_session", launch_app)
     monkeypatch.setattr(expose_api, "reconfigure_logging", lambda config: None)
     asyncio.run(expose_api.create_session(SessionConfig(**fields)))
     return captured["config"]
@@ -107,11 +107,11 @@ def test_a_session_started_with_modules_and_elements_can_run_them(monkeypatch):
         captured.update(kwargs)
         return "session-1"
 
-    async def launch_app(session_id, request):
+    async def launch_app(session_id):
         return SimpleNamespace(data={"result": "driver-1"})
 
     monkeypatch.setattr(expose_api.session_manager, "create_session", create_session)
-    monkeypatch.setattr(expose_api, "execute_keyword", launch_app)
+    monkeypatch.setattr(expose_api, "_launch_new_session", launch_app)
     monkeypatch.setattr(expose_api, "reconfigure_logging", lambda config: None)
     asyncio.run(expose_api.create_session(SessionConfig(modules_csv=MODULES_CSV, elements_csv=ELEMENTS_CSV)))
     assert captured["modules"].modules == {"Dismiss Rate Us": [("press element", ["${maybe_later}"])]}

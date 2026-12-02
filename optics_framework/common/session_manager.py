@@ -1,12 +1,13 @@
 import shutil
 import os
 import tempfile
+import threading
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
@@ -123,6 +124,11 @@ class Session:
                  error_definitions: Optional[ErrorDefinitions] = None):
         self.session_id = session_id
         self.caller_id: str | None = None
+        self._close_lock = threading.Lock()
+        self._closed = False
+        self._revoked = False
+        if _during_init is not None:
+            _during_init()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
@@ -174,6 +180,23 @@ class Session:
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
 
+    def mark_revoked(self) -> None:
+        """The caller's credential is gone. A start that has not answered yet must not return this id."""
+        with self._close_lock:
+            self._revoked = True
+
+    def was_revoked(self) -> bool:
+        with self._close_lock:
+            return self._revoked
+
+    def claim_close(self) -> bool:
+        """True for the one caller that may stop this session's driver and delete its files."""
+        with self._close_lock:
+            if self._closed:
+                return False
+            self._closed = True
+            return True
+
 
 class SessionManager(SessionHandler):
     """Manages sessions in memory for both local and hosted execution."""
@@ -193,7 +216,25 @@ class SessionManager(SessionHandler):
         # Insert only after caller_id is set, so another request cannot observe an unowned session.
         session = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
         session.caller_id = _owner.get()
-        self.sessions[session_id] = session
+        if _before_insert is not None:
+            _before_insert()
+        gate = _keep_published.get()
+        if gate is not None and not gate(session, False):
+            raise StartNotKept(session, False)
+
+        def insert() -> None:
+            self.sessions[session_id] = session
+
+        def retract() -> None:
+            self.sessions.pop(session_id, None)
+
+        if _publisher is None:
+            insert()
+        elif not _publisher(session.caller_id, insert, retract):
+            self.discard_unpublished(session)
+            raise SessionNotPublished
+        if gate is not None and not gate(session, True):
+            raise StartNotKept(session, True)
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
@@ -204,18 +245,19 @@ class SessionManager(SessionHandler):
         """Terminates a session and cleans up resources."""
         session: Session | None = self.sessions.pop(session_id, None)
         if session:
-            # Every fallback driver, not just the first that answers: a later one may have a browser open.
-            for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
-                try:
-                    driver.terminate()
-                except Exception as e:
-                    internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
-            try:
-                session.optics.close_element_sources()
-            except Exception as e:
-                internal_logger.warning("Failed to close the element sources: %s", e)
-            session.inline_templates.clear()
-        _release(session_id, getattr(session, "_session_dir", None))
+            _stop_session(session)
+        else:
+            _release(session_id, None)
+
+    def discard_unpublished(self, session: Session) -> None:
+        """Close a session that never became visible, or one retracted at publication."""
+        self.sessions.pop(session.session_id, None)
+        _stop_session(session)
+
+    def close_detached(self, session: Session) -> None:
+        """Close a session already removed from the registry. A second caller does not stop it again."""
+        self.sessions.pop(session.session_id, None)
+        _stop_session(session)
 
     def terminate_all(self) -> None:
         """Terminates every session; one session failing to close does not spare the rest."""
@@ -226,7 +268,71 @@ class SessionManager(SessionHandler):
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
 
 
+def _stop_session(session: Session) -> None:
+    """Close the drivers and files a session holds. The caller has already taken it out of the map."""
+    if not session.claim_close():
+        return
+    for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+        try:
+            driver.terminate()
+        except Exception as e:
+            internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+    try:
+        session.optics.close_element_sources()
+    except Exception as e:
+        internal_logger.warning("Failed to close the element sources: %s", e)
+    session.inline_templates.clear()
+    _release(session.session_id, session._session_dir)
+
+
+class SessionNotPublished(Exception):
+    """The caller's access ended before the session became visible."""
+
+
+class StartNotKept(Exception):
+    """The start was abandoned. The worker closes ``session``; it is published only when ``published`` is set."""
+
+    def __init__(self, session: Session, published: bool) -> None:
+        self.session = session
+        self.published = published
+
+
+_Publish = Callable[[str | None, Callable[[], None], Callable[[], None]], bool]
+_Gate = Callable[[Session, bool], bool]
+_during_init: Callable[[], None] | None = None
+_before_insert: Callable[[], None] | None = None
+_publisher: _Publish | None = None
 _owner: ContextVar[str | None] = ContextVar("optics_session_owner", default=None)
+_keep_published: ContextVar[_Gate | None] = ContextVar("optics_keep_published", default=None)
+
+
+def set_creation_hooks(
+    *, during_init: Callable[[], None] | None = None, before_insert: Callable[[], None] | None = None,
+) -> None:
+    """Block inside ``Session`` construction or just before it is inserted. Tests use this."""
+    global _during_init, _before_insert
+    _during_init = during_init
+    _before_insert = before_insert
+
+
+def clear_creation_hooks() -> None:
+    set_creation_hooks()
+
+
+@contextmanager
+def publishing(gate: _Gate):
+    """Let ``create_session`` ask ``gate`` whether this start still wants the session published."""
+    token = _keep_published.set(gate)
+    try:
+        yield
+    finally:
+        _keep_published.reset(token)
+
+
+def bind_publisher(publisher: _Publish | None) -> None:
+    """Gate insertion. Unset, a session is inserted as soon as it is built."""
+    global _publisher
+    _publisher = publisher
 
 
 @contextmanager

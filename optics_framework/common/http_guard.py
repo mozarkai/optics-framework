@@ -139,14 +139,28 @@ def auth_required() -> bool:
     return material.declared or material.invalid
 
 
+def _has_usable_credential(material) -> bool:
+    """A shared token, or at least one named key that has not expired. Invalid configuration is not usable."""
+    if material.invalid:
+        return False
+    if material.shared_digest is not None:
+        return True
+    return any(not _expired(key) for key in material.keys)
+
+
 def ensure_shared_configured() -> None:
-    """Stop ``optics serve`` before it listens when shared mode has no credential."""
-    if shared_mode() and not _load().declared:
+    """Stop ``optics serve`` before it listens when shared mode has no usable credential.
+
+    A declared file or variable is not enough: the file must be readable, the entries valid, and at
+    least one credential unexpired. Rotation after this check still happens on each request.
+    """
+    if shared_mode() and not _has_usable_credential(_load()):
         raise OpticsError(
             Code.E0501,
-            "OPTICS_SHARED is set but no API credential is configured.",
-            hint="Set OPTICS_API_KEYS to name:sha256:<hex> values from hash_token(), or set OPTICS_API_TOKEN. "
-            "Generate a token with new_token().",
+            "OPTICS_SHARED is set but no usable API credential is configured.",
+            hint="Set OPTICS_API_TOKEN, or OPTICS_API_KEYS / OPTICS_API_KEYS_FILE with at least one unexpired "
+            "name:sha256:<hex> entry from hash_token(). A missing file, an invalid entry, or only expired keys "
+            "does not count. Generate a token with new_token().",
         )
 
 
@@ -217,12 +231,22 @@ def release_reservation(caller: str | None) -> None:
             _pending.pop(caller, None)
 
 
+def set_publication_hooks(
+    *, before: Callable[[], None] | None = None, after: Callable[[], None] | None = None,
+) -> None:
+    """Run inside the publication lock, before the access check and after the insert. Tests use this."""
+    global _before_publish_check, _after_publish_insert
+    _before_publish_check = before
+    _after_publish_insert = after
+
+
 def reset_for_tests() -> None:
     """Clear process-local credentials, limits and revocation memory."""
     global _cache_key, _material, _previous
     _cache_key = None
     _material = _EMPTY
     _previous = None
+    set_publication_hooks()
     _logged.clear()
     with _lock:
         _requests.clear()
@@ -314,6 +338,9 @@ _logged: set[str] = set()
 _cache_key: tuple | None = None
 _material = _EMPTY
 _previous: set[str] | None = None
+_publish_lock = threading.Lock()
+_before_publish_check: Callable[[], None] | None = None
+_after_publish_insert: Callable[[], None] | None = None
 
 
 def _no_sessions(_caller_id: str) -> int:
@@ -386,12 +413,57 @@ def _drops_unowned(material: _Material) -> bool:
     return not material.invalid and any(not _expired(key) for key in material.keys)
 
 
-def _sync(material: _Material) -> None:
+def _note_callers(material: _Material) -> tuple[set[str], bool]:
+    """Remember who may hold a session. Returns callers who lost access, and whether unowned sessions end."""
     global _previous
     names = _names(material)
     gone = set() if _previous is None else _previous - names
     drop = _drops_unowned(material)
     _previous = set(names)
+    return gone, drop
+
+
+def _caller_current(caller: str | None, material: _Material) -> bool:
+    """Whether a session for ``caller`` may be published now.
+
+    ``None`` is an in-process start with no HTTP identity. It stays unowned; it is not a grant to
+    use someone else's session.
+    """
+    if caller is None:
+        return True
+    if material.invalid:
+        return False
+    return caller in _names(material)
+
+
+def publish_session(caller: str | None, insert: Callable[[], None], retract: Callable[[], None]) -> bool:
+    """Insert ``caller``'s session only while that caller is still authorized. False: do not keep it.
+
+    The check and the insert share the lock with revocation, so a key removed before insert cannot
+    leave a session that the next refresh no longer knows to end. A same-name hash change keeps the
+    caller. ``retract`` runs only when the caller was removed after the insert, still under the lock.
+    """
+    with _publish_lock:
+        if _before_publish_check is not None:
+            _before_publish_check()
+        material = _load()
+        _note_callers(material)
+        if not _caller_current(caller, material):
+            return False
+        insert()
+        if _after_publish_insert is not None:
+            _after_publish_insert()
+        material = _load()
+        _note_callers(material)
+        if _caller_current(caller, material):
+            return True
+        retract()
+        return False
+
+
+def _sync(material: _Material) -> None:
+    with _publish_lock:
+        gone, drop = _note_callers(material)
     if gone or drop:
         _on_revoked(gone, drop)
 
@@ -502,6 +574,9 @@ def _match(digest: bytes, keys: tuple[_Key, ...]) -> str | None:
 
 
 def _identify(presented: str, material: _Material) -> str | None:
+    if not presented:
+        hmac.compare_digest(_DUMMY, _digest("optics-auth-empty"))
+        return None
     digest = _digest(presented)
     if material.invalid:
         hmac.compare_digest(digest, _DUMMY)

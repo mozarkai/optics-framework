@@ -9,6 +9,8 @@ import tempfile
 import uuid
 import inspect
 import asyncio
+import enum
+import threading
 import warnings
 import hashlib
 from contextlib import asynccontextmanager
@@ -17,7 +19,9 @@ from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session, session_owner
+from optics_framework.common.session_manager import (
+    SessionManager, Session, SessionNotPublished, StartNotKept, bind_publisher, publishing, session_owner,
+)
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
@@ -46,11 +50,22 @@ session_manager = SessionManager()
 
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
-    """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    """Releases remote browsers and devices now instead of at their provider's idle timeout.
+
+    Shutdown waits for session-construction cleanups, up to ``OPTICS_START_CLEANUP_TIMEOUT_S``
+    (30 seconds). That bounds this wait only. It does not bound process exit: a worker still
+    inside ``Session`` construction keeps running after the loop closes, and that worker closes
+    whatever it built.
+    """
     try:
         yield
     finally:
-        await asyncio.to_thread(session_manager.terminate_all)
+        # Give in-flight workers a chance to finish before sweeping sessions already published.
+        # A worker still blocked when the wait ends closes its own session later.
+        try:
+            await _finish_start_cleanups()
+        finally:
+            await asyncio.to_thread(session_manager.terminate_all)
 
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
@@ -576,11 +591,445 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     await asyncio.to_thread(session_manager.terminate_session, session_id)
 
 
+_START_CLEANUP_TIMEOUT_S = 30.0
+_ENV_START_CLEANUP_TIMEOUT = "OPTICS_START_CLEANUP_TIMEOUT_S"
+
+_on_start_abandoned: Callable[[], None] | None = None
+_on_cleanup_scheduled: Callable[[], None] | None = None
+_on_cleanup_done: Callable[[], None] | None = None
+_on_shutdown_waiting: Callable[[], None] | None = None
+_after_published: Callable[[], Any] | None = None
+_on_published: Callable[[], None] | None = None
+_on_operation: Callable[["StartOperation"], None] | None = None
+_before_workspace_emit: Callable[[], Any] | None = None
+_on_revoke_closed: Callable[[], None] | None = None
+_revoke_threads: set[threading.Thread] = set()
+
+
+def _signal_abandoned() -> None:
+    hook = _on_start_abandoned
+    if hook is not None:
+        hook()
+
+
+def _signal_cleanup_done() -> None:
+    hook = _on_cleanup_done
+    if hook is not None:
+        hook()
+
+
+_cleanup_tasks: set[asyncio.Task] = set()
+
+
+def _cleanup_timeout_s() -> float:
+    """How long the lifespan waits for a cancelled start's worker. Not a process-exit deadline."""
+    raw = os.environ.get(_ENV_START_CLEANUP_TIMEOUT, "").strip()
+    if not raw:
+        return _START_CLEANUP_TIMEOUT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        internal_logger.warning("%s is not a number; waiting %s seconds", _ENV_START_CLEANUP_TIMEOUT, _START_CLEANUP_TIMEOUT_S)
+        return _START_CLEANUP_TIMEOUT_S
+    if value < 0:
+        internal_logger.warning("%s is negative; waiting %s seconds", _ENV_START_CLEANUP_TIMEOUT, _START_CLEANUP_TIMEOUT_S)
+        return _START_CLEANUP_TIMEOUT_S
+    return value
+
+
+def _schedule(work) -> None:
+    """Run cleanup outside the cancelled request. Awaiting it there raises before the work finishes.
+
+    The task stays in ``_cleanup_tasks`` until it ends, so shutdown can wait for it. Cancelling the
+    request does not cancel this task.
+    """
+    task = asyncio.get_running_loop().create_task(work)
+    _cleanup_tasks.add(task)
+    task.add_done_callback(_cleanup_tasks.discard)
+    hook = _on_cleanup_scheduled
+    if hook is not None:
+        hook()
+
+
+async def _finish_start_cleanups(timeout: float | None = None) -> None:
+    """Wait for cancelled starts' workers to finish. Nothing to do returns at once.
+
+    The wait is bounded by ``timeout`` or ``OPTICS_START_CLEANUP_TIMEOUT_S`` (30 seconds). That
+    bounds the lifespan wait, not process exit. Tasks still running are left running: cancelling
+    one would not stop its worker, and the worker still closes what it built. Shutdown then closes
+    every session already in the registry.
+    """
+    tasks = {task for task in _cleanup_tasks if not task.done()}
+    if not tasks:
+        return
+    if _on_shutdown_waiting is not None:
+        _on_shutdown_waiting()
+    limit = _cleanup_timeout_s() if timeout is None else timeout
+    done, pending = await asyncio.wait(tasks, timeout=limit)
+    for task in done:
+        if task.cancelled():
+            continue
+        failure = task.exception()
+        if failure is not None:
+            internal_logger.warning("Session start cleanup failed: %s", failure)
+    if pending:
+        internal_logger.warning(
+            "%s session start cleanup(s) still running after %s seconds; shutdown is continuing",
+            len(pending), limit,
+        )
+
+
+async def _pause_after_publish() -> None:
+    hook = _after_published
+    if hook is None:
+        return
+    result = hook()
+    if inspect.isawaitable(result):
+        await result
+
+
+def _start_parts(config: SessionConfig):
+    """The objects a new session is built from. Raises before a worker exists."""
+    _warn_on_start(config)
+    normalized = config.normalize_sources()
+    if config.project_path and not server_reads_allowed:
+        raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
+    ai_self_heal, llm_models = _resolve_self_heal_settings(config)
+    session_config = Config(
+        remote_caller=not server_reads_allowed,
+        driver_sources=normalized.get(KEY_DRIVER_SOURCES, []),
+        elements_sources=normalized.get(KEY_ELEMENTS_SOURCES, []),
+        text_detection=normalized.get(KEY_TEXT_DETECTION, []),
+        image_detection=normalized.get(KEY_IMAGE_DETECTION, []),
+        llm_models=llm_models,
+        ai_self_heal=ai_self_heal,
+        project_path=config.project_path,
+        log_level=LOG_LEVEL_DEBUG,
+        save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
+        strict_element_match=bool(config.strict_element_match),
+        popup_rules=parse_popup_rules(config.popup_rules),
+        permissions=config.permissions,
+    )
+    templates = discover_templates(config.project_path) if config.project_path else None
+    modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
+    return normalized, session_config, modules, elements, _session_apis(config), templates
+
+
+class _Phase(enum.Enum):
+    """Who owns an in-flight session start, and whether its reservation is still held."""
+
+    CONSTRUCTING = "constructing"
+    PUBLISHED = "published"
+    ABANDONED = "abandoned"
+    CLEANING = "cleaning"
+    CLEANED = "cleaned"
+    OWNED = "owned"
+
+
+class StartOperation:
+    """One session start. The worker closes an abandoned start; the request never releases early.
+
+    The request can mark the operation abandoned while the worker is still in ``Session``
+    construction. The worker looks again before and after publication. Exactly one side releases
+    the reservation, and only after construction has finished or failed. A loop closing underneath
+    the worker does not release the slot or leave the session published: the worker is not an
+    asyncio task.
+    """
+
+    def __init__(self, caller: str | None) -> None:
+        self.caller = caller
+        self._lock = threading.Lock()
+        self._phase = _Phase.CONSTRUCTING
+        self._held = True
+        self._worker_cleans = True
+        self._request_owns_failure = False
+        self._session: Session | None = None
+        self._session_id: str | None = None
+        self._published = False
+        self._handoff = threading.Event()
+        self.finished = threading.Event()
+        self._ready: asyncio.Future | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def bind(self, loop: asyncio.AbstractEventLoop, ready: asyncio.Future) -> None:
+        self._loop = loop
+        self._ready = ready
+
+    def allow(self, session: Session, published: bool) -> bool:
+        """Publication gate. False means the worker must close ``session`` and not leave it visible."""
+        with self._lock:
+            self._session = session
+            self._session_id = session.session_id
+            self._published = published
+            if self._phase in (_Phase.ABANDONED, _Phase.CLEANING):
+                self._phase = _Phase.CLEANING
+                return False
+            if published:
+                self._phase = _Phase.PUBLISHED
+            return True
+
+    def mark_abandoned(self) -> str:
+        """Record that the request has left. ``worker`` or ``request`` names who closes the session."""
+        release_now = False
+        with self._lock:
+            phase = self._phase
+            if phase in (_Phase.ABANDONED, _Phase.CLEANING, _Phase.CLEANED):
+                duty = "none"
+            elif phase == _Phase.CONSTRUCTING and self._request_owns_failure:
+                duty = "none"
+                release_now = self._held
+                self._held = False
+                self._phase = _Phase.CLEANED
+                self.finished.set()
+            elif phase == _Phase.CONSTRUCTING:
+                self._phase = _Phase.ABANDONED
+                self._handoff.set()
+                duty = "worker"
+            elif phase == _Phase.PUBLISHED:
+                self._phase = _Phase.CLEANING
+                self._handoff.set()
+                duty = "worker"
+            else:
+                self._phase = _Phase.CLEANING
+                duty = "request"
+        if release_now:
+            http_guard.release_reservation(self.caller)
+            _signal_cleanup_done()
+        return duty
+
+    def claim(self) -> bool:
+        """Take the published session into the normal lifecycle. False: the worker is closing it."""
+        with self._lock:
+            if self._phase != _Phase.PUBLISHED:
+                return False
+            self._phase = _Phase.OWNED
+            self._worker_cleans = False
+            self._handoff.set()
+            return True
+
+    def release_for_request(self) -> None:
+        """Release the reservation if this request still owns it. A worker cleanup already did not."""
+        with self._lock:
+            if not self._held or self._phase in (_Phase.ABANDONED, _Phase.CLEANING, _Phase.CLEANED):
+                return
+            self._held = False
+            failed = self._phase != _Phase.OWNED
+            if failed:
+                self._phase = _Phase.CLEANED
+                self.finished.set()
+        http_guard.release_reservation(self.caller)
+
+    def was_revoked(self) -> bool:
+        """True when revocation took this session after it was built and before the request answered."""
+        session = self._session
+        return session is not None and session.was_revoked()
+
+    def note_request_closed(self) -> None:
+        """The request already terminated a session it owned. Do not release the reservation again."""
+        with self._lock:
+            if self._phase == _Phase.CLEANED:
+                return
+            self._phase = _Phase.CLEANED
+        _signal_cleanup_done()
+        self.finished.set()
+
+    def _construct(self, caller: str | None, session_config: Config, modules, elements, apis, templates) -> None:
+        """Construct on this worker. Abandonment is applied here, including after the loop has closed."""
+        try:
+            with session_owner(caller):
+                with publishing(self.allow):
+                    try:
+                        session_id = session_manager.create_session(
+                            session_config,
+                            test_cases=None,
+                            modules=modules,
+                            elements=elements,
+                            apis=apis,
+                            templates=templates,
+                        )
+                    except StartNotKept as rejected:
+                        self._session = rejected.session
+                        self._session_id = rejected.session.session_id
+                        self._published = rejected.published
+                        self._close()
+                        self._finish_cleanup()
+                        self._deliver(None)
+                        return
+                    except SessionNotPublished as exc:
+                        self._fail(exc)
+                        return
+                    except Exception as exc:
+                        self._fail(exc)
+                        return
+            if self._take_back_now(session_id):
+                self._close()
+                self._finish_cleanup()
+                self._deliver(None)
+                return
+            hook = _on_published
+            if hook is not None:
+                hook()
+            self._deliver(session_id)
+            if self._handed_back():
+                self._published = True
+                self._close()
+                self._finish_cleanup()
+            else:
+                self.finished.set()
+        except Exception as exc:
+            internal_logger.warning("Session start worker failed: %s", exc)
+            with self._lock:
+                settled = self._phase in (_Phase.OWNED, _Phase.CLEANING, _Phase.CLEANED)
+            if not settled:
+                self._fail(exc)
+
+    async def watch(self) -> None:
+        """Lifespan wait. Cancelling this task does not release the reservation or stop the worker."""
+        await asyncio.to_thread(self.finished.wait)
+
+    def _take_back_now(self, session_id: str) -> bool:
+        with self._lock:
+            self._session_id = session_id
+            if self._phase == _Phase.CLEANING:
+                self._published = True
+                return True
+            if self._phase == _Phase.ABANDONED:
+                self._phase = _Phase.CLEANING
+                self._published = True
+                return True
+            if self._phase == _Phase.CONSTRUCTING:
+                self._phase = _Phase.PUBLISHED
+            return False
+
+    def _handed_back(self) -> bool:
+        self._handoff.wait()
+        with self._lock:
+            return self._worker_cleans and self._phase == _Phase.CLEANING
+
+    def _fail(self, exc: Exception) -> None:
+        with self._lock:
+            abandoned = self._phase == _Phase.ABANDONED
+            if abandoned:
+                self._phase = _Phase.CLEANING
+            else:
+                self._request_owns_failure = True
+        if abandoned:
+            internal_logger.warning("Abandoned session start failed before it was published: %s", exc)
+            self._finish_cleanup()
+            self._deliver(None)
+        else:
+            self._deliver(None, exc)
+            self.finished.set()
+
+    def _close(self) -> None:
+        try:
+            if self._session is None and not self._published:
+                return
+            if self._published and self._session_id is not None:
+                session_manager.terminate_session(self._session_id)
+            elif self._session is not None:
+                session_manager.discard_unpublished(self._session)
+        except Exception as exc:
+            internal_logger.warning("Could not close the session an abandoned start built: %s", exc)
+
+    def _finish_cleanup(self) -> None:
+        with self._lock:
+            release = self._held
+            self._held = False
+            self._phase = _Phase.CLEANED
+        if release:
+            http_guard.release_reservation(self.caller)
+        _signal_cleanup_done()
+        self.finished.set()
+
+    def _deliver(self, result: str | None, exc: Exception | None = None) -> None:
+        loop, ready = self._loop, self._ready
+        if loop is None or ready is None:
+            return
+
+        def put() -> None:
+            if ready.done():
+                return
+            if exc is not None:
+                ready.set_exception(exc)
+            else:
+                ready.set_result(result)
+
+        try:
+            loop.call_soon_threadsafe(put)
+        except RuntimeError:
+            # The loop is gone. The worker still closes the session and releases the reservation.
+            pass
+
+
+async def _launch_new_session(session_id: str):
+    """Open the app on a session this start just published. The HTTP routes keep their own check."""
+    request = ExecuteRequest(mode=MODE_KEYWORD, keyword=KEYWORD_LAUNCH_APP, params=[])
+    return await execute_in_process(session_id, request)
+
+
+async def _finish_start(
+    operation: StartOperation, session_id: str, session_config: Config, normalized,
+) -> "SessionResponse":
+    launch: Optional[asyncio.Future] = None
+    try:
+        reconfigure_logging(session_config)
+        internal_logger.info("Created session %s with sources: %s", session_id, _loggable(normalized))
+        launch = asyncio.ensure_future(_launch_new_session(session_id))
+        driver_session = await asyncio.shield(launch)
+    except asyncio.CancelledError:
+        # Stay on this request until the launch has finished and the driver is closed.
+        await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
+        operation.note_request_closed()
+        raise
+    except BaseException:
+        # The caller never gets this id, so nothing else can end the session.
+        await _end_after(launch, session_id)
+        operation.note_request_closed()
+        raise
+    return SessionResponse(session_id=session_id, driver_id=(driver_session.data or {}).get(KEY_RESULT))
+
+
+def _fail_start(exc: Exception) -> HTTPException:
+    internal_logger.error(f"Failed to create session: {exc}")
+    if isinstance(exc, OpticsError):
+        return HTTPException(status_code=exc.status_code, detail=exc.to_payload(include_status=True))
+    return HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(exc)}")
+
+
+def _abandon_unclaimed(operation: StartOperation) -> None:
+    """The request left before it owned the session. The worker closes it and releases the slot."""
+    if operation.mark_abandoned() == "worker":
+        _schedule(operation.watch())
+    _signal_abandoned()
+
+
+async def _run_claimed(operation: StartOperation, session_id: str, prepared) -> "SessionResponse":
+    """The session is in the normal lifecycle. A later cancel closes it without releasing twice."""
+    operation.release_for_request()
+    if operation.was_revoked():
+        operation.note_request_closed()
+        raise HTTPException(status_code=401, detail="Not authenticated", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        await _pause_after_publish()
+        return await _finish_start(operation, session_id, prepared[1], prepared[0])
+    except asyncio.CancelledError:
+        if operation.mark_abandoned() == "request":
+            await asyncio.shield(asyncio.ensure_future(_end_after(None, session_id)))
+            operation.note_request_closed()
+        raise
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _fail_start(exc) from exc
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
     responses={
         400: {"description": "Invalid API data in session config"},
+        401: {"description": "The caller's credential was removed before the session was published"},
         404: {"description": "Session ended before the app launched"},
         429: {"description": "This caller already holds the maximum number of sessions"},
         500: {"description": "Session creation or app launch failed"},
@@ -594,88 +1043,37 @@ async def create_session(config: SessionConfig):
     caller = http_guard.current_caller()
     if not http_guard.reserve_session(caller):
         raise HTTPException(status_code=429, detail="Session limit reached")
-    held = True
     try:
-        try:
-            _warn_on_start(config)
-            # Normalize incoming session config (supports deprecated string lists and new dict format)
-            normalized = config.normalize_sources()
-            driver_sources = normalized.get(KEY_DRIVER_SOURCES, [])
-            elements_sources = normalized.get(KEY_ELEMENTS_SOURCES, [])
-            text_detection = normalized.get(KEY_TEXT_DETECTION, [])
-            image_detection = normalized.get(KEY_IMAGE_DETECTION, [])
-            ai_self_heal, llm_models = _resolve_self_heal_settings(config)
-
-            if config.project_path and not server_reads_allowed:
-                raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
-            session_config = Config(
-                remote_caller=not server_reads_allowed,
-                driver_sources=driver_sources,
-                elements_sources=elements_sources,
-                text_detection=text_detection,
-                image_detection=image_detection,
-                llm_models=llm_models,
-                ai_self_heal=ai_self_heal,
-                project_path=config.project_path,
-                log_level=LOG_LEVEL_DEBUG,
-                save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
-                strict_element_match=bool(config.strict_element_match),
-                popup_rules=parse_popup_rules(config.popup_rules),
-                permissions=config.permissions,
-            )
-            templates = (
-                discover_templates(config.project_path) if config.project_path else None
-            )
-            apis = _session_apis(config)
-            modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
-            # The worker copies this context, and create_session publishes the session only after it is owned.
-            with session_owner(caller):
-                session_id = await asyncio.to_thread(
-                    session_manager.create_session,
-                    session_config,
-                    test_cases=None,
-                    modules=modules,
-                    elements=elements,
-                    apis=apis,
-                    templates=templates,
-                )
-            http_guard.release_reservation(caller)
-            held = False
-            launch: Optional[asyncio.Future] = None
-            try:
-                reconfigure_logging(session_config)
-                internal_logger.info(
-                    "Created session %s with sources: %s",
-                    session_id,
-                    _loggable(normalized)
-                )
-
-                launch_request = ExecuteRequest(
-                    mode=MODE_KEYWORD,
-                    keyword=KEYWORD_LAUNCH_APP,
-                    params=[]
-                )
-                launch = asyncio.ensure_future(execute_keyword(session_id, launch_request))
-                driver_session = await asyncio.shield(launch)
-            except BaseException:
-                # The caller never gets this id, so nothing else can end the session.
-                await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
-                raise
-            return SessionResponse(
-                session_id=session_id,
-                driver_id=(driver_session.data or {}).get(KEY_RESULT)
-            )
-        except HTTPException:
-            raise
-        except OpticsError as e:
-            internal_logger.error(f"Failed to create session: {e}")
-            raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-        except Exception as e:
-            internal_logger.error(f"Failed to create session: {e}")
-            raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
-    finally:
-        if held:
-            http_guard.release_reservation(caller)
+        prepared = _start_parts(config)
+    except HTTPException:
+        http_guard.release_reservation(caller)
+        raise
+    except Exception as exc:
+        http_guard.release_reservation(caller)
+        raise _fail_start(exc) from exc
+    # The reservation stays with the worker until it publishes, fails, or closes an abandoned start.
+    # Cancelling this request does not stop the worker, and does not release the slot while it runs.
+    operation = StartOperation(caller)
+    loop = asyncio.get_running_loop()
+    ready: asyncio.Future = loop.create_future()
+    operation.bind(loop, ready)
+    asyncio.ensure_future(asyncio.to_thread(operation._construct, caller, *prepared[1:]))
+    if _on_operation is not None:
+        _on_operation(operation)
+    try:
+        session_id = await asyncio.shield(ready)
+    except asyncio.CancelledError:
+        _abandon_unclaimed(operation)
+        raise
+    except SessionNotPublished:
+        operation.release_for_request()
+        raise HTTPException(status_code=401, detail="Not authenticated", headers={"WWW-Authenticate": "Bearer"})
+    except Exception as exc:
+        operation.release_for_request()
+        raise _fail_start(exc) from exc
+    if not session_id or not operation.claim():
+        raise asyncio.CancelledError()
+    return await _run_claimed(operation, session_id, prepared)
 
 
 def _normalize_param_value(name: str, val: str | List[str], is_list_param: bool = False) -> List[str]:
@@ -973,8 +1371,24 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
-    session = _session_for_caller(session_id)
+    return await _execute_held(_session_for_caller(session_id), request)
 
+
+async def execute_in_process(session_id: str, request: ExecuteRequest):
+    """Run a keyword on a session this process already holds.
+
+    HTTP routes use :func:`execute_keyword`, which checks the caller. This is only for that
+    process (MCP, and the launch of a session the start request just published). A missing HTTP
+    caller is not treated as an owner: :func:`execute_keyword` still rejects it.
+    """
+    session = session_manager.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    return await _execute_held(session, request)
+
+
+async def _execute_held(session: Session, request: ExecuteRequest):
+    session_id = session.session_id
     if request.mode != MODE_KEYWORD or not request.keyword:
         raise HTTPException(status_code=400, detail=MSG_ONLY_KEYWORD_MODE_SUPPORTED)  # NOSONAR delete_session turns this into a 500
     use_secrets(session.elements.secrets)
@@ -1404,6 +1818,36 @@ async def _gather_workspace_data(
         internal_logger.error(f"Error gathering workspace data: {e}")
         return _empty_workspace_data(include_source)
 
+def _workspace_still_live(session: Session) -> bool:
+    """The same session object is still the one a caller can obtain."""
+    return session_manager.get_session(session.session_id) is session
+
+
+async def _capture_live_frame(session: Session, include_source: bool, filter_config: Optional[List[str]]):
+    """One frame, or None when the session was removed or replaced before it can be sent."""
+    if session_manager.get_session(session.session_id) is None:
+        internal_logger.warning(f"Session {session.session_id} no longer exists, ending workspace stream")
+        return None
+    workspace_data = await _gather_workspace_data(session, include_source, filter_config)
+    await _pause_before_workspace_emit()
+    if _workspace_still_live(session):
+        return workspace_data
+    internal_logger.warning(
+        "Session %s ended while its workspace frame was captured; discarding that frame",
+        session.session_id,
+    )
+    return None
+
+
+async def _pause_before_workspace_emit() -> None:
+    hook = _before_workspace_emit
+    if hook is None:
+        return
+    result = hook()
+    if inspect.isawaitable(result):
+        await result
+
+
 def _compute_workspace_hash(workspace_data: Dict[str, Any]) -> str:
     """
     Compute a hash of workspace data for change detection.
@@ -1435,13 +1879,9 @@ async def workspace_generator(
 
     while True:
         try:
-            # Check if session still exists
-            if not session_manager.get_session(session.session_id):
-                internal_logger.warning(f"Session {session.session_id} no longer exists, ending workspace stream")
+            workspace_data = await _capture_live_frame(session, include_source, filter_config)
+            if workspace_data is None:
                 break
-
-            # Gather workspace data
-            workspace_data = await _gather_workspace_data(session, include_source, filter_config)
 
             # Compute hash for change detection
             current_hash = _compute_workspace_hash(workspace_data)
@@ -1573,16 +2013,47 @@ def _sessions_for(caller: str) -> int:
     return sum(getattr(session, "caller_id", None) == caller for session in session_manager.sessions.values())
 
 
+def finish_revocation_cleanup() -> None:
+    """Wait for driver teardown that revocation already removed from the registry."""
+    for thread in list(_revoke_threads):
+        thread.join(5)
+        if not thread.is_alive():
+            _revoke_threads.discard(thread)
+
+
+def _close_revoked_later(taken: list[Session]) -> None:
+    """Stop drivers off the event-loop thread. The sessions are already invisible to HTTP."""
+
+    def close() -> None:
+        for session in taken:
+            try:
+                session_manager.close_detached(session)
+            except Exception as exc:
+                internal_logger.warning(
+                    "Failed to end session %s after a credential change: %s", session.session_id, exc,
+                )
+        hook = _on_revoke_closed
+        if hook is not None:
+            hook()
+
+    thread = threading.Thread(target=close, name="optics-revoke-cleanup", daemon=False)
+    _revoke_threads.add(thread)
+    thread.start()
+
+
 def _end_revoked(callers: set[str], drop_unowned: bool) -> None:
+    taken: list[Session] = []
     for session in list(session_manager.sessions.values()):
         owner = getattr(session, "caller_id", None)
         if owner in callers or (drop_unowned and not owner):
-            session_id = session.session_id
-            try:
-                session_manager.terminate_session(session_id)
-            except Exception as exc:
-                internal_logger.warning("Failed to end session %s after a credential change: %s", session_id, exc)
-            workspace_hashes.pop(session_id, None)
+            session.mark_revoked()
+            popped = session_manager.sessions.pop(session.session_id, None)
+            if popped is not None:
+                taken.append(popped)
+                workspace_hashes.pop(session.session_id, None)
+    if taken:
+        _close_revoked_later(taken)
 
 
 http_guard.configure_sessions(_sessions_for, _end_revoked)
+bind_publisher(http_guard.publish_session)
