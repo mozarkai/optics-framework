@@ -22,6 +22,28 @@ def _only_refuses(method: Callable[..., Any]) -> bool:
     return len(body) == 1 and ast.unparse(body[0]).startswith(("raise NotImplementedError", "self._unsupported("))
 
 
+_ACTION_METHODS = frozenset({
+    "launch_app", "launch_other_app", "force_terminate_app",
+    "press_coordinates", "press_element", "press_percentage_coordinates",
+    "enter_text", "press_keycode", "enter_text_element", "enter_text_using_keyboard",
+    "clear_text", "clear_text_element",
+    "swipe", "swipe_percentage", "swipe_element", "scroll",
+    "go_back", "upload_files", "select_option",
+    "execute_script", "execute_main_script",
+})
+
+
+def _wrap_action(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Notify the driver that a user action is starting before running ``method``."""
+    @functools.wraps(method)
+    def tracked(self: "DriverInterface", *args: Any, **kwargs: Any) -> Any:
+        self.mark_action()
+        return method(self, *args, **kwargs)
+
+    tracked._optics_action = True  # type: ignore[attr-defined]
+    return tracked
+
+
 class DriverInterface(ABC):
     """
     Abstract base class for application drivers.
@@ -29,6 +51,13 @@ class DriverInterface(ABC):
     This interface enforces the implementation of essential methods
     for interacting with applications.
     """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for name in _ACTION_METHODS:
+            raw = cls.__dict__.get(name)
+            if inspect.isfunction(raw) and not getattr(raw, "_optics_action", False):
+                setattr(cls, name, _wrap_action(raw))
 
     @abstractmethod
     def launch_app(
@@ -353,6 +382,20 @@ class DriverInterface(ABC):
     def wait_for_download(self, name: Optional[str], timeout_s: float, folder: str) -> str:
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
+
+    def wait_for_response(
+        self,
+        url: str,
+        method: Optional[str],
+        status: Optional[int],
+        timeout_s: float,
+        check: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> dict[str, Any]:
+        """Claim the response to the first request that began after the last action and fits ``url``, ``method`` and ``status``."""
+        self._unsupported("wait_for_response")
+
+    def mark_action(self) -> None:
+        """Signal that a user action is starting so network capture can advance its cut-off."""
 
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")

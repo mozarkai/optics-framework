@@ -1339,14 +1339,12 @@ class FlowControl:
                 continue
 
             try:
-                jsonpath_expr = jsonpath_parse(path)
-                match = jsonpath_expr.find(data)
+                found, matched_value = expression.jsonpath_first(data, path)
 
-                if not match:
+                if not found:
                     internal_logger.warning(f"[JSONPATH] JSONPath '{path}' found no match.")
                     raise AssertionError(f"JSONPath '{path}' found no match.")
 
-                matched_value = match[0].value
                 if not expression.check_condition(condition, matched_value):
                     internal_logger.warning(f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.")
                     raise AssertionError(

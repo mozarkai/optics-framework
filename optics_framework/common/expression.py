@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pandas as pd
+from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -268,6 +269,12 @@ def _numeric(value: Any) -> bool:
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
     """Evaluate ``expression`` over ``names``; anything beyond literals, arithmetic, comparisons and the given calls raises E0406."""
     return _Evaluator(expression, names, functions or {}).run()
+
+
+def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
+    """Whether JSONPath ``path`` matches in ``data``, with the first matched value."""
+    matches = jsonpath_parse(path).find(data)
+    return (True, matches[0].value) if matches else (False, None)
 
 
 def check_condition(condition: str, value: Any) -> Any:

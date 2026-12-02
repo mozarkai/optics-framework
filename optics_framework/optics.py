@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Mapping
 from typing import (
     Optional,
     Dict,
@@ -1104,6 +1105,24 @@ class Optics:
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
         return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout)
+
+    @keyword("Wait For Response")
+    def wait_for_response(
+        self,
+        url: str,
+        method: Optional[str] = None,
+        status: Optional[str | int] = None,
+        headers: Optional[str | Mapping[str, str]] = None,
+        path: Optional[str] = None,
+        condition: Optional[str] = None,
+        timeout: str | int | float = "30",
+    ) -> dict[str, Any]:
+        """Wait for the response to a request started after the last action, check it and return it."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.action_keyword.wait_for_response(
+            url=url, method=method, status=status, headers=headers, path=path, condition=condition, timeout=timeout,
+        )
 
     ### Verifier Methods ###
     @keyword("Validate Element")

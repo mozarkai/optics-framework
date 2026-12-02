@@ -4,16 +4,26 @@ import shlex
 import time
 import json
 import pathlib
+from collections.abc import Mapping
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
+from optics_framework.common.logging_config import (
+    internal_logger,
+    mask_secret_values,
+    mask_secrets,
+    redact_secret_values,
+    register_marked_secret,
+)
+from optics_framework.common.network_capture import check_response_headers, parse_header_assertions
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import keyword_outcome, test_context, utils
+from optics_framework.common import expression, keyword_outcome, test_context, utils
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.agent_core import bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
@@ -196,17 +206,33 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 MAX_REPEAT = 100
 _MAX_SCREEN_PX = 16_384
+_MAX_WAIT_S = 3600
+_DEFAULT_WAIT_S = 30.0
+_SHOWN_CHARS = 200
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
-    """``value`` parsed by ``parse``; E0403 unless it is a number from ``low`` to ``high`` (NaN never is)."""
-    try:
-        number = parse(value)
-    except (TypeError, ValueError):
+    """``value`` parsed by ``parse``; E0403 unless it is a number from ``low`` to ``high`` (NaN/bool never are)."""
+    if isinstance(value, bool):
         number = None
+    else:
+        try:
+            number = parse(value)
+        except (TypeError, ValueError):
+            number = None
     if number is None or not low <= number <= high:
         raise OpticsError(Code.E0403, message=f"'{name}' must be a number from {low} to {high}, got '{str(value)[:20]}'")
     return number
+
+
+def _optional_text(value: Any, name: str) -> Optional[str]:
+    """Return stripped text when non-blank, None when omitted or blank, else raise E0403."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise OpticsError(Code.E0403, message=f"'{name}' must be a string, got {type(value).__name__}")
+    stripped = value.strip()
+    return stripped or None
 
 
 def _repeat(value: Any) -> int:
@@ -868,6 +894,92 @@ class ActionKeyword:
         """
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
+
+    def wait_for_response(
+        self,
+        url: str,
+        method: Optional[str] = None,
+        status: Optional[str | int] = None,
+        headers: Optional[str | Mapping[str, str]] = None,
+        path: Optional[str] = None,
+        condition: Optional[str] = None,
+        timeout: str | int | float = "30",
+    ) -> dict[str, Any]:
+        """
+        Wait for the response to a fetch or XHR request that the page started after the last action, and check it.
+
+        Every user action (launch, press, enter text, scroll, execute script) moves the cut-off, so an earlier
+        response never satisfies a wait after a later action. A pattern without ``*`` matches as a substring;
+        a pattern with ``*`` is a glob over the whole URL including query string (``**`` crosses ``/``, ``*`` does not).
+        Streaming responses (such as server-sent events) are never delivered, and ``Set-Cookie`` headers are redacted.
+
+        :param url: Substring or glob matching the response URL.
+        :param method: Optional HTTP method filter; any when omitted or blank.
+        :param status: Optional HTTP status code (100-599); any when omitted or blank.
+        :param headers: Optional header assertions (``Name: value``, ``Name`` for presence, newline-separated rules, or a JSON object).
+        :param path: Optional JSONPath that the response body must match.
+        :param condition: Optional expression checked against the first JSONPath match, e.g. ``len($) > 0``.
+        :param timeout: Seconds to wait.
+        :return: Response dict with ``url``, ``method``, ``status``, ``headers`` and ``body`` (plus ``reason`` when body is omitted).
+        """
+        if not isinstance(url, str) or not url.strip():
+            raise OpticsError(Code.E0403, message="url must be a non-empty string")
+        method_arg = _optional_text(method, "method")
+        path_arg = _optional_text(path, "path")
+        cond_arg = _optional_text(condition, "condition")
+        if cond_arg and not path_arg:
+            raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
+        if path_arg:
+            self._validate_jsonpath(path_arg)
+        header_checks = parse_header_assertions(headers)
+        status_blank = status is None or (isinstance(status, str) and not status.strip())
+        code = None if status_blank else _bounded(status, "status", 100, 599)
+        timeout_blank = timeout is None or (isinstance(timeout, str) and not timeout.strip())
+        timeout_s = _DEFAULT_WAIT_S if timeout_blank else _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float)
+
+        def verify(response: dict[str, Any]) -> None:
+            check_response_headers(response["headers"], header_checks)
+            if path_arg:
+                self._check_response_body(response, path_arg, cond_arg)
+
+        return self.driver.wait_for_response(url, method_arg, code, timeout_s, check=verify)
+
+    @staticmethod
+    def _validate_jsonpath(path: str) -> None:
+        try:
+            jsonpath_parse(path)
+        except (JsonPathLexerError, JsonPathParserError) as e:
+            raise OpticsError(Code.E0403, message=f"'{mask_secrets(path)}' is not a valid JSONPath", cause=e) from e
+
+    @staticmethod
+    def _check_response_body(response: dict[str, Any], path: str, condition: Optional[str]) -> None:
+        shown_path = mask_secrets(path)
+        try:
+            found, value = expression.jsonpath_first(response["body"], path)
+        except (JsonPathLexerError, JsonPathParserError) as e:
+            raise OpticsError(Code.E0403, message=f"'{shown_path}' is not a valid JSONPath", cause=e) from e
+        if not found:
+            if "reason" in response:
+                why = f"; its body is not kept: {response['reason']}"
+            elif isinstance(response.get("body"), str):
+                content_type = next(
+                    (v for k, v in response.get("headers", {}).items() if k.lower() == "content-type"),
+                    "",
+                )
+                kind = content_type.split(";", 1)[0].strip() or "text"
+                why = f"; the body is {kind}, not parsed JSON"
+            else:
+                why = ""
+            raise OpticsError(Code.E0401, message=f"JSONPath '{shown_path}' found no match in the response body{why}")
+        if condition and not expression.check_condition(condition, value):
+            shown = mask_secrets(
+                json.dumps(redact_secret_values(mask_secret_values(value)), default=str, ensure_ascii=False)
+            )
+            raise OpticsError(
+                Code.E0401,
+                message=f"The response failed '{mask_secrets(condition)}' at JSONPath '{shown_path}': the value is {shown[:_SHOWN_CHARS]}"
+                f"{'…' if len(shown) > _SHOWN_CHARS else ''}",
+            )
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """

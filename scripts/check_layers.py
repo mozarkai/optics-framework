@@ -27,7 +27,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
         "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream",
     )),
-    ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen")),
+    ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen", "common.network_capture")),
     ("locator pipeline", (
         "common.strategies", "common.text_match", "common.elementsource_interface", "common.image_interface",
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",

@@ -6,14 +6,18 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 from playwright.async_api import (
     async_playwright,
     Dialog,
     Download,
     Page,
+    Request,
+    Response,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
@@ -23,6 +27,7 @@ from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.async_utils import run_async
+from optics_framework.common.network_capture import NetworkCapture
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
@@ -103,6 +108,7 @@ class Playwright(DriverInterface):
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
+    _CAPTURED_RESOURCES = ("fetch", "xhr")
     _CAN_GO_BACK_SCRIPT = "() => window.navigation && 'canGoBack' in navigation ? navigation.canGoBack : history.length > 1"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
@@ -165,8 +171,13 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._network = NetworkCapture()
+        self._started: WeakKeyDictionary[Request, int] = WeakKeyDictionary()
 
         internal_logger.info("[Playwright] Driver initialized")
+
+    def mark_action(self) -> None:
+        self._network.mark_action()
 
     def _setting(self, key, default):
         """A driver setting from config.yaml's `capabilities`, where
@@ -312,9 +323,64 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        page.on("request", self._on_request)
+        page.on("requestfailed", self._on_request_failed)
+        page.on("requestfinished", self._on_request_finished)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
+
+    def _on_request(self, request: Request):
+        if request.resource_type in self._CAPTURED_RESOURCES:
+            self._started[request] = self._network.begin_request(request.url, request.method)
+
+    def _on_request_failed(self, request: Request):
+        seq = self._started.pop(request, None)
+        if seq is not None:
+            self._network.drop_request(seq)
+
+    async def _on_request_finished(self, request: Request):
+        """Capture a fetch/XHR only once its body completes, so streaming responses never hang a step."""
+        seq = self._started.pop(request, None)
+        if seq is None:
+            return
+        recorded = False
+        try:
+            response = await request.response()
+            if response is not None:
+                await self._record_response(seq, request, response)
+                recorded = True
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] A response was not kept: %s", e)
+        finally:
+            if not recorded:
+                self._network.drop_request(seq)
+
+    async def _record_response(self, seq: int, request: Request, response: Response) -> None:
+        headers = dict(await response.all_headers())
+        redirected = request.redirected_to is not None
+        length = headers.get("content-length", "").strip()
+        oversized = length.isdigit() and int(length) > self._network.max_body_bytes
+        raw_body: bytes = b""
+        unavailable = False
+        if not redirected and not oversized:
+            try:
+                raw_body = await asyncio.wait_for(
+                    response.body(), timeout=max(self._navigation_timeout_ms() / 1000, 1.0)
+                )
+            except (PlaywrightError, TimeoutError) as e:
+                internal_logger.debug("[Playwright] A response body was not read: %s", e)
+                unavailable = True
+        self._network.record(
+            seq,
+            response.url,
+            request.method,
+            response.status,
+            headers,
+            raw_body,
+            redirected=redirected,
+            unavailable=unavailable,
+        )
 
     async def _on_dialog(self, dialog: Dialog):
         accept, text = self._dialog_answer
@@ -628,6 +694,38 @@ class Playwright(DriverInterface):
         await found.save_as(target)
         self._downloads.remove(found)
         return str(target)
+
+    def wait_for_response(
+        self,
+        url: str,
+        method: Optional[str],
+        status: Optional[int],
+        timeout_s: float,
+        check: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> dict[str, Any]:
+        """Claim the first finished fetch/XHR response started after the last action that fits the filters."""
+        found = self.run(
+            self._wait_for_response_async(url, method, status, timeout_s),
+            timeout_s=self._call_budget_s(timeout_s),
+        )
+        if found is None:
+            raise self._network.not_found_error(url, method, status, timeout_s)
+        result = found.result()
+        if check is not None:
+            check(result)
+        self._network.acknowledge(found)
+        return result
+
+    async def _wait_for_response_async(
+        self, url: str, method: Optional[str], status: Optional[int], timeout_s: float
+    ):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while (found := self._network.find_match(url, method, status)) is None:
+            if loop.time() >= deadline:
+                return self._network.find_match(url, method, status, allow_pending=True)
+            await asyncio.sleep(self.SETTLE_POLL_S)
+        return found
 
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:
@@ -1052,6 +1150,8 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._network.clear()
+        self._started.clear()
         try:
             if browser is not None:
                 await browser.close()

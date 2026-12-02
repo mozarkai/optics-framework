@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Orders feed</title>
+</head>
+<body>
+  <h1>Orders feed</h1>
+  <button onclick="load('/api/orders', 'orders')">Load orders</button>
+  <button onclick="load('/api/orders?ticket=s3cret-ticket-4f1d', 'my orders')">Load my orders</button>
+  <button onclick="load('/api/v2/items/42', 'item')">Load item</button>
+  <button onclick="load('/api/fail', 'broken')">Load broken</button>
+  <button onclick="load('/api/slow', 'slow')">Load slow</button>
+  <button onclick="load('/api/legacy', 'legacy')">Load legacy</button>
+  <button onclick="load('/api/secret', 'secret')">Load secret</button>
+  <button onclick="loadConcurrent()">Load concurrent</button>
+  <button onclick="load('/api/redirect', 'redirect')">Load redirect</button>
+  <button onclick="postOrder()">Create order</button>
+  <button onclick="startStream()">Open stream</button>
+  <label>Secret note <input type="text" placeholder="Secret note"></label>
+  <label>Attachment <input type="file"></label>
+  <a href="/next.html">Next page</a>
+  <p id="outcome"></p>
+  <div style="height: 1600px;">Spacer</div>
+  <script>
+    function load(url, label) {
+      return fetch(url).then(function () {
+        document.getElementById('outcome').textContent = 'Loaded ' + label;
+      });
+    }
+    function loadConcurrent() {
+      fetch('/api/concurrent?seq=first');
+      fetch('/api/concurrent?seq=second');
+      document.getElementById('outcome').textContent = 'Loaded concurrent';
+    }
+    function postOrder() {
+      return fetch('/api/orders', { method: 'POST', body: '{}' }).then(function () {
+        document.getElementById('outcome').textContent = 'Created order';
+      });
+    }
+    function startStream() {
+      new EventSource('/api/stream');
+      document.getElementById('outcome').textContent = 'Stream opened';
+    }
+    load('/api/orders', 'on arrival');
+  </script>
+</body>
+</html>
