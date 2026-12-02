@@ -161,6 +161,22 @@ class TestInvokeApi:
         with pytest.raises(AssertionError):
             flow_control.invoke_api("testcol.bar")
 
+    def test_failed_jsonpath_assertion_skips_response_extraction(self, flow_control, monkeypatch, fake_response):
+        _api(flow_control, monkeypatch, fake_response,
+             extract={"order_id": "$.id"},
+             jsonpath=[{"path": "$.status", "condition": '$ == "confirmed"'}],
+             resp=fake_response(json_data={"id": "A-102", "status": "pending"}))
+        with pytest.raises(AssertionError):
+            flow_control.invoke_api("testcol.bar")
+        assert flow_control.session.elements.get_first("order_id") is None
+
+        _api(flow_control, monkeypatch, fake_response,
+             extract={"order_id": "$.id"},
+             jsonpath=[{"path": "$.status", "condition": '$ == "confirmed"'}],
+             resp=fake_response(json_data={"id": "A-102", "status": "confirmed"}))
+        flow_control.invoke_api("testcol.bar")
+        assert flow_control.session.elements.get_first("order_id") == "A-102"
+
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
         _api(flow_control, monkeypatch, fake_response,
              extract={"foo": "foo"},
