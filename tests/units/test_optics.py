@@ -110,6 +110,7 @@ class TestAddErrorDefinitions:
         optics.add_error_definitions({
             "ERR_AUTH": {"match_string": "new banner", "description": "Updated", "severity": "high"},
         })
+        stored = optics.session_manager.sessions[optics.session_id].error_definitions.get_all()
         assert stored == {
             "ERR_AUTH": {"match_string": "new banner", "description": "Updated", "severity": "high"},
             "ERR_CRASH": {"match_string": "App crashed", "description": "", "severity": ""},
