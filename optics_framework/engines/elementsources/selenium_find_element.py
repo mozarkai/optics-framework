@@ -53,7 +53,9 @@ class SeleniumFindElement(ElementSourceInterface):
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)
-        return selenium_locator.find(self.driver, element, index or 0, timeout_s=self.driver.element_timeout_s)
+        return selenium_locator.find(
+            self.driver, element, index or 0, timeout_s=self.driver.element_timeout_s, warn_if_ambiguous=True
+        )
 
     def count(self, element: str) -> Optional[int]:
         return selenium_locator.count(self.driver, element)

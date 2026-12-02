@@ -13,7 +13,15 @@ _ON_SCREEN_FLAGS = f"return ({utils.VISIBLE_FLAGS_JS})(arguments[0], true);"
 _POLL_INTERVAL_S = 0.25
 
 
-def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
+def find(
+    driver: Any,
+    element: str,
+    index: int = 0,
+    *,
+    visible: bool = False,
+    timeout_s: float = 0.0,
+    warn_if_ambiguous: bool = False,
+) -> Any:
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
     webdriver = driver.require_webdriver()
     queries = _queries(element, _strict_element_match(driver))
@@ -22,6 +30,8 @@ def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, ti
         for query in queries:
             matches = _matches(webdriver, query, visible)
             if len(matches) > index:
+                if warn_if_ambiguous:
+                    utils.warn_if_ambiguous(element, len(matches), index)
                 return matches[index]
         if time.monotonic() >= deadline:
             return None
