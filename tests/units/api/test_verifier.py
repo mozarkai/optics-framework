@@ -65,6 +65,16 @@ class TestAssertPresence:
     def test_a_pipe_between_locators_separates_them(self, verifier, first):
         assert verifier(Node("Submit", SUBMIT)).assert_presence(f"{first}|Submit", "0") is True
 
+    @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility"])
+    def test_all_fails_when_a_class_name_cannot_be_asserted(self, verifier, check):
+        expect_failure(
+            lambda: getattr(verifier(Node("Sign in", SUBMIT)), check)("Sign in|android.widget.EditText", "0", rule="all"),
+            Code.E0201, "No configured element source can look for 'android.widget.EditText'")
+
+    @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility"])
+    def test_any_still_passes_when_a_class_name_cannot_be_asserted(self, verifier, check):
+        assert getattr(verifier(Node("Sign in", SUBMIT)), check)("Sign in|android.widget.EditText", "0") is True
+
 
 class TestIsElement:
     @pytest.mark.parametrize("node", [

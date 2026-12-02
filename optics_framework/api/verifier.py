@@ -8,7 +8,7 @@ from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
 from optics_framework.common.runner.step_params import resolve_scalar_param
-from optics_framework.common.strategies import LocateResult, StrategyManager, checked_rule
+from optics_framework.common.strategies import LocateResult, NoLocatorSource, StrategyManager, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -310,6 +310,7 @@ class Verifier:
         elements_list = utils.split_locators(elements)
 
         grouped_elements = self._group_elements_by_type(elements_list)
+        self._refuse_unassertable(elements_list, grouped_elements, rule)
         result_parts, timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
 
         if not result_parts:
@@ -328,6 +329,18 @@ class Verifier:
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
         }
+
+    @staticmethod
+    def _refuse_unassertable(elements_list: list, grouped_elements: dict, rule: str) -> None:
+        """Under ``all``, an element that no group looks for must fail the assertion, not drop out of it."""
+        dropped = [el for el in elements_list if not any(el in group for group in grouped_elements.values())]
+        if dropped and rule == "all":
+            quoted = ", ".join(f"'{el}'" for el in dropped)
+            raise NoLocatorSource(
+                Code.E0201,
+                message=f"No configured element source can look for {quoted}",
+                hint="Assertions cannot look for class names. Use an XPath or text locator for it.",
+            )
 
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
