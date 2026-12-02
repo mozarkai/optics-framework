@@ -75,17 +75,9 @@ def web(tmp_path, fake_time, monkeypatch):
     return SimpleNamespace(build=build, clock=fake_time, reads=reads)
 
 
-def test_text_only_ocr_sees_is_pressed_without_waiting_out_the_lookup(web):
-    phone, action = web.build(Node("Pay", PAY, ocr=True))
-
-    action.press_element("Pay")
-
-    assert phone.taps == [PAY]
-    assert web.clock.now < ocr_probe.HEAD_START_S + 1
-
-
-def test_a_spinner_elsewhere_on_the_page_keeps_the_gain(web):
-    phone, action = web.build(Node("Pay", PAY, ocr=True), busy=True)
+@pytest.mark.parametrize("busy", [False, True], ids=["a still page", "a spinner elsewhere on the page"])
+def test_text_only_ocr_sees_is_pressed_without_waiting_out_the_lookup(web, busy):
+    phone, action = web.build(Node("Pay", PAY, ocr=True), busy=busy)
 
     action.press_element("Pay")
 

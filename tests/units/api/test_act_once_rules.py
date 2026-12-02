@@ -59,40 +59,23 @@ def test_a_failed_act_moves_to_the_next_found_result(seen_twice):
     assert phone.taps == [PAY, PAY]
 
 
-def test_an_action_that_ran_is_never_tried_again(seen_twice):
+@pytest.mark.parametrize(("errors", "code", "taps"), [
+    pytest.param([OpticsError(Code.E0405, "the tap ran but the screen did not change")], Code.E0405, [PAY],
+                 id="an action that ran is never tried again"),
+    pytest.param([OpticsError(Code.E0106, "the session ended")], Code.E0106, [PAY],
+                 id="a session that dies during the act stops the step"),
+    pytest.param([OpticsError(Code.E0105, "this driver cannot press")] * 2, Code.E0105, [PAY, PAY],
+                 id="a driver that refuses every act ends the step with its refusal"),
+])
+def test_an_act_error_ends_the_step_with_that_error_and_no_self_heal(seen_twice, errors, code, taps):
     phone, model, action = seen_twice
-    _refusing(phone, OpticsError(Code.E0405, "the tap ran but the screen did not change"))
+    _refusing(phone, *errors)
 
     with pytest.raises(OpticsError) as caught:
         action.press_element("Pay")
 
-    assert caught.value.code == Code.E0405
-    assert phone.taps == [PAY]
-    assert model.prompts == []
-
-
-def test_a_session_that_dies_during_the_act_stops_the_step(seen_twice):
-    phone, model, action = seen_twice
-    _refusing(phone, OpticsError(Code.E0106, "the session ended"))
-
-    with pytest.raises(OpticsError) as caught:
-        action.press_element("Pay")
-
-    assert caught.value.code == Code.E0106
-    assert phone.taps == [PAY]
-    assert model.prompts == []
-
-
-def test_a_driver_that_refuses_every_act_ends_the_step_with_its_refusal(seen_twice):
-    phone, model, action = seen_twice
-    refusal = OpticsError(Code.E0105, "this driver cannot press")
-    _refusing(phone, refusal, refusal)
-
-    with pytest.raises(OpticsError) as caught:
-        action.press_element("Pay")
-
-    assert caught.value.code == Code.E0105
-    assert phone.taps == [PAY, PAY]
+    assert caught.value.code == code
+    assert phone.taps == taps
     assert model.prompts == []
 
 
