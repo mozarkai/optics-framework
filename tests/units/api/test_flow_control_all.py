@@ -97,6 +97,17 @@ class TestReadData:
         flow_control.session.elements.add_element("target", "BBB")
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
+    @pytest.mark.parametrize(("query", "column", "value"), [
+        ("site == 'North; HQ';select=owner's account", "site", "North; HQ"),
+        ('site == "North; HQ";select=owner\'s account', "site", "North; HQ"),
+        (r"site == 'Owner\'s; HQ';select=owner's account", "site", "Owner's; HQ"),
+        ("`site; label` == 'North';select=owner's account", "site; label", "North"),
+        ("select=owner's account;site == 'North'", "site", "North"),
+    ], ids=["single-quote", "double-quote", "escaped-quote", "column-name", "projection-first"])
+    def test_query_separators_preserve_quoted_text(self, flow_control, query, column, value):
+        rows = [["owner's account", column], ["matched", value], ["other", "South"]]
+        assert flow_control.read_data("${accounts}", rows, query) == ["matched"]
+
     @pytest.mark.parametrize(
         "env_value, expected",
         [

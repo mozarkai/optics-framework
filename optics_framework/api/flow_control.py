@@ -713,8 +713,7 @@ class FlowControl:
         filter_expr = None
         if query:
             internal_logger.debug(f"[READ_DATA] Parsing query: {query}")
-            parts = [p.strip() for p in query.split(';') if p.strip()]
-            for part in parts:
+            for part in expression.split_row_query(query):
                 resolved_part = self._resolve_query_vars(part)
                 internal_logger.debug(f"[READ_DATA] Resolved query part: {resolved_part}")
                 if resolved_part.startswith('select='):

@@ -276,6 +276,30 @@ def check_condition(condition: str, value: Any) -> Any:
     return _Evaluator(condition, {_VALUE: value}, _CONDITION_FUNCTIONS, source).run()
 
 
+def split_row_query(query: str) -> Iterator[str]:
+    """Split Read Data clauses, preserving semicolons inside filter strings and backtick names."""
+    start = 0
+    while start < len(query):
+        if query[start].isspace():
+            start += 1
+            continue
+        end = _query_part_end(query, start)
+        if end > start:
+            yield query[start:end].rstrip()
+        start = end + 1
+
+
+def _query_part_end(query: str, start: int) -> int:
+    # select= uses literal column names, so an apostrophe there does not open a string.
+    if query.startswith("select=", start):
+        end = query.find(";", start)
+        return len(query) if end == -1 else end
+    end = start
+    while end < len(query) and query[end] != ";":
+        end = _quoted_end(query, end) if query[end] in "'\"`" else end + 1
+    return end
+
+
 def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     """Outside string literals: each backtick-quoted name becomes an alias (pandas ``query`` style) and each ``swaps`` character its text."""
     if len(text) > MAX_CHARS:
@@ -285,32 +309,37 @@ def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     # Python reads names in NFKC form, so an alias must not equal any word of the normalized text.
     taken = set(re.findall(r"\w+", unicodedata.normalize("NFKC", text)))
     names = (name for name in (f"_column_{n}" for n in itertools.count()) if name not in taken)
-    quote, escaped, at = "", False, 0
+    at = 0
     while at < len(text):
         char = text[at]
-        if escaped:
-            escaped = False
-        elif quote:
-            escaped = char == "\\"
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "`":
-            at, char = _alias(text, at, aliases, names)
-        elif char in swaps:
-            char = swaps[char]
-        out.append(char)
-        at += 1
+        if char in "'\"`":
+            end = _quoted_end(text, at)
+            if char == "`":
+                alias = next(names)
+                aliases[alias] = text[at + 1:end - 1]
+                out.append(alias)
+            else:
+                out.append(text[at:end])
+            at = end
+        else:
+            out.append(swaps.get(char, char))
+            at += 1
     return "".join(out), aliases
 
 
-def _alias(text: str, at: int, aliases: dict[str, str], names: Iterator[str]) -> tuple[int, str]:
-    close = text.find("`", at + 1)
-    if close < 0:
-        raise OpticsError(Code.E0403, message=f"Invalid expression '{text}': a backtick-quoted name is not closed.")
-    alias = next(names)
-    aliases[alias] = text[at + 1:close]
-    return close, alias
+def _quoted_end(text: str, start: int) -> int:
+    quote = text[start]
+    if quote == "`":
+        close = text.find(quote, start + 1)
+        if close == -1:
+            raise OpticsError(Code.E0403, message=f"Invalid expression '{text}': a backtick-quoted name is not closed.")
+        return close + 1
+    end = start + 1
+    while end < len(text):
+        if text[end] == quote:
+            return end + 1
+        end += 2 if text[end] == "\\" else 1
+    return len(text)
 
 
 def filter_rows(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
