@@ -114,10 +114,11 @@ class _Pool:
         started = time.monotonic()
         for device in self.project.devices:
             self.report.plan_run(device, [] if self.split else self.plan)
-        try:
-            # The report is written under the pool's own handler too: a stop that comes while it is written, as a CI
-            # runner's Ctrl-Break 7.5 s after its Ctrl-C, finds no device left to end instead of cutting it short.
-            with stops(self._stop):
+        # The report is written under the pool's own handler too: a stop that comes while it is written, as a CI
+        # runner's Ctrl-Break 7.5 s after its Ctrl-C, finds no device left to end instead of cutting it short. The
+        # caller's handlers come back with the block, and the stop raises right after it.
+        with stops(self._stop):
+            try:
                 with self.view:
                     self._start()
                     self._serve()
@@ -129,12 +130,8 @@ class _Pool:
                     split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
                     output_dir=self.output_dir))
                 self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
-                if self.stopping:
-                    # The run ends as it was stopped, with its report written: one more stop would only change its exit
-                    # code. Inside the block, so no moment of the default handler comes between.
-                    ignore_stops()
-        finally:
-            self.loop.close()
+            finally:
+                self.loop.close()
         if self.stopping:
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
@@ -497,5 +494,12 @@ def pool_main(
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
-    if not run_pool(folder_path, on, split, include, exclude, mode, runner=runner):
+    try:
+        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner)
+    except (KeyboardInterrupt, SystemExit):
+        # This process ends as stopped, its report written: one more stop would only cut its exit short, on Windows
+        # with 0xC000013A.
+        ignore_stops()
+        raise
+    if not passed:
         sys.exit(1)

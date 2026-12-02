@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import signal
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -148,3 +150,28 @@ class TestPreflightGate:
         with patch.object(execute_module, "_probe_tcp", return_value=False):
             problem = execute_module._preflight(config)
         assert problem.reason == "E0102: No Selenium/WebDriver server reachable at http://localhost:4444/wd/hub."
+
+
+@pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
+def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
+    """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a
+    pytest session or an SDK script must still be stoppable after it."""
+    def caller(_signum, _frame):
+        """The caller's own handler; the run's stop must not leave it replaced."""
+
+    stops = execute_module._STOP_SIGNALS
+    before = {each: signal.signal(each, caller) for each in stops}
+
+    async def stopped_run():
+        signal.raise_signal(getattr(signal, stop))
+        await asyncio.sleep(5)
+
+    try:
+        with pytest.raises((KeyboardInterrupt, SystemExit)):
+            execute_module.run_until_stopped(stopped_run())
+        after = [signal.getsignal(each) for each in stops]
+    finally:
+        for each, earlier in before.items():
+            signal.signal(each, earlier)
+    assert after == [caller] * len(stops)
+

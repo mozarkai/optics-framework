@@ -1145,7 +1145,13 @@ def execute_main(
 ):
     """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
-    if not run_project(folder_path, runner, use_printer, include, exclude, output):
+    try:
+        passed = run_project(folder_path, runner, use_printer, include, exclude, output)
+    except (KeyboardInterrupt, SystemExit):
+        # This process ends as stopped: one more stop would only cut its exit short, on Windows with 0xC000013A.
+        ignore_stops()
+        raise
+    if not passed:
         sys.exit(1)
 
 
@@ -1193,10 +1199,7 @@ def stops(handler):
         yield
     finally:
         for stop, earlier in previous.items():
-            # A handler the block replaced stays, as ignore_stops after a stop: the run ends as stopped, and the default
-            # handler back for its last moments would let one more stop end it with no exit code of its own.
-            if signal.getsignal(stop) == handler:
-                signal.signal(stop, earlier)
+            signal.signal(stop, earlier)
 
 
 def run_until_stopped(coroutine):
@@ -1207,7 +1210,10 @@ def run_until_stopped(coroutine):
 
 
 def ignore_stops() -> None:
-    """Ignore every stop from now on, in the main thread: a run that ends as stopped would only be cut short by one."""
+    """Ignore every stop from now on, in the main thread: a run that ends as stopped would only be cut short by one.
+
+    For the cleanup of a stopped run, and for a command whose process ends with its stop. An in-process caller of
+    ``run_project`` gets its own handlers back from ``stops``."""
     if threading.current_thread() is threading.main_thread():
         for stop in _STOP_SIGNALS:
             signal.signal(stop, signal.SIG_IGN)
