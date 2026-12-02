@@ -30,7 +30,8 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen")),
     ("locator pipeline", (
         "common.strategies", "common.text_match", "common.elementsource_interface", "common.image_interface",
-        "common.text_interface", "engines.elementsources.", "engines.vision_models.",
+        "common.text_interface", "common.audio_interface",
+        "engines.elementsources.", "engines.vision_models.", "engines.audiosources.", "engines.audio_models.",
     )),
     ("agent kernel", (
         "common.agent_core", "common.screen_snapshot", "common.nl_agent", "common.step_curation",

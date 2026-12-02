@@ -67,6 +67,9 @@ google-auth = { version = ">=2.15,<3.0", optional = true }
 google-genai = { version = ">=2.0.0,<3.0.0", optional = true }
 openai = { version = ">=3.0,<4.0", optional = true }
 anthropic = { version = ">=1.0,<2.0", optional = true }
+faster-whisper = { version = ">=1.0,<2.0", optional = true }
+openai-whisper = { version = ">=20240930", optional = true }
+sounddevice = { version = ">=0.5,<1.0", optional = true }
 # >=3.4.2: earlier 3.4.x omit the starlette>=1.0 pin, letting the resolver keep
 # starlette 0.48 (a combo fastmcp's own code is incompatible with at runtime).
 fastmcp = { version = ">=4.0.0,<5.0.0", optional = true }
@@ -86,6 +89,10 @@ google-vision = ["google-cloud-vision", "google-auth"]
 gemini = ["google-genai"]
 openai = ["openai"]
 anthropic = ["anthropic"]
+faster_whisper = ["faster-whisper"]
+whisper = ["openai-whisper"]
+microphone = ["sounddevice"]
+audio = ["faster-whisper", "sounddevice"]
 mcp = ["fastmcp"]
 # Convenience bundles.
 mobile = ["appium-python-client"]
