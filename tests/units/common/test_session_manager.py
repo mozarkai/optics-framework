@@ -1,11 +1,14 @@
 import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.events import get_event_manager_registry
+from optics_framework.common.Junit_eventhandler import get_junit_handler_registry
 from optics_framework.common.logging_config import mask_secrets, use_secrets
 from optics_framework.common.models import DriverBinding, ElementData, SessionState
 from optics_framework.common.session_manager import InMemorySessionStore, SessionManager
@@ -99,18 +102,52 @@ def test_a_live_lease_stays_with_its_owner(tmp_path):
     session_id = origin.create_session(
         Config(execution_output_path=str(tmp_path / "output")), None, None, None, None,
     )
+    origin_dir = Path(origin.sessions[session_id]._session_dir)
     assert store.acquire_lease(session_id, origin.instance_id, 30) is True
     other = SessionManager(store)
     assert other.get_session(session_id) is None
     other.terminate_session(session_id)
     assert store.get_state(session_id) is not None
     assert store.get_state(session_id).owner_instance_id == origin.instance_id
+    assert get_junit_handler_registry().get_handler(session_id) is not None
+    assert session_id in get_event_manager_registry().get_active_sessions()
 
     store.get_state(session_id).lease_expires_at = time.time() - 1
     taken = other.get_session(session_id)
     assert taken is not None
     assert store.get_state(session_id).owner_instance_id == other.instance_id
+    taken_dir = Path(taken._session_dir)
     origin.terminate_session(session_id)
     assert store.get_state(session_id) is not None
+    assert origin_dir.is_dir()
+    assert get_junit_handler_registry().get_handler(session_id) is not None
     other.terminate_session(session_id)
     assert store.get_state(session_id) is None
+    assert not taken_dir.exists()
+    assert get_junit_handler_registry().get_handler(session_id) is None
+
+
+def test_a_failed_rebuild_releases_the_lease_and_keeps_the_recipe(tmp_path, monkeypatch):
+    store = InMemorySessionStore()
+    origin = SessionManager(store)
+    session_id = origin.create_session(
+        Config(execution_output_path=str(tmp_path / "output")), None, None, None, None,
+    )
+    recipe = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
+    origin.terminate_session(session_id)
+    recipe.owner_instance_id = None
+    recipe.lease_expires_at = None
+    store.put_state(recipe)
+
+    def fail(_session_id, _state):
+        raise OpticsError(Code.E0501, message="cannot rebuild")
+
+    monkeypatch.setattr("optics_framework.common.session_manager._session_from_state", fail)
+    moved = SessionManager(store)
+    with pytest.raises(OpticsError) as caught:
+        moved.get_session(session_id)
+    assert caught.value.code == Code.E0501
+    kept = store.get_state(session_id)
+    assert kept is not None
+    assert kept.owner_instance_id is None
+    assert SessionManager(store).store.acquire_lease(session_id, "later-owner", 30) is True

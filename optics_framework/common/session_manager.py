@@ -301,7 +301,11 @@ class SessionManager(SessionHandler):
             return None
         if not self.store.acquire_lease(session_id, self.instance_id, _LEASE_TTL_S):
             return None
-        session = _session_from_state(session_id, state)
+        try:
+            session = _session_from_state(session_id, state)
+        except BaseException:
+            self.store.release_lease(session_id, self.instance_id)
+            raise
         self.sessions[session_id] = session
         state.status = SessionStatus.ACTIVE
         self.record_recipe(session)
@@ -324,11 +328,11 @@ class SessionManager(SessionHandler):
             session.inline_templates.clear()
         state = self.store.get_state(session_id)
         owner = None if state is None else state.owner_instance_id
-        # A lease held by someone else is that manager's live session.
+        # A lease held by someone else is that manager's live session, including its event manager.
         if owner == self.instance_id or (session is not None and owner is None):
             self.store.release_lease(session_id, self.instance_id)
             self.store.delete_state(session_id)
-        _release(session_id, getattr(session, "_session_dir", None))
+            _release(session_id, getattr(session, "_session_dir", None))
 
     def record_recipe(self, session: Session) -> None:
         """Point the stored recipe at the objects the session is using now.
