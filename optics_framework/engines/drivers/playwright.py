@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import time
 from dataclasses import dataclass, field
-from typing import Optional, Any
+from typing import Any, NoReturn, Optional
 from urllib.parse import urlsplit
 from playwright.async_api import (
     async_playwright,
@@ -831,7 +831,7 @@ class Playwright(DriverInterface):
         """Hold a press at screen pixel ``(x, y)``; a touch context sends touchstart..touchend, which fires no contextmenu."""
         self._refuse_touch_outside_chromium("long_press_coordinates")
         self.run(
-            self._pointer_path(x, y, x, y, duration_ms, 0, event_name),
+            self._pointer_path(x, y, x, y, duration_ms, 0, event_name, "long press"),
             timeout_s=self._call_budget_s(duration_ms / 1000),
         )
 
@@ -842,7 +842,7 @@ class Playwright(DriverInterface):
         """Press at the start, hold ``hold_ms``, move to the end in steps over ``duration_ms`` and release, in screen pixels."""
         self._refuse_touch_outside_chromium("drag_coordinates")
         self.run(
-            self._pointer_path(start_x, start_y, end_x, end_y, hold_ms, duration_ms, event_name),
+            self._pointer_path(start_x, start_y, end_x, end_y, hold_ms, duration_ms, event_name, "drag"),
             timeout_s=self._call_budget_s((hold_ms + duration_ms) / 1000),
         )
 
@@ -855,6 +855,13 @@ class Playwright(DriverInterface):
         if browser != "chromium":
             raise OpticsError(Code.E0105, message=f"pinch needs Chromium; {browser} has no pinch gesture")
         self.run(self._pinch_async(center_x, center_y, scale, event_name), timeout_s=self._call_budget_s(self.PINCH_BUDGET_S))
+
+    def _raise_input_failed(self, error: PlaywrightError, what: str) -> NoReturn:
+        """A failure once input was sent is E0405, since a retry would repeat part of the ``what``; a dead session stays as it is."""
+        if self.is_dead_session_error(error):
+            raise error
+        # The input reached the browser, so part of the gesture may have run: a retry would repeat it.
+        raise OpticsError(Code.E0405, message=f"The {what} started but did not finish: {plain(error)}", cause=error) from error
 
     def _refuse_touch_outside_chromium(self, capability: str) -> None:
         browser = self._setting("browser", "chromium")
@@ -870,7 +877,7 @@ class Playwright(DriverInterface):
             return x / zoom, y / zoom
         return x, y
 
-    async def _pointer_path(self, start_x, start_y, end_x, end_y, hold_ms, move_ms, event_name):
+    async def _pointer_path(self, start_x, start_y, end_x, end_y, hold_ms, move_ms, event_name, what):
         start = await self._page_point(start_x, start_y)
         end = await self._page_point(end_x, end_y)
         steps = max(1, round(move_ms / self.GESTURE_STEP_MS)) if move_ms else 0
@@ -880,42 +887,48 @@ class Playwright(DriverInterface):
         ]
         step_ms = move_ms / steps if steps else 0
         if self._touch:
-            await self._touch_path(start, path, hold_ms, step_ms)
+            await self._touch_path(start, path, hold_ms, step_ms, what)
         else:
-            await self._mouse_path(start, path, hold_ms, step_ms)
+            await self._mouse_path(start, path, hold_ms, step_ms, what)
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
 
-    async def _mouse_path(self, start, path, hold_ms, step_ms):
+    async def _mouse_path(self, start, path, hold_ms, step_ms, what):
         mouse = self.page.mouse
         await mouse.move(*start)
         try:
-            await mouse.down()
-            if hold_ms:
-                await self.page.wait_for_timeout(hold_ms)
-            for point in path:
-                await self.page.wait_for_timeout(step_ms)
-                await mouse.move(*point)
-        finally:
-            await mouse.up()
-
-    async def _touch_path(self, start, path, hold_ms, step_ms):
-        # Playwright's touchscreen only taps, so a held or moving touch goes through CDP.
-        session = await self.page.context.new_cdp_session(self.page)
-        try:
             try:
-                await self._send_touch(session, "touchStart", start)
+                await mouse.down()
                 if hold_ms:
                     await self.page.wait_for_timeout(hold_ms)
                 for point in path:
                     await self.page.wait_for_timeout(step_ms)
-                    await self._send_touch(session, "touchMove", point)
+                    await mouse.move(*point)
             finally:
+                await mouse.up()
+        except PlaywrightError as e:
+            self._raise_input_failed(e, what)
+
+    async def _touch_path(self, start, path, hold_ms, step_ms, what):
+        # Playwright's touchscreen only taps, so a held or moving touch goes through CDP.
+        session = await self.page.context.new_cdp_session(self.page)
+        try:
+            try:
                 try:
-                    await self._send_touch(session, "touchEnd", None)
-                except PlaywrightError:
-                    await self._send_touch(session, "touchCancel", None)
-                    raise
+                    await self._send_touch(session, "touchStart", start)
+                    if hold_ms:
+                        await self.page.wait_for_timeout(hold_ms)
+                    for point in path:
+                        await self.page.wait_for_timeout(step_ms)
+                        await self._send_touch(session, "touchMove", point)
+                finally:
+                    try:
+                        await self._send_touch(session, "touchEnd", None)
+                    except PlaywrightError:
+                        await self._send_touch(session, "touchCancel", None)
+                        raise
+            except PlaywrightError as e:
+                self._raise_input_failed(e, what)
         finally:
             await session.detach()
 
@@ -931,6 +944,8 @@ class Playwright(DriverInterface):
             await session.send("Input.synthesizePinchGesture", {
                 "x": x, "y": y, "scaleFactor": scale, "gestureSourceType": "touch" if self._touch else "mouse",
             })
+        except PlaywrightError as e:
+            self._raise_input_failed(e, "pinch")
         finally:
             await session.detach()
         if event_name and self.event_sdk:

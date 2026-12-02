@@ -1,5 +1,5 @@
 import pytest
-from selenium.common.exceptions import UnknownMethodException, WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, UnknownMethodException, WebDriverException
 from selenium.webdriver.remote.command import Command
 
 from optics_framework.common.error import Code, OpticsError
@@ -36,6 +36,13 @@ def _driver(browser: str = "chrome", fail_actions: bool = False, started: bool =
     if started:
         driver.driver = remote  # type: ignore[assignment]
     return driver, remote, sdk
+
+
+def _failing_execute(error: Exception):
+    def execute(*_args, **_kwargs):
+        raise error
+
+    return execute
 
 
 def _actions(remote: _RecordingRemote) -> list[dict]:
@@ -90,16 +97,34 @@ def test_long_press_takes_exactly_the_duration():
     assert _elapsed_ms(_actions(remote)) == 1500
 
 
-def test_failed_gesture_releases_the_pointer_and_raises_e0401():
+@pytest.mark.parametrize("gesture", [
+    lambda d: d.long_press_coordinates(1, 2, event_name="held"),
+    lambda d: d.drag_coordinates(1, 2, 30, 40, event_name="held"),
+], ids=["long press", "drag"])
+def test_failed_gesture_releases_the_pointer_and_raises_e0405_so_it_is_not_retried(gesture):
     driver, remote, sdk = _driver(fail_actions=True)
 
     with pytest.raises(OpticsError) as raised:
-        driver.long_press_coordinates(1, 2, event_name="held")
+        gesture(driver)
 
-    assert raised.value.code == Code.E0401
+    assert raised.value.code == Code.E0405
+    assert "remote refused the actions" in raised.value.message
     assert isinstance(raised.value.__cause__, RuntimeError)
     assert remote.calls[-1][0] == Command.W3C_CLEAR_ACTIONS
     assert sdk.events == []
+
+
+@pytest.mark.parametrize("gesture", [
+    lambda d: d.long_press_coordinates(1, 2),
+    lambda d: d.drag_coordinates(1, 2, 30, 40),
+    lambda d: d.pinch_coordinates(1, 2, "out", 2.0),
+], ids=["long press", "drag", "pinch"])
+def test_a_dead_session_during_a_gesture_is_raised_as_it_is(gesture):
+    driver, remote, _ = _driver()
+    remote.execute = _failing_execute(InvalidSessionIdException("invalid session id"))  # type: ignore[method-assign]
+
+    with pytest.raises(InvalidSessionIdException):
+        gesture(driver)
 
 
 def test_chrome_pinch_sends_the_ratio_through_cdp():
@@ -138,21 +163,14 @@ def test_firefox_pinch_raises_e0105_naming_the_browser():
     assert remote.calls == []
 
 
-def _failing_execute(error: Exception):
-    def execute(*_args, **_kwargs):
-        raise error
-
-    return execute
-
-
 @pytest.mark.parametrize("error, code", [
     (KeyError("executeCdpCommand"), Code.E0105),
     (UnknownMethodException("unknown command: executeCdpCommand"), Code.E0105),
     (WebDriverException("unknown command: Input.synthesizePinchGesture wasn't found"), Code.E0105),
-    (TimeoutError("timed out"), Code.E0401),
-    (WebDriverException("invalid argument: scaleFactor"), Code.E0401),
+    (TimeoutError("timed out"), Code.E0405),
+    (WebDriverException("invalid argument: scaleFactor"), Code.E0405),
 ])
-def test_pinch_failure_is_unsupported_only_for_an_unknown_command(error, code):
+def test_pinch_failure_is_unsupported_for_an_unknown_command_and_not_retried_otherwise(error, code):
     driver, remote, _ = _driver("chrome")
     remote.execute = _failing_execute(error)  # type: ignore[method-assign]
 

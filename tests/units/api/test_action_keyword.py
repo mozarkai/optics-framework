@@ -1,8 +1,11 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
+import asyncio
+from dataclasses import dataclass
+
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Layer, Node, Phone, ScriptedModel, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, PhoneDriver, ScriptedModel, phone_keywords
 
 COUNTRY = (50, 10)
 
@@ -55,6 +58,91 @@ class TestLongPressElement:
         phone, action = keywords(Node("Row", (60, 80)))
         action.long_press_element("Row", duration_ms="1500", offset_x="3", offset_y="-2", event_name="held")
         assert (phone.gestures, phone.named) == ([("long_press", 63, 78, 1500)], ["held"])
+
+
+class Page:
+    """A Selenium page: it measures an element as a 10 x 10 box at its position and says whether a point reaches it."""
+
+    def __init__(self, node):
+        self.node = node
+
+    def execute_script(self, _script, _element, *args):
+        if len(args) == 1:
+            return [*self.node.location.values(), 10, 10]
+        return not self.node.covered
+
+
+class Locator:
+    """A Playwright locator that is measured as a 10 x 10 box and says whether a point reaches it."""
+
+    def __init__(self, node):
+        self.node = node
+        self.page = self
+
+    async def scroll_into_view_if_needed(self):
+        return None
+
+    async def bounding_box(self):
+        return {**self.node.location, "width": 10, "height": 10}
+
+    async def evaluate(self, _script, _point=None):
+        if _point is None:
+            return [1, 0, 0]
+        return not self.node.covered
+
+
+@dataclass(eq=False)
+class WebNode(Node):
+    """An element handle of a web driver: ``covered`` means that another element is on top of it."""
+
+    covered: bool = False
+    driver: str = "selenium"
+
+    @property
+    def parent(self):
+        return Page(self) if self.driver == "selenium" else None
+
+    def __getattr__(self, name):
+        if self.driver == "playwright" and name in ("bounding_box", "evaluate", "page", "scroll_into_view_if_needed"):
+            return getattr(Locator(self), name)
+        raise AttributeError(name)
+
+
+@pytest.fixture(params=["selenium", "playwright"])
+def web(request, monkeypatch):
+    monkeypatch.setattr(PhoneDriver, "run", lambda _self, coro: asyncio.run(coro), raising=False)
+    return request.param
+
+
+class TestGesturesOnAWebPage:
+    GESTURES = {
+        "long_press": lambda action: action.long_press_element("Row", offset_x="2"),
+        "drag": lambda action: action.drag_from_element("Row", "Slot", duration_ms="900", hold_ms="0"),
+        "pinch": lambda action: action.pinch_element("Row", "out"),
+    }
+
+    @pytest.mark.parametrize("gesture", GESTURES)
+    def test_an_element_that_nothing_covers_gets_the_gesture(self, keywords, web, gesture):
+        phone, action = keywords(WebNode("Row", (20, 30), driver=web), WebNode("Slot", (70, 90), driver=web))
+        self.GESTURES[gesture](action)
+        assert len(phone.gestures) == 1
+
+    @pytest.mark.parametrize("gesture", GESTURES)
+    def test_an_element_that_another_one_covers_is_skipped_and_gets_no_input(self, keywords, web, gesture):
+        phone, action = keywords(
+            WebNode("Row", (20, 30), driver=web, covered=True), WebNode("Slot", (70, 90), driver=web)
+        )
+        with pytest.raises(OpticsError) as failure:
+            self.GESTURES[gesture](action)
+        assert (failure.value.code, phone.gestures) == (Code.X0201, [])
+
+    def test_a_covered_drop_target_gets_no_input(self, keywords, web):
+        phone, action = keywords(
+            WebNode("Row", (20, 30), driver=web), WebNode("Slot", (70, 90), driver=web, covered=True)
+        )
+        with pytest.raises(OpticsError) as failure:
+            action.drag_from_element("Row", "Slot")
+        assert (failure.value.code, phone.gestures) == (Code.X0201, [])
 
 
 class TestSelfHealGestures:

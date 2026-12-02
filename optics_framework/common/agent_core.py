@@ -89,7 +89,7 @@ _FATAL_KINDS = frozenset({"session_lost", "unknown_session"})
 _READ_ONLY_PREFIXES = ("get_", "assert_", "validate_")
 _UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep"})
 _TAPPABLE = frozenset({"tap", "long", "toggle", "input"})
-ELEMENT_SLOTS = ("element", "elements")
+ELEMENT_SLOTS = ("element", "elements", "to_element")
 _TARGETED = frozenset({"tap", "type", "select"})
 _POSITION_RE = re.compile(r"@\s*\d+\s*,\s*\d+(?:\s*,\s*\d+\s*,\s*\d+)?")
 _TIMEOUT_PARAMS = ("timeout", "timeout_str")
@@ -520,7 +520,7 @@ def _keyword_call(
         raise _invalid(f"{exc}\nParams: {listed or 'none'}") from exc
     slot = element_slot(spec)
     if found and slot in bound:
-        targets[slot] = found
+        targets = {slot: found, **targets}
     return Call(action.keyword, bound), targets
 
 

@@ -10,18 +10,19 @@ from optics_framework.engines.drivers.playwright import Playwright, PlaywrightEr
 class Page:
     """A page that records its mouse, its waits and the CDP messages sent to it; ``fail`` makes the nth of a kind raise."""
 
-    def __init__(self, zoom=1.0, fail=(None, 0)):
+    def __init__(self, zoom=1.0, fail=(None, 0), error=None):
         self.log = []
         self.mouse = self
         self.context = self
         self.zoom = zoom
         self.fail = fail
+        self.error = error
 
     def _record(self, *entry):
         self.log.append(entry)
         kind, nth = self.fail
         if entry[0] == kind and sum(e[0] == kind for e in self.log) == nth:
-            raise PlaywrightError(f"{kind} failed")
+            raise PlaywrightError(self.error or f"{kind} failed")
 
     async def move(self, x, y):
         self._record("move", x, y)
@@ -93,13 +94,47 @@ def test_a_gesture_holds_then_moves_in_steps_at_page_points_and_records_its_even
     (True, ("touchMove", 1), [("touchEnd",), ("detach",)]),
     (True, ("touchEnd", 1), [("touchEnd",), ("touchCancel",), ("detach",)]),
 ], ids=["mouse down fails", "mouse move fails", "touch start fails", "touch move fails", "touch end fails"])
-def test_the_pointer_is_released_when_the_gesture_fails(touch, fail, release):
+def test_the_pointer_is_released_and_the_failure_is_not_retried_when_the_gesture_fails(touch, fail, release):
     page = Page(fail=fail)
     driver = on_page(page, touch=touch)
-    with pytest.raises(PlaywrightError):
+    with pytest.raises(OpticsError) as raised:
         driver.drag_coordinates(0, 0, 100, 0, duration_ms=100, hold_ms=0)
+    assert raised.value.code == Code.E0405
+    assert "failed" in raised.value.message
+    assert isinstance(raised.value.__cause__, PlaywrightError)
     assert page.log[-len(release):] == release
     assert driver.event_sdk.captured == []
+
+
+@pytest.mark.parametrize("touch, fail", [(False, ("down", 1)), (True, ("touchEnd", 1))], ids=["desktop", "phone"])
+def test_a_failed_long_press_is_not_retried(touch, fail):
+    driver = on_page(Page(fail=fail), touch=touch)
+    with pytest.raises(OpticsError) as raised:
+        driver.long_press_coordinates(0, 0, duration_ms=100, event_name="held")
+    assert raised.value.code == Code.E0405
+    assert driver.event_sdk.captured == []
+
+
+@pytest.mark.parametrize("touch", [False, True], ids=["desktop", "phone"])
+def test_a_failed_pinch_is_not_retried(touch):
+    page = Page(fail=("Input.synthesizePinchGesture", 1))
+    driver = on_page(page, touch=touch)
+    with pytest.raises(OpticsError) as raised:
+        driver.pinch_coordinates(10, 10, "out", 2.0)
+    assert raised.value.code == Code.E0405
+    assert page.log[-1] == ("detach",)
+    assert driver.event_sdk.captured == []
+
+
+@pytest.mark.parametrize("touch, gesture, fail", [
+    (False, lambda d: d.drag_coordinates(0, 0, 10, 0, duration_ms=100, hold_ms=0), ("down", 1)),
+    (True, lambda d: d.long_press_coordinates(0, 0, duration_ms=100), ("touchStart", 1)),
+    (False, lambda d: d.pinch_coordinates(10, 10, "out", 2.0), ("Input.synthesizePinchGesture", 1)),
+], ids=["drag", "phone long press", "pinch"])
+def test_a_closed_browser_during_a_gesture_is_raised_as_it_is(touch, gesture, fail):
+    driver = on_page(Page(fail=fail, error="Target page, context or browser has been closed"), touch=touch)
+    with pytest.raises(PlaywrightError):
+        gesture(driver)
 
 
 @pytest.mark.parametrize("touch, zoom, expected", [

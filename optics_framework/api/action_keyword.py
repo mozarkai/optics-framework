@@ -132,10 +132,14 @@ def _keyword_name(func_name: str) -> str:
     return func_name.replace("_", " ").title()
 
 
+def _covered_error(element: Any) -> OpticsError:
+    return OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
+
+
 def _refuse_covered(located: Any, element: Any, allow_covered: bool) -> None:
     """Fail a web point that something else covers, so the next strategy's result gets a try."""
     if _is_covered(located, allow_covered):
-        raise OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
+        raise _covered_error(element)
 
 
 def _bounds_area(bounds: Optional[dict]) -> int:
@@ -232,6 +236,21 @@ _SELENIUM_RECT_JS = """const el = arguments[0];
 if (arguments[1]) el.scrollIntoView({block: 'nearest', inline: 'nearest'});
 const r = el.getBoundingClientRect();
 return [r.left, r.top, r.width, r.height];"""
+_REACHES_JS = """(el, x, y) => {
+    if (window !== window.top) return true;
+    let top = document.elementFromPoint(x, y);
+    while (top && top.shadowRoot) {
+        const inner = top.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === top) break;
+        top = inner;
+    }
+    for (let node = top; node; node = node.parentNode || node.host) if (node === el) return true;
+    return false;
+}"""
+_PLAYWRIGHT_REACHES_JS = (
+    "(el, [x, y]) => { const v = visualViewport; "
+    f"return ({_REACHES_JS})(el, x / v.scale + v.offsetLeft, y / v.scale + v.offsetTop); }}"
+)
 
 
 def _gesture_ms(value: Any, name: str, low: int = 1) -> int:
@@ -266,6 +285,10 @@ async def _playwright_box(locator: Any, scroll: bool) -> Optional[Tuple[float, f
         return None
     zoom, left, top = await locator.page.evaluate(_VIEWPORT_JS)
     return (box["x"] - left) * zoom, (box["y"] - top) * zoom, box["width"] * zoom, box["height"] * zoom
+
+
+async def _playwright_reaches(locator: Any, point: Tuple[int, int]) -> bool:
+    return await locator.evaluate(_PLAYWRIGHT_REACHES_JS, list(point))
 
 
 def _middle(located: Any, box: Optional[Tuple[int, int, int, int]]) -> Tuple[int, int]:
@@ -915,6 +938,18 @@ class ActionKeyword:
     def _centre(self, located: Any, scroll: bool = True) -> Tuple[int, int]:
         return _middle(located, self._viewport_box(located, scroll))
 
+    def _refuse_blocked(self, located: Any, point: Tuple[int, int], element: Any) -> None:
+        """E0201, before any input, for a point of a web element handle that another element covers."""
+        parent = _selenium_parent(located)
+        if parent is not None:
+            reached = parent.execute_script(f"return ({_REACHES_JS})(arguments[0], arguments[1], arguments[2]);", located, *point)
+        elif _is_playwright_locator(located):
+            reached = self.driver.run(_playwright_reaches(located, point))
+        else:
+            return
+        if not reached:
+            raise _covered_error(element)
+
     def long_press_element(
         self, element: str, duration_ms: str = "1000", offset_x: str = "0", offset_y: str = "0", index: str = "0",
         aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None
@@ -939,6 +974,7 @@ class ActionKeyword:
 
         def act(located: Any) -> None:
             x, y = self._centre(located)
+            self._refuse_blocked(located, (x + dx, y + dy), element)
             internal_logger.info(f"Long-pressing '{element}' at ({x + dx}, {y + dy}) for {duration} ms")
             self.driver.long_press_coordinates(x + dx, y + dy, duration, event_name=event_name)
 
@@ -971,7 +1007,9 @@ class ActionKeyword:
         self._require_capability("drag_coordinates", "drag_from_element")
 
         def measure(located: Any) -> Tuple[Tuple[int, int], Any, Any]:
-            return self._centre(located), located, self._routed_instance()
+            centre = self._centre(located)
+            self._refuse_blocked(located, centre, element)
+            return centre, located, self._routed_instance()
 
         source = self._locate_and_act(
             element, "drag_from_element", measure, (to_element, duration_ms, hold_ms),
@@ -988,7 +1026,9 @@ class ActionKeyword:
                     message=f"{element_label(to_element)} was located on a different driver than {element_label(element)}.",
                 )
             end_x, end_y = self._centre(located)
+            self._refuse_blocked(located, (end_x, end_y), to_element)
             start_x, start_y = self._web_source_centre(source_located) or start
+            self._refuse_blocked(source_located, (start_x, start_y), element)
             internal_logger.info(f"Dragging '{element}' from ({start_x}, {start_y}) to '{to_element}' at ({end_x}, {end_y})")
             with self.driver.routed_to(source_driver):
                 self.driver.drag_coordinates(start_x, start_y, end_x, end_y, duration, hold, event_name=event_name)
@@ -1029,6 +1069,7 @@ class ActionKeyword:
         def act(located: Any) -> None:
             box = self._viewport_box(located)
             x, y = _middle(located, box)
+            self._refuse_blocked(located, (x, y), element)
             spread = round(_PINCH_SPREAD_OF_WIDTH * box[2]) if box is not None else None
             internal_logger.info(f"Pinching {way} on '{element}' at ({x}, {y}) by {ratio:g}")
             self.driver.pinch_coordinates(x, y, way, ratio, spread, event_name=event_name)

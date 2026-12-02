@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hit test</title>
+  <style>
+    body { font-family: sans-serif; margin: 8px; }
+    .row { position: relative; margin-bottom: 16px; }
+    #cover { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.3); display: none; }
+    body.covered #cover { display: block; }
+    iframe { width: 240px; height: 80px; border: 1px solid #444; }
+  </style>
+</head>
+<body>
+  <p id="log"></p>
+  <div class="row"><button id="plain">Plain</button><div id="cover"></div></div>
+  <div class="row"><iframe id="frame" srcdoc="<button id='framed' style='margin:20px 30px'>Framed</button>"></iframe></div>
+  <div class="row"><div id="host"></div></div>
+  <script>
+    if (location.hash === "#covered") document.body.classList.add("covered");
+    const log = (name) => { document.getElementById("log").textContent += `Pressed ${name}. `; };
+    document.getElementById("plain").addEventListener("pointerdown", () => log("plain"));
+    document.getElementById("frame").addEventListener("load", (event) => {
+      event.target.contentDocument.getElementById("framed").addEventListener("pointerdown", () => log("framed"));
+    });
+    const shadow = document.getElementById("host").attachShadow({ mode: "open" });
+    shadow.innerHTML = "<button id='shadowed'>Shadowed</button>";
+    shadow.getElementById("shadowed").addEventListener("pointerdown", () => log("shadowed"));
+  </script>
+</body>
+</html>

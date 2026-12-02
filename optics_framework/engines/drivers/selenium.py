@@ -12,7 +12,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, plain
 
 
 class SeleniumDriver(DriverInterface):
@@ -487,7 +487,8 @@ class SeleniumDriver(DriverInterface):
                 internal_logger.warning(f"Could not release the pointer after a failed {what}: {release_error}")
             if self.is_dead_session_error(e):
                 raise
-            raise OpticsError(Code.E0401, message=f"Selenium {what} failed.", cause=e) from e
+            # The actions reached the browser, so part of them may have run: a retry would repeat them.
+            raise OpticsError(Code.E0405, message=f"The {what} started but did not finish: {plain(e)}", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
@@ -539,7 +540,7 @@ class SeleniumDriver(DriverInterface):
                 raise OpticsError(
                     Code.E0105, message=f"The Selenium server for '{browser}' does not accept CDP commands, so pinch is unavailable.", cause=e,
                 ) from e
-            raise OpticsError(Code.E0401, message=f"Selenium pinch on '{browser}' failed.", cause=e) from e
+            raise OpticsError(Code.E0405, message=f"The pinch on '{browser}' started but did not finish: {plain(e)}", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 

@@ -497,6 +497,28 @@ def test_a_journey_long_presses_drags_and_pinches_elements(tmp_path, engine, dev
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("target, pressed", [
+    ("css=#plain", "Pressed plain."),
+    ("css=#host >> #shadowed", "Pressed shadowed."),
+    ("css=iframe >> internal:control=enter-frame >> #framed", "Pressed framed."),
+], ids=["button", "open shadow root", "iframe"])
+def test_a_gesture_reaches_an_element_nothing_covers(tmp_path, target, pressed):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'hit_test.html').as_uri()}",
+        f'Long Press Element,"{target}",300',
+        f"Assert Presence,{pressed},3",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_gesture_on_an_element_under_an_overlay_fails_without_pressing_it(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'hit_test.html').as_uri()}#covered",
+        'Long Press Element,"css=#plain",300',
+    ])
+    assert run_project(project, use_printer=False) is False
+
+
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
 @pytest.mark.parametrize("overlay", ["center-column", "center-row", "right-edge"])
 def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):

@@ -133,6 +133,7 @@ class _Desktop:
 
     def __init__(self, rows):
         self.rows, self.ran, self.ended, self.gate, self.effect = rows, [], [], None, None
+        self.params = []
         self.strategy = "XPath"
 
     async def read(self, _png):
@@ -140,6 +141,7 @@ class _Desktop:
 
     async def run(self, keyword, params):
         self.ran.append(keyword)
+        self.params.append(params)
         if self.gate:
             await self.gate.wait()
         if self.effect:
@@ -287,6 +289,31 @@ def test_the_steps_of_a_local_session_outlive_a_server_restart(desktop, monkeypa
 
     assert [step["keyword"] for step in _steps_of(S1)["steps"]] == ["Press Element"]
     assert f"has ended. The MCP server stopped before it ended the session. Its 1 recorded steps are at {STEPS}" in _shown(tapped)
+
+
+def test_a_drag_between_two_refs_runs_and_records_both_as_named_elements(desktop):
+    desktop.rows += [_row("Song", "item"), _row("Playlist", "item")]
+    seen, = _calls(("observe", {}))
+    song, playlist = (line.split()[0] for line in _shown(seen).splitlines() if '"Song"' in line or '"Playlist"' in line)
+
+    _calls(("run_keyword", {"keyword": "drag_from_element", "params": {"element": song, "to_element": playlist}}))
+    steps = _steps_of(S1)
+
+    assert desktop.params[-1] == {"element": ['//item[@name="Song"]'], "to_element": ['//item[@name="Playlist"]']}
+    assert "Drag From Element,${song_item},${playlist_item}" in steps["modules_csv"]
+    assert 'song_item,"//item[@name=""Song""]"' in steps["elements_csv"]
+    assert 'playlist_item,"//item[@name=""Playlist""]"' in steps["elements_csv"]
+
+
+def test_a_drag_onto_a_named_element_keeps_the_name(desktop):
+    desktop.rows.append(_row("Song", "item"))
+    seen, = _calls(("observe", {}))
+    song = next(line.split()[0] for line in _shown(seen).splitlines() if '"Song"' in line)
+
+    reply, = _calls(("run_keyword", {"keyword": "drag_from_element", "params": {"element": song, "to_element": "${trash}"}}))
+
+    assert "cannot take a" not in _shown(reply)
+    assert desktop.params[-1]["to_element"] == "${trash}"
 
 
 def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variable(desktop, monkeypatch):
