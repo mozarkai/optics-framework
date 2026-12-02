@@ -351,7 +351,7 @@ class ActionKeyword:
         """
         # Visual grounding is intentionally not followed by the generic recovery agent:
         # a missing or ambiguous visual target must fail closed, not trigger a different action.
-        if isinstance(element, str) and element.casefold().startswith("visual:"):
+        if isinstance(element, str) and utils.determine_element_type(element) == "Visual":
             return False
         if not self._ai_self_heal_ready(screenshot_np):
             return False
@@ -569,7 +569,7 @@ class ActionKeyword:
                 # code (e.g. E0501/E0801) instead of wrapping them as ElementNotFound.
                 if (
                     isinstance(element, str)
-                    and element.casefold().startswith("visual:")
+                    and utils.determine_element_type(element) == "Visual"
                     and miss.code not in (Code.E0201, Code.E0205)
                 ):
                     raise
