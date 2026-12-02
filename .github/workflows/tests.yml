@@ -2,6 +2,7 @@ name: tests
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -29,12 +30,71 @@ jobs:
         run: |
           poetry install --with test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble
           poetry run pip install --only-binary=:all: robotframework==7.5.1
-      - name: Install Chromium
+      - name: Install Playwright browsers
         env:
           POETRY_INSTALLER_ONLY_BINARY: ':all:'
-        run: poetry run playwright install --with-deps chromium
+        run: poetry run playwright install --with-deps ${{ runner.os == 'Linux' && 'chromium firefox webkit' || 'chromium' }}
       - name: Run tests
+        env:
+          OPTICS_TEST_PLAYWRIGHT_ENGINES: ${{ runner.os == 'Linux' && 'chromium,firefox,webkit' || 'chromium' }}
         run: poetry run pytest -c pytest.toml --no-cov -q
+
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install Poetry
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+      - name: Build the wheel
+        run: poetry build --format wheel
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: wheel
+          path: dist/*.whl
+          retention-days: 1
+
+  # The base install on images that have no graphics libraries. Installing none
+  # is the check: a dependency that needs libxcb or libGL fails at startup.
+  bare-linux:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'python:3.12-slim']
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wheel
+          path: dist
+      - name: Install Python
+        if: matrix.image == 'ubuntu:24.04'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends python3 python3-venv
+      - name: Install the wheel
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --no-cache-dir --only-binary=:all: dist/*.whl
+      - name: Print the version
+        run: .venv/bin/optics --version
+      - name: List the keywords
+        run: .venv/bin/optics list > /dev/null
 
   electron:
     runs-on: ubuntu-latest
@@ -137,7 +197,7 @@ jobs:
   # adds the CLI installed the way a user installs it, scaffolding and running
   # the sample, so it runs where releases are cut from instead.
   playwright-sample:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: windows-latest
     timeout-minutes: 25
     permissions:
