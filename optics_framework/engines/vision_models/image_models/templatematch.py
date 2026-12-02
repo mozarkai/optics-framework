@@ -267,37 +267,33 @@ class TemplateMatchingHelper(ImageInterface):
             _, evicted = self._template_cache.popitem(last=False)
             total_bytes -= evicted.nbytes
 
-    def _get_prepared_template(self, image: str) -> _PreparedTemplate:
-        """Load ``image`` once per (path, mtime_ns, size) and cache its derived artifacts."""
+    def _get_prepared_template(
+        self, image: str
+    ) -> tuple[tuple[str, int, int] | None, _PreparedTemplate]:
+        """Load ``image`` once per (path, mtime_ns, size) and return its cache key and wrapper."""
         if (
             self._template_cache_max == 0
             or self._template_cache_max_bytes == 0
             or self.templates is None
         ):
-            return _PreparedTemplate(bgr=load_template(image, self.templates))
+            return None, _PreparedTemplate(bgr=load_template(image, self.templates))
 
         template_path = self.templates.get_template_path(image)
         if not template_path:
-            return _PreparedTemplate(bgr=load_template(image, self.templates))
+            return None, _PreparedTemplate(bgr=load_template(image, self.templates))
 
         try:
             st = os.stat(template_path)
         except OSError:
-            return _PreparedTemplate(bgr=load_template(image, self.templates))
+            return None, _PreparedTemplate(bgr=load_template(image, self.templates))
 
         key = (template_path, st.st_mtime_ns, st.st_size)
         cached = self._template_cache.get(key)
         if cached is not None:
             self._template_cache.move_to_end(key)
-            return cached
+            return key, cached
 
-        prepared = _PreparedTemplate(bgr=load_template(image, self.templates))
-        if prepared.bgr.nbytes > self._template_cache_max_bytes:
-            return prepared
-
-        self._template_cache[key] = prepared
-        self._evict_template_cache()
-        return prepared
+        return key, _PreparedTemplate(bgr=load_template(image, self.templates))
 
     def _match_template_fast(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
@@ -503,7 +499,7 @@ class TemplateMatchingHelper(ImageInterface):
         """
         if input_data is None:
             raise ValueError("Input data is None.")
-        prepared = self._get_prepared_template(image)
+        cache_key, prepared = self._get_prepared_template(image)
         template = prepared.bgr
         try:
             fast = self._match_template_fast(
@@ -525,7 +521,15 @@ class TemplateMatchingHelper(ImageInterface):
             )
             return True, (center_x, center_y), (top_left, bottom_right)
         finally:
-            self._evict_template_cache()
+            if (
+                cache_key is not None
+                and prepared.nbytes <= self._template_cache_max_bytes
+            ):
+                self._template_cache[cache_key] = prepared
+                self._template_cache.move_to_end(cache_key)
+                self._evict_template_cache()
+            elif cache_key is not None and cache_key in self._template_cache:
+                del self._template_cache[cache_key]
 
     def assert_elements(self, input_data, elements, rule="any"):
         """Locate each template in the frame per ``rule`` ("any"/"all").
