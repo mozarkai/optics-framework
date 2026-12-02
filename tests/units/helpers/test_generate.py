@@ -135,6 +135,17 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="E0503.*'Suite Setup' and 'App Suite Setup'"):
             generate_test_file(folder, framework="robot")
 
+    @pytest.mark.parametrize(("setup_modules", "setting"), [
+        pytest.param(["Login Module", "AND"], r"Test Setup    Run Keywords    Login Module    AND    \AND", id="AND"),
+        pytest.param(["None"], "Test Setup    Run Keywords    None", id="None"),
+    ])
+    def test_a_robot_setup_runs_a_module_named_as_a_word_robot_reads_itself(self, csv_project, setup_modules, setting):
+        cases = "".join(f"Setup,{module}\n" for module in setup_modules)
+        _write(csv_project, "test_cases.csv", f"test_case,test_step\n{cases}Login Test,Verify Module\n")
+        _write(csv_project, "modules.csv", CSV_MODULES + "AND,Sleep,1,\nNone,Sleep,1,\n")
+        generate_test_file(str(csv_project), framework="robot")
+        assert setting in _generated_output(csv_project, "robot").splitlines()
+
     def test_copies_input_templates(self, csv_project):
         templates = csv_project / "input_templates"
         templates.mkdir()

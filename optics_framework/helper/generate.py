@@ -488,8 +488,12 @@ class RobotGenerator(TestFrameworkGenerator):
 
 def _wrapper_cell(module_names: List[str]) -> str:
     """The Robot setting value that runs a wrapper case's modules in order; the readers drop a case without modules."""
-    cells = [_robot_cell(str(name)) for name in module_names]
-    return cells[0] if len(cells) == 1 else "Run Keywords    " + "    AND    ".join(cells)
+    # Run Keywords splits its keywords at a bare AND, so a module of that name is escaped.
+    cells = [r"\AND" if str(name) == "AND" else _robot_cell(str(name)) for name in module_names]
+    # A setting reads a lone NONE, in any case, as "no setup", so that module goes through Run Keywords too.
+    if len(cells) == 1 and cells[0].upper() != "NONE":
+        return cells[0]
+    return "Run Keywords    " + "    AND    ".join(cells)
 
 
 class FileWriter:
