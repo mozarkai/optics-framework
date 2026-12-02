@@ -29,25 +29,37 @@ def _counter(stop: int) -> str:
 
 @pytest.fixture
 def run(tmp_path, cli):
-    def run(runner: str, modules: str) -> tuple[bool, ET.Element]:
+    def run(runner: str, modules: str, test_cases: str = "TC,Start\n") -> tuple[bool, list[ET.Element]]:
         (tmp_path / "modules").mkdir()
         (tmp_path / "test_cases").mkdir()
         (tmp_path / "config.yaml").write_text(_CONFIG)
         (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1,param_2\n" + modules)
-        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC,Start\n")
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\n" + test_cases)
         passed = cli("execute", str(tmp_path), "--runner", runner, "--output", "none").returncode == 0
-        case = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase")  # nosec B314
-        assert case is not None
-        return passed, case
+        cases = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().findall("testsuite/testcase")  # nosec B314
+        return passed, cases
     return run
 
 
 @_RUNNERS
 def test_a_module_may_run_itself_again_50_levels_deep(run, runner):
-    passed, case = run(runner, _counter(50))
+    passed, [case] = run(runner, _counter(50))
 
     assert passed
     assert case.get("status") == "PASS"
+
+
+@_RUNNERS
+def test_modules_that_finish_no_longer_count_toward_the_depth(run, runner):
+    passed, [too_deep, shallow] = run(
+        runner,
+        "Deep,Run Loop,Deep,1\nShallow,Run Loop,Step,60\nStep,Evaluate,${x},1\n",
+        test_cases="TooDeep,Deep\nShallowAfterwards,Shallow\n",
+    )
+
+    assert not passed
+    assert (too_deep.get("name"), too_deep.get("status")) == ("TooDeep", "FAIL")
+    assert (shallow.get("name"), shallow.get("status")) == ("ShallowAfterwards", "PASS")
 
 
 @_RUNNERS
@@ -96,7 +108,7 @@ def test_a_module_may_run_itself_again_50_levels_deep(run, runner):
     ),
 ])
 def test_modules_nested_past_50_levels_fail_the_step_naming_the_loop(run, runner, modules, message, hint):
-    passed, case = run(runner, modules)
+    passed, [case] = run(runner, modules)
 
     assert not passed
     assert case.get("status") == "FAIL"
