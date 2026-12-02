@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Panes</title>
+<style>
+  .pane { border: 1px solid #888; margin: 8px 0; }
+  #across { width: 200px; overflow-x: auto; }
+  #across-child { width: 600px; height: 20px; background: #cde; }
+  #down { height: 100px; width: 200px; overflow-y: auto; }
+  #down-child { height: 400px; background: #edc; }
+</style>
+</head>
+<body>
+<div id="across" class="pane"><div id="across-child">Wide</div></div>
+<div id="down" class="pane"><div id="down-child">Tall</div></div>
+<p id="position">across 0 down 0</p>
+<script>
+  const across = document.getElementById('across');
+  const down = document.getElementById('down');
+  const position = document.getElementById('position');
+  const show = () => { position.textContent = 'across ' + across.scrollLeft + ' down ' + down.scrollTop; };
+  across.addEventListener('scroll', show);
+  down.addEventListener('scroll', show);
+</script>
+</body>
+</html>

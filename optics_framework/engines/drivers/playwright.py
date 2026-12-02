@@ -976,30 +976,31 @@ class Playwright(DriverInterface):
         locator = self._as_locator(element)
         await locator.wait_for(state="visible", timeout=self.element_timeout_s() * 1000)
 
-        # Calculate scroll delta
-        delta = swipe_length if direction == "down" else -swipe_length
+        delta_x, delta_y = self._scroll_delta(direction, swipe_length)
 
-        # Scroll nearest scrollable parent
+        # The nearest ancestor that scrolls along the axis being moved takes the scroll.
         await locator.evaluate(
-            """(el, delta) => {
-                let node = el;
-                while (node) {
-                    if (node.scrollHeight > node.clientHeight) {
-                        node.scrollBy(0, delta);
+            """(el, [dx, dy]) => {
+                const scrolls = (node) => dx ? node.scrollWidth > node.clientWidth : node.scrollHeight > node.clientHeight;
+                for (let node = el; node; node = node.parentElement) {
+                    if (scrolls(node)) {
+                        node.scrollBy(dx, dy);
                         return;
                     }
-                    node = node.parentElement;
                 }
-                window.scrollBy(0, delta);
+                window.scrollBy(dx, dy);
             }""",
-            delta
+            [delta_x, delta_y]
         )
+
+    @staticmethod
+    def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
+        """The horizontal and vertical movement of a scroll: down and right are positive, and anything else is up."""
+        return {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(direction, (0, -pixels))
 
 
     def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
-        delta_x, delta_y = {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(
-            direction, (0, -pixels)
-        )
+        delta_x, delta_y = self._scroll_delta(direction, pixels)
         for _ in range(2):
             self.run(self._scroll_by(delta_y, delta_x))
             self.run(self.page.wait_for_timeout(120))

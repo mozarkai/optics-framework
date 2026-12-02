@@ -633,3 +633,19 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_scrolling_from_an_element_moves_the_pane_that_scrolls_along_that_axis(tmp_path, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'panes.html').as_uri()}",
+        "Scroll From Element,#across-child,right,80",
+        "Assert Text,#position,across 80 down 0,3",
+        "Scroll From Element,#across-child,left,30",
+        "Assert Text,#position,across 50 down 0,3",
+        "Scroll From Element,#down-child,down,60",
+        "Assert Text,#position,across 50 down 60,3",
+        "Scroll From Element,#down-child,up,20",
+        "Assert Text,#position,across 50 down 40,3",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
