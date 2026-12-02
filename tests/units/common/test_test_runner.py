@@ -1,4 +1,5 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+import asyncio
 import json
 
 import pytest
@@ -230,6 +231,59 @@ class TestDryRunAll:
         ]
         assert runner.elements.get_element("saved_card") is None
         assert runner.elements.get_element("card") == ["//v0"]
+
+    async def test_real_write_during_dry_run_persists_without_leaking_placeholders(self):
+        def read_value(element):
+            return element
+
+        shared_elements = cards(1)
+        runner, _ = setup(
+            {"First": ["M1"], "Second": ["M2"]},
+            {
+                "M1": [("Read Value", ["${card}", "store_as=dry_only"])],
+                "M2": [("Read Value", ["${dry_only}"])],
+            },
+            {"read_value": read_value},
+            shared_elements,
+        )
+
+        with runner._dry_run_element_scope():
+            await runner._process_test_case("First", dry_run=True)
+            shared_elements.store("live_key", "live_value")
+            await runner._process_test_case("Second", dry_run=True)
+
+        assert shared_elements.get_element("live_key") == ["live_value"]
+        assert shared_elements.get_element("dry_only") is None
+
+    async def test_overlapping_dry_runs_keep_validation_stores_isolated(self):
+        def read_value(element):
+            return element
+
+        shared_elements = cards(1)
+        runner_a = _TestRunner(
+            FakeSession({"T": ["MA"]}, {"MA": [("Read Value", ["${card}", "store_as=only_a"])]}, shared_elements),
+            {"read_value": read_value},
+            NullResultPrinter(),
+            RecordingEvents(),
+        )
+        runner_b = _TestRunner(
+            FakeSession(
+                {"T": ["MB"]},
+                {"MB": [("Read Value", ["${card}", "store_as=only_b"]), ("Read Value", ["${only_a}"])]},
+                shared_elements,
+            ),
+            {"read_value": read_value},
+            NullResultPrinter(),
+            RecordingEvents(),
+        )
+
+        res_a, res_b = await asyncio.gather(runner_a.dry_run_all(), runner_b.dry_run_all())
+        assert res_a is None
+        assert res_b is None
+        assert runner_a.result_printer.test_state["T"].status == "PASS"
+        assert runner_b.result_printer.test_state["T"].status == "FAIL"
+        assert shared_elements.get_element("only_a") is None
+        assert shared_elements.get_element("only_b") is None
 
 
 class _SyncSubscriber:

@@ -187,7 +187,7 @@ class Runner:
         var_name = utils.whole_var_name(param)
         if var_name is None:
             return param
-        resolved_value = self.elements.get_first(var_name)
+        resolved_value = self._active_elements().get_first(var_name)
         if resolved_value is None:
             if on_missing is not None:
                 on_missing(var_name)
@@ -199,29 +199,38 @@ class Runner:
         """Resolve a whole ``${name}`` parameter from ``self.elements``."""
         return self._resolve_var(param)
 
+    def _active_elements(self) -> ElementData:
+        return getattr(self, "_dry_run_elements", None) or self.elements
+
     @contextlib.contextmanager
     def _dry_run_element_scope(self):
-        """Scope dry-run placeholder writes to the active dry run so session elements are restored on exit."""
-        nested = getattr(self, "_in_dry_run_scope", False)
-        saved = None if nested else {key: list(values) for key, values in self.elements.elements.items()}
-        self._in_dry_run_scope = True
+        """Use a separate ElementData copy for one dry-run invocation without mutating session elements."""
+        outer = getattr(self, "_dry_run_elements", None)
+        if outer is None:
+            self._dry_run_elements = ElementData(
+                elements={key: list(values) for key, values in self.elements.elements.items()},
+                secrets=set(self.elements.secrets),
+            )
         try:
             yield
         finally:
-            if saved is not None:
-                self._in_dry_run_scope = False
-                self.elements.elements = saved
+            if outer is None:
+                self._dry_run_elements = None
 
     def _publish_dry_run_placeholders(
-        self, method: Callable[..., Any], params: List[Any], store_as: Optional[str]
+        self,
+        method: Callable[..., Any],
+        params: List[Any],
+        store_as: Optional[str],
+        elements: ElementData,
     ) -> None:
         """Define placeholder values for ``store_as`` and ``@defines_variable`` steps after validation succeeds."""
         if store_as is not None:
-            self.elements.store(store_as, f"<{store_as}>")
+            elements.store(store_as, f"<{store_as}>")
         if getattr(method, "_defines_variable", False) and params:
             defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
-            self.elements.remove_element(defined)
-            self.elements.add_element(defined, f"<{defined}>")
+            elements.remove_element(defined)
+            elements.add_element(defined, f"<{defined}>")
 
     def _validate_keyword_dry_run(
         self,
@@ -238,19 +247,20 @@ class Runner:
                 keyword_result.resolved_name = self._format_resolved_name(name, written)
             raise keyword_not_found(name, self.keyword_map)
 
+        elements = self._active_elements()
         raw = utils.raw_param_indices(method)
-        first_combo = [values[0] for values in step_candidates(method, written, self.elements)]
+        first_combo = [values[0] for values in step_candidates(method, written, elements)]
         if isinstance(keyword_result, KeywordResult):
             resolver = resolve_fn or self._resolve_var
-            display = utils.substitute_inline(method, first_combo, self.elements)
+            display = utils.substitute_inline(method, first_combo, elements)
             resolved_display = [param if i in raw else resolver(param) for i, param in enumerate(display)]
             keyword_result.resolved_name = self._format_resolved_name(name, resolved_display)
 
         if store_as is not None:
             utils.require_store_name(store_as)
-        positional, keywords = step_arguments(method, first_combo, self.elements)
+        positional, keywords = step_arguments(method, first_combo, elements)
         bind_params(name, method, positional, keywords)
-        self._publish_dry_run_placeholders(method, first_combo, store_as)
+        self._publish_dry_run_placeholders(method, first_combo, store_as, elements)
 
     def _steps_with_refs(self, heal: dict[str, Any], params: List[str]) -> list[dict[str, Any]]:
         """The heal's steps with each value of the keyword's ``${name}`` params written back as ``${name}``."""
