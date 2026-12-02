@@ -994,11 +994,11 @@ class Optics:
         self.action_keyword.go_back(event_name=event_name)
 
     @keyword("Get Clipboard Text")
-    def get_clipboard_text(self, store_as: Optional[str] = None) -> str:
+    def get_clipboard_text(self) -> str:
         """Read plaintext text from the device clipboard."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_clipboard_text(store_as=store_as)
+        return self.action_keyword.get_clipboard_text()
 
     @keyword("Set Clipboard Text")
     @fallback_params

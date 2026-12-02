@@ -1404,14 +1404,13 @@ class ActionKeyword:
         internal_logger.info(f"Going back one screen with the {type(self.driver).__name__} driver (event: {event_name})")
         self.driver.go_back(event_name=event_name)
 
-    @utils.stores_result
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.
 
         Supported on Appium Android and iOS sessions. Other drivers raise E0105.
-        Use ``store_as`` with a secret-named variable (for example ``api_token``) so the
-        value is masked in logs and reports.
+        Keep the value with ``store_as`` and a secret-named variable (for example
+        ``api_token``) so it is masked in logs and reports.
         """
         internal_logger.info("Reading clipboard text")
         return self.driver.get_clipboard_text()
