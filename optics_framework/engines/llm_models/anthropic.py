@@ -2,7 +2,7 @@ import base64
 import json
 from typing import Any
 
-from optics_framework.common.llm_interface import LLMInterface, api_key, image_mime_type, missing_extra_error, request_timeout_s
+from optics_framework.common.llm_interface import LLMInterface, api_key, image_mime_type, max_image_pixels, missing_extra_error, request_timeout_s
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import OpticsError, Code, plain
 
@@ -52,6 +52,7 @@ class AnthropicLLM(LLMInterface):
             )
 
         timeout = request_timeout_s(caps)
+        self.max_image_pixels = max_image_pixels(caps)
         try:
             self.client = _build_client(platform, caps, config.get("url"), timeout)
         except Exception as exc:  # noqa: BLE001 - surface any client/auth init failure uniformly

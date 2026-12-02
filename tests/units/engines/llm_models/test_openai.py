@@ -3,9 +3,11 @@ import base64
 import json
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.llm_models import openai as openai_engine
 
 pytest.importorskip("openai", reason="openai engine tests need the openai extra")
@@ -75,6 +77,42 @@ def test_images_are_sent_as_data_urls(fake_client):
     parts = fake_client.requests[-1]["messages"][-1]["content"]
     assert parts[0] == {"type": "text", "text": "look"}
     assert parts[1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+
+def _png(width, height):
+    return cv2.imencode(".png", np.zeros((height, width, 3), np.uint8))[1].tobytes()
+
+
+def _sent_image(fake_client):
+    url = fake_client.requests[-1]["messages"][-1]["content"][1]["image_url"]["url"]
+    return base64.b64decode(url.split(",", 1)[1])
+
+
+def test_images_over_max_image_pixels_are_scaled_down_with_their_aspect_ratio(fake_client):
+    _llm(max_image_pixels=1_000_000).generate_json("look", SCHEMA, images=[_png(1440, 3200)])
+    height, width = cv2.imdecode(np.frombuffer(_sent_image(fake_client), np.uint8), cv2.IMREAD_COLOR).shape[:2]
+    assert 990_000 <= width * height <= 1_000_000
+    assert abs(width / height - 1440 / 3200) < 1 / height
+
+
+@pytest.mark.parametrize(
+    ("caps", "image"),
+    [
+        pytest.param({}, _png(1440, 3200), id="no-cap"),
+        pytest.param({"max_image_pixels": 1_000_000}, _png(800, 600), id="under-the-cap"),
+        pytest.param({"max_image_pixels": 1_000_000}, PNG, id="cannot-be-decoded"),
+    ],
+)
+def test_images_are_sent_unchanged(fake_client, caps, image):
+    _llm(**caps).generate_json("look", SCHEMA, images=[image])
+    assert _sent_image(fake_client) == image
+
+
+@pytest.mark.parametrize("value", [0, -5, 1.5, "1000000", True])
+def test_invalid_max_image_pixels_is_rejected(fake_client, value):
+    with pytest.raises(OpticsError, match="max_image_pixels") as exc_info:
+        _llm(max_image_pixels=value)
+    assert exc_info.value.code == Code.E0601
 
 
 def test_json_object_mode_moves_the_schema_into_the_system_prompt(fake_client):
