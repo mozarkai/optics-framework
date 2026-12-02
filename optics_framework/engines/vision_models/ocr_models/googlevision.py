@@ -1,4 +1,5 @@
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.google_credentials import service_account_credentials
@@ -10,7 +11,7 @@ from google.cloud import vision
 from google.cloud.vision_v1 import ImageAnnotatorClient
 
 
-def _language_hints(caps: Dict[str, Any]) -> List[str]:
+def _language_hints(caps: dict[str, Any]) -> list[str]:
     """``capabilities.language_hints`` as a list, also accepting one or more comma-separated ``language`` codes."""
     hints = caps.get("language_hints", caps.get("language"))
     if not hints:
@@ -51,12 +52,12 @@ class GoogleVisionHelper(TextInterface):
 
     def _read(self, image: vision.Image) -> Sequence[Any]:
         """The word annotations for ``image``, the full-text block at index 0 dropped."""
-        request: Dict[str, Any] = {"image": image}
+        request: dict[str, Any] = {"image": image}
         if self._context is not None:
             request["image_context"] = self._context
         return self._annotator().text_detection(**request).text_annotations[1:]
 
-    def detect_text(self, frame: np.ndarray) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, Optional[float]]]]]:
+    def detect_text(self, frame: np.ndarray) -> tuple[str, list[tuple[list[tuple[int, int]], str, float | None]]]:
         """Detect text in ``frame`` and return ``(detected_text, results)``.
 
         Each result is ``(bbox, text, confidence)``, where ``bbox`` is the word's four
@@ -69,7 +70,7 @@ class GoogleVisionHelper(TextInterface):
         _, encoded_image = cv2.imencode('.jpg', frame)
         image = vision.Image(content=encoded_image.tobytes())
 
-        results: List[Tuple[List[Tuple[int, int]], str, Optional[float]]] = []
+        results: list[tuple[list[tuple[int, int]], str, float | None]] = []
         for word in self._read(image):
             vertices = word.bounding_poly.vertices
             if len(vertices) >= 4:
