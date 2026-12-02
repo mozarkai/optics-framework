@@ -131,6 +131,21 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     assert run_project(project, use_printer=False) is True
 
 
+def _strict_config(engine, strict):
+    return _browser_config(engine) + f"strict_element_match: {str(strict).lower()}\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine):
+    exact = _project(tmp_path / "exact", ["Assert Presence,text=Sign in,2"], config=_strict_config(engine, True))
+    near = _project(tmp_path / "near", ["Assert Presence,text=Sign,2"], config=_strict_config(engine, True))
+    loose = _project(tmp_path / "loose", ["Assert Presence,text=Sign,2"], config=_strict_config(engine, False))
+
+    assert run_project(exact, use_printer=False) is True
+    assert run_project(near, use_printer=False) is False
+    assert run_project(loose, use_printer=False) is True
+
+
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
