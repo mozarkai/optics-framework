@@ -10,6 +10,12 @@ on:
         required: true
         type: string
 
+# A new push to the same ref cancels the build already running, so an older
+# image can not finish later and move the main tag backwards.
+concurrency:
+  group: docker-images-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unstable:
     if: github.event_name == 'push'
@@ -85,8 +91,9 @@ jobs:
           provenance: false
           push: true
 
+  # The caller keeps its own event, so a release will arrive here as "release".
   release:
-    if: github.event_name == 'workflow_call'
+    if: inputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
