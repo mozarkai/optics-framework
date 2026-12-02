@@ -976,23 +976,25 @@ class Playwright(DriverInterface):
         locator = self._as_locator(element)
         await locator.wait_for(state="visible", timeout=self.element_timeout_s() * 1000)
 
-        # Calculate scroll delta
-        delta = swipe_length if direction == "down" else -swipe_length
-
-        # Scroll nearest scrollable parent
+        delta = swipe_length if direction in ("down", "right") else -swipe_length
+        horizontal = direction in ("left", "right")
+        offset = [delta, 0] if horizontal else [0, delta]
         await locator.evaluate(
-            """(el, delta) => {
+            """(el, [x, y]) => {
                 let node = el;
                 while (node) {
-                    if (node.scrollHeight > node.clientHeight) {
-                        node.scrollBy(0, delta);
+                    const scrollable = x
+                        ? node.scrollWidth > node.clientWidth && !["visible", "clip"].includes(getComputedStyle(node).overflowX)
+                        : node.scrollHeight > node.clientHeight;
+                    if (scrollable) {
+                        node.scrollBy(x, y);
                         return;
                     }
                     node = node.parentElement;
                 }
-                window.scrollBy(0, delta);
+                window.scrollBy(x, y);
             }""",
-            delta
+            offset,
         )
 
 

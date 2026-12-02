@@ -480,6 +480,31 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, dev
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize(("forward", "backward", "axis"), [
+    ("right", "left", "scrollLeft"),
+    ("down", "up", "scrollTop"),
+])
+def test_scroll_from_element_moves_its_scrollable_pane(tmp_path, forward, backward, axis):
+    page = tmp_path / "pane.html"
+    page.write_text(
+        '<!doctype html><div id="pane" style="width:150px;height:100px;overflow:auto">'
+        '<div><div id="target" style="width:450px;height:400px">Scrollable content</div></div>'
+        '</div>',
+        encoding="utf-8",
+    )
+    read_offset = f"Execute Script,return document.getElementById('pane').{axis},store_as=offset"
+    project = _project(tmp_path, [
+        f"Launch App,{page.as_uri()}",
+        f"Scroll From Element,css=#target,{forward},80",
+        read_offset,
+        "Assert Equality,${offset},80",
+        f"Scroll From Element,css=#target,{backward},80",
+        read_offset,
+        "Assert Equality,${offset},0",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
 @pytest.mark.parametrize("overlay", ["center-column", "center-row", "right-edge"])
 def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):
