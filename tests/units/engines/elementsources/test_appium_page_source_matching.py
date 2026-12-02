@@ -113,3 +113,16 @@ def test_a_text_locator_finds_android_field_by_padded_hint(source):
     )
     src = source(strict=True, page=padded_page)
     assert src.locate("Email address").rect == {"x": 10, "y": 20, "width": 490, "height": 80}
+
+
+def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
+    mixed_page = (
+        '<hierarchy rotation="0">'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint="Email address" clickable="true" bounds="[10,20][500,100]"/>'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint=" Email address " clickable="true" bounds="[10,120][500,200]"/>'
+        "</hierarchy>"
+    )
+    src = source(strict=True, page=mixed_page)
+    assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}

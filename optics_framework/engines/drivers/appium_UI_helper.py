@@ -1328,9 +1328,12 @@ class UIHelper:
         return candidate
 
     def nth_view_locator(self, strategy: str, locator: str, occurrence: int) -> str:
+        node = self._nodes_with(strategy, locator)[occurrence - 1]
         if self._on_dom():
-            return self.tree.getpath(self._nodes_with(strategy, locator)[occurrence - 1])
-        return f"(//*[@{strategy}={utils.xpath_literal(locator)}])[{occurrence}]"
+            return self.tree.getpath(node)
+        raw = node.attrib[strategy]
+        raw_occurrence = self.tree.xpath(f"//*[@{strategy}=$value]", value=raw).index(node) + 1
+        return f"(//*[@{strategy}={utils.xpath_literal(raw)}])[{raw_occurrence}]"
 
     def _nodes_with(self, strategy: str, locator: str) -> list:
         """The nodes ``strategy`` finds for ``locator``. A TV page's are told apart by position: the app still counts
