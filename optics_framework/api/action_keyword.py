@@ -1399,8 +1399,8 @@ class ActionKeyword:
                     drop, owner = self._located(target, "drag_element_target", target_at, wait_s=0)
 
                 def act(located: Any) -> None:
-                    # An element handle is only of use to the driver that found it, which may not be the one acting.
-                    if not isinstance(drop, tuple) and not self._drives(owner):
+                    # A handle, or a point on its screen, is only of use to the driver whose source found it.
+                    if not self._drives(owner):
                         raise OpticsError(
                             Code.E0401,
                             message=f"'{target}' was found by another driver than '{element}', so one drag cannot reach both.",
