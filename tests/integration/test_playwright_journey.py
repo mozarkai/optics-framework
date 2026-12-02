@@ -2039,3 +2039,17 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_cleared_field_can_be_filled_again(tmp_path, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
+        "Enter Text,Mobile Number,9876543210",
+        "Assert Text,css=#typed,9876543210//,2",
+        "Clear Element Text,Mobile Number",
+        "Assert Text,css=#typed,//,2",
+        "Enter Text,Mobile Number,1234567890",
+        "Assert Text,css=#typed,1234567890//,2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
