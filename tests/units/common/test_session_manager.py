@@ -1604,14 +1604,16 @@ def test_foreign_owner_conflict_routes_and_concurrent_override_isolation(tmp_pat
             },
         )
         assert resp_err.status_code == 500
-    assert created_dirs and not created_dirs[-1].exists()
+    assert created_dirs
+    assert not created_dirs[-1].exists()
     assert action_session.request_template_overrides == {}
 
     def _cancel_write(_path: str, _data: bytes) -> None:
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(expose_api, "_write_bytes_to_path", _cancel_write)
+    cancelled_coro = expose_api._setup_request_template_overrides(action_session, {"tpl_a": png_b64})
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(expose_api._setup_request_template_overrides(action_session, {"tpl_a": png_b64}))
+        asyncio.run(cancelled_coro)
     assert not created_dirs[-1].exists()
     assert action_session.request_template_overrides == {}
