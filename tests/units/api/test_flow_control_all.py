@@ -91,11 +91,17 @@ class TestReadData:
         data = [["col1", "col2"], ["a", "b"], ["c", "d"]]
         assert flow_control.read_data("e", data, "col1 == 'c';select=col2") == ["d"]
 
-    def test_variable_resolved_in_query(self, tmp_path, flow_control):
-        (tmp_path / "d.csv").write_text("serial,pkg\nAAA,com.a\nBBB,com.b")
+    @pytest.mark.parametrize(("name", "query"), [
+        ("target", "serial == '${target}';select=pkg"),
+        ("owner's_site", "serial == ${owner's_site};select=pkg"),
+        ("owner's_site", "serial == '${owner's_site}';select=pkg"),
+        ("owner;site", "serial == ${owner;site};select=pkg"),
+    ], ids=["quoted", "apostrophe-in-name", "quoted-apostrophe-in-name", "semicolon-in-name"])
+    def test_variable_resolved_in_query(self, tmp_path, flow_control, name, query):
+        (tmp_path / "d.csv").write_text("serial,pkg\nAAA,com.a\nBBB; HQ,com.b")
         flow_control.session.config_handler.config.project_path = str(tmp_path)
-        flow_control.session.elements.add_element("target", "BBB")
-        assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
+        flow_control.session.elements.add_element(name, "BBB; HQ")
+        assert flow_control.read_data("e", "d.csv", query) == ["com.b"]
 
     @pytest.mark.parametrize(("query", "column", "value"), [
         ("site == 'North; HQ';select=owner's account", "site", "North; HQ"),

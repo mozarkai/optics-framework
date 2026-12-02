@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.utils import substitute_vars
 
 MAX_CHARS = 100_000
 MAX_NODES = 2_000
@@ -277,13 +278,15 @@ def check_condition(condition: str, value: Any) -> Any:
 
 
 def split_row_query(query: str) -> Iterator[str]:
-    """Split Read Data clauses, preserving semicolons inside filter strings and backtick names."""
+    """Split Read Data clauses outside filter strings, backtick names and variable references."""
+    # Keep offsets so the returned clauses can still resolve the original references.
+    scan_text = substitute_vars(query, lambda ref: "x" * (ref.end - ref.start))
     start = 0
-    while start < len(query):
-        if query[start].isspace():
+    while start < len(scan_text):
+        if scan_text[start].isspace():
             start += 1
             continue
-        end = _query_part_end(query, start)
+        end = _query_part_end(scan_text, start)
         if end > start:
             yield query[start:end].rstrip()
         start = end + 1
