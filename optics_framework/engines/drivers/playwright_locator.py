@@ -57,9 +57,9 @@ def _unquote(value: str) -> str | None:
     return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
 
 
-def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
+def candidates(page: Any, element: str, *, exact: bool = False, frames: list[Any] | None = None) -> list[Any]:
     """The locators ``element`` may mean, most specific first, in the top document and then in each frame inside it."""
-    return [locator for frame in page.frames for locator in _frame_candidates(frame, element, exact)]
+    return [locator for frame in (page.frames if frames is None else frames) for locator in _frame_candidates(frame, element, exact)]
 
 
 def _frame_candidates(frame: Any, element: str, exact: bool) -> list[Any]:
@@ -111,7 +111,7 @@ def find(
     while True:
         page = driver.page
         try:
-            match, count = _first_match(candidates(page, element, exact=exact), index, visible_only, on_screen, driver.run)
+            match, count = _match_on(page, element, index, exact, visible_only, on_screen, driver.run)
         except PlaywrightError:
             if driver.page is page:
                 raise
@@ -131,6 +131,33 @@ def find(
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
     """How many visible nodes the first matching candidate of ``element`` has."""
     return _first_match(candidates(driver.page, element, exact=exact), 0, True, False, driver.run)[1]
+
+
+def _match_on(page: Any, element: str, index: int, exact: bool, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
+    frames = _frames_on_screen(page, run) if on_screen else None
+    return _first_match(candidates(page, element, exact=exact, frames=frames), index, visible_only, on_screen, run)
+
+
+def _frames_on_screen(page: Any, run: Callable) -> list[Any]:
+    """The page's frames whose iframe shows on screen in every frame around it.
+
+    VISIBLE_FLAGS_JS run inside a frame sees only that frame's viewport, so an iframe below the fold would pass."""
+    return [frame for frame in page.frames if _frame_on_screen(frame, run)]
+
+
+def _frame_on_screen(frame: Any, run: Callable) -> bool:
+    while frame.parent_frame is not None:
+        try:
+            owner = run(frame.frame_element())
+            shown = run(owner.evaluate(f"el => ({utils.VISIBLE_FLAGS_JS})([el], true)[0]"))
+        except PlaywrightError as e:
+            if Playwright.is_dead_session_error(e):
+                raise
+            return False  # a frame detached during the lookup shows nothing
+        if not shown:
+            return False
+        frame = frame.parent_frame
+    return True
 
 
 def _first_match(options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:

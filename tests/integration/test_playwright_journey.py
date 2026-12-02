@@ -210,6 +210,19 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+def test_an_iframe_below_the_fold_is_present_but_not_visible_until_pressed(tmp_path):
+    below = (FIXTURE / "below_fold.html").as_uri()
+    hidden = _project(tmp_path / "hidden", [f"Launch App,{below}", "Assert Presence,Pay now,2", "Assert Visibility,Pay now,2"])
+    pressed = _project(tmp_path / "pressed", [
+        f"Launch App,{below}",
+        "Enter Text,Card number,4242424242424242",
+        "Press Element,Pay now",
+        "Assert Visibility,Pay now,2",
+    ])
+    assert run_project(hidden, use_printer=False) is False
+    assert run_project(pressed, use_printer=False) is True
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
