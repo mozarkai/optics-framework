@@ -198,7 +198,7 @@ def test_execute_writes_valid_junit_when_failure_contains_control_chars(tmp_path
         _DRIVER_FREE_YAML + f"execution_output_path: {out_dir.as_posix()}\n",
         encoding="utf-8",
     )
-    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC_\x07_Bad,M1\n", encoding="utf-8")
+    (tmp_path / "test_cases.yaml").write_text('Test Cases:\n  - "TC_\\a_Bad":\n      - M1\n', encoding="utf-8")
     (tmp_path / "modules.csv").write_text(
         "module_name,module_step,param_1\nM1,UnknownKeyword,arg\n",
         encoding="utf-8",
@@ -220,6 +220,7 @@ def test_live_tolerant_discovery_and_scalar_yaml_handling(tmp_path: Path) -> Non
     """Live discovery skips unrelated malformed YAML; generate ignores scalar YAML files."""
     (tmp_path / "config.yaml").write_text(_DRIVER_FREE_YAML, encoding="utf-8")
     (tmp_path / "notes.yaml").write_text("bad: [unterminated\n", encoding="utf-8")
+    (tmp_path / "non_utf8.yaml").write_bytes(b"\xff\xfe\xfa\n")
     (tmp_path / "version.yaml").write_text("42\n", encoding="utf-8")
 
     assert _detect_yaml_type(str(tmp_path / "version.yaml")) is None
@@ -268,8 +269,9 @@ def test_live_save_aborts_before_writing_csvs_when_elements_discovery_fails(tmp_
     ctrl._agent_elements = {}
     ctrl.ensure_elements_loaded = lambda: None
 
-    with pytest.raises(OpticsError):
+    with pytest.raises(OpticsError) as exc:
         ctrl.save("TC1", "Mod1")
 
+    assert "elements.csv" in str(exc.value)
     assert not (tmp_path / "modules" / "modules.csv").exists()
     assert not (tmp_path / "test_cases" / "test_cases.csv").exists()

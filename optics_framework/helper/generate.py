@@ -544,7 +544,7 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
             return "yaml", "modules"
         if "Elements" in data:
             return "yaml", "elements"
-    except (yaml.YAMLError, RecursionError, OpticsError) as e:
+    except (yaml.YAMLError, RecursionError, OpticsError, UnicodeDecodeError) as e:
         logger.exception(f"Error parsing YAML {file_path}: {e}")
         raise OpticsError(Code.E0501, message=f"Invalid YAML in {file_path}", cause=e) from e
     except OSError as e:

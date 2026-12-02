@@ -201,11 +201,11 @@ def _try_load_config_from_yaml(
             internal_logger.warning(f"Skipping malformed YAML {file_path}: {e}")
             return current_config
         abort_with_panel([f"Invalid YAML in {file_path}: {e}", "", f"Fix it in {file_path}, then re-run."], Code.E0501.value)
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         if not strict_yaml:
             internal_logger.warning(f"Skipping unreadable YAML {file_path}: {e}")
             return current_config
-        abort_with_panel([f"Cannot read {file_path}: {e}", "", f"Check permissions on {file_path}, then re-run."], Code.E0501.value)
+        abort_with_panel([f"Cannot read {file_path}: {e}", "", f"Check permissions or encoding on {file_path}, then re-run."], Code.E0501.value)
 
 
 def _is_config_file(yaml_data: dict) -> bool:
@@ -323,9 +323,11 @@ def identify_file_content(file_path: str, *, strict_yaml: bool = True) -> Set[st
             internal_logger.warning(f"Skipping malformed YAML {file_path}: {e}")
             return set()
         raise OpticsError(Code.E0501, message=f"Invalid YAML in {file_path}", cause=e) from e
-    except OSError as e:
-        internal_logger.exception(f"Error reading {file_path}: {e}")
-        return set()
+    except (OSError, UnicodeDecodeError) as e:
+        if not strict_yaml:
+            internal_logger.warning(f"Skipping unreadable YAML {file_path}: {e}")
+            return set()
+        raise OpticsError(Code.E0501, message=f"Cannot read {file_path}", cause=e) from e
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:

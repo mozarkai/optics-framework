@@ -843,7 +843,7 @@ class LiveController:
         if not os.path.isfile(path):
             return []
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            return csv_rows(fh)
+            return csv_rows(fh, source=path)
 
     def _existing_names(self, path: str, column: str) -> set[str]:
         """Distinct stripped values of ``column`` already present in a CSV."""
