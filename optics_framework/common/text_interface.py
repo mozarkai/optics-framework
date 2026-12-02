@@ -46,10 +46,10 @@ def _once_per_frame(detect_text):
                     reads.move_to_end(key)
                     return reads[key]
             result = detect_text(self, input_data)
-        with _reads_lock:
-            reads[key] = result
-            while len(reads) > FRAMES_REMEMBERED:
-                reads.popitem(last=False)
+            with _reads_lock:  # stored before the engine is free, so a thread waiting for it finds this read
+                reads[key] = result
+                while len(reads) > FRAMES_REMEMBERED:
+                    reads.popitem(last=False)
         return result
     return read
 

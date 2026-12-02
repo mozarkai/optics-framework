@@ -17,13 +17,13 @@ def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, ti
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
     webdriver = driver.require_webdriver()
     queries = _queries(element, _strict_element_match(driver))
-    deadline = time.monotonic() + timeout_s
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         for query in queries:
             matches = _matches(webdriver, query, visible)
             if len(matches) > index:
                 return matches[index]
-        if poll_wait.give_up(_POLL_INTERVAL_S, deadline):
+        if looks.over():
             return None
 
 

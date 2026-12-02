@@ -232,3 +232,25 @@ def test_with_the_setting_off_the_step_waits_out_the_lookup_as_before(web, monke
     assert phone.taps == [PAY]
     assert web.clock.now >= TIMEOUT_S
     assert web.reads == [pytest.approx(TIMEOUT_S, abs=0.1)]  # only the ladder's own read, after the timeout
+
+
+def test_a_failed_recheck_screenshot_falls_back_to_a_normal_read_not_a_lost_session(web):
+    class FlakyScreen(PhoneSource):  # the page-source lookup's source, which OCR also reads
+        captures = 0
+
+        def locate(self, element, index=None):
+            return None
+
+        def capture(self):
+            FlakyScreen.captures += 1
+            if FlakyScreen.captures == 4:  # the step's, the probe's read, the probe's check, then the re-check
+                raise OpticsError(Code.E0106, "Target page, context or browser has been closed")
+            return super().capture()
+
+    phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=FindOnlySource, extra_sources=[FlakyScreen],
+                              dom_from=TIMEOUT_S * 2)
+
+    action.press_element("Pay")
+
+    assert phone.taps == [PAY]
+    assert FlakyScreen.captures == 5  # the ladder read the screen again

@@ -103,7 +103,7 @@ def find(
     warn_if_ambiguous: bool = False,
 ) -> Any | None:
     """The ``index``-th (visible) match of ``element`` on the page in front, or ``None`` after ``timeout_s``."""
-    deadline = time.monotonic() + timeout_s
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         page = driver.page
         try:
@@ -119,7 +119,7 @@ def find(
             if warn_if_ambiguous:
                 utils.warn_if_ambiguous(element, count, index)
             return match
-        if poll_wait.give_up(_POLL_INTERVAL_S, deadline):
+        if looks.over():
             return None
 
 
