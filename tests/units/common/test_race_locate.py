@@ -261,6 +261,11 @@ class TestRaceKeywords:
         phone_keywords(phone, tmp_path, ocr=True, locate_mode="race").action_keyword.press_element("Submit")
         assert phone.taps == [(50, 50)]
 
+    def test_a_press_on_a_vision_point_repeats_as_asked(self, tmp_path):
+        phone = submit()
+        phone_keywords(phone, tmp_path, ocr=True, locate_mode="race").action_keyword.press_element("TEXT_ONLY:Submit", repeat="3")
+        assert phone.taps == [(50, 50)] * 3
+
     def test_get_text_reads_the_native_element(self, tmp_path):
         phone = submit()
         assert phone_keywords(phone, tmp_path, ocr=True, locate_mode="race").action_keyword.get_text("Submit") == "Submit"

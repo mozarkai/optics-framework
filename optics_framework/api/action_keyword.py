@@ -818,7 +818,8 @@ class ActionKeyword:
             if isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
-                self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+                for _ in range(count):
+                    self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
             else:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
