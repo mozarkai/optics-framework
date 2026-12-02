@@ -80,6 +80,14 @@ class TestDetectAndPress:
         action.detect_and_press("Pay|Cancel", "0")
         assert (phone.taps, phone.lookups.count("Pay")) == ([], 2)
 
+    def test_a_list_takes_no_more_camera_frames_than_the_one_locator_it_presses(self, keywords):
+        runs = {}
+        for element in ("Pay", "Cancel|Pay"):
+            phone, action = keywords(self.PAY, camera=True, ocr=True)
+            action.detect_and_press(element, "0")
+            runs[element] = (phone.taps, phone.captures)
+        assert (runs["Cancel|Pay"], runs["Pay"][0]) == (runs["Pay"], [(60, 80)])
+
 
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))

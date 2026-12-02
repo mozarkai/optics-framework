@@ -913,24 +913,22 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         try:
-            result = self.verifier.validate_screen(
-                element, timeout, rule="any")
+            shown = self.verifier._screen_shows(element, timeout)
         except Exception as e:
             internal_logger.error(f"Error in detect_and_press: {e}")
-            result = False
-        target = self._shown_locator(element) if result else None
-        if target is not None:
-            internal_logger.info(f'Element {target} detected. Performing Press ... ')
-            self.press_element(target, event_name=event_name)
-        else:
+            shown = None
+        if shown is None:
             internal_logger.info(f'Element {element} not found. Press is not performed.')
-
-    def _shown_locator(self, element: str) -> Optional[str]:
-        """The first locator of a ``|`` list that is on the screen now, since Press Element takes only one."""
-        locators = utils.split_locators(element)
-        if len(locators) == 1:
-            return element
-        return next((locator for locator in locators if self.verifier.validate_screen(locator, "0")), None)
+            return
+        # Press Element takes one locator: the first the check saw, so a camera takes no second frame to pick it.
+        target = shown[0] if shown else element
+        internal_logger.info(f'Element {target} detected. Performing Press ... ')
+        try:
+            self.press_element(target, event_name=event_name)
+        except OpticsError as e:
+            if not is_element_not_found(e.code) or e.code in (Code.X0201, Code.E0205, *_POPUP_STOPS):
+                raise
+            internal_logger.info(f'Element {target} went before the press. Press is not performed.')
 
     def press_checkbox(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                        aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:
