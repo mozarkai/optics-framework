@@ -249,3 +249,17 @@ def checked_in_dry_run(param: str, check: Callable[[Any, Any], None]) -> Callabl
         func._dry_run_check = (param, check)  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
+
+
+def check_in_dry_run(method: Callable, bound: Optional[inspect.BoundArguments], elements: Any) -> None:
+    """Run the keyword's ``checked_in_dry_run`` check on its bound value, unless the dry run only stands in for that value."""
+    param, check = getattr(method, "_dry_run_check", (None, None))
+    value = bound.arguments.get(param) if bound is not None and param else None
+    if check is None or value is None or _dry_run_placeholder(value, elements):
+        return
+    check(method.__self__, value)
+
+
+def _dry_run_placeholder(value: Any, elements: Any) -> bool:
+    """A dry run stores ``<name>`` for a name only the run defines (``store_as``, ``Evaluate``)."""
+    return isinstance(value, str) and value.startswith("<") and value.endswith(">") and (elements.get_element(value[1:-1]) or [None])[0] == value

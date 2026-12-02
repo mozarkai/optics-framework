@@ -1,4 +1,3 @@
-import inspect
 import json
 import re
 import os
@@ -53,7 +52,7 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import bind_params, check_in_dry_run, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
@@ -233,8 +232,6 @@ class TestRunner(Runner):
         self.modules = self.session.modules
         self.elements = self.session.elements if self.session.elements is not None else ElementData()
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
-        # What a dry run stores for a name it cannot know before the run, so a check skips it.
-        self._dry_run_placeholders: set[str] = set()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
         self.result_printer = result_printer
@@ -1032,25 +1029,19 @@ class TestRunner(Runner):
         if store_as is not None:
             utils.require_store_name(store_as)
             self.elements.store(store_as, f"<{store_as}>")
-            self._dry_run_placeholders.add(f"<{store_as}>")
         if getattr(method, "_defines_variable", False) and params:
             defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
             self.elements.remove_element(defined)
             self.elements.add_element(defined, f"<{defined}>")
-            self._dry_run_placeholders.add(f"<{defined}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
-        bound = self._bind_params(keyword_node.name, method, written)
-        param, check = getattr(method, "_dry_run_check", (None, None))
-        value = bound.arguments.get(param) if bound is not None and param else None
-        if check is not None and value is not None and value not in self._dry_run_placeholders:
-            check(method.__self__, value)
+        check_in_dry_run(method, self._check_params(keyword_node.name, method, written), self.elements)
 
-    def _bind_params(self, name: str, method: Callable, params: List[str]) -> Optional[inspect.BoundArguments]:
+    def _check_params(self, name: str, method: Callable, params: List[str]) -> Any:
         """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
         positional, keywords = step_arguments(method, params, self.elements)
         return bind_params(name, method, positional, keywords)
