@@ -44,45 +44,42 @@ def test_duplicate_test_case_name_raises_conflict(c):
 
 
 @pytest.mark.parametrize(
-    "test_case,module,message",
+    "test_case,module",
     [
-        ("!!!", "mod", "Invalid name"),
-        ("TC", "@@@", "Invalid name"),
-        ("Pay Now!", "mod", "Invalid name"),
-        ("TC", "Café Login", "Invalid name"),
+        ("!!!", "mod"),
+        ("TC", "@@@"),
+        ("Pay Now!", "mod"),
+        ("Pay Now?", "mod"),
+        ("TC", "Café Login"),
+        ("TC", "login/button"),
     ],
 )
-def test_invalid_names_are_refused(c, test_case, module, message):
+def test_invalid_names_are_refused(c, test_case, module):
     c.recorded = [("launch_app", [])]
     with pytest.raises(OpticsError) as exc:
         c.save(test_case, module)
     assert exc.value.code == Code.E0501
-    assert message in str(exc.value)
-
-
-@pytest.mark.parametrize(
-    "raw",
-    ["Pay Now!", "Pay Now?", "Café Login", "login/button"],
-)
-def test_sanitize_name_refuses_characters_it_would_have_dropped(raw):
-    with pytest.raises(OpticsError) as exc:
-        LiveController._sanitize_name(raw)
-    assert exc.value.code == Code.E0501
+    assert "Invalid name" in str(exc.value)
     assert "will not silently drop" in str(exc.value)
 
 
-@pytest.mark.parametrize("raw", ["Pay Now", "login_button", "A-B", "  spaced  "])
-def test_sanitize_name_keeps_allowed_names(raw):
-    assert LiveController._sanitize_name(raw) == raw.strip()
+@pytest.mark.parametrize(
+    "test_case,module,expected_tc,expected_mod",
+    [
+        ("Pay Now", "mod_a", "Pay Now", "mod_a"),
+        ("TC", "login_button", "TC", "login_button"),
+        ("TC", "A-B", "TC", "A-B"),
+        ("  spaced  ", "mod", "spaced", "mod"),
+    ],
+)
+def test_allowed_names_are_saved_as_typed(c, test_case, module, expected_tc, expected_mod):
+    c.recorded = [("launch_app", [])]
+    result = c.save(test_case, module)
+    assert result.test_case == expected_tc
+    assert result.module_name == expected_mod
+    assert _rows(result.modules_path)[0]["module_name"] == expected_mod
+    assert _rows(result.test_cases_path)[0]["test_case"] == expected_tc
 
-
-def test_pay_now_bang_and_question_no_longer_share_one_module_name():
-    """Regression for #1211: distinct typed names must not collapse before save."""
-    with pytest.raises(OpticsError):
-        LiveController._sanitize_name("Pay Now!")
-    with pytest.raises(OpticsError):
-        LiveController._sanitize_name("Pay Now?")
-    assert LiveController._sanitize_name("Pay Now") == "Pay Now"
 
 def _seed_elements_csv(tmp_path, content: str) -> str:
     """Create the scaffold-convention ``test_data/elements.csv``; returns its path."""
