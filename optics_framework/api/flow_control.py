@@ -19,6 +19,8 @@ from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common import test_context
+from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,

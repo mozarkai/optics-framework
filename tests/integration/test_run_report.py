@@ -131,9 +131,9 @@ def test_a_module_listed_twice_in_a_test_case_runs_twice(tmp_path):
 @pytest.mark.parametrize("command", ["execute", "dry_run"])
 def test_a_module_ends_with_the_result_of_its_keywords(tmp_path, cli, command):
     _project(tmp_path, "TC One,Pass\nTC One,Late Break\nTC One,Pass\n", modules=_MODULES + (
-        "Late Break,Evaluate,1,store_as=first\n"
+        "Late Break,Evaluate,${first},1\n"
         "Late Break,Not A Keyword,,\n"
-        "Late Break,Evaluate,1,store_as=last\n"
+        "Late Break,Evaluate,${last},1\n"
     ))
     cli(command, str(tmp_path), "--output", "none")
     cases, _ = _report(tmp_path)
@@ -162,11 +162,13 @@ def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch, test
     assert f"more than one {kind}" in err
 
 
-def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL) -> subprocess.Popen:
+def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL, group: bool = False) -> subprocess.Popen:
+    """The run; with ``group`` on Windows, in a console process group of its own, which a test can send Ctrl-Break."""
     env = {k: v for k, v in os.environ.items() if k != "OPTICS_SKIP_PREFLIGHT"}
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if group and sys.platform == "win32" else 0
     return subprocess.Popen(  # nosec B603
         [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(tmp_path), *args],
-        stdout=stdout, stderr=subprocess.DEVNULL, env=env, text=True,
+        stdout=stdout, stderr=subprocess.DEVNULL, env=env, text=True, creationflags=flags,
     )
 
 
@@ -198,13 +200,25 @@ def slow_api(tmp_path):
     server.shutdown()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGINT to send to a child process")
-@pytest.mark.parametrize("sig, exit_code", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+_POSIX = pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGINT to send to a child process")
+_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Ctrl-Break is a Windows console event")
+
+
+@pytest.mark.parametrize("sig, exit_code", [
+    pytest.param("SIGINT", 130, marks=_POSIX, id="SIGINT"),
+    pytest.param("SIGTERM", 143, marks=_POSIX, id="SIGTERM"),
+    # The second stop of a GitHub Actions cancel on Windows. Windows wakes a socket read for no signal, so the stop
+    # takes effect when the API answers, 30 s in; with no handler for SIGBREAK the run ended at once, with no report.
+    pytest.param("SIGBREAK", 149, marks=_WINDOWS, id="Ctrl-Break"),
+])
 def test_a_stopped_run_gives_the_running_test_case_e0706(tmp_path, slow_api, sig, exit_code):
-    run = _execute(tmp_path)
+    run = _execute(tmp_path, group=sig == "SIGBREAK")
     assert slow_api.called.wait(60), "the run never reached Invoke API"
-    run.send_signal(sig)
-    assert run.wait(60) == exit_code
+    if sig == "SIGBREAK":
+        os.kill(run.pid, signal.CTRL_BREAK_EVENT)
+    else:
+        run.send_signal(getattr(signal, sig))
+    assert run.wait(90) == exit_code
     cases, _ = _report(tmp_path)
     hang = cases["TC Hang"]
     assert hang.get("status") == "ERROR"
