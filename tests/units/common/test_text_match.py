@@ -1,7 +1,26 @@
 """find_text: where a text locator appears among OCR detections, the same for every engine."""
+from pathlib import Path
+
 import pytest
 
-from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.text_match import TextMatch, _levels, find_text
+
+CONFORMANCE = Path(__file__).with_name("bidi_conformance.txt")
+
+
+def conformance_cases():
+    for line in CONFORMANCE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        points, levels = line.split(";")
+        text = "".join(chr(int(point, 16)) for point in points.split())
+        yield pytest.param(text, [int(level) for level in levels.split()], id=points.strip())
+
+
+@pytest.mark.parametrize(("text", "expected"), list(conformance_cases()))
+def test_levels_follow_the_unicode_bidirectional_algorithm(text, expected):
+    """Every character sits at the embedding level UAX #9 gives it, so it is drawn where a renderer draws it."""
+    assert _levels(text) == expected
 
 
 def detection(text, left, top, right, bottom):
@@ -73,6 +92,20 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  [match((20, 10), (0, 0), (40, 20))], id="the last number in right-to-left text"),
     pytest.param([detection("abc שלום 12", 0, 0, 220, 20)], "12", True,
                  [match((100, 10), (80, 0), (120, 20))], id="a number after right-to-left text in a left-to-right line"),
+    pytest.param([detection("מספר 12/34", 0, 0, 200, 20)], "12", True,
+                 [match((20, 10), (0, 0), (40, 20))], id="the first number of a pair joined by a slash"),
+    pytest.param([detection("מספר 12/34", 0, 0, 200, 20)], "34", True,
+                 [match((80, 10), (60, 0), (100, 20))], id="the second number of a pair joined by a slash"),
+    pytest.param([detection("סכום 1,250", 0, 0, 200, 20)], "250", True,
+                 [match((70, 10), (40, 0), (100, 20))], id="a grouped price in right-to-left text"),
+    pytest.param([detection("وقت 12:30", 0, 0, 180, 20)], "12", True,
+                 [match((20, 10), (0, 0), (40, 20))], id="the hour of a time in right-to-left text"),
+    pytest.param([detection("שלום (abc) x", 0, 0, 240, 20)], "abc", True,
+                 [match((90, 10), (60, 0), (120, 20))], id="left-to-right text bracketed inside a right-to-left line"),
+    pytest.param([detection("סכום $1,250", 0, 0, 220, 20)], "1,250", True,
+                 [match((70, 10), (20, 0), (120, 20))], id="a price and its currency sign in right-to-left text"),
+    pytest.param([detection("שלום (עברית) x", 0, 0, 280, 20)], "עברית", True,
+                 [match((110, 10), (60, 0), (160, 20))], id="right-to-left text bracketed inside a right-to-left line"),
 ])
 def test_find_text(detections, text, strict, found):
     assert find_text(detections, text, strict) == found
