@@ -50,6 +50,7 @@ class ExportResult:
     path: str
     steps: int
     screens: int
+    screens_withheld: bool = False  # True when a screen was left out because it may show a typed secret
 
 
 def now_iso() -> str:

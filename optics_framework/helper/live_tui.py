@@ -85,7 +85,8 @@ Slash commands (work in both modes)
   /export [folder]
                  Write this session so far as an open-format (ATIF) agent trajectory,
                  trajectory.json plus its screens, to <folder> (default traces/session_<time>/).
-                 Secrets are redacted; nothing is written until you run it.
+                 Secrets are redacted in the text; screens after the first @: value are
+                 left out, since a screen cannot be redacted. Nothing is written until you run it.
   /device [id]   List/switch connected Android + iOS devices (Appium sessions only)
   /elements      Show named elements and their locators (read-only)
   /screenshot    Capture the device screen to a file
@@ -854,7 +855,8 @@ class LiveTUI:
         except Exception as exc:  # noqa: BLE001
             self._info(f"Export failed: {exc}")
             return
-        self._info(f"Exported {result.steps} step(s) and {result.screens} screen(s) → {result.path}")
+        note = ". Screens from the first @: value on are left out, since a screen cannot be redacted" if result.screens_withheld else ""
+        self._info(f"Exported {result.steps} step(s) and {result.screens} screen(s) → {result.path}{note}")
 
     def _cmd_device(self, arg: str) -> None:
         if not self.controller.supports_device_switching():

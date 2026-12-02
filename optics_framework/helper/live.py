@@ -386,6 +386,8 @@ class LiveController:
         self._trace: List[TraceEntry] = []
         self._trace_secrets: set[str] = set()
         self._thought: Optional[str] = None
+        # Set once a value marked with @: has been typed: a screen after that may show it, and a screen cannot be masked.
+        self._screens_unsafe = False
         # The single enabled driver name (e.g. "appium", "selenium", "playwright"),
         # used to drive UI labels and gate device-discovery features.
         self.driver_type: str = self._enabled_driver_name()
@@ -1275,6 +1277,7 @@ class LiveController:
             elapsed=ex.elapsed if ex else 0.0,
             strategy=ex.strategy if ex else None,
             message=message,
+            value=step.ran.result if step.ran is not None else None,
         )
 
     def _emit_nl_step(self, step: AgentStep, on_step: Callable[[NLStep], None]) -> None:
@@ -1287,9 +1290,11 @@ class LiveController:
             return
         if step.action == "keyword" and step.keyword:
             action_result = self._nl_action_result(step)
-            self._trace_keyword(action_result, "", NATURAL_LANGUAGE)
+            secret = step.ran.typed if step.ran is not None and step.ran.secret else ""
+            self._trace_keyword(action_result, secret, NATURAL_LANGUAGE)
             on_step(NLStep(kind=NLStepKind.KEYWORD, text=action_result.raw, result=action_result))
         else:
+            self._thought = None
             on_step(NLStep(kind=NLStepKind.NOTE, text=step.observation))
 
     def run_natural_language(
@@ -1332,6 +1337,7 @@ class LiveController:
         finally:
             self._action_keyword.ai_self_heal_enabled = heal
             self._focus = Focus()
+            self._thought = None
 
         if result.status in ("done", "done_unverified"):
             self._commit(result)
@@ -1348,7 +1354,9 @@ class LiveController:
 
     def _trace_keyword(self, result: ActionResult, secret: str, origin: str = TYPED) -> None:
         """Keep a keyword that ran, passed or failed, with the screen after it, for ``/export``."""
-        self._trace_secrets.update(p for p in (secret, *(self._marked(p) for p in result.params)) if p)
+        marked = [m for m in (self._marked(p) for p in result.params) if m]
+        self._trace_secrets.update(m for m in (secret, *marked) if m)
+        self._screens_unsafe = self._screens_unsafe or bool(marked)
         thought, self._thought = self._thought, None
         self._trace.append(
             TraceEntry(
@@ -1361,14 +1369,20 @@ class LiveController:
                 elapsed=result.elapsed,
                 origin=origin,
                 thought=thought,
-                screen=self._trace_screen(len(self._trace) + 1),
+                screen=None if self._screens_unsafe else self._trace_screen(len(self._trace) + 1),
             )
         )
 
     @staticmethod
     def _marked(param: str) -> str:
-        """The bare value of an ``@:``-marked param, which the session masks in its logs, else empty."""
-        return param[len(SENSITIVE_PREFIX):] if param.startswith(SENSITIVE_PREFIX) else ""
+        """The bare value of an ``@:``-marked param, which the session masks in its logs, else empty.
+
+        A named argument, ``text=@:value``, is marked by its value.
+        """
+        value = param
+        if not value.startswith(SENSITIVE_PREFIX) and "=" in value:
+            value = value.split("=", 1)[1]
+        return value[len(SENSITIVE_PREFIX):] if value.startswith(SENSITIVE_PREFIX) else ""
 
     def _trace_screen(self, number: int) -> Optional[Path]:
         """The screen after a keyword, saved beside the session's other screenshots; None when the device gives none."""
@@ -1376,13 +1390,13 @@ class LiveController:
             return None
         try:
             png = self.screenshot_png_bytes()
+            folder = Path(self._artifacts_dir, "trace")
+            folder.mkdir(parents=True, exist_ok=True)
+            target = folder / f"step_{number:04d}.png"
+            target.write_bytes(png)
         except Exception as exc:  # noqa: BLE001 - a step without a screen is still worth exporting
             internal_logger.debug("No screen for trace step %s: %s", number, exc)
             return None
-        folder = Path(self._artifacts_dir, "trace")
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"step_{number:04d}.png"
-        target.write_bytes(png)
         return target
 
     def export_trajectory(self, folder: Optional[str] = None) -> ExportResult:
@@ -1390,7 +1404,9 @@ class LiveController:
         if not self._trace:
             raise OpticsError(Code.E0501, message="Nothing to export: run a keyword first")
         target = os.path.abspath(folder) if folder else os.path.join(self.folder_path, "traces", f"session_{self._session_stamp}")
-        return write_trajectory(self._trace, target, self.session_id, VERSION, self._trace_secrets)
+        result = write_trajectory(self._trace, target, self.session_id, VERSION, self._trace_secrets)
+        result.screens_withheld = self._screens_unsafe
+        return result
 
     def _commit(self, result: AgentResult) -> None:
         """Keep a done run's steps and elements, renaming a new name that matches a session name but for case."""
