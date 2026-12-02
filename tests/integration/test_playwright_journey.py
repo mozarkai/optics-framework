@@ -499,19 +499,21 @@ def test_zoomed_iphone_waits_for_a_sliding_button_to_settle(tmp_path):
     page = tmp_path / "sliding.html"
     page.write_text("""<!doctype html>
         <div style="width:1200px;height:1200px">
-          <button id="slide" style="position:relative;left:0;transition:left 250ms linear"
-              ontouchend="this.textContent='Tapped'">Slide</button>
+          <button id="slide" style="position:relative;left:0;transition:left 500ms linear"
+              ontouchend="this.textContent = window.settled ? 'Tapped settled' : 'Tapped early'">Slide</button>
         </div>
         <script>
-          requestAnimationFrame(() => { document.getElementById('slide').style.left = '220px'; });
+          window.settled = false;
+          document.getElementById('slide').addEventListener('transitionend', () => { window.settled = true; });
         </script>
         """, encoding="utf-8")
     driver = Playwright({"capabilities": {"browser": "webkit", "device": "iPhone 15", "headless": True}})
     try:
         driver.launch_app(page.as_uri())
+        driver.execute_script("() => { document.getElementById('slide').style.left = '220px'; }")
         button = driver.page.locator("#slide")
         driver.press_element(button)
-        assert driver.get_text_element(button) == "Tapped"
+        assert driver.get_text_element(button) == "Tapped settled"
     finally:
         driver.terminate()
 
