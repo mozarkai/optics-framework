@@ -484,6 +484,9 @@ def parse_popup_rules(raw: Any, source: str = "") -> List[PopupRule]:
     return rules
 
 
+_PROJECT_SECTIONS = {"test cases", "test_cases", "test-cases", "testcases", "modules", "elements"}
+
+
 def parse_api_data(raw: Any, source: str = "") -> ApiData:
     """API definitions from a mapping with an ``api`` key, or from the api content itself.
 
@@ -495,6 +498,11 @@ def parse_api_data(raw: Any, source: str = "") -> ApiData:
     near_miss = [k for k in raw if str(k).strip().lower() in ("api", "apis") and k != "api"] if isinstance(raw, dict) else []
     if near_miss:
         raise OpticsError(Code.E0503, message=f"{prefix}the top-level key is 'api', not {str(near_miss[0])!r}")
+    if isinstance(raw, dict) and "api" in raw:
+        # Beside `api`, a file may hold only the sections the project loader reads, so a check written at the top is not dropped.
+        stray = [k for k in raw if k != "api" and str(k).strip().lower() not in _PROJECT_SECTIONS]
+        if stray:
+            raise OpticsError(Code.E0503, message=f"{prefix}{str(stray[0])!r} is not a section of the file; API fields go under 'api'")
     content = raw["api"] if isinstance(raw, dict) and "api" in raw else raw
     try:
         return ApiData.model_validate(content)
