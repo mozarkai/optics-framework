@@ -180,9 +180,17 @@ def _poetry_virtualenvs_dir() -> Path:
 def _in_poetry_virtualenvs(prefix: Path) -> bool:
     """True when this venv's parent is Poetry's virtualenvs directory.
 
+    Resolve the prefix before taking its parent. ``sys.prefix`` may be a
+    symlink to the environment; the parent of the link is the project, not
+    Poetry's virtualenvs directory.
+
     An in-project ``.venv`` is not claimed: Poetry leaves no marker there that
     distinguishes it from a pip environment beside ``poetry.lock``."""
-    return _same_path(prefix.parent, _poetry_virtualenvs_dir())
+    try:
+        parent = prefix.expanduser().resolve().parent
+    except OSError:
+        return False
+    return _same_path(parent, _poetry_virtualenvs_dir())
 
 
 def _project_manager(prefix: Path) -> str | None:

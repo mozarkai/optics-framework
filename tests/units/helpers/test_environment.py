@@ -132,6 +132,22 @@ class TestDetect:
         assert plan.command is None
         assert "poetry add" in plan.manual
 
+    def test_a_symlink_to_a_poetry_virtualenv_is_poetry(self, interpreter, tmp_path):
+        virtualenvs = tmp_path / "virtualenvs"
+        real = _write_venv(virtualenvs / "demo-abcdefgh-py3.12", _VIRTUALENV_CFG)
+        link = tmp_path / "proj" / ".venv"
+        link.parent.mkdir()
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlink creation is unavailable")
+        env = interpreter(
+            link, base=tmp_path / "base",
+            environ={"POETRY_VIRTUALENVS_PATH": str(virtualenvs)},
+        )
+        assert env.manager == "poetry"
+        assert plan_install(env, [SPEC]).command is None
+
     def test_a_venv_in_poetrys_default_cache_is_poetry(
         self, interpreter, tmp_path, monkeypatch
     ):
