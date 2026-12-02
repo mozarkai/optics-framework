@@ -1,11 +1,17 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+import builtins
+import tempfile
+from types import SimpleNamespace
+
 import pytest
 
+from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
+from optics_framework.common.runner.test_runnner import PytestRunner
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, RecordingEvents, elements
 
@@ -131,3 +137,34 @@ class TestRunAll:
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
         ]
+
+
+class TestPytestRunnerEncoding:
+    async def test_pytest_runner_handles_non_ascii_test_case_under_cp1252_default_open(self, monkeypatch, tmp_path):
+        events = RecordingEvents()
+        events.subscribers = {"rec": SimpleNamespace(on_event=events.publish_event)}
+        session = FakeSession({"東京_café": ["M"]}, {"M": [("Pass Step", [])]})
+        session.config = Config(execution_output_path=str(tmp_path), save_captures=False, halt_duration=0)
+        session.config_handler = ConfigHandler(session.config)
+        temp_root = tmp_path / "gen"
+        temp_root.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+
+        real_open = builtins.open
+        opened = []
+
+        def strict_cp1252_open(file, mode="r", *args, **kwargs):
+            if str(temp_root) in str(file) and "b" not in mode:
+                opened.append((str(file), kwargs.get("encoding")))
+                if "encoding" not in kwargs:
+                    kwargs["encoding"] = "cp1252"
+            return real_open(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", strict_cp1252_open)
+        runner = PytestRunner(session, {"pass_step": lambda: None}, events, popup_run=PopupRun(), heals=HealRecord())
+        await runner.run_all()
+        assert any(path.endswith(".py") and enc == "utf-8" for path, enc in opened)
+        assert any(
+            r["entity_type"] == "test_case" and r["name"] == "東京_café" and r["status"] == PASS
+            for r in events.records()
+        )
