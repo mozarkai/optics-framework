@@ -1,4 +1,5 @@
 import tempfile
+import time
 
 import pytest
 
@@ -43,6 +44,8 @@ def test_another_manager_rebuilds_a_driverless_recipe_and_leaves_a_driver_where_
     sticky.driver_binding = DriverBinding(driver_type="appium", endpoint="http://127.0.0.1:4723")
     origin.terminate_session(session_id)
 
+    recipe.owner_instance_id = None
+    recipe.lease_expires_at = None
     store.put_state(recipe)
     moved = SessionManager(store)
     session = moved.get_session(session_id)
@@ -55,6 +58,8 @@ def test_another_manager_rebuilds_a_driverless_recipe_and_leaves_a_driver_where_
     session.elements.store("after", "1")
     kept = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
     moved.terminate_session(session_id)
+    kept.owner_instance_id = None
+    kept.lease_expires_at = None
     store.put_state(kept)
     again = SessionManager(store)
     rebuilt = again.get_session(session_id)
@@ -78,9 +83,34 @@ def test_a_calculation_on_a_session_opened_without_elements_is_in_the_rebuilt_re
     recipe = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
     origin.terminate_session(session_id)
 
+    recipe.owner_instance_id = None
+    recipe.lease_expires_at = None
     store.put_state(recipe)
     moved = SessionManager(store)
     rebuilt = moved.get_session(session_id)
     assert rebuilt is not None
     assert rebuilt.elements.get_first("saved") == "2"
     moved.terminate_session(session_id)
+
+
+def test_a_live_lease_stays_with_its_owner(tmp_path):
+    store = InMemorySessionStore()
+    origin = SessionManager(store)
+    session_id = origin.create_session(
+        Config(execution_output_path=str(tmp_path / "output")), None, None, None, None,
+    )
+    assert store.acquire_lease(session_id, origin.instance_id, 30) is True
+    other = SessionManager(store)
+    assert other.get_session(session_id) is None
+    other.terminate_session(session_id)
+    assert store.get_state(session_id) is not None
+    assert store.get_state(session_id).owner_instance_id == origin.instance_id
+
+    store.get_state(session_id).lease_expires_at = time.time() - 1
+    taken = other.get_session(session_id)
+    assert taken is not None
+    assert store.get_state(session_id).owner_instance_id == other.instance_id
+    origin.terminate_session(session_id)
+    assert store.get_state(session_id) is not None
+    other.terminate_session(session_id)
+    assert store.get_state(session_id) is None

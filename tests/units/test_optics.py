@@ -65,6 +65,8 @@ def test_added_apis_rules_and_errors_are_in_the_rebuilt_recipe(tmp_path):
     recipe = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
     optics.quit()
 
+    recipe.owner_instance_id = None
+    recipe.lease_expires_at = None
     store.put_state(recipe)
     moved = SessionManager(store)
     session = moved.get_session(session_id)

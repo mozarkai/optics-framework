@@ -211,7 +211,7 @@ class SessionStore(ABC):
 
 
 class InMemorySessionStore(SessionStore):
-    """Process-local recipes. A lease is always granted; a shared store can refuse one later."""
+    """Process-local recipes. A live lease stays with its owner until it expires or is released."""
 
     def __init__(self) -> None:
         self._states: Dict[str, SessionState] = {}
@@ -233,6 +233,9 @@ class InMemorySessionStore(SessionStore):
         if state is None:
             return False
         now = time.time()
+        held_by_other = state.owner_instance_id not in (None, instance_id)
+        if held_by_other and (state.lease_expires_at is None or state.lease_expires_at > now):
+            return False
         state.owner_instance_id = instance_id
         state.lease_expires_at = now + ttl
         state.updated_at = now
@@ -319,8 +322,12 @@ class SessionManager(SessionHandler):
             except Exception as e:
                 internal_logger.warning("Failed to close the element sources: %s", e)
             session.inline_templates.clear()
-        self.store.release_lease(session_id, self.instance_id)
-        self.store.delete_state(session_id)
+        state = self.store.get_state(session_id)
+        owner = None if state is None else state.owner_instance_id
+        # A lease held by someone else is that manager's live session.
+        if owner == self.instance_id or (session is not None and owner is None):
+            self.store.release_lease(session_id, self.instance_id)
+            self.store.delete_state(session_id)
         _release(session_id, getattr(session, "_session_dir", None))
 
     def record_recipe(self, session: Session) -> None:
