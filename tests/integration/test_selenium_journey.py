@@ -179,7 +179,7 @@ async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monk
 
 def test_a_journey_moves_between_windows(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
-        f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        f"Launch App,{(FIXTURE / 'tools.html').as_uri()}",
         "Press Element,Open help",
         "Switch Window,help",
         "Assert Presence,Ask a question",
