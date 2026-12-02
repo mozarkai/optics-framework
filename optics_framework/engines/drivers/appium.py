@@ -1546,24 +1546,27 @@ class Appium(DriverInterface):
         self, element: Any, direction: str, swipe_length: int, event_name: Optional[str]
     ) -> None:
         driver = self._require_driver()
-        location = element.location
         swipe_length = int(swipe_length)
-        size = element.size
-        start_x: int = location["x"]
-        start_y: int = location["y"]
+        part = self._visible_part(element)
+        start_x: int = part["x"] + part["width"] // 2
+        start_y: int = part["y"] + part["height"] // 2
         end_x: int
         end_y: int
         dir_lower = direction.lower() if isinstance(direction, str) else direction
         if dir_lower in ("up", "down"):
-            start_x = location["x"] + size["width"] // 2
             end_x = start_x
             end_y = start_y + swipe_length if dir_lower == "down" else start_y - swipe_length
         elif dir_lower in ("left", "right"):
-            start_y = location["y"] + size["height"] // 2
             end_y = start_y
             end_x = start_x + swipe_length if dir_lower == "right" else start_x - swipe_length
         else:
             internal_logger.error(f"Unknown swipe direction: {direction}")
+            return
+        end_x, end_y = self._inside_app(end_x, end_y)
+        if (end_x, end_y) == (start_x, start_y):
+            internal_logger.error(
+                f"No room to swipe {dir_lower} from the element: it already reaches that edge of the app."
+            )
             return
         timestamp = self.event_sdk.get_current_time_for_events()
         try:
@@ -1797,6 +1800,12 @@ class Appium(DriverInterface):
     def app_area(self) -> dict:
         """The rect that percentages are of: the viewport, or the app's active window."""
         return self.app_areas()[0]
+
+    def _inside_app(self, x: int, y: int) -> tuple[int, int]:
+        """A point pulled back inside the app's area, so a gesture that starts near an edge stays on the screen."""
+        area = self.app_area()
+        right, bottom = area["x"] + area["width"] - 1, area["y"] + area["height"] - 1
+        return max(area["x"], min(int(x), right)), max(area["y"], min(int(y), bottom))
 
     @supported_on(*DESKTOP)
     def window_titles(self) -> list[str]:
