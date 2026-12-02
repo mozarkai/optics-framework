@@ -7,6 +7,7 @@ import operator
 import re
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
+import threading
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
@@ -82,6 +83,14 @@ class _Gap:
 
     def __init__(self, detail: str) -> None:
         self.detail = detail
+
+
+def _invalid_expression(error: OpticsError) -> bool:
+    """A condition that is refused, unparsable, or names something it cannot see. A value of the wrong shape is not one."""
+    if error.code == Code.E0406:
+        return True
+    text = error.message
+    return text.startswith("Invalid expression") or "is not defined" in text
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1237,6 +1246,7 @@ class FlowControl:
         seconds = self._poll_seconds(timeout)
         self._require_repeatable(api_def)
         self._check_path(path)
+        self._check_condition(condition)
         response, attempts = self._poll_api(collection, api_def, path, condition, seconds)
         return self._response_record(response, attempts)
 
@@ -1343,9 +1353,26 @@ class FlowControl:
         value = self._value_at(response, path)
         if isinstance(value, _Gap):
             return False, _NOT_READY, value.detail
-        if not expression.check_condition(condition, value):
+        if not self._condition_holds(condition, value):
             return False, value, ""
         return True, value, ""
+
+    def _check_condition(self, condition: str) -> None:
+        """Refuse a condition that cannot be parsed, before a request. Comparing an empty value is left for the wait."""
+        try:
+            expression.check_condition(condition, None)
+        except OpticsError as error:
+            if _invalid_expression(error):
+                raise
+
+    def _condition_holds(self, condition: str, value: Any) -> bool:
+        """True when the value matches. A value that cannot be compared yet does not, and the wait continues."""
+        try:
+            return bool(expression.check_condition(condition, value))
+        except OpticsError as error:
+            if _invalid_expression(error):
+                raise
+            return False
 
     def _status_gap(self, response: requests.Response, api_def) -> str | None:
         """A note when the status is not the one the definition requires. None when it is acceptable."""
@@ -1389,20 +1416,19 @@ class FlowControl:
         noun = "attempt" if attempts == 1 else "attempts"
         waited = time.monotonic() - started
         shown_wait = f"{waited:.1f}s" if waited < 10 else f"{waited:.0f}s"
-        if last_error is not None and last_value is _NOT_READY and not last_detail:
+        error_note = f" Last error: {mask_secrets(plain(last_error))}." if last_error is not None else ""
+        # The cause is left off. Its text still holds the raw URL, and summary would append it after masking.
+        if last_value is _NOT_READY and not last_detail:
             raise OpticsError(
                 Code.E0401,
-                message=(
-                    f"API '{api_def.name}' could not be reached after {attempts} {noun} in {shown_wait}. "
-                    f"Last error: {mask_secrets(plain(last_error))}."
-                ),
+                message=f"API '{api_def.name}' could not be reached after {attempts} {noun} in {shown_wait}.{error_note}",
                 hint="Check the base URL and that the host is up, or raise timeout=.",
             )
         raise OpticsError(
             Code.E0410,
             message=(
                 f"API '{api_def.name}' did not match {path} with {condition} "
-                f"after {attempts} {noun} in {shown_wait}. Last value: {self._last_seen(last_value, last_detail)}."
+                f"after {attempts} {noun} in {shown_wait}. Last value: {self._last_seen(last_value, last_detail)}.{error_note}"
             ),
             hint="Raise timeout=, or change the condition to the value the API returns while it is not ready.",
         )
@@ -1732,6 +1758,7 @@ class FlowControl:
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
+        # A status check has nothing to read from the body. Text and empty responses stay valid.
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
         response_data = self._parse_response_json(response)
