@@ -1,11 +1,14 @@
-"""A shared ``optics serve``: each caller has its own token, sees only its own sessions and stays within a limit."""
 import asyncio
 import threading
 from types import SimpleNamespace
 
+import httpx
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 from optics_framework.common import expose_api, http_guard
 from optics_framework.common.config_handler import Config
@@ -17,10 +20,10 @@ BOB = {"Authorization": "Bearer tok-bob-2"}
 
 @pytest.fixture(autouse=True)
 def fresh_owners(monkeypatch):
-    """Each test starts with no sessions owned and no starts in flight."""
     monkeypatch.setattr(expose_api, "_session_owners", {})
     monkeypatch.setattr(expose_api, "_starting", {})
     monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    monkeypatch.delenv(http_guard.ENV_API_TOKENS, raising=False)
     monkeypatch.delenv(expose_api.ENV_MAX_SESSIONS, raising=False)
 
 
@@ -55,8 +58,28 @@ def devices(monkeypatch):
         expose_api.session_manager.terminate_session(session_id)
 
 
+@pytest.fixture
+def slow_starts(devices, monkeypatch):
+    """Each start holds its session open until ``release`` is set; ``creating`` says one is opening."""
+    creating, release = threading.Event(), threading.Event()
+    create = expose_api.session_manager.create_session
+
+    def slow_create(config, **kwargs):
+        creating.set()
+        release.wait(10)
+        return create(config, **kwargs)
+
+    monkeypatch.setattr(expose_api.session_manager, "create_session", slow_create)
+    return creating, release
+
+
 def _start(client, headers):
     return client.post("/v1/sessions/start", json={}, headers=headers)
+
+
+def _asgi_client():
+    # Concurrent requests to the app in one event loop, which TestClient cannot send.
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=expose_api.app), base_url="http://localhost")
 
 
 def test_named_tokens_map_each_token_to_its_caller(monkeypatch):
@@ -67,7 +90,8 @@ def test_named_tokens_map_each_token_to_its_caller(monkeypatch):
 
 @pytest.mark.parametrize("value", [
     "alice:", ":tok-alice-1", "alice", "alice:tok-alice-1,alice:tok-other-3", "alice:tok-twice-4,bob:tok-twice-4",
-], ids=["no token", "no name", "no colon", "a name twice", "a token twice"])
+    ",", " , ",
+], ids=["no token", "no name", "no colon", "a name twice", "a token twice", "a comma", "commas and spaces"])
 def test_a_malformed_token_list_is_refused_without_showing_a_token(monkeypatch, value):
     monkeypatch.setenv(http_guard.ENV_API_TOKENS, value)
     with pytest.raises(OpticsError) as err:
@@ -101,8 +125,9 @@ def test_named_tokens_let_in_only_their_callers(callers, client, authorization, 
         assert resp.headers["WWW-Authenticate"] == "Bearer"
 
 
-def test_a_malformed_token_list_refuses_every_request_but_the_health_check(monkeypatch, client):
-    monkeypatch.setenv(http_guard.ENV_API_TOKENS, "alice:")
+@pytest.mark.parametrize("value", ["alice:", " , "], ids=["no token", "only separators"])
+def test_a_malformed_token_list_refuses_every_request_but_the_health_check(monkeypatch, client, value):
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, value)
     assert client.get("/v1/keywords", headers={"Authorization": "Bearer "}).status_code == 500
     assert client.get("/health").status_code == 200
 
@@ -140,34 +165,47 @@ def test_an_ended_session_frees_its_place(callers, client, devices, monkeypatch,
     assert _start(client, ALICE).status_code == 200
 
 
-def test_two_starts_at_once_cannot_both_pass_the_limit(devices, monkeypatch):
+def test_two_starts_at_once_cannot_both_pass_the_limit(slow_starts, devices, monkeypatch):
     monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
-    creating, release = threading.Event(), threading.Event()
-    create = expose_api.session_manager.create_session
-
-    def slow_create(config, **kwargs):
-        creating.set()
-        release.wait(10)
-        return create(config, **kwargs)
-
-    monkeypatch.setattr(expose_api.session_manager, "create_session", slow_create)
+    creating, release = slow_starts
 
     async def both():
-        first = asyncio.ensure_future(expose_api.create_session(expose_api.SessionConfig()))
-        await asyncio.to_thread(creating.wait, 10)
-        second = expose_api.create_session(expose_api.SessionConfig())
-        # The first start is still opening its session: the second one must not slip past the limit meanwhile.
-        with pytest.raises(HTTPException) as err:
-            await second
-        release.set()
-        await first
-        return err.value.status_code
+        async with _asgi_client() as http:
+            first = asyncio.ensure_future(http.post("/v1/sessions/start", json={}))
+            await asyncio.to_thread(creating.wait, 10)
+            # The first start is still opening its session: the second one must not slip past the limit meanwhile.
+            second = await http.post("/v1/sessions/start", json={})
+            release.set()
+            return (await first).status_code, second.status_code
 
-    assert asyncio.run(both()) == 429
+    assert asyncio.run(both()) == (200, 429)
     assert len(devices) == 1
 
 
-def test_a_start_that_fails_gives_its_place_back(devices, monkeypatch):
+def test_a_start_its_caller_abandons_ends_its_late_session_and_only_then_gives_its_place_back(
+    slow_starts, devices, monkeypatch,
+):
+    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+    creating, release = slow_starts
+
+    async def abandon_then_start():
+        async with _asgi_client() as http:
+            abandoned = asyncio.ensure_future(http.post("/v1/sessions/start", json={}))
+            await asyncio.to_thread(creating.wait, 10)
+            abandoned.cancel()
+            while_opening = await http.post("/v1/sessions/start", json={})
+            release.set()
+            server_work = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+            await asyncio.gather(*server_work, return_exceptions=True)
+            return while_opening.status_code, (await http.post("/v1/sessions/start", json={})).status_code
+
+    assert asyncio.run(abandon_then_start()) == (429, 200)
+    late, current = devices
+    assert expose_api.session_manager.get_session(late) is None
+    assert expose_api.session_manager.get_session(current) is not None
+
+
+def test_a_start_that_fails_gives_its_place_back(client, devices, monkeypatch):
     monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
     create = expose_api.session_manager.create_session
     attempts = []
@@ -179,16 +217,38 @@ def test_a_start_that_fails_gives_its_place_back(devices, monkeypatch):
         return create(config, **kwargs)
 
     monkeypatch.setattr(expose_api.session_manager, "create_session", fails_once)
-    failing_start = expose_api.create_session(expose_api.SessionConfig())
-    with pytest.raises(HTTPException) as err:
-        asyncio.run(failing_start)
-    assert err.value.status_code == 500
-    assert asyncio.run(expose_api.create_session(expose_api.SessionConfig())).session_id == devices[0]
+    assert _start(client, {}).status_code == 500
+    assert _start(client, {}).json()["session_id"] == devices[0]
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "two", "1.5"])
-def test_a_session_limit_that_is_not_a_whole_number_from_1_is_refused(monkeypatch, value):
+def test_a_bad_session_limit_stops_the_server_at_start_and_fails_closed_after(monkeypatch, client, devices, value):
     monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, value)
-    with pytest.raises(OpticsError) as err:
-        expose_api._max_sessions_per_caller()
+    with pytest.raises(OpticsError) as err, TestClient(expose_api.app):
+        pass
     assert err.value.code == Code.E0501
+    # Changed under a running server, it refuses starts as the server's fault, not the caller's.
+    assert _start(client, {}).status_code == 500
+    assert devices == []
+
+
+def test_optics_mcp_behind_the_token_guard_is_neither_capped_nor_split_by_caller(callers, devices, monkeypatch):
+    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+
+    async def start(_request):
+        return JSONResponse({"id": (await expose_api.create_session(expose_api.SessionConfig())).session_id})
+
+    async def stop(request):
+        await expose_api.delete_session(request.path_params["session_id"])
+        return JSONResponse({})
+
+    # Like the HTTP MCP server: its own app, the token guard in front, the session functions called in process.
+    mcp = TestClient(Starlette(
+        routes=[Route("/start", start, methods=["POST"]), Route("/stop/{session_id}", stop, methods=["POST"])],
+        middleware=[Middleware(http_guard.TokenGuard)],
+    ))
+    first, second = (mcp.post("/start", headers=ALICE).json()["id"] for _ in range(2))
+    # MCP's idle sweep ends any client's session from whichever request runs it.
+    assert mcp.post(f"/stop/{first}", headers=BOB).status_code == 200
+    assert expose_api.session_manager.get_session(first) is None
+    assert expose_api.session_manager.get_session(second) is not None
