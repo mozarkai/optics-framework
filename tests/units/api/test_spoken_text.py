@@ -135,3 +135,11 @@ def test_an_engine_that_fails_still_keeps_the_recording(listening, tmp_path):
         f"what was heard is in {recording.with_suffix('.txt')}."
     )
     assert failure.__cause__ is refused
+
+
+def test_the_last_look_is_at_the_deadline_not_a_poll_after_it(listening, fake_time):
+    failure_of(lambda: listening("Processing.", "Please wait.", "Still working.").assert_spoken_text(
+        "Payment done", timeout="2.5"))
+
+    assert fake_time.slept[:2] == [1.0, 1.0]
+    assert sum(fake_time.slept) <= 2.5

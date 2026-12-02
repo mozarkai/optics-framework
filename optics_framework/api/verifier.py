@@ -307,7 +307,7 @@ class Verifier:
                     break
             if time.monotonic() >= deadline:
                 raise self._spoken_failure(str(expected).strip(), heard, wav)
-            time.sleep(self._SPEECH_POLL_INTERVAL_S)
+            time.sleep(max(0.0, min(self._SPEECH_POLL_INTERVAL_S, deadline - time.monotonic())))
         if event_name:
             self.event_sdk.capture_event(event_name)
 
