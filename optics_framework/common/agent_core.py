@@ -761,9 +761,12 @@ class Focus:
         row, _, raws = self.field or (None, None, ("",))
         return row, screen(), raws
 
-    def moved(self, keyword: str, named: Field | None) -> None:
+    def moved(self, keyword: str, named: Field | None, typed: str) -> None:
         """After a step ran: the field it tapped or typed into, kept by typing without one, else unknown."""
-        if named and keyword in _FOCUSING:
+        if keyword in TYPED_VALUE_PARAMS and utils.parse_special_key(typed):
+            # A key such as Tab or Enter can move the focus to any field.
+            self.field = None
+        elif named and keyword in _FOCUSING:
             self.field = named
         elif keyword not in TYPED_VALUE_PARAMS:
             self.field = None
@@ -936,7 +939,7 @@ class AgentSession:
         after, verdict, error = await self._judged(action, p, typed, error, before, judge)
         step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret)
         if ok:
-            self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
+            self._focus.moved(p.calls[-1].keyword if p.calls else "", named, typed)
             self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
         self.steps.append(step)
         return step
