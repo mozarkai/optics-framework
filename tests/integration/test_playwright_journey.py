@@ -250,6 +250,20 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+def test_scrolling_until_an_element_appears_brings_it_on_screen(tmp_path):
+    steps = [
+        f"Launch App,{(FIXTURE / 'long.html').as_uri()}",
+        "Press Element,Show items",
+        "Scroll Until Element Appears,Done,down,10",
+    ]
+    shown = _project(tmp_path / "shown", [*steps, "Assert Visibility,Done,2"])
+    # No source of this setup can tell shown from present, so the loop waits for the page to hold the element.
+    page_source_only = CONFIG.split("elements_sources:")[0] + "elements_sources:\n  - playwright_page_source:\n      enabled: true\n"
+    in_page = _project(tmp_path / "in_page", steps, config=page_source_only)
+    assert run_project(shown, use_printer=False) is True
+    assert run_project(in_page, use_printer=False) is True
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

@@ -1259,12 +1259,18 @@ class ActionKeyword:
         )
 
     def _move_until_shown(self, element: str, timeout: str, moving: str, func_name: str, move: Callable[[], None]) -> None:
-        """Move the screen until ``element`` shows, checking after every move, the last one included."""
+        """Move the screen until ``element`` shows, checking after every move, the last one included.
+
+        An element in the page but off the screen has not shown yet. Where no source can tell the two apart
+        (a page-source-only setup), being in the page is the best this setup can check."""
         self._save_screenshot_if_available(self._capture_screenshot_safe(), func_name)
         deadline = time.monotonic() + int(timeout)
+        on_screen = all(self.strategy_manager.can_tell_visible([locator], utils.determine_element_type(locator))
+                        for locator in utils.split_locators(element))
+        look = self.verifier.assert_visibility if on_screen else self.verifier.assert_presence
         while True:
             try:
-                if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
+                if look(element, timeout_str=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
                 if e.code != Code.E0201 or isinstance(e, NoLocatorSource):
