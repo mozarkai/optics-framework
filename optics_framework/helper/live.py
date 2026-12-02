@@ -52,7 +52,7 @@ from optics_framework.common.logging_config import (
     internal_logger,
     initialize_handlers,
 )
-from optics_framework.common.models import ElementData, ApiData, TemplateData
+from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
@@ -70,6 +70,7 @@ from optics_framework.common.nl_agent import (
 )
 from optics_framework.api import ActionKeyword
 from optics_framework.api.keywords import build_keywords
+from optics_framework.common.runner.data_reader import read_api_files
 from optics_framework.helper.execute import (
     discover_templates,
     find_files,
@@ -344,12 +345,13 @@ class LiveController:
         self.templates: TemplateData = discover_templates(self.folder_path)
         self.manager = SessionManager()
         # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
+        _, module_files, _, api_files, _, _ = find_files(self.folder_path)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(find_files(self.folder_path)[1]),
+            load_modules(module_files),
             ElementData(),
-            ApiData(),
+            read_api_files(api_files),
             self.templates,
         )
         session = self.manager.get_session(self.session_id)
@@ -1116,14 +1118,14 @@ class LiveController:
         if caps is not None:
             caps["udid"] = udid
             caps["deviceName"] = udid
-        existing_elements, existing_modules = self.session.elements, self.session.modules
+        existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
             None,
             existing_modules,
             existing_elements if existing_elements is not None else ElementData(),
-            ApiData(),
+            existing_apis,
             self.templates,
         )
         session = self.manager.get_session(self.session_id)
