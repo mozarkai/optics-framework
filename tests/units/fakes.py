@@ -88,6 +88,14 @@ class Node:
     enabled: bool = True
     readable: bool = True
 
+    @property
+    def location(self):
+        return {"x": self.at[0] - 5, "y": self.at[1] - 5}
+
+    @property
+    def size(self):
+        return {"width": 10, "height": 10}
+
 
 @dataclass
 class Layer:
@@ -110,6 +118,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.gestures = []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -162,8 +171,8 @@ def _box(node):
     return (node.at[0] - 5, node.at[1] - 5), (node.at[0] + 5, node.at[1] + 5)
 
 
-class PhoneDriver(DriverInterface):
-    """An Android driver of ``phone`` on a 100 x 100 window: taps, swipes and typing reach it."""
+class BarePhoneDriver(DriverInterface):
+    """An Android driver of ``phone`` on a 100 x 100 window: taps, swipes and typing reach it, and no gesture does."""
 
     def __init__(self, phone):
         self.phone = phone
@@ -212,6 +221,25 @@ class PhoneDriver(DriverInterface):
 
     def read_alert(self):
         return None
+
+
+BarePhoneDriver.__abstractmethods__ = frozenset()
+
+
+class PhoneDriver(BarePhoneDriver):
+    """A ``BarePhoneDriver`` that also long-presses, drags and pinches, each kept in ``phone.gestures``."""
+
+    def long_press_coordinates(self, x, y, duration_ms=1000, event_name=None):
+        self._name(event_name)
+        self.phone.gestures.append(("long_press", x, y, duration_ms))
+
+    def drag_coordinates(self, start_x, start_y, end_x, end_y, duration_ms=800, hold_ms=500, event_name=None):
+        self._name(event_name)
+        self.phone.gestures.append(("drag", start_x, start_y, end_x, end_y, duration_ms, hold_ms))
+
+    def pinch_coordinates(self, center_x, center_y, direction, scale, spread=None, event_name=None):
+        self._name(event_name)
+        self.phone.gestures.append(("pinch", center_x, center_y, direction, scale, spread))
 
 
 PhoneDriver.__abstractmethods__ = frozenset()
@@ -325,8 +353,8 @@ class PhoneBuilder:
     """The builder a session gives the API classes, over ``phone``'s driver and element source. An ``llm`` that is an
     exception is what building the LLM raises."""
 
-    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False):
-        driver = PhoneDriver(phone)
+    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, gestures=True):
+        driver = (PhoneDriver if gestures else BarePhoneDriver)(phone)
         self.session_config, self.event_sdk, self.session = config, None, None
         self._driver, self._source = InstanceFallback([driver]), InstanceFallback([(PhoneCamera if camera else PhoneSource)(phone, driver)])
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
@@ -361,10 +389,10 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, gestures=True):
     """The keywords of a session on ``phone``, built by build_keywords as every entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera), modules=ModuleData(modules=modules or {}),
+    session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera, gestures), modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     return build_keywords(session)
 

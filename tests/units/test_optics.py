@@ -6,6 +6,7 @@ import yaml
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.optics import Optics
+from tests.units.fakes import Node, Phone, phone_keywords
 from tests.units.popup_helpers import rule, rule_dict
 
 MOCK_API_YAML_PATH = os.path.join(os.path.dirname(__file__), '../mock_servers/api.yaml')
@@ -87,3 +88,30 @@ class TestAddPopupRules:
         with pytest.raises(OpticsError) as caught:
             optics.add_popup_rules(rules)
         assert (caught.value.code, caught.value.message) == (Code.E0101, "Setup not complete. Call setup() first.")
+
+
+GESTURE_WRAPPERS = [
+    pytest.param(lambda o, **aoi: o.long_press_element("Row", "700", "1", "2", **aoi), ("long_press", 61, 82, 700), id="Long Press Element"),
+    pytest.param(lambda o, **aoi: o.drag_from_element("Row", "Dest", "600", "0", **aoi), ("drag", 60, 80, 30, 30, 600, 0), id="Drag From Element"),
+    pytest.param(lambda o, **aoi: o.pinch_element("Row", "in", "4", **aoi), ("pinch", 60, 80, "in", 0.25, 8), id="Pinch Element"),
+]
+
+
+@pytest.fixture
+def gesture_phone(optics, tmp_path, fake_time):
+    phone = Phone([Node("Row", (60, 80)), Node("Dest", (30, 30))])
+    optics.action_keyword = phone_keywords(phone, tmp_path).action_keyword
+    return phone
+
+
+@pytest.mark.parametrize(("call", "gesture"), GESTURE_WRAPPERS)
+def test_a_gesture_wrapper_sends_its_params_to_the_keyword(optics, gesture_phone, call, gesture):
+    call(optics)
+    assert gesture_phone.gestures == [gesture]
+
+
+@pytest.mark.parametrize("call", [param.values[0] for param in GESTURE_WRAPPERS], ids=[param.id for param in GESTURE_WRAPPERS])
+def test_a_gesture_wrapper_sends_its_area_of_interest_to_the_keyword(optics, gesture_phone, call):
+    with pytest.raises(OpticsError) as failure:
+        call(optics, aoi_x="70")
+    assert (failure.value.code, gesture_phone.gestures) == (Code.E0201, [])

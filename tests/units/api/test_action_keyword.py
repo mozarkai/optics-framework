@@ -50,6 +50,74 @@ class TestPressElement:
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
 
 
+class TestLongPressElement:
+    def test_the_press_reaches_the_centre_plus_the_offset_for_its_duration(self, keywords):
+        phone, action = keywords(Node("Row", (60, 80)))
+        action.long_press_element("Row", duration_ms="1500", offset_x="3", offset_y="-2", event_name="held")
+        assert (phone.gestures, phone.named) == ([("long_press", 63, 78, 1500)], ["held"])
+
+
+class TestDragFromElement:
+    def test_the_drag_runs_from_one_centre_to_the_other_with_its_timing(self, keywords):
+        phone, action = keywords(Node("Card", (20, 30)), Node("Slot", (70, 90)))
+        action.drag_from_element("Card", "Slot", duration_ms="900", hold_ms="0", event_name="moved")
+        assert (phone.gestures, phone.named) == ([("drag", 20, 30, 70, 90, 900, 0)], ["moved"])
+
+    def test_a_destination_that_is_missing_is_named_and_nothing_is_sent(self, keywords):
+        phone, action = keywords(Node("Card", (20, 30)))
+        with pytest.raises(OpticsError) as failure:
+            action.drag_from_element("Card", "Slot")
+        assert (failure.value.code, "Slot" in str(failure.value), phone.gestures) == (Code.E0201, True, [])
+
+
+class TestPinchElement:
+    @pytest.mark.parametrize(("direction", "scale", "ratio"), [
+        pytest.param("out", "2", 2.0, id="spreading zooms in by the scale"),
+        pytest.param("in", "2", 0.5, id="a scale above 1 with in is its inverse"),
+        pytest.param(" IN ", "0.25", 0.25, id="a scale below 1 with in is kept"),
+    ])
+    def test_the_ratio_and_a_spread_of_the_elements_width(self, keywords, direction, scale, ratio):
+        phone, action = keywords(Node("Map", (40, 60)))
+        action.pinch_element("Map", direction, scale, event_name="zoomed")
+        assert (phone.gestures, phone.named) == ([("pinch", 40, 60, direction.strip().lower(), ratio, 8)], ["zoomed"])
+
+    def test_a_point_the_camera_reads_has_no_spread(self, keywords):
+        phone, action = keywords(Node("Map", (40, 60), ocr=True), camera=True, ocr=True)
+        action.pinch_element("Map", "out")
+        assert phone.gestures == [("pinch", 40, 60, "out", 2.0, None)]
+
+
+class TestGestureKeywordsRefuse:
+    CALLS = {
+        "long_press": lambda action, **bad: action.long_press_element("Row", **bad),
+        "drag": lambda action, **bad: action.drag_from_element("Row", "Row", **bad),
+        "pinch": lambda action, **bad: action.pinch_element("Row", **{"direction": "in", **bad}),
+    }
+
+    @pytest.mark.parametrize(("gesture", "bad"), [
+        pytest.param("long_press", {"duration_ms": "0"}, id="a long press of no time"),
+        pytest.param("long_press", {"offset_x": "left"}, id="an offset that is not a number"),
+        pytest.param("drag", {"duration_ms": "60001"}, id="a drag that takes too long"),
+        pytest.param("drag", {"hold_ms": "-1"}, id="a negative hold"),
+        pytest.param("pinch", {"direction": "sideways"}, id="a direction that is neither in nor out"),
+        pytest.param("pinch", {"scale": "1"}, id="a scale of 1"),
+        pytest.param("pinch", {"scale": "11"}, id="a scale above 10"),
+    ])
+    def test_bad_params_fail_before_any_lookup(self, keywords, gesture, bad):
+        phone, action = keywords(Node("Row", (60, 80)))
+        with pytest.raises(OpticsError) as failure:
+            self.CALLS[gesture](action, **bad)
+        assert (failure.value.code, phone.lookups, phone.gestures) == (Code.E0403, [], [])
+
+    @pytest.mark.parametrize("gesture", ["long_press", "drag", "pinch"])
+    def test_a_driver_without_the_gesture_fails_before_any_lookup(self, tmp_path, fake_time, gesture):
+        phone = Phone([Node("Row", (60, 80))])
+        action = phone_keywords(phone, tmp_path, gestures=False).action_keyword
+        with pytest.raises(OpticsError) as failure:
+            self.CALLS[gesture](action)
+        assert (failure.value.code, phone.lookups) == (Code.E0105, [])
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 

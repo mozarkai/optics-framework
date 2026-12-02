@@ -75,6 +75,22 @@ except ImportError:
 INVALID_SETUP = "Setup not complete. Call setup() first."
 
 
+def _parse_aoi_value(val: Optional[str], default: str) -> str:
+    if val is not None and str(val).strip() not in ('', 'None', 'none'):
+        return str(val)
+    return default
+
+
+def _aoi(aoi_x: Any, aoi_y: Any, aoi_width: Any, aoi_height: Any) -> Dict[str, str]:
+    """The Area of Interest params with a missing value set to the whole screen's."""
+    return {
+        "aoi_x": _parse_aoi_value(aoi_x, "0"),
+        "aoi_y": _parse_aoi_value(aoi_y, "0"),
+        "aoi_width": _parse_aoi_value(aoi_width, "100"),
+        "aoi_height": _parse_aoi_value(aoi_height, "100"),
+    }
+
+
 def _extract_fallback_keys(func: Callable[..., Any]) -> List[str]:
     type_hints = get_type_hints(func)
     return [
@@ -692,27 +708,13 @@ class Optics:
         """
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-
-        def _parse_aoi_value(val: Optional[str], default: str) -> str:
-            if val is not None and str(val).strip() not in ('', 'None', 'none'):
-                return str(val)
-            return default
-
-        aoi_x_str = _parse_aoi_value(aoi_x, "0")
-        aoi_y_str = _parse_aoi_value(aoi_y, "0")
-        aoi_width_str = _parse_aoi_value(aoi_width, "100")
-        aoi_height_str = _parse_aoi_value(aoi_height, "100")
-
         self.action_keyword.press_element(
             element=element,
             repeat=repeat,
             offset_x=offset_x,
             offset_y=offset_y,
             index=index,
-            aoi_x=aoi_x_str,
-            aoi_y=aoi_y_str,
-            aoi_width=aoi_width_str,
-            aoi_height=aoi_height_str,
+            **_aoi(aoi_x, aoi_y, aoi_width, aoi_height),
             event_name=event_name,
         )
 
@@ -861,6 +863,90 @@ class Optics:
             element=cast(str, element),
             direction=cast(str, direction),
             swipe_length=cast(str, swipe_length),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Long Press Element")
+    @fallback_params
+    def long_press_element(
+        self,
+        element: fallback_str,
+        duration_ms: fallback_str = "1000",
+        offset_x: fallback_str = "0",
+        offset_y: fallback_str = "0",
+        index: fallback_str = "0",
+        aoi_x: Optional[fallback_str] = None,
+        aoi_y: Optional[fallback_str] = None,
+        aoi_width: Optional[fallback_str] = None,
+        aoi_height: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Hold a press on an element for ``duration_ms`` milliseconds."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.long_press_element(
+            element=cast(str, element),
+            duration_ms=cast(str, duration_ms),
+            offset_x=cast(str, offset_x),
+            offset_y=cast(str, offset_y),
+            index=cast(str, index),
+            **_aoi(aoi_x, aoi_y, aoi_width, aoi_height),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Drag From Element")
+    @fallback_params
+    def drag_from_element(
+        self,
+        element: fallback_str,
+        to_element: fallback_str,
+        duration_ms: fallback_str = "800",
+        hold_ms: fallback_str = "500",
+        index: fallback_str = "0",
+        to_index: fallback_str = "0",
+        aoi_x: Optional[fallback_str] = None,
+        aoi_y: Optional[fallback_str] = None,
+        aoi_width: Optional[fallback_str] = None,
+        aoi_height: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Press an element, hold it ``hold_ms``, drag it onto ``to_element`` over ``duration_ms`` and release it."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.drag_from_element(
+            element=cast(str, element),
+            to_element=cast(str, to_element),
+            duration_ms=cast(str, duration_ms),
+            hold_ms=cast(str, hold_ms),
+            index=cast(str, index),
+            to_index=cast(str, to_index),
+            **_aoi(aoi_x, aoi_y, aoi_width, aoi_height),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Pinch Element")
+    @fallback_params
+    def pinch_element(
+        self,
+        element: fallback_str,
+        direction: fallback_str,
+        scale: fallback_str = "2",
+        index: fallback_str = "0",
+        aoi_x: Optional[fallback_str] = None,
+        aoi_y: Optional[fallback_str] = None,
+        aoi_width: Optional[fallback_str] = None,
+        aoi_height: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Pinch on an element: ``out`` zooms in and ``in`` zooms out, changing the finger distance ``scale`` times."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.pinch_element(
+            element=cast(str, element),
+            direction=cast(str, direction),
+            scale=cast(str, scale),
+            index=cast(str, index),
+            **_aoi(aoi_x, aoi_y, aoi_width, aoi_height),
             event_name=cast(Optional[str], event_name),
         )
 

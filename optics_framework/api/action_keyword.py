@@ -198,7 +198,7 @@ MAX_REPEAT = 100
 _MAX_SCREEN_PX = 16_384
 
 
-def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
+def _bounded(value: Any, name: str, low: float, high: float, parse: Callable[[Any], Any] = int) -> Any:
     """``value`` parsed by ``parse``; E0403 unless it is a number from ``low`` to ``high`` (NaN never is)."""
     try:
         number = parse(value)
@@ -225,6 +225,56 @@ def _percent(value: Any, name: str, parse: Callable[[Any], Any] = float) -> Any:
     return _bounded(value, name, 0, 100, parse)
 
 
+_MAX_GESTURE_MS = 60_000
+_PINCH_SPREAD_OF_WIDTH = 0.8
+_VIEWPORT_JS = "[visualViewport.scale, visualViewport.offsetLeft, visualViewport.offsetTop]"
+_SELENIUM_RECT_JS = """const el = arguments[0];
+if (arguments[1]) el.scrollIntoView({block: 'nearest', inline: 'nearest'});
+const r = el.getBoundingClientRect();
+return [r.left, r.top, r.width, r.height];"""
+
+
+def _gesture_ms(value: Any, name: str, low: int = 1) -> int:
+    return _bounded(value, name, low, _MAX_GESTURE_MS)
+
+
+def _pinch_ratio(scale: Any, direction: str) -> float:
+    """The finger-distance ratio of a pinch: above 1 for ``out``, below 1 for ``in``, whichever side of 1 ``scale`` is."""
+    value = _bounded(scale, "scale", 0.1, 10, float)
+    if value == 1:
+        raise OpticsError(Code.E0403, message="'scale' must not be 1: a pinch to the same size does nothing")
+    return max(value, 1 / value) if direction == "out" else min(value, 1 / value)
+
+
+def _selenium_parent(located: Any) -> Any:
+    """The WebDriver of a Selenium element, which reports page coordinates; an Appium one (its class has ``contexts``) reports screen ones."""
+    parent = getattr(located, "parent", None)
+    if parent is not None and not hasattr(type(parent), "contexts") and callable(getattr(parent, "execute_script", None)):
+        return parent
+    return None
+
+
+def _is_playwright_locator(located: Any) -> bool:
+    return hasattr(located, "bounding_box") and hasattr(located, "evaluate")
+
+
+async def _playwright_box(locator: Any, scroll: bool) -> Optional[Tuple[float, float, float, float]]:
+    if scroll:
+        await locator.scroll_into_view_if_needed()
+    box = await locator.bounding_box()
+    if box is None:
+        return None
+    zoom, left, top = await locator.page.evaluate(_VIEWPORT_JS)
+    return (box["x"] - left) * zoom, (box["y"] - top) * zoom, box["width"] * zoom, box["height"] * zoom
+
+
+def _middle(located: Any, box: Optional[Tuple[int, int, int, int]]) -> Tuple[int, int]:
+    if box is None:
+        return round(located[0]), round(located[1])
+    left, top, width, height = box
+    return round(left + width / 2), round(top + height / 2)
+
+
 HEAL_GUIDE = HealGuide(
     target="""\
 `press_element` is the main tool: give it the target's visible text and the framework locates it \
@@ -243,7 +293,10 @@ keycode.
 The two gesture keywords name directions differently:
 - `scroll` names the way you move through the content: "down" reveals content further down.
 - `swipe_by_percentage` names the way the finger moves: "up" (finger drags bottom to top) reveals \
-content further down.""",
+content further down.
+
+Use `long_press_element` instead of `press_element` when a press opens nothing and a long press would \
+(a context menu, a drag handle, selection mode).""",
 )
 
 
@@ -331,6 +384,7 @@ class ActionKeyword:
             "swipe_by_percentage": self.swipe_by_percentage,
             "press_keycode": self.press_keycode,
             "press_by_percentage": self.press_by_percentage,
+            "long_press_element": self.long_press_element,
         }
 
     def _record_successful_step(self, func_name: str, element: Any, args: tuple, value: str | None = None) -> None:
@@ -515,6 +569,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        begin: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -531,6 +586,7 @@ class ActionKeyword:
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
+        ``begin=False`` keeps the popup step that an earlier lookup of the same keyword opened.
         """
         self.strategy_manager.require_screen()
         aoi_x = _parse_aoi_param(aoi[0], 0)
@@ -547,7 +603,7 @@ class ActionKeyword:
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
 
-        return self._popup_step(func_name, element, attempt)
+        return self._popup_step(func_name, element, attempt, begin=begin)
 
     def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool) -> Tuple[Any, Any]:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or time runs out."""
@@ -817,6 +873,164 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "press_element", act, (repeat, offset_x, offset_y),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def _require_capability(self, capability: str, keyword: str) -> None:
+        """E0105 unless a driver of the session can run ``capability``, so a gesture is refused before any lookup."""
+        instances = getattr(self.driver, "instances", None) or [self.driver]
+        if not any(instance.supports(capability) for instance in instances):
+            raise OpticsError(
+                Code.E0105, message=f"{_keyword_name(keyword)} is not supported by the drivers of this session."
+            )
+
+    def _routed_instance(self) -> Any:
+        """The one driver that calls go to inside an act, or None when they may go to several."""
+        instances = getattr(self.driver, "instances", None)
+        return instances[0] if isinstance(instances, list) and len(instances) == 1 else None
+
+    def _viewport_box(self, located: Any, scroll: bool = True) -> Optional[Tuple[int, int, int, int]]:
+        """``located``'s left, top, width and height in screen pixels; None for a point, which has no size."""
+        if isinstance(located, tuple):
+            return None
+        parent = _selenium_parent(located)
+        if parent is not None:
+            rect = parent.execute_script(_SELENIUM_RECT_JS, located, scroll)
+        elif _is_playwright_locator(located):
+            rect = self.driver.run(_playwright_box(located, scroll))
+        elif hasattr(located, "location") and hasattr(located, "size"):
+            location, size = located.location, located.size
+            rect = (location["x"], location["y"], size["width"], size["height"])
+        else:
+            raise OpticsError(Code.E0201, message=f"A located {type(located).__name__} has no position on the screen.")
+        if rect is None:
+            raise OpticsError(Code.E0201, message="The located element has no box on the screen.")
+        left, top, width, height = rect
+        return round(left), round(top), round(width), round(height)
+
+    def _centre(self, located: Any, scroll: bool = True) -> Tuple[int, int]:
+        return _middle(located, self._viewport_box(located, scroll))
+
+    def long_press_element(
+        self, element: str, duration_ms: str = "1000", offset_x: str = "0", offset_y: str = "0", index: str = "0",
+        aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Hold a press on an element, as for a context menu, a drag handle or selection mode.
+
+        :param element: The element to be long-pressed (text, xpath or image).
+        :param duration_ms: How long the press is held, in milliseconds (1-60000).
+        :param offset_x: X offset of the press from the element's centre.
+        :param offset_y: Y offset of the press from the element's centre.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the long press.
+        """
+        duration = _gesture_ms(duration_ms, "duration_ms")
+        dx, dy = _offset(offset_x, "offset_x"), _offset(offset_y, "offset_y")
+        self._require_capability("long_press_coordinates", "long_press_element")
+
+        def act(located: Any) -> None:
+            x, y = self._centre(located)
+            internal_logger.info(f"Long-pressing '{element}' at ({x + dx}, {y + dy}) for {duration} ms")
+            self.driver.long_press_coordinates(x + dx, y + dy, duration, event_name=event_name)
+
+        self._locate_and_act(
+            element, "long_press_element", act, (duration_ms, offset_x, offset_y),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def drag_from_element(
+        self, element: str, to_element: str, duration_ms: str = "800", hold_ms: str = "500", index: str = "0",
+        to_index: str = "0", aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+        event_name: Optional[str] = None
+    ) -> None:
+        """
+        Press an element, hold it, drag it onto another element and release it there.
+
+        :param element: The element to drag (text, xpath or image).
+        :param to_element: The element to drop it on (text, xpath or image).
+        :param duration_ms: How long the move from one element to the other takes, in milliseconds (1-60000).
+        :param hold_ms: How long the press is held before the move starts, in milliseconds (0-60000).
+        :param index: Index of the dragged element if multiple matches are found.
+        :param to_index: Index of the element to drop on if multiple matches are found.
+        :param aoi_x: X percentage of the dragged element's Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of the dragged element's Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of the dragged element's Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of the dragged element's Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the drag.
+        """
+        duration, hold = _gesture_ms(duration_ms, "duration_ms"), _gesture_ms(hold_ms, "hold_ms", low=0)
+        self._require_capability("drag_coordinates", "drag_from_element")
+
+        def measure(located: Any) -> Tuple[Tuple[int, int], Any, Any]:
+            return self._centre(located), located, self._routed_instance()
+
+        source = self._locate_and_act(
+            element, "drag_from_element", measure, (to_element, duration_ms, hold_ms),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+        if source is None:
+            return
+        start, source_located, source_driver = source
+
+        def act(located: Any) -> None:
+            if self._routed_instance() is not source_driver:
+                raise OpticsError(
+                    Code.E0201,
+                    message=f"{element_label(to_element)} was located on a different driver than {element_label(element)}.",
+                )
+            end_x, end_y = self._centre(located)
+            start_x, start_y = self._web_source_centre(source_located) or start
+            internal_logger.info(f"Dragging '{element}' from ({start_x}, {start_y}) to '{to_element}' at ({end_x}, {end_y})")
+            with self.driver.routed_to(source_driver):
+                self.driver.drag_coordinates(start_x, start_y, end_x, end_y, duration, hold, event_name=event_name)
+
+        self._locate_and_act(
+            to_element, "drag_from_element", act, (element, duration_ms, hold_ms), index=to_index, begin=False,
+        )
+
+    def _web_source_centre(self, located: Any) -> Optional[Tuple[int, int]]:
+        """A web element's centre measured again without scrolling, since scrolling to the destination may move it."""
+        if _selenium_parent(located) is None and not _is_playwright_locator(located):
+            return None
+        return self._centre(located, scroll=False)
+
+    def pinch_element(
+        self, element: str, direction: str, scale: str = "2", index: str = "0",
+        aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Pinch two fingers on an element: ``out`` spreads them and zooms in, ``in`` brings them together and zooms out.
+
+        :param element: The element to pinch (text, xpath or image).
+        :param direction: in or out.
+        :param scale: How many times the finger distance changes (0.1-10, not 1); 2 doubles it for out and halves it for in.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        """
+        way = str(direction).strip().lower()
+        if way not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"'direction' must be in or out, got '{str(direction)[:20]}'")
+        ratio = _pinch_ratio(scale, way)
+        self._require_capability("pinch_coordinates", "pinch_element")
+
+        def act(located: Any) -> None:
+            box = self._viewport_box(located)
+            x, y = _middle(located, box)
+            spread = round(_PINCH_SPREAD_OF_WIDTH * box[2]) if box is not None else None
+            internal_logger.info(f"Pinching {way} on '{element}' at ({x}, {y}) by {ratio:g}")
+            self.driver.pinch_coordinates(x, y, way, ratio, spread, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (direction, scale),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 
