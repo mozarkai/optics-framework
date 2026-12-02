@@ -383,6 +383,19 @@ def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variabl
     assert "hunter2-secret" not in json.dumps(steps) + saved
 
 
+def test_text_typed_through_a_native_locator_beside_a_password_field_is_not_saved(desktop, monkeypatch):
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "")
+    monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
+    desktop.rows.append(_row("", "text_field", act=("tap", "input"), hint="Password"))
+
+    # A platform locator names no row, so the value may be going into the password field.
+    _calls(("type_text", {"target": "predicate=name == 'login_field'", "text": "hunter2-secret"}))
+    steps = _steps_of(S1)
+    saved = (pathlib.Path(os.environ["OPTICS_HOME"]) / "mcp" / "steps" / f"{S1}.json").read_text()
+
+    assert "hunter2-secret" not in json.dumps(steps) + saved
+
+
 def test_a_reply_that_nests_a_long_screen_keeps_the_rows_that_fit():
     screen = "\n".join(f'button "Song number {n} {"x" * 90}" [tap]' for n in range(100))
 
