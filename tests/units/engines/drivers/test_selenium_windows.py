@@ -158,6 +158,23 @@ def test_press_percentage_coordinates_keeps_measurement_and_click_in_same_window
     assert fake_wd.current_window_handle == "tab-2"
 
 
+def test_press_coordinates_keeps_located_context_when_delayed_popup_opens():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {})}
+    driver, fake_wd = _selenium_driver(tabs)
+    tabs["tab-2"] = ("Delayed Popup", {})
+    seen_handles: list[str] = []
+
+    def _execute_script(script: str, *args: object) -> None:
+        seen_handles.append(fake_wd.current_window_handle)
+
+    fake_wd.execute_script = _execute_script
+
+    driver.press_coordinates(100, 200)
+
+    assert seen_handles == ["tab-1"]
+    assert fake_wd.current_window_handle == "tab-2"
+
+
 def test_selenium_recovers_when_new_popup_closes_before_switch():
     home_btn = object()
     tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {"#home": home_btn})}

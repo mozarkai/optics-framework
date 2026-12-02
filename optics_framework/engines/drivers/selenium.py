@@ -160,7 +160,10 @@ class SeleniumDriver(DriverInterface):
         if self.driver is not None:
             try:
                 self.driver.quit()
+                internal_logger.debug("Selenium session ended")
                 if event_name:
+                    internal_logger.debug(
+                        f"Ending Selenium session with event: {event_name}")
                     self.event_sdk.capture_event(event_name)
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
@@ -361,7 +364,9 @@ class SeleniumDriver(DriverInterface):
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
         try:
-            self._press_coordinates_on(self.require_webdriver(), coor_x, coor_y, event_name=event_name)
+            self._press_coordinates_on(
+                self.require_webdriver(follow_windows=False), coor_x, coor_y, event_name=event_name
+            )
         except Exception as e:
             internal_logger.error(f"Failed to click at coordinates: {e}")
             raise
