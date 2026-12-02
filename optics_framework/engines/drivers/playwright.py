@@ -20,6 +20,9 @@ from playwright.async_api import (
 )
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, NetworkResponse
+from optics_framework.common.network_capture import (
+    CapturedResponse, ResponseStore, body_unfinished, body_unreadable, no_response,
+)
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -169,7 +172,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
-        self._captures: dict[str, Optional[Response]] = {}
+        self._responses = ResponseStore()
         self._listened_context = None
 
         internal_logger.info("[Playwright] Driver initialized")
@@ -645,12 +648,10 @@ class Playwright(DriverInterface):
         if self._listened_context is not self._context:
             self._context.on("response", self._on_response)
             self._listened_context = self._context
-        self._captures[url_pattern] = None
+        self._responses.start(url_pattern)
 
     def _on_response(self, response: Response) -> None:
-        for pattern in self._captures:
-            if pattern in response.url:
-                self._captures[pattern] = response
+        self._responses.offer(CapturedResponse(response.url, response.status, response))
 
     def wait_for_network_response(self, url_pattern: str, timeout_s: float, with_body: bool) -> NetworkResponse:
         return self.run(
@@ -659,36 +660,36 @@ class Playwright(DriverInterface):
         )
 
     async def _wait_for_network_response_async(self, url_pattern: str, timeout_s: float, with_body: bool) -> NetworkResponse:
-        if url_pattern not in self._captures:
-            raise OpticsError(Code.E0401, message=f"No capture is running for '{url_pattern}'; capture the responses before waiting for them.")
+        self._responses.require(url_pattern)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
-        while (response := self._captures[url_pattern]) is None:
-            if loop.time() >= deadline:
-                raise OpticsError(Code.E0401, message=f"No response from a URL with '{url_pattern}' came within {timeout_s:g}s.")
-            await asyncio.sleep(self.SETTLE_POLL_S)
-        if not with_body:
-            return NetworkResponse(url=response.url, status=response.status, body=None)
-        body = await self._read_body_unless_replaced(url_pattern, response, deadline)
-        if body is _REPLACED:
-            return await self._wait_for_network_response_async(url_pattern, max(deadline - loop.time(), 0), with_body)
-        return NetworkResponse(url=response.url, status=response.status, body=body)
+        while True:
+            captured = self._responses.latest(url_pattern)
+            if captured is None:
+                if loop.time() >= deadline:
+                    raise no_response(url_pattern, timeout_s)
+                await asyncio.sleep(self.SETTLE_POLL_S)
+            elif not with_body:
+                return NetworkResponse(url=captured.url, status=captured.status, body=None)
+            elif (body := await self._read_body_unless_replaced(url_pattern, captured, deadline, timeout_s)) is not _REPLACED:
+                return NetworkResponse(url=captured.url, status=captured.status, body=body)
 
-    async def _read_body_unless_replaced(self, url_pattern: str, response: Response, deadline: float) -> Any:
-        """The body of ``response``, or ``_REPLACED`` when a newer response arrives first; a streamed body never ends, so it times out at the deadline."""
+    async def _read_body_unless_replaced(self, url_pattern: str, captured: CapturedResponse, deadline: float, timeout_s: float) -> Any:
+        """The body of ``captured``, or ``_REPLACED`` when a newer response arrives first; a streamed body never ends, so it times out at the deadline."""
         loop = asyncio.get_running_loop()
-        read = asyncio.ensure_future(response.text())
+        read = asyncio.ensure_future(captured.handle.text())
         try:
             while not read.done():
-                if self._captures.get(url_pattern) is not response:
+                if self._responses.latest(url_pattern) is not captured:
                     return _REPLACED
                 remaining = deadline - loop.time()
                 if remaining <= 0:
-                    raise OpticsError(Code.E0401, message=f"The body of the response from '{response.url}' did not finish in time.")
+                    raise body_unfinished(captured.url, timeout_s)
                 await asyncio.wait({read}, timeout=min(remaining, self.SETTLE_POLL_S))
-            return read.result()
+            # The body can finish in the same turn that a newer response arrives.
+            return _REPLACED if self._responses.latest(url_pattern) is not captured else read.result()
         except PlaywrightError as e:
-            raise OpticsError(Code.E0401, message=f"The body of the response from '{response.url}' could not be read: {e}") from e
+            raise body_unreadable(captured.url, e) from e
         finally:
             if not read.done():
                 read.cancel()
