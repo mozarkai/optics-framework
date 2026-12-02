@@ -57,6 +57,23 @@ def test_an_agent_call_keeps_the_suite_name_when_other_params_follow():
     assert seen == ["login_button"]
 
 
+@pytest.mark.parametrize("text_first", [True, False])
+def test_an_agent_call_keeps_parameter_like_text_with_its_argument(text_first):
+    seen = []
+
+    def enter_text(element, text, event_name=None):
+        seen.append((element, text, event_name))
+
+    ctrl = _controller({"enter_text": enter_text})
+    params = {"text": "event_name=Ava", "element": "//input"}
+    if not text_first:
+        params = dict(reversed(params.items()))
+
+    ctrl._agent_call("enter_text", params)
+
+    assert seen == [("//input", "event_name=Ava", None)]
+
+
 def test_a_live_keyword_gets_its_raw_params_unresolved():
     seen = []
 

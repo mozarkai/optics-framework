@@ -64,11 +64,21 @@ def split_params_by_signature(
     ``Enter Text,text=Name,Ava`` locates ``text=Name`` instead of typing "Name". When the signature cannot be read the historical behaviour
     is kept (every ``key=value`` is a keyword argument).
     """
+    positional: List[str] = []
+    keywords: Dict[str, str] = {}
+    for key, value in _param_items(method, param_strings):
+        if key is None:
+            positional.append(value)
+        else:
+            keywords[key] = value
+    return positional, keywords
+
+
+def _param_items(method: Callable, param_strings: List[str]) -> Iterable[Tuple[Optional[str], str]]:
+    """Yield each argument's name (or None) and value in its written order."""
     signature = readable_signature(method)
     names = list(signature.parameters) if signature else []
     valid: Optional[set] = set(names) if signature else None
-    positional: List[str] = []
-    keywords: Dict[str, str] = {}
     named = {p.split("=", 1)[0].strip() for p in param_strings if is_keyword_param(p)}
     locator_first = names[:1] == ["element"] and "element" not in named
     for i, param in enumerate(param_strings):
@@ -77,11 +87,10 @@ def split_params_by_signature(
             key = key.strip()
             element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
             if (valid is None or key in valid) and not element_slot:
-                keywords[key] = value.strip(" ")
+                yield key, value.strip(" ")
                 continue
         # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
-        positional.append(param.strip(" "))
-    return positional, keywords
+        yield None, param.strip(" ")
 
 
 def name_locators(params: Iterable[str], locators: Callable[[str], list[str] | None]) -> None:
@@ -94,25 +103,25 @@ def name_locators(params: Iterable[str], locators: Callable[[str], list[str] | N
 
 
 def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
-    """Every value of a whole ``${name}`` argument, keeping named arguments named and raw arguments unchanged."""
-    positional, named = split_params_by_signature(method, params)
+    """Each input's fallback values in order, keeping named arguments named and raw arguments unchanged."""
     raw = utils.raw_param_indices(method)
     signature = readable_signature(method)
     raw_names = {p.name for i, p in enumerate(signature.parameters.values()) if i in raw} if signature else set()
 
-    def values_for(param: Any, is_raw: bool) -> List[Any]:
+    candidates = []
+    locator_params = []
+    positional_index = 0
+    for key, param in _param_items(method, params):
+        is_raw = positional_index in raw if key is None else key in raw_names
         name = None if is_raw else utils.whole_var_name(param)
         values = [param] if name is None else elements.get_element(name)
         if not values:
             raise undefined(str(name))
-        return list(values)
-
-    candidates = [values_for(param, i in raw) for i, param in enumerate(positional)]
-    candidates.extend(
-        [f"{key}={value}" for value in values_for(param, key in raw_names)]
-        for key, param in named.items()
-    )
-    name_locators([*positional, *named.values()], elements.get_element)
+        candidates.append(list(values) if key is None else [f"{key}={value}" for value in values])
+        locator_params.append(param)
+        if key is None:
+            positional_index += 1
+    name_locators(locator_params, elements.get_element)
     return candidates
 
 
