@@ -141,12 +141,16 @@ class TestReadData:
         assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
-def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
+def _api(flow_control, monkeypatch, fake_response, *, status=None, extract=None, jsonpath=None, resp):
     api_def = ApiDefinition(
         name="bar",
         endpoint="/foo",
         request=RequestDefinition(method="GET"),
-        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath),
+        expected_result=ExpectedResultDefinition(
+            expected_status=status,
+            extract=extract,
+            jsonpath_assertions=jsonpath,
+        ),
     )
     collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
     flow_control.session.apis.collections["testcol"] = collection
@@ -166,6 +170,66 @@ class TestInvokeApi:
              extract={"foo": "foo"},
              resp=fake_response(json_data=None, text="not json", content_type="text/plain"))
         with pytest.raises(OpticsError, match="API response is not valid JSON"):
+            flow_control.invoke_api("testcol.bar")
+
+
+    def test_status_only_check_passes_on_empty_response(
+        self, flow_control, monkeypatch, fake_response
+    ):
+        _api(
+            flow_control, monkeypatch, fake_response,
+            status=204,
+            resp=fake_response(json_data=None, text="", status_code=204),
+        )
+        assert flow_control.invoke_api("testcol.bar")["status_code"] == 204
+
+    def test_status_only_check_passes_on_non_json_response(
+        self, flow_control, monkeypatch, fake_response
+    ):
+        _api(
+            flow_control, monkeypatch, fake_response,
+            status=200,
+            resp=fake_response(
+                json_data=None, text="<html>ok</html>", content_type="text/html"
+            ),
+        )
+        assert flow_control.invoke_api("testcol.bar")["status_code"] == 200
+
+    def test_wrong_status_fails_on_empty_response(
+        self, flow_control, monkeypatch, fake_response
+    ):
+        _api(
+            flow_control, monkeypatch, fake_response,
+            status=200,
+            resp=fake_response(json_data=None, text="", status_code=204),
+        )
+        with pytest.raises(AssertionError, match="expected 200"):
+            flow_control.invoke_api("testcol.bar")
+
+
+    def test_status_only_check_passes_on_empty_response(self, flow_control, monkeypatch, fake_response):
+        _api(
+            flow_control, monkeypatch, fake_response,
+            status=204,
+            resp=fake_response(json_data=None, text="", status_code=204),
+        )
+        assert flow_control.invoke_api("testcol.bar")["status_code"] == 204
+
+    def test_status_only_check_passes_on_non_json_response(self, flow_control, monkeypatch, fake_response):
+        _api(
+            flow_control, monkeypatch, fake_response,
+            status=200,
+            resp=fake_response(json_data=None, text="<html>ok</html>", content_type="text/html"),
+        )
+        assert flow_control.invoke_api("testcol.bar")["status_code"] == 200
+
+    def test_wrong_status_fails_on_empty_response(self, flow_control, monkeypatch, fake_response):
+        _api(
+            flow_control, monkeypatch, fake_response,
+            status=200,
+            resp=fake_response(json_data=None, text="", status_code=204),
+        )
+        with pytest.raises(AssertionError, match="expected 200"):
             flow_control.invoke_api("testcol.bar")
 
 

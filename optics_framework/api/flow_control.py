@@ -1254,6 +1254,11 @@ class FlowControl:
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
+
+        expected_result = api_def.expected_result
+        if not expected_result or (not expected_result.extract and not expected_result.jsonpath_assertions):
+            return
+
         response_data = self._parse_response_json(response)
         if response_data is None:
             return
