@@ -1643,6 +1643,11 @@ class ActionKeyword:
         refuse_server_read(self._config, "Execute Main Script")
         return self.driver.execute_main_script(script)
 
+    def _why_script_gave_no_value(self, script_or_json: str, *_: Any, **__: Any) -> Optional[str]:
+        driver = self.driver.active_instance
+        return driver.why_no_value(self._parse_script_and_args(script_or_json)[0]) if driver else None
+
+    @utils.explains_no_value(_why_script_gave_no_value)
     def execute_script(self, script_or_json: str, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript/script in the current context.
