@@ -96,6 +96,13 @@ class TestExport:
         generate_test_file(str(project))
         assert _bundled(project) == {"pay_button.png": b"pay"}
 
+    def test_folders_the_project_file_scan_skips_are_skipped_at_any_depth(self, project):
+        _put(project / "test_data" / "pay_button.png", b"pay")
+        for folder in ("generated", "execution_output", "__pycache__", ".cache"):
+            _put(project / "assets" / folder / f"{folder.strip('._')}.png", b"skipped")
+        generate_test_file(str(project))
+        assert _bundled(project) == {"pay_button.png": b"pay"}
+
     def test_a_project_without_templates_gets_no_template_folder(self, project):
         generate_test_file(str(project))
         assert (project / "generated" / "Tests" / "test_shop.py").is_file()
@@ -384,6 +391,33 @@ class TestFailedExport:
             cli.main()
         assert exc.value.code == 3
         assert "No space left on device" in capsys.readouterr().err
+
+    def test_a_failed_removal_of_an_obsolete_export_exits_non_zero_and_says_some_may_be_gone(
+        self, project, capsys, monkeypatch
+    ):
+        _put(project / "input_templates" / "a.png", b"a")
+        _put(project / "input_templates" / "b.png", b"b")
+        generate_test_file(str(project))
+        test_file = project / "generated" / "Tests" / "test_shop.py"
+        code = test_file.read_text(encoding="utf-8")
+        shutil.rmtree(project / "input_templates")
+        _put(project / "modules" / "modules.csv", "module_name,module_step,param_1\nPay Flow,Sleep,1\n")
+
+        def rmtree_that_stops_partway(path, *args, **kwargs):
+            Path(path, "a.png").unlink()
+            raise OSError(13, "Access is denied")
+
+        monkeypatch.setattr(safe_fs.shutil, "rmtree", rmtree_that_stops_partway)
+        monkeypatch.setattr(cli.sys, "argv", ["optics", "generate", str(project)])
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert exc.value.code == 3
+        err = capsys.readouterr().err
+        assert "could not remove" in err
+        assert "Access is denied" in err
+        assert "may already be deleted" in err
+        assert _bundled(project) == {"b.png": b"b"}
+        assert test_file.read_text(encoding="utf-8") == code
 
 
 class TestSymlinks:

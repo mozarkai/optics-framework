@@ -717,8 +717,8 @@ class FileWriter:
     def copy_input_templates(self, source_folder: str, generated_folder: str) -> None:
         """Put the project's source templates in ``generated/Tests/input_templates``, one file per name.
 
-        The source templates are the images in every folder of the project but ``generated/``,
-        ``execution_output/`` and hidden ones, the folders the project-file scan skips too; ``optics execute``
+        The source templates are the images outside any folder the project-file scan skips: one named
+        ``generated``, ``execution_output`` or ``__pycache__``, or a hidden one, at any depth. ``optics execute``
         still reads those. Each name gets the file discovery resolves it to among them. The folder is rebuilt
         on every run, so it keeps no template the project no longer has; a copy that fails leaves it as it was
         and stops the generation.
@@ -727,7 +727,13 @@ class FileWriter:
         # generated_folder is absolute; a relative source_folder joined under it would land in a nested copy.
         destination = os.path.join(generated_folder, *GENERATED_TEMPLATES.parts[1:])
         if not templates:
-            safe_fs.remove_tree(destination, generated_folder)
+            try:
+                safe_fs.remove_tree(destination, generated_folder)
+            except OSError as e:
+                raise ValueError(
+                    f"Cannot generate: could not remove {destination}, which holds templates the project no "
+                    f"longer has: {e}. Some of them may already be deleted."
+                ) from e
             return
         try:
             bundle = safe_fs.replace_dir(templates, destination, generated_folder)
