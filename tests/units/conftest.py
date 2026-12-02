@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import sys
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -94,6 +95,7 @@ class _FakeResponse:
     """A minimal stand-in for a ``requests.Response`` used by invoke_api tests."""
 
     def __init__(self, json_data=None, status_code=200, text=None, content_type="application/json"):
+        self.history = []
         self._json_data = json_data
         self.status_code = status_code
         self.reason = "OK" if status_code == 200 else "Error"
@@ -110,7 +112,7 @@ class _FakeResponse:
 
     @property
     def elapsed(self):
-        return SimpleNamespace(total_seconds=lambda: 0.01)
+        return timedelta(milliseconds=10)
 
 
 @pytest.fixture
