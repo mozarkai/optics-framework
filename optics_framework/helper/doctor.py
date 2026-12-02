@@ -21,6 +21,7 @@ import shutil
 import socket
 import subprocess  # nosec B404
 import sys
+from difflib import get_close_matches
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -32,6 +33,7 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from optics_framework.common.config_handler import (
+    Config,
     load_project_yaml,
     resolve_config_file,
 )
@@ -404,8 +406,9 @@ def validate_project(folder: str) -> list[Check]:
 
     Checks that exactly one driver is enabled, that it has at least one
     matching ``<driver>_*`` element source, and that the settings needed to
-    open a session are present. Failing rows are what ``run_doctor(check=True)``
-    turns into a non-zero exit."""
+    open a session are present, and warns about a top-level key that Optics
+    does not read. Failing rows are what ``run_doctor(check=True)`` turns into
+    a non-zero exit."""
     data, problem = _load_project_yaml(folder)
     if problem:
         return [problem]
@@ -433,7 +436,22 @@ def validate_project(folder: str) -> list[Check]:
     if all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
+    unknown = _unknown_keys_row(data)
+    if unknown:
+        rows.append(unknown)
     return rows
+
+
+def _unknown_keys_row(data: dict) -> Check | None:
+    """A warning that names each top-level key ``Config`` does not have, with the field it resembles."""
+    fields = list(Config.model_fields)
+    unknown = [str(key) for key in data if key not in Config.model_fields]
+    if not unknown:
+        return None
+    named = [f"{key} (did you mean {close[0]}?)" if (close := get_close_matches(key, fields, n=1)) else key
+             for key in unknown]
+    return Check("config: keys", "warn", f"Optics ignores {', '.join(named)}",
+                 "Fix the spelling of each key, or remove it.")
 
 
 def _appium_platforms() -> Any:

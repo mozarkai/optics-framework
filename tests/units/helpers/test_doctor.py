@@ -172,6 +172,13 @@ class TestValidateProject:
         assert settings.status == "warn"
         assert "attaches to session s-1" in settings.detail
 
+    def test_a_misspelled_key_warns_with_the_key_it_resembles(self, tmp_path):
+        text = project_config.render_project_config(ANDROID_ANSWERS) + "log_levle: DEBUG\n"
+        folder = _write_config(tmp_path, raw=text)
+        keys = next(r for r in doctor.validate_project(folder) if r.name == "config: keys")
+        assert keys.status == "warn"
+        assert "log_levle (did you mean log_level?)" in keys.detail
+
     def test_unparseable_yaml_fails(self, tmp_path):
         folder = _write_config(tmp_path, raw="driver_sources: [oops\n")
         rows = doctor.validate_project(folder)
