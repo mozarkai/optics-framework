@@ -1,6 +1,7 @@
 """Web journeys against a local fixture site in headless Playwright browsers."""
 
 import asyncio
+import contextlib
 import functools
 import json
 import os
@@ -640,41 +641,38 @@ def test_a_launched_browser_does_not_announce_automation():
         driver.terminate()
 
 
-
+@contextlib.contextmanager
 def _driver_on(page):
-    """A browser on frames.html once its nested terms frame has loaded."""
+    """A browser on frames.html once its nested terms frame has loaded, closed afterwards even if it never loads."""
     from optics_framework.engines.drivers import playwright_locator
     from optics_framework.engines.drivers.playwright import Playwright
 
     driver = Playwright({"capabilities": {"headless": True}})
-    driver.launch_app(f"{(FIXTURE / 'frames.html').as_uri()}{page}")
-    assert playwright_locator.find(driver, "Accept terms", visible_only=False, timeout_s=10)
-    return driver
+    try:
+        driver.launch_app(f"{(FIXTURE / 'frames.html').as_uri()}{page}")
+        assert playwright_locator.find(driver, "Accept terms", visible_only=False, timeout_s=10)
+        yield driver
+    finally:
+        driver.terminate()
 
 
 def test_an_element_in_an_iframe_below_the_fold_is_present_but_not_on_screen():
     from optics_framework.engines.drivers import playwright_locator
 
-    driver = _driver_on("?below")
-    try:
+    with _driver_on("?below") as driver:
         assert not playwright_locator.is_visible(driver, "Accept terms")
         assert playwright_locator.is_visible(driver, "Order summary")
-    finally:
-        driver.terminate()
 
 
 @pytest.mark.parametrize("page", ["", "?scale"], ids=["plain_iframe", "scaled_bordered_iframe"])
 def test_a_frame_row_has_the_bounds_the_browser_draws_it_at(page):
     from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
 
-    driver = _driver_on(page)
-    try:
+    with _driver_on(page) as driver:
         rows = PlaywrightPageSource(driver=driver).get_interactive_elements(None)
         row = next(r for r in rows if r["text"] == "Accept terms")
         button = driver.page.frame_locator("#checkout").frame_locator("iframe").get_by_role("button", name="Accept terms")
         drawn = driver.run(button.bounding_box())
-    finally:
-        driver.terminate()
     expected = (drawn["x"], drawn["y"], drawn["x"] + drawn["width"], drawn["y"] + drawn["height"])
     got = tuple(row["bounds"][k] for k in ("x1", "y1", "x2", "y2"))
     # Rows are whole pixels of the frame, so a scaled frame's rounding grows by its scale.
