@@ -19,7 +19,13 @@ from optics_framework.common.events import Event, EventSubscriber, get_event_man
 from optics_framework.common.logging_config import silence_console_logs
 from optics_framework.common.models import CaseKind, State, TestCaseNode
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.helper.execute import ExecuteRunner, RunnerArgs, run_until_stopped, start_problem
+from optics_framework.helper.execute import (
+    ExecuteRunner,
+    RunnerArgs,
+    ignore_stops,
+    run_until_stopped,
+    start_problem,
+)
 
 
 class Ask(StrEnum):
@@ -48,9 +54,17 @@ class Assignment(NamedTuple):
 
 
 class _DeviceRun(ExecuteRunner):
+    stops: Optional["_Stops"] = None
+
     def _setup_session(self) -> None:
         # A device that cannot start is a problem of this device, which the pool reports; the run goes on.
         self._open_session()
+
+    def cleanup(self) -> None:
+        # Stop taking pool stops before tearing down the session, so a late stop or EOF cannot cut cleanup short.
+        if self.stops is not None:
+            self.stops.finish()
+        super().cleanup()
 
 
 class _Stops:
@@ -68,10 +82,16 @@ class _Stops:
         self.link = link
         self.main = threading.get_ident()
         self.running = threading.Event()
-        self.ended = threading.Event()
+        self._lock = threading.Lock()
+        self._ended = False
 
     def start(self) -> None:
         threading.Thread(target=self._wait, name="pool stops", daemon=True).start()
+
+    def finish(self) -> None:
+        with self._lock:
+            self._ended = True
+            ignore_stops()
 
     def _wait(self) -> None:
         try:
@@ -79,12 +99,13 @@ class _Stops:
         except (EOFError, OSError):
             signum = signal.SIGTERM
         self.running.wait()
-        if self.ended.is_set():
-            return
-        if sys.platform == "win32":
-            signal.raise_signal(signal.SIGINT)
-        else:
-            signal.pthread_kill(self.main, signum)
+        with self._lock:
+            if self._ended:
+                return
+            if sys.platform == "win32":
+                signal.raise_signal(signal.SIGINT)
+            else:
+                signal.pthread_kill(self.main, signum)
 
 
 class _Forward(EventSubscriber):
@@ -200,6 +221,7 @@ def work(link: Connection, meeting: Connection, stop_link: Connection, assignmen
         _report_problem(link, [error.summary], error.code.value)
         return
     stops = _Stops(stop_link)
+    runner.stops = stops
     stops.start()
     problem = start_problem(runner, assignment.folder_path)
     if problem is not None:
@@ -218,4 +240,4 @@ def work(link: Connection, meeting: Connection, stop_link: Connection, assignmen
         # The device's run ended its sessions and wrote its report; the pool reports the stop.
         pass
     finally:
-        stops.ended.set()
+        stops.finish()
