@@ -178,26 +178,29 @@ class TestTemplateCache:
         # Call 1 runs SIFT on frame + template (2); call 2 runs SIFT on frame only (1).
         assert detect_calls == 3
 
-    def test_modified_template_file_invalidates_cache(self, rng, tmp_path):
+    @pytest.mark.parametrize("change_size", [False, True], ids=["mtime_only", "size_change"])
+    def test_modified_template_file_invalidates_cache(self, rng, tmp_path, change_size):
+        # Equal-dimension BMPs have identical file sizes, isolating mtime invalidation.
         tpl_a = noise(rng, 20, 28, 3)
-        tpl_b = noise(rng, 24, 32, 3)
-        path = tmp_path / "btn.png"
+        tpl_b = noise(rng, 24, 32, 3) if change_size else noise(rng, 20, 28, 3)
+        path = tmp_path / "btn.bmp"
         cv2.imwrite(str(path), tpl_a)
 
         helper = make_helper()
-        helper.templates.add_template("btn.png", str(path))
+        helper.templates.add_template("btn.bmp", str(path))
 
         frame_a = frame_with(noise(rng, 140, 180, 3), tpl_a, [(20, 30)])
-        assert helper.find_element(frame_a, "btn.png")[1] == (30 + 14, 20 + 10)
+        assert helper.find_element(frame_a, "btn.bmp")[1] == (30 + 14, 20 + 10)
 
         cv2.imwrite(str(path), tpl_b)
         st = os.stat(path)
         os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
 
         frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
-        assert helper.find_element(frame_b, "btn.png")[1] == (90 + 16, 70 + 12)
+        expected_center = (90 + 16, 70 + 12) if change_size else (90 + 14, 70 + 10)
+        assert helper.find_element(frame_b, "btn.bmp")[1] == expected_center
 
-    def test_template_cache_evicts_least_recently_used(self, rng, tmp_path):
+    def test_template_cache_evicts_least_recently_used(self, rng, tmp_path, monkeypatch):
         helper = make_helper(template_cache_size=2)
         frame = noise(rng, 120, 140, 3)
 
@@ -208,10 +211,22 @@ class TestTemplateCache:
             helper.templates.add_template(name, str(path))
             frame_with(frame, tpl, [pos])
 
+        loads: dict[str, int] = {}
+        orig_load = tm_mod.load_template
+
+        def counted_load(element, template_data=None):
+            loads[element] = loads.get(element, 0) + 1
+            return orig_load(element, template_data)
+
+        monkeypatch.setattr(tm_mod, "load_template", counted_load)
+
         helper.find_element(frame, "a.png")
         helper.find_element(frame, "b.png")
         helper.find_element(frame, "a.png")  # Refresh a.png so b.png is now LRU.
         helper.find_element(frame, "c.png")
 
-        cached_paths = [os.path.basename(k[0]) for k in helper._template_cache]
-        assert cached_paths == ["a.png", "c.png"]
+        helper.find_element(frame, "a.png")
+        assert loads["a.png"] == 1  # Still cached.
+
+        helper.find_element(frame, "b.png")
+        assert loads["b.png"] == 2  # Evicted and reloaded.
