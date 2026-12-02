@@ -824,6 +824,7 @@ class _ScreenTextLookup:
         self.hit: LocateResult | None = None
         self.consumed = False
         self.skip_sequential = False
+        self.native_page_changed = False
         self.started = False
 
     def race(self, native: TextElementStrategy, locate_until) -> tuple[LocateResult | None, Exception | None]:
@@ -836,11 +837,16 @@ class _ScreenTextLookup:
         if value is None:
             self.start()
             return self.hit or self.take(wait=True), None
-        if self.future is None:
-            return LocateResult(value, native), None
-        hit = self.take(time.monotonic()) or LocateResult(value, native, single_dispatch=True)
-        self.future.cancel()
-        return hit, None
+        if self.future is not None:
+            hit = self.take(time.monotonic())
+            self.future.cancel()
+            if hit is not None:
+                return hit, None
+        # The active tab can change while an OCR match is being confirmed.
+        self.native_page_changed = value.page is not self.source.driver.page
+        if self.native_page_changed:
+            return None, None
+        return LocateResult(value, native, single_dispatch=self.future is not None), None
 
     def _ready(self) -> bool:
         self.start()
@@ -877,7 +883,6 @@ class _ScreenTextLookup:
             if app_found_at is not None and finished_at >= app_found_at:
                 return None
             if match is None:
-                self.skip_sequential = True
                 return None
             if self._still_on_screen(match[2]):
                 located = self.strategy._frame_result(self.frame, match)
@@ -1131,10 +1136,14 @@ class StrategyManager:
         if hit is not None:
             execution_tracer.log_attempt(hit.strategy, element, "success")
         else:
+            # Sequential OCR needs the current screen after the browser has waited.
+            drop_held_frames()
             execution_tracer.log_attempt(native, element, "fail", error=str(native_error) if native_error else None)
             if screen.skip_sequential:
                 execution_tracer.log_attempt(screen.strategy, element, "fail", error=str(screen.error) if screen.error else None)
-        tried = (native, screen.strategy) if screen.skip_sequential else (native,)
+        tried = () if screen.native_page_changed else (native,)
+        if screen.skip_sequential:
+            tried += (screen.strategy,)
         return hit, tried, screen.error or native_error
 
     def only_vision_finds(self, element: str) -> bool:

@@ -109,8 +109,10 @@ def text_press_page(tmp_path, monkeypatch):
         def __init__(self):
             self.started, self.ready, self.finished = Event(), Event(), Event()
             self.ready.set()
+            self.reads = 0
 
         def detect_text(self, frame):
+            self.reads += 1
             self.started.set()
             self.ready.wait(timeout=8)
             self.finished.set()
@@ -130,6 +132,7 @@ def text_press_page(tmp_path, monkeypatch):
 
     page = tmp_path / "race.html"
     page.write_text('''<!doctype html>
+<title>Canvas payment</title>
 <body style="margin:0">
 <canvas id="pay" width="180" height="80" style="display:block"></canvas>
 <button id="continue" onclick="record('continue')">Continue</button>
@@ -141,8 +144,12 @@ const clicks = document.querySelector('#clicks');
 function record(target) { clicks.textContent += ' ' + target; }
 pad.onclick = () => record('canvas');
 const paint = pad.getContext('2d');
-paint.fillStyle = 'red'; paint.fillRect(10, 10, 120, 50);
-paint.font = '24px Arial'; paint.fillStyle = 'white'; paint.fillText('Pay now', 24, 45);
+function drawPay() {
+    paint.fillStyle = 'red'; paint.fillRect(10, 10, 120, 50);
+    paint.font = '24px Arial'; paint.fillStyle = 'white'; paint.fillText('Pay now', 24, 45);
+}
+function clearPay() { paint.clearRect(0, 0, pad.width, pad.height); }
+drawPay();
 function showPay() { document.querySelector('#dom-pay').hidden = false; }
 function movePay() {
     pad.style.marginTop = '100px';
@@ -159,9 +166,12 @@ def open_text_press(tmp_path, text_press_page):
 
     url, models = text_press_page
     with ExitStack() as sessions:
-        def open_session(*, parallel=True):
+        def open_session(*, parallel=True, save_captures=False):
             optics = sessions.enter_context(Optics())
-            config = CONFIG + "text_detection:\n  - rapidocr: {enabled: true}\nsave_captures: false\n"
+            config = CONFIG.replace("  - playwright_page_source:\n      enabled: true\n", "")
+            config += "text_detection:\n  - rapidocr: {enabled: true}\n"
+            if not save_captures:
+                config += "save_captures: false\n"
             if not parallel:
                 config += "parallel_text_lookup: false\n"
             optics.setup(config, execution_output_path_param=str(tmp_path / f"output-{len(models)}"))
@@ -235,6 +245,77 @@ def test_a_canvas_match_is_discarded_if_its_screen_region_moves(text_press, monk
     assert optics.get_text("css=#clicks") == "ready dom"
 
 
+def test_a_dom_match_is_refreshed_when_ocr_confirmation_switches_tabs(text_press, monkeypatch):
+    from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
+    from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
+
+    optics, ocr = text_press
+    driver = optics.action_keyword.driver.active_instance
+    old = driver.page
+    current = driver.run(old.context.new_page())
+    driver.run(current.goto(old.url))
+    driver.run(current.evaluate("document.title = 'New payment tab'; showPay()"))
+    optics.switch_window("Canvas payment")
+    ocr.ready.clear()
+    locate_until = PlaywrightFindElement.locate_until
+
+    def release_ocr_after_first_miss(source, element, index, stop_waiting=None):
+        def start_then_release():
+            ready = stop_waiting()
+            ocr.ready.set()
+            assert ocr.finished.wait(timeout=2)
+            return ready
+
+        return locate_until(source, element, index, start_then_release if stop_waiting else None)
+
+    capture = PlaywrightScreenshot.capture_screenshot_bytes
+    shots = 0
+
+    def switch_on_confirmation(source):
+        nonlocal shots
+        shots += 1
+        if shots == 2:
+            optics.switch_window("New payment tab")
+        frame = capture(source)
+        if shots == 1:
+            driver.run(old.evaluate("showPay()"))
+        return frame
+
+    monkeypatch.setattr(PlaywrightFindElement, "locate_until", release_ocr_after_first_miss)
+    monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", switch_on_confirmation)
+    optics.press_element("Pay now")
+    assert optics.get_text("css=#clicks") == "ready dom"
+    assert driver.run(old.locator("#clicks").text_content()) == "ready"
+
+
+@pytest.mark.parametrize("draw_later", [True, False], ids=["new-text", "unchanged"])
+def test_an_early_ocr_miss_checks_the_latest_canvas(text_press, monkeypatch, draw_later):
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
+
+    optics, ocr = text_press
+    driver = optics.action_keyword.driver.active_instance
+    driver.run(driver.page.evaluate("clearPay()"))
+    capture = PlaywrightScreenshot.capture_screenshot_bytes
+
+    def capture_before_canvas_renders(source):
+        frame = capture(source)
+        driver.run(driver.page.evaluate("drawPay()"))
+        return frame
+
+    if draw_later:
+        monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", capture_before_canvas_renders)
+        optics.press_element("Pay now")
+        assert optics.get_text("css=#clicks") == "ready canvas"
+        assert ocr.reads == 2
+    else:
+        with pytest.raises(OpticsError) as failure:
+            optics.press_element("Pay now")
+        assert failure.value.code == Code.E0201
+        assert optics.get_text("css=#clicks") == "ready"
+        assert ocr.reads == 1
+
+
 def test_a_lost_press_response_does_not_click_the_fallback(text_press, monkeypatch):
     from optics_framework.common.error import Code, OpticsError
     from optics_framework.engines.drivers.playwright import Playwright
@@ -253,11 +334,13 @@ def test_a_lost_press_response_does_not_click_the_fallback(text_press, monkeypat
     assert optics.get_text("css=#clicks") == "ready canvas"
 
 
-@pytest.mark.parametrize("parallel", [False, True], ids=["opt-out", "saturated"])
-def test_ocr_fallback_captures_only_once_without_a_race_slot(open_text_press, monkeypatch, parallel):
+@pytest.mark.parametrize(("parallel", "save_captures"), [(False, False), (True, False), (True, True)],
+                         ids=["opt-out", "saturated", "saturated-with-saved-captures"])
+def test_ocr_fallback_captures_only_once_without_a_race_slot(open_text_press, monkeypatch, parallel, save_captures):
     from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
 
-    optics, _ = open_text_press(parallel=parallel)
+    optics, _ = open_text_press(parallel=parallel, save_captures=save_captures)
+    driver = optics.action_keyword.driver.active_instance
     other, other_ocr = open_text_press() if parallel else (None, None)
     other_driver = other.action_keyword.driver.active_instance if other is not None else None
     capture = PlaywrightScreenshot.capture_screenshot_bytes
@@ -269,6 +352,8 @@ def test_ocr_fallback_captures_only_once_without_a_race_slot(open_text_press, mo
             source.driver.run(source.driver.page.evaluate("showPay()"))
         else:
             captures.append(source.driver)
+            if save_captures and len(captures) == 1:
+                driver.run(driver.page.evaluate("drawPay()"))
         return frame
 
     monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", track_captures)
@@ -277,9 +362,14 @@ def test_ocr_fallback_captures_only_once_without_a_race_slot(open_text_press, mo
         other.press_element("Pay now")
         assert other_ocr.started.wait(timeout=2)
 
+    if save_captures:
+        optics.press_element("Continue")
+        assert captures == [driver]
+        captures.clear()
+        driver.run(driver.page.evaluate("clearPay()"))
     optics.press_element("Pay now")
-    assert optics.get_text("css=#clicks") == "ready canvas"
-    assert captures == [optics.action_keyword.driver.active_instance]
+    assert captures == [driver] * (2 if save_captures else 1)
+    assert optics.get_text("css=#clicks") == ("ready continue canvas" if save_captures else "ready canvas")
     if other is not None:
         assert not other_ocr.finished.is_set()
         assert other.get_text("css=#clicks") == "ready dom"
