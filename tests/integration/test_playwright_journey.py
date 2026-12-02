@@ -197,6 +197,28 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+async def test_mcp_filters_elements_by_types_named_in_one_string():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server()) as client:
+        session_id = await _core_session(client, "index.html")
+        try:
+            async def tags(filter_config):
+                result = await client.call_tool(
+                    "get_interactive_elements", {"session_id": session_id, "filter_config": filter_config}
+                )
+                # An empty list comes back with no content.
+                return sorted(el["xpath"] for el in json.loads(result.content[0].text)) if result.content else []
+
+            buttons = await tags("buttons")
+            # An MCP tool argument is a string, so the types arrive as "buttons" or "buttons,inputs".
+            assert buttons
+            assert buttons == await tags('["buttons"]')
+            assert await tags("buttons, inputs") == sorted(buttons + await tags("inputs"))
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
