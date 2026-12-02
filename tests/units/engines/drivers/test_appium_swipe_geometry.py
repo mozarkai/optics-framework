@@ -1,4 +1,4 @@
-"""Where an element swipe puts the finger: inside the element, and inside the app."""
+"""Where Swipe From Element puts the finger: inside the element, and inside the app."""
 import pytest
 
 from optics_framework.engines.drivers import appium as appium_module
@@ -6,6 +6,13 @@ from optics_framework.engines.drivers.appium import Appium
 
 SCREEN = {"x": 0, "y": 0, "width": 1080, "height": 2400}
 DIRECTIONS = ("up", "down", "left", "right")
+# An element one pixel wide or tall, pressed against the edge the swipe travels toward.
+AGAINST_THE_EDGE = {
+    "up": (0, 0, 1080, 1),
+    "down": (0, SCREEN["height"] - 1, 1080, 1),
+    "left": (0, 0, 1, 2400),
+    "right": (SCREEN["width"] - 1, 0, 1, 2400),
+}
 
 
 class _Element:
@@ -16,7 +23,7 @@ class _Element:
 
 @pytest.fixture
 def moves(monkeypatch):
-    """Drive the real method with a fake pointer and collect the points it moves to."""
+    """The points the gesture moves to, collected from a fake pointer."""
     recorded: list[tuple[int, int]] = []
 
     class FakePointer:
@@ -40,8 +47,10 @@ def moves(monkeypatch):
 
 @pytest.fixture
 def driver(monkeypatch):
+    """An Appium driver on a phone, so swipe_element takes the touch path."""
     instance = object.__new__(Appium)
     monkeypatch.setattr(Appium, "_require_driver", lambda self: object())
+    monkeypatch.setattr(Appium, "_active_platform", lambda self: "android")
     monkeypatch.setattr(Appium, "app_areas", lambda self: [SCREEN])
     instance.event_sdk = type("E", (), {
         "get_current_time_for_events": lambda self: 0,
@@ -58,8 +67,7 @@ def driver(monkeypatch):
     pytest.param(390, 1100, 300, 200, id="a card in the middle"),
 ])
 def test_a_swipe_starts_on_the_element(moves, driver, direction, x, y, width, height):
-    """The finger goes down on the element, not on its border, whichever way the swipe then travels."""
-    driver._swipe_element_by_touch(_Element(x, y, width, height), direction, 300, None)
+    driver.swipe_element(_Element(x, y, width, height), direction, 300)
     start_x, start_y = moves[0]
     assert x < start_x < x + width
     assert y < start_y < y + height
@@ -68,8 +76,7 @@ def test_a_swipe_starts_on_the_element(moves, driver, direction, x, y, width, he
 @pytest.mark.parametrize("direction", DIRECTIONS)
 @pytest.mark.parametrize("length", [100, 300, 600, 4000])
 def test_a_swipe_ends_on_the_screen(moves, driver, direction, length):
-    """However long the swipe, it ends somewhere the device can be touched."""
-    driver._swipe_element_by_touch(_Element(0, 0, 1080, 220), direction, length, None)
+    driver.swipe_element(_Element(0, 0, 1080, 220), direction, length)
     end_x, end_y = moves[-1]
     assert SCREEN["x"] <= end_x < SCREEN["x"] + SCREEN["width"]
     assert SCREEN["y"] <= end_y < SCREEN["y"] + SCREEN["height"]
@@ -79,21 +86,26 @@ def test_a_swipe_ends_on_the_screen(moves, driver, direction, length):
     ("up", 1, -1), ("down", 1, 1), ("left", 0, -1), ("right", 0, 1),
 ])
 def test_a_swipe_travels_the_way_it_was_asked_to(moves, driver, direction, axis, sign):
-    """Holding the end on the screen must not shorten the gesture into a press on the spot."""
-    driver._swipe_element_by_touch(_Element(300, 1000, 300, 200), direction, 300, None)
+    driver.swipe_element(_Element(300, 1000, 300, 200), direction, 300)
+    assert len(moves) >= 2
     assert (moves[-1][axis] - moves[0][axis]) * sign > 0
 
 
 @pytest.mark.parametrize("direction", DIRECTIONS)
 def test_an_element_already_against_that_edge_is_not_pressed_instead(moves, driver, direction):
-    """With no room to travel there is no swipe to make, and a press is not a swipe."""
-    driver._swipe_element_by_touch(_Element(0, 0, SCREEN["width"], SCREEN["height"]), direction, 4000, None)
-    assert moves == [] or moves[0] != moves[-1]
+    """Clamping the end can land it on the start, and a press on the spot is not a swipe."""
+    driver.swipe_element(_Element(*AGAINST_THE_EDGE[direction]), direction, 300)
+    assert moves == []
+
+
+def test_an_element_reaching_past_the_window_is_touched_where_it_shows(moves, driver):
+    """Only the part inside the window can be touched, so the centre comes from that part."""
+    driver.swipe_element(_Element(0, 2000, 1080, 4000), "up", 300)
+    assert moves[0] == (540, (2000 + SCREEN["height"]) // 2)
 
 
 def test_a_window_away_from_the_origin_keeps_the_swipe_inside_it(moves, driver, monkeypatch):
-    """The last touchable pixel is one short of the far edge, wherever the window starts."""
     window = {"x": 100, "y": 200, "width": 800, "height": 600}
     monkeypatch.setattr(Appium, "app_areas", lambda self: [window])
-    driver._swipe_element_by_touch(_Element(100, 700, 800, 100), "down", 400, None)
+    driver.swipe_element(_Element(100, 700, 800, 100), "down", 400)
     assert moves[-1] == (500, window["y"] + window["height"] - 1)
