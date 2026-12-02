@@ -70,6 +70,8 @@ _TEMPLATE_PLATFORMS = {
     "android": "android",
     "mobile_web": "android",
     "android_tv": "android",
+    "lg_tv": "webos",
+    "samsung_tv": "tizen",
     "browser": "web-playwright",
     "browser_profile": "web-playwright",
     "electron": "web-playwright",
@@ -142,6 +144,24 @@ def _check_existing_project(options: QuickstartOptions) -> None:
         )
 
 
+def _template_conflict(template: str | None, domain: str, specific_platform: str | None) -> str | None:
+    """The template's target when it conflicts with ``domain`` or ``specific_platform``, else None."""
+    if template is None:
+        return None
+    template_domain = _TEMPLATE_DOMAINS.get(template)
+    if template_domain is not None and template_domain != domain:
+        return template_domain
+    template_platform = _TEMPLATE_PLATFORMS.get(template)
+    if domain == "mobile" and specific_platform and template_platform and template_platform != specific_platform:
+        return template_platform
+    return None
+
+
+def _inferred_platform(template: str | None) -> str | None:
+    candidate = _TEMPLATE_PLATFORMS.get(template) if template else None
+    return candidate if candidate in _PLATFORM_TARGETS else None
+
+
 def _align_template_domain(
     domain: str | None,
     specific_platform: str | None,
@@ -151,22 +171,16 @@ def _align_template_domain(
     template_domain = _TEMPLATE_DOMAINS.get(resolved_template) if resolved_template else None
     if template_domain is None:
         return domain, specific_platform
-    template_platform = _TEMPLATE_PLATFORMS.get(resolved_template)
     if domain is None:
-        return template_domain, template_platform
-    if options.yes:
-        if template_domain != domain:
-            raise ValueError(
-                f"Template '{resolved_template}' targets '{template_domain}', "
-                f"which does not match --platform '{options.platform}'."
-            )
-        if domain == "mobile" and specific_platform and template_platform and template_platform != specific_platform:
-            raise ValueError(
-                f"Template '{resolved_template}' targets '{template_platform}', "
-                f"which does not match --platform '{options.platform}'."
-            )
+        return template_domain, _inferred_platform(resolved_template)
+    conflict = _template_conflict(resolved_template, domain, specific_platform)
+    if options.yes and conflict is not None:
+        raise ValueError(
+            f"Template '{resolved_template}' targets '{conflict}', "
+            f"which does not match --platform '{options.platform}'."
+        )
     if template_domain == domain and specific_platform is None:
-        return domain, template_platform
+        return domain, _inferred_platform(resolved_template)
     return domain, specific_platform
 
 
@@ -210,6 +224,9 @@ def run_quickstart(options: QuickstartOptions | None = None) -> None:
     if domain is None:
         domain = "mobile" if opts.yes else _ask_domain()
 
+    if opts.template is not None and not opts.yes:
+        resolved_template = _confirm_template_conflict(resolved_template, domain, specific_platform)
+
     _offer_engine_install(_install_token(domain, specific_platform), yes=opts.yes)
     template = _resolve_template_choice(domain, specific_platform, resolved_template, opts)
     name, base_path, project_path = _resolve_project_location(opts)
@@ -239,6 +256,22 @@ def _install_token(domain: str, platform: str | None) -> str:
     return _INSTALL_TOKEN.get(domain, domain)
 
 
+def _confirm_template_conflict(
+    template: str | None,
+    domain: str,
+    platform: str | None,
+) -> str | None:
+    chosen = platform or domain
+    while (conflict := _template_conflict(template, domain, platform)) is not None:
+        onboarding.blank_line()
+        if Confirm.ask(
+            f"The '{template}' sample targets {conflict}, but you chose "
+            f"{chosen}. Use it anyway?", default=False):
+            break
+        template = _choose_template()
+    return template
+
+
 def _resolve_template_choice(
     domain: str,
     platform: str | None,
@@ -246,25 +279,11 @@ def _resolve_template_choice(
     options: QuickstartOptions,
 ) -> str | None:
     if options.template is not None:
-        template = validated_template
-    elif options.yes:
-        sample = _PLATFORM_SAMPLE.get(platform or domain)
-        template = sample if sample and sample in initialize.available_templates() else None
-    else:
-        template = _choose_start(domain, platform=platform)
-
+        return validated_template
     if options.yes:
-        return template
-
-    while template is not None and _TEMPLATE_DOMAINS.get(template, domain) != domain:
-        target_domain = _TEMPLATE_DOMAINS[template]
-        onboarding.blank_line()
-        if Confirm.ask(
-            f"The '{template}' sample targets {target_domain}, but you chose "
-            f"{domain}. Use it anyway?", default=False):
-            break
-        template = _choose_template()
-    return template
+        sample = _PLATFORM_SAMPLE.get(platform or domain)
+        return sample if sample and sample in initialize.available_templates() else None
+    return _confirm_template_conflict(_choose_start(domain, platform=platform), domain, platform)
 
 
 def _resolve_project_location(options: QuickstartOptions) -> tuple[str, str, str]:
@@ -418,12 +437,13 @@ def _should_keep_template_config(
         return False
     if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE:
         return True
-    # A device or desktop sample pins one machine's app and server, so its
-    # config almost always needs replacing; the browser sample runs as shipped
-    # unless the user explicitly asked for Selenium instead of Playwright.
-    overwrite_default = domain != "web" or platform == "web-selenium"
+    # Under --yes no custom answers are typed, so keep the sample's working config
+    # unless the user explicitly asked for Selenium over the Playwright browser sample.
     if yes:
-        return not overwrite_default
+        return platform != "web-selenium"
+    # Interactively, a device or desktop sample pins one machine's app and server, so
+    # default to overwriting with the user's own answers; the browser sample runs as shipped.
+    overwrite_default = domain != "web" or platform == "web-selenium"
     onboarding.blank_line()
     return not Confirm.ask(
         f"'{template}' ships its own working config.yaml. Overwrite it "

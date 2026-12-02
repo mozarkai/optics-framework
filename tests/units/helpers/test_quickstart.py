@@ -68,6 +68,9 @@ class TestQuickstartNonInteractive:
         project = tmp_path / "my-optics-project"
         config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
         assert _enabled_drivers(config) == ["appium"]
+        appium = next(item["appium"] for item in config["driver_sources"] if "appium" in item)
+        assert appium["capabilities"]["appPackage"] == "com.android.settings"
+        assert appium["capabilities"]["appActivity"] == ".Settings"
         assert (project / "test_cases").is_dir()
         assert stub_side_effects.calls["install"] == [["appium"]]
         assert stub_side_effects.calls["run"] == []
@@ -100,15 +103,29 @@ class TestQuickstartNonInteractive:
             entry = next(item[expected_driver] for item in config["driver_sources"] if expected_driver in item)
             assert expected_cap_key in entry["capabilities"]
 
-    def test_template_blank_creates_empty_skeleton_with_chosen_platform(self, tmp_path, monkeypatch, stub_side_effects):
+    @pytest.mark.parametrize(
+        ("platform", "expected_driver", "expected_cap_key"),
+        [
+            ("web", "playwright", "browser"),
+            ("android", "appium", "appPackage"),
+            ("ios", "appium", "bundleId"),
+            ("desktop", "appium", "automationName"),
+            ("bluetooth", "ble", "frame"),
+        ],
+    )
+    def test_template_blank_creates_empty_skeleton_with_platform_defaults(
+        self, tmp_path, monkeypatch, stub_side_effects, platform, expected_driver, expected_cap_key,
+    ):
         _run_cli(
             monkeypatch,
-            ["quickstart", "--yes", "--platform", "web", "--template", "blank", "--name", "clean", "--path", str(tmp_path)],
+            ["quickstart", "--yes", "--platform", platform, "--template", "blank", "--name", f"clean-{platform}", "--path", str(tmp_path)],
         )
 
-        project = tmp_path / "clean"
+        project = tmp_path / f"clean-{platform}"
         config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
-        assert _enabled_drivers(config) == ["playwright"]
+        assert _enabled_drivers(config) == [expected_driver]
+        entry = next(item[expected_driver] for item in config["driver_sources"] if expected_driver in item)
+        assert expected_cap_key in entry["capabilities"]
         assert (project / "test_cases" / "test_cases.csv").read_text(encoding="utf-8").strip() == "test_case,test_step"
         assert (project / "modules" / "modules.csv").is_file()
 
@@ -194,6 +211,9 @@ class TestQuickstartNonInteractive:
             (["--yes", "--platform", "web", "--template", "android"], "does not match"),
             (["--yes", "--platform", "android", "--template", "ios"], "does not match"),
             (["--yes", "--platform", "ios", "--template", "android"], "does not match"),
+            (["--yes", "--platform", "ios", "--template", "lg_tv"], "does not match"),
+            (["--yes", "--platform", "android", "--template", "samsung_tv"], "does not match"),
+            (["--yes", "--platform", "ios", "--template", "mobile_web"], "does not match"),
             (["--yes", "--name", "   "], "cannot be empty"),
         ],
     )
@@ -224,3 +244,20 @@ class TestQuickstartPartialInteractive:
         project = tmp_path / "demo"
         assert (project / "config.yaml").is_file()
         assert stub_side_effects.calls["install"] == []
+
+    def test_interactive_conflict_prompts_before_installing(self, tmp_path, monkeypatch, typed, stub_side_effects):
+        # 1. Use mobile_web anyway with --platform ios? -> n
+        # 2. Pick template -> 1 (blank)
+        # 3. Install Appium? -> n
+        # 4-9. iOS config defaults (device, platform, bundle_id, appium_url, ocr, log_level)
+        typed("n", "1", "n", "", "", "", "", "n", "INFO")
+        monkeypatch.setattr(cli.sys, "argv", [
+            "optics", "quickstart", "--platform", "ios", "--template", "mobile_web",
+            "--name", "ios-clean", "--path", str(tmp_path),
+        ])
+        cli.main()
+
+        config = yaml.safe_load((tmp_path / "ios-clean" / "config.yaml").read_text(encoding="utf-8"))
+        appium = next(item["appium"] for item in config["driver_sources"] if "appium" in item)
+        assert appium["capabilities"]["automationName"] == "XCUITest"
+        assert "browserName" not in appium["capabilities"]
