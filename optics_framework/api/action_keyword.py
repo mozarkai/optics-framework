@@ -9,8 +9,8 @@ from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
-    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, one_capture_per_source,
-    read_again,
+    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
+    one_capture_per_source, read_again,
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -1377,8 +1377,8 @@ class ActionKeyword:
         Press an element, move it onto another element and release it there, as a person reorders a list or drops an
         item into a folder. On a phone the press is held first, because a drag there starts with a long press.
 
-        Both elements are found before anything is pressed, so when the target is not on the screen the step fails
-        as element not found and nothing moves. AI self-heal does not redo a drag.
+        Both elements are found on one screen before anything is pressed, so when the target is not on the screen with
+        the element, the step fails as element not found and nothing moves. AI self-heal does not redo a drag.
 
         :param element: The element to drag (text, xpath or image).
         :param target: The element to drop it on (text, xpath or image).
@@ -1395,8 +1395,10 @@ class ActionKeyword:
                 frames = held_frames()
                 results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
                 if read_again(frames):
-                    # The element was found on a newer screen than the target: look for the target on it, without waiting.
-                    drop, owner = self._located(target, "drag_element_target", target_at, wait_s=0)
+                    # The element was found on a newer screen than the target, or finding it moved the page: look for
+                    # the target on the screen as it is now, without waiting and without moving it.
+                    with holding_view():
+                        drop, owner = self._located(target, "drag_element_target", target_at, wait_s=0)
 
                 def act(located: Any) -> None:
                     # A handle, or a point on its screen, is only of use to the driver whose source found it.
