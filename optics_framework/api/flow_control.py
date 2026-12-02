@@ -16,7 +16,7 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiData, ElementData, JsonPathAssertion
+from optics_framework.common.models import ApiData, ElementData, JsonPathAssertion, extract_jsonpath
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
@@ -1357,9 +1357,8 @@ class FlowControl:
 
     def _extract_from_json(self, data: Any, path: str) -> Optional[Any]:
         """Extracts a value using a JSONPath expression, or the bare ``a.b`` form."""
-        expression = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
-            matches = jsonpath_parse(expression).find(data)
+            matches = jsonpath_parse(extract_jsonpath(path)).find(data)
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
             internal_logger.warning(f"Invalid extract path '{path}': {e}")
             return None

@@ -1,10 +1,10 @@
 from uuid import uuid4
 from enum import Enum
-from typing import Optional, Dict, List, Callable, Any, Literal
+from typing import Annotated, Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JSONPathError
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
 
@@ -270,6 +270,24 @@ class RequestDefinition(_ApiModel):
     timeout: Optional[int] = None
 
 
+def _check_jsonpath(expression: str) -> None:
+    try:
+        jsonpath_parse(expression)
+    except JSONPathError:
+        # The parser's message quotes the path, and an API file's values stay out of its errors.
+        raise ValueError("not a valid JSONPath") from None
+
+
+def extract_jsonpath(path: str) -> str:
+    """The JSONPath an ``extract`` path names: itself when it starts with ``$``, else the bare ``a.b`` form under ``$``."""
+    return path if path.lstrip().startswith("$") else f"$.{path}"
+
+
+def _valid_extract_path(path: str) -> str:
+    _check_jsonpath(extract_jsonpath(path))
+    return path
+
+
 class JsonPathAssertion(_ApiModel):
     path: str
     condition: str
@@ -277,11 +295,7 @@ class JsonPathAssertion(_ApiModel):
     @field_validator("path")
     @classmethod
     def _parses(cls, path: str) -> str:
-        try:
-            jsonpath_parse(path)
-        except JSONPathError:
-            # The parser's message quotes the path, and an API file's values stay out of its errors.
-            raise ValueError("not a valid JSONPath") from None
+        _check_jsonpath(path)
         return path
 
     @field_validator("condition")
@@ -296,7 +310,7 @@ class ExpectedResultDefinition(_ApiModel):
     expected_status: Optional[int] = None
     json_schema: Optional[Dict[str, Any]] = None
     jsonpath_assertions: Optional[List[JsonPathAssertion]] = None
-    extract: Optional[Dict[str, str]] = None
+    extract: Optional[Dict[str, Annotated[str, AfterValidator(_valid_extract_path)]]] = None
 
 
 class ApiDefinition(_ApiModel):

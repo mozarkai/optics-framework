@@ -142,7 +142,7 @@ api:
             json_schema: {type: object}
             jsonpath_assertions:
               - {path: $.order.id, condition: "len($) > 0"}
-            extract: {order_id: $.order.id}
+            extract: {order_id: $.order.id, order_ref: order.id}
 """
 
 def _api_project(tmp_path, api_yaml: str) -> str:
@@ -189,9 +189,10 @@ class TestApiFile:
         (("api:\n", "apis:\n"), ["the top-level key is 'api', not 'apis'"]),
         (("api:\n", "API:\n"), ["the top-level key is 'api', not 'API'"]),
         (("api:\n", "API: {}\napi:\n"), ["the top-level key is 'api', not 'API'"]),
+        (("order_id: $.order.id", 'order_id: "$.order["'), ["expected_result.extract.order_id: not a valid JSONPath"]),
     ], ids=["expected_result", "expected_status", "jsonpath_assertions", "condition", "no path", "bad path",
             "blank condition", "request headers", "timeout type", "global_headers", "base_url", "top-level key",
-            "top-level key case", "top-level key beside api"])
+            "top-level key case", "top-level key beside api", "bad extract path"])
     @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
     def test_a_field_it_cannot_use_stops_the_run_before_any_request(
         self, tmp_path, api_server, monkeypatch, capsys, entry, edit, expected
@@ -213,7 +214,9 @@ class TestApiFile:
         (("timeout: 5", "timeout: s3cr3t-T0KEN"), "request.timeout"),
         (("{path: $.order.id, ", "{name: s3cr3t-T0KEN, path: $.order.id, "), "jsonpath_assertions.0.name"),
         (("path: $.order.id", "path: $.order s3cr3t-T0KEN"), "jsonpath_assertions.0.path"),
-    ], ids=["misspelled header", "value of the wrong type", "named assertion", "token in a JSONPath"])
+        (("order_id: $.order.id", 'order_id: "$.order[s3cr3t-T0KEN"'), "extract.order_id"),
+    ], ids=["misspelled header", "value of the wrong type", "named assertion", "token in a JSONPath",
+            "token in an extract path"])
     def test_the_error_names_the_field_but_not_its_value(self, tmp_path, api_server, monkeypatch, capsys, edit, field):
         monkeypatch.setenv("COLUMNS", "400")
         folder = _api_project(tmp_path, _order_api(api_server, 200, 200, edit))
