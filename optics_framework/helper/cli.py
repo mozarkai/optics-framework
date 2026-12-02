@@ -19,6 +19,7 @@ def _abort_on_import_error(exc: ImportError) -> NoReturn:
 
 try:
     from pydantic import BaseModel
+    from optics_framework.common.error import OpticsError, explain
     from optics_framework.helper.list_keyword import main as list_main
     from optics_framework.helper.initialize import create_project, available_templates
     from optics_framework.helper.version import VERSION
@@ -664,6 +665,13 @@ def _run(args: argparse.Namespace) -> None:
         sys.exit(3)
     except MissingExtraError as e:
         abort_with_panel(str(e).splitlines())
+    except OpticsError as e:
+        # e.message, not explain.summary: a ValidationError cause's pydantic text stays out of the panel.
+        info = explain(e)
+        lines = [e.message]
+        if info.hint:
+            lines.extend(["", info.hint])
+        abort_with_panel(lines, info.code)
     except Exception as e:
         print(mask_secrets(f"Unexpected error ({type(e).__name__}): {e}"), file=sys.stderr)
         print(
