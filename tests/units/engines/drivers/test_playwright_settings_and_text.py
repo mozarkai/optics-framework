@@ -214,8 +214,9 @@ def test_zoomed_webkit_reports_moving_when_initial_scroll_times_out_on_stability
         async def scroll_into_view_if_needed(self, *, timeout):
             raise pw_driver.PlaywrightTimeoutError("Locator.scroll_into_view_if_needed: Timeout 5000ms exceeded.\nelement is not stable")
 
+    locator = Locator()
     with pytest.raises(pw_driver.PlaywrightTimeoutError) as error:
-        driver.press_element(Locator())
+        driver.press_element(locator)
     summary, call_log = str(error.value).splitlines()
     assert summary == "Locator.scroll_into_view_if_needed: Timeout 5000ms exceeded. (Last observed state: The element is still moving.)"
     assert call_log == "element is not stable"

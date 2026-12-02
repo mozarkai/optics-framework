@@ -799,7 +799,7 @@ class Playwright(DriverInterface):
                     align_idx = (align_idx + 1) % len(aligns)
                 await asyncio.sleep(min(0.05, max(0, deadline - time.monotonic())))
         except PlaywrightTimeoutError as error:
-            if reason is None and "stable" in str(error).lower():
+            if reason is None and "element is not stable" in str(error).lower():
                 reason = "The element is still moving."
             if reason is None:
                 raise
