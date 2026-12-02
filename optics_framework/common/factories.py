@@ -72,11 +72,6 @@ class ElementSourceFactory(GenericFactory[ElementSourceInterface]):
         return InstanceFallback(instances)
 
     @classmethod
-    def _load_element_source_implementation(cls, es_name: str):
-        """Load and return the implementation class for the given element source name."""
-        return cls._resolve_implementation(es_name, ElementSourceInterface, cls.DEFAULT_PACKAGE)
-
-    @classmethod
     def _find_matching_driver(cls, implementation, driver_instances):
         """Find a driver instance that matches the required driver type, or the first driver for a source that takes any."""
         if getattr(implementation, "ACCEPTS_ANY_DRIVER", False):

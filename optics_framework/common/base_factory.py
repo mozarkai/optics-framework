@@ -104,6 +104,8 @@ class GenericFactory(Generic[T]):
         if not isinstance(config_dict, dict) or not config_dict:
             raise OpticsError(Code.E0503, message="Each item must be a dict of {name: config}")
         name = next(iter(config_dict.keys()))
+        if not isinstance(name, str):
+            raise OpticsError(Code.E0503, message="Each item key must be a string")
         return name, config_dict[name]
 
     @classmethod

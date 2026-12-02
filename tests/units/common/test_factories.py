@@ -46,7 +46,6 @@ class _TempPackageFactory:
         self.created_roots.add(root_name)
         pkg_dir = self.root.joinpath(*pkg_name.split("."))
         pkg_dir.mkdir(parents=True, exist_ok=True)
-        # Ensure every intermediate directory up to root is a package.
         cursor = self.root
         for part in pkg_name.split("."):
             cursor = cursor / part
@@ -220,14 +219,12 @@ def test_clear_instances_only_clears_target_factory_cache(temp_packages: _TempPa
     assert FactoryB.create_instance([{"widget_b": {"v": 1}}], contracts.OtherIface, pkg_b).instances[0] is inst_b1
     assert GenericFactory.create_instance([{"widget_base": {"v": 1}}], contracts.BaseIface, pkg_base).instances[0] is inst_base1
 
-    # Clearing one subclass only clears its own cache; sibling and base caches stay intact.
     FactoryA.clear_instances()
     inst_a2 = FactoryA.create_instance([{"widget_a": {"v": 1}}], contracts.DummyIface, pkg_a).instances[0]
     assert inst_a2 is not inst_a1
     assert FactoryB.create_instance([{"widget_b": {"v": 1}}], contracts.OtherIface, pkg_b).instances[0] is inst_b1
     assert GenericFactory.create_instance([{"widget_base": {"v": 1}}], contracts.BaseIface, pkg_base).instances[0] is inst_base1
 
-    # Clearing GenericFactory only clears GenericFactory's own cache, not subclass caches.
     GenericFactory.clear_instances()
     inst_base2 = GenericFactory.create_instance([{"widget_base": {"v": 1}}], contracts.BaseIface, pkg_base).instances[0]
     assert inst_base2 is not inst_base1
@@ -336,8 +333,7 @@ def test_recursive_package_registration_subpackages_and_cache_identity(temp_pack
 
     RecursiveFactory.register_package(root_pkg)
 
-    # Identically named modules in different subpackages resolve cleanly via qualified names;
-    # ambiguous unqualified lookup deterministically returns the first match in sorted order.
+    # Ambiguous unqualified lookup deterministically returns the first match in sorted order.
     worker_a = RecursiveFactory.create_instance_dynamic({"sub_a.worker": {}}, contracts.WorkerIface, root_pkg)
     worker_b = RecursiveFactory.create_instance_dynamic({"sub_b.worker": {}}, contracts.WorkerIface, root_pkg)
     worker_unqualified = RecursiveFactory.create_instance_dynamic({"worker": {}}, contracts.WorkerIface, root_pkg)
@@ -345,8 +341,6 @@ def test_recursive_package_registration_subpackages_and_cache_identity(temp_pack
     assert worker_b.label() == "sub_b.worker"
     assert worker_unqualified.label() == "sub_a.worker"
 
-    # Unqualified and qualified names pointing to the same physical module share one cached instance,
-    # including across nested subpackages and across create_instance_dynamic / create_instance.
     by_unqualified = RecursiveFactory.create_instance([{"unique_mod": {}}], contracts.WorkerIface, root_pkg).instances[0]
     by_sub_qualified = RecursiveFactory.create_instance(
         [{"sub_a.unique_mod": {}}], contracts.WorkerIface, root_pkg
@@ -366,8 +360,6 @@ def test_recursive_package_registration_subpackages_and_cache_identity(temp_pack
     assert leaf_dynamic.label() == "sub_a.nested.leaf"
     assert leaf_cached is leaf_dynamic
 
-    # Repeated create_instance_dynamic calls always create fresh instances, and cached retrieval
-    # returns the latest instance stored under the canonical module path.
     leaf_dynamic_2 = RecursiveFactory.create_instance_dynamic({"sub_a.nested.leaf": {}}, contracts.WorkerIface, root_pkg)
     assert leaf_dynamic_2 is not leaf_dynamic
     latest_cached = RecursiveFactory.create_instance([{"leaf": {}}], contracts.WorkerIface, root_pkg).instances[0]
@@ -488,6 +480,21 @@ def test_factory_error_handling_for_missing_module_invalid_impl_and_bad_config(
     with pytest.raises(OpticsError) as type_err:
         ImageFactory.create_instance_dynamic("not-a-dict", ImageInterface, bad_pkg)  # type: ignore[arg-type]
     assert type_err.value.code == Code.E0503
+
+    bad_key_entry: Any = {123: {}}
+    bad_key_calls: tuple[Callable[[], Any], ...] = (
+        lambda: GenericFactory.create_instance_dynamic(bad_key_entry, ImageInterface, bad_pkg),
+        lambda: GenericFactory.create_instance([bad_key_entry], ImageInterface, bad_pkg),
+        lambda: DeviceFactory.get_driver([bad_key_entry]),
+        lambda: ElementSourceFactory.get_driver([bad_key_entry], InstanceFallback([])),
+        lambda: ImageFactory.get_driver([bad_key_entry]),
+        lambda: TextFactory.get_driver([bad_key_entry]),
+        lambda: LLMFactory.get_driver([bad_key_entry]),
+    )
+    for call in bad_key_calls:
+        with pytest.raises(OpticsError) as key_err:
+            call()
+        assert key_err.value.code == Code.E0503
 
 
 def test_public_factory_apis_and_register_package_compatibility(temp_packages: _TempPackageFactory):
