@@ -110,11 +110,11 @@ class TestGenerateTestFile:
         monkeypatch.setenv("OPTICS_GENERATE_SAMPLE", "ready")
         _write(csv_project, "config.yaml",
                "driver_sources: [{playwright: {enabled: true}}]\nelements_sources: []\n")
-        _write(csv_project, "elements.csv", "Element_Name,Element_ID\nseed,1\nquote,'\n")
+        _write(csv_project, "elements.csv", "Element_Name,Element_ID\nseed,1\npart,lo\n")
         _write(csv_project, "test_cases.csv", "test_case,test_step\nRuntime,Str\nRuntime,Check\n")
         _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2,param_3,param_4\n"
                "Str,Evaluate,${total},${seed} + 2,\n"
-               "Check,Evaluate,${word},r${quote}hello${quote},\n"
+               "Check,Evaluate,${word},'hel' + ${part},\n"
                "Check,Assert Equality,${word},hello,\n"
                "Check,Assert Equality,${total},3,\n"
                "Check,Assert Equality,total=${total},total=3,\n"

@@ -79,6 +79,18 @@ def _as_number(text: str) -> int | float | None:
     return float(text) if match.group(2) or match.group(3) else int(text)
 
 
+# Escaping both quote characters keeps a pasted value inside whichever quotes hold it.
+_LITERAL_ESCAPES = str.maketrans({"\\": "\\\\", "'": "\\'", '"': '\\"', "\n": "\\n", "\r": "\\r"})
+
+
+def _evaluated(text: str) -> int | float | bool | str:
+    """A session value as Evaluate reads it: a number or ``True``/``False`` (what Evaluate stores for a boolean) as itself, else text."""
+    number = _as_number(text)
+    if number is not None:
+        return number
+    return {"True": True, "False": False}.get(text, text)
+
+
 def _names_in(source: str) -> set[str]:
     """The names a condition reads; a condition that is too long, too deep or does not parse is left for the evaluator to refuse."""
     if len(source) > expression.MAX_CHARS:
@@ -1009,13 +1021,14 @@ class FlowControl:
 
     @defines_variables(_first_param_variable)
     @substitutes_own_vars
-    @raw_params(0)
+    @raw_params(0, 1)
     def evaluate(self, param1: str, param2: str) -> Any:
         """Evaluates an expression and stores the result in session.elements.
 
         :param param1: Variable name to store the result under, e.g. ``${result}``.
-        :param param2: Expression to evaluate; ``${var}`` refs are substituted first,
-            then run through a restricted eval (arithmetic, comparisons, ternary).
+        :param param2: Expression to evaluate through a restricted eval (arithmetic, comparisons,
+            ternary). A ``${var}`` is read as its value: a number or ``True``/``False`` as itself,
+            anything else as text. Inside quotes (``"Hello ${name}"``) it is pasted into that text.
         :return: The evaluated result (also stored as a string in session.elements).
         """
         self._ensure_session()
@@ -1046,13 +1059,28 @@ class FlowControl:
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
 
-        def replace_var(ref: utils.VarRef) -> str:
-            value = runner_elements.get_first(ref.name)
-            if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
-            return str(value)
+        taken = set(re.findall(r"\w+", param2))
+        aliases = (alias for alias in (f"_var_{n}" for n in itertools.count()) if alias not in taken)
+        refs: list[tuple[str, str]] = []
 
-        return self._safe_eval(utils.substitute_vars(param2, replace_var))
+        def replace_var(ref: utils.VarRef) -> str:
+            var_name = ref.name.strip()
+            value = runner_elements.get_first(var_name)
+            if value is None:
+                raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements.")
+            refs.append((next(aliases), str(value)))
+            return refs[-1][0]
+
+        # A ${var} inside quotes is pasted into that text, escaped so it cannot close the quotes; elsewhere it is bound.
+        in_code = _names_in(utils.substitute_vars(param2, replace_var))
+        placed = iter(refs)
+
+        def place(_: utils.VarRef) -> str:
+            alias, value = next(placed)
+            return alias if alias in in_code else value.translate(_LITERAL_ESCAPES)
+
+        values = {alias: _evaluated(value) for alias, value in refs if alias in in_code}
+        return self._safe_eval(utils.substitute_vars(param2, place), values)
 
     def _safe_eval(self, text: str, values: dict[str, Any] | None = None) -> Any:
         """Evaluate ``text`` with session variables and ``values`` as names, through the restricted evaluator."""
