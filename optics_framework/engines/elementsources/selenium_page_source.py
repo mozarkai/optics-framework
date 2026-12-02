@@ -9,14 +9,29 @@ from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.engines.elementsources.playwright_page_source import (
     BOUNDS_JS,
+    NODE_AT_JS,
+    PAGE_HTML_JS,
     SUGGEST_LOCATORS_JS,
     WebDomInspector,
 )
 
-_INNER_TEXT_JS = (
-    "const el = document.evaluate(arguments[0], document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null)"
-    ".singleNodeValue; return el ? el.innerText : null;"
-)
+_INNER_TEXT_JS = NODE_AT_JS + "return nodeAt(arguments[0])?.innerText ?? null;"
+
+
+def run_script(webdriver: Any, script: str, argument: Any = None) -> Any:
+    """The script's result, or ``None`` when it fails on a live session."""
+    try:
+        return webdriver.execute_script(script, argument)
+    except WebDriverException as e:
+        raise_if_session_dead(e)
+        internal_logger.debug("[Selenium] Page script failed: %s", e)
+        return None
+
+
+def page_html(webdriver: Any) -> str:
+    """The page's HTML with its open shadow roots, else the WebDriver's own page source."""
+    html = run_script(webdriver, f"return ({PAGE_HTML_JS})();")
+    return html if isinstance(html, str) else str(webdriver.page_source)
 
 
 class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
@@ -64,12 +79,10 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
             Tuple[str, str]: The raw page source and timestamp.
         """
         time_stamp = utils.get_timestamp()
-        driver = self._require_webdriver()
-        page_source = driver.page_source
-        self.tree, page_source = masked_page(page_source)
+        self.tree, page_source = masked_page(page_html(self._require_webdriver()))
         self.root = self.tree
         internal_logger.debug('Page source fetched at: %s', time_stamp)
-        return str(page_source), str(time_stamp)
+        return page_source, str(time_stamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """The page's elements as Optics screen elements; see ``PlaywrightPageSource.get_interactive_elements``."""
@@ -95,12 +108,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         return result if isinstance(result, list) and len(result) == len(xpaths) else None
 
     def _run_script(self, script: str, argument: Any) -> Any:
-        try:
-            return self._require_webdriver().execute_script(script, argument)
-        except WebDriverException as e:
-            raise_if_session_dead(e)
-            internal_logger.debug("[SeleniumPageSource] Page script failed: %s", e)
-            return None
+        return run_script(self._require_webdriver(), script, argument)
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
         self._require_webdriver()
