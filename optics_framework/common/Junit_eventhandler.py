@@ -2,7 +2,7 @@ from optics_framework.common.events import EntityType, EventSubscriber, Event, E
 import json
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
-from typing import List, Dict, NamedTuple, Optional
+from typing import Collection, List, Dict, NamedTuple, Optional
 import xml.dom.minidom  #nosec B408
 import time
 from datetime import datetime
@@ -25,7 +25,7 @@ class JUnitHandlerRegistry:
         self._handlers: Dict[str, "JUnitEventHandler"] = {}
         self._lock = threading.Lock()
 
-    def setup_junit_for_session(self, session_id: str, config: Config) -> None:
+    def setup_junit_for_session(self, session_id: str, config: Config, secrets: Optional[set[str]] = None) -> None:
         """Setup JUnit logging for a specific session."""
         with self._lock:
             # Cleanup existing handler for this session if it exists
@@ -36,7 +36,9 @@ class JUnitHandlerRegistry:
             # Create session-specific output path
             junit_path = self._get_session_junit_path(session_id, config)
             json_log_path = self._get_json_log_path(config)
-            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config))
+            handler = JUnitEventHandler(
+                junit_path, json_output_path=json_log_path, suite_name=_suite_name(config), secrets=secrets,
+            )
 
             # Subscribe to session-specific EventManager
             event_manager = get_event_manager(session_id)
@@ -99,9 +101,9 @@ class JUnitHandlerRegistry:
 _junit_handler_registry = JUnitHandlerRegistry()
 on_shutdown(_junit_handler_registry.close_all)
 
-def setup_junit(session_id: str, config: Config) -> None:
+def setup_junit(session_id: str, config: Config, secrets: Optional[set[str]] = None) -> None:
     """Setup JUnit logging for a specific session."""
-    _junit_handler_registry.setup_junit_for_session(session_id, config)
+    _junit_handler_registry.setup_junit_for_session(session_id, config, secrets)
 
 def cleanup_junit(session_id: str) -> None:
     """Cleanup JUnit handler for a specific session."""
@@ -190,10 +192,19 @@ def _add_heal(element: ET.Element, event: Event) -> None:
 
 
 class JUnitEventHandler(EventSubscriber):
-    def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None):
+    def __init__(
+        self,
+        output_path: Path,
+        json_output_path: Optional[Path] = None,
+        suite_name: str | None = None,
+        secrets: Optional[set[str]] = None,
+    ):
         self.output_path = output_path
         self.json_output_path = json_output_path
         self.suite_name = suite_name
+        # The session's own set, by reference: a secret registered after setup is masked too. The
+        # report is often written from a task that never set the log context's secret set.
+        self.secrets: set[str] = secrets if secrets is not None else set()
         self.testsuites = ET.Element("testsuites")
         self.session_suites: Dict[str, ET.Element] = {}
         self.testcase_cases: Dict[str, ET.Element] = {}
@@ -381,7 +392,7 @@ class JUnitEventHandler(EventSubscriber):
         try:
             self.json_output_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.json_output_path, "w", encoding="utf-8") as f:
-                f.write(json.dumps([_masked_event(event) for event in self.json_events], indent=2))
+                f.write(json.dumps([_masked_event(event, self.secrets) for event in self.json_events], indent=2))
         except Exception as e:
             internal_logger.error(f"Failed to flush JSON events: {str(e)}")
 
@@ -390,7 +401,7 @@ class JUnitEventHandler(EventSubscriber):
             internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            _mask_tree(self.testsuites)
+            _mask_tree(self.testsuites, self.secrets)
             # Convert ElementTree to string
             rough_string = ET.tostring(self.testsuites, encoding="utf-8")   #nosec B318
             reparsed = xml.dom.minidom.parseString(rough_string) #nosec B318
@@ -500,14 +511,17 @@ def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
             ET.SubElement(module_kw, "kw", name=keyword, status=EventStatus.NOT_RUN.value)
 
 
-def _mask_tree(root: ET.Element) -> None:
+def _mask_tree(root: ET.Element, extra: Collection[str] = ()) -> None:
     """Mask secrets in the report's text and messages, but not in its names, ids and times."""
     for element in root.iter():
         if element.text:
-            element.text = mask_secrets(element.text)
+            element.text = mask_secrets(element.text, extra)
         if "message" in element.attrib:
-            element.set("message", mask_secrets(element.attrib["message"]))
+            element.set("message", mask_secrets(element.attrib["message"], extra))
 
 
-def _masked_event(event: dict) -> dict:
-    return {**event, **{field: mask_secret_values(event[field]) for field in _MASKED_EVENT_FIELDS if field in event}}
+def _masked_event(event: dict, extra: Collection[str] = ()) -> dict:
+    return {
+        **event,
+        **{field: mask_secret_values(event[field], extra) for field in _MASKED_EVENT_FIELDS if field in event},
+    }

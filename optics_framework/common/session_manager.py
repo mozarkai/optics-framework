@@ -38,7 +38,10 @@ def _get_enabled_config_list(config: object, attr_name: str) -> list:
 
 
 def _maybe_setup_junit(
-    config: Config, session_id: str, execution_output_path: Optional[str]
+    config: Config,
+    session_id: str,
+    execution_output_path: Optional[str],
+    secrets: Optional[set[str]] = None,
 ) -> None:
     """Configure json_path when json_log is enabled and enable JUnit event logging for the session."""
     if execution_output_path is None:
@@ -49,7 +52,7 @@ def _maybe_setup_junit(
             if config.json_path
             else str((Path(execution_output_path) / "logs.json").expanduser())
         )
-    setup_junit(session_id, config)
+    setup_junit(session_id, config, secrets)
 
 
 def _release(session_id: str, session_dir: Optional[str]) -> None:
@@ -165,7 +168,12 @@ class Session:
             enabled_image_configs, self.config.project_path or "", self._template_resolver
         )
         self.optics.add_llm(enabled_llm_configs)
-        _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
+        _maybe_setup_junit(
+            config,
+            self.session_id,
+            self.config.execution_output_path,
+            self.elements.secrets if self.elements is not None else None,
+        )
 
         self.driver = self.optics.get_driver() if enabled_driver_configs else None
         self.event_queue = asyncio.Queue()
