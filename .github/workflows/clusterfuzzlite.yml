@@ -11,7 +11,8 @@ on:
       - '.github/workflows/clusterfuzzlite.yml'
   workflow_dispatch:
 
-permissions: read-all
+permissions:
+  contents: read
 
 jobs:
   pr-fuzzing:
