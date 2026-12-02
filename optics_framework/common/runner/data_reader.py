@@ -680,6 +680,15 @@ def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
     return merged
 
 
+def read_api_files(file_paths: Iterable[str]) -> ApiData:
+    """The API definitions of every file in order, merged into one ``ApiData``: a later file adds to a collection."""
+    reader = YAMLDataReader()
+    api_data = ApiData()
+    for file_path in file_paths:
+        api_data = reader.read_api_data(file_path, existing_api_data=api_data)
+    return api_data
+
+
 def read_popup_rules(file_path: str) -> List[PopupRule]:
     """Rules from a ``popup_rules.json`` file; a file that cannot be read stops the run with E0501."""
     try:
