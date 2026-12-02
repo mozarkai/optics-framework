@@ -774,7 +774,7 @@ class Appium(DriverInterface):
             return result
         except Exception as e:
             self._handle_script_execution_error(script, e)
-            raise
+            raise OpticsError(Code.E0401, message=f"Failed to execute script: {plain(e)}", cause=e) from e
 
     def _get_options_for_attach(self) -> Any:
         """Return options for session attachment; fall back to UiAutomator2Options if platform unknown."""
