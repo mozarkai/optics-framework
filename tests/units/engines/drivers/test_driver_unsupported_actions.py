@@ -63,7 +63,7 @@ class TestSeleniumUnsupportedCapabilities:
         with pytest.raises(OpticsError) as raised:
             action.swipe_from_element("Card", "left", "100")
         assert raised.value.code == Code.E0105
-        llm.assert_not_called()
+        assert llm.mock_calls == []
 
 
 def test_playwright_force_terminate_app_reports_false_and_raises_e0105():
