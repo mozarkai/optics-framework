@@ -1083,6 +1083,197 @@ class Playwright(DriverInterface):
     def get_driver_session_id(self):
         return None
 
+    @property
+    def supports_session_migration(self) -> bool:
+        """Remote CDP browsers using an existing context and open active tab can migrate."""
+        remote = self._remote()
+        return bool(
+            remote is not None
+            and remote.protocol == "cdp"
+            and remote.context == "existing"
+            and self._browser is not None
+            and self.page is not None
+            and not self.page.is_closed()
+        )
+
+    async def _page_target_id_async(self, context: Any, page: Any) -> tuple[Optional[str], bool]:
+        """Return ``(targetId, probe_ok)`` for ``page`` so closed tabs stay distinct from probe errors."""
+        cdp = None
+        try:
+            cdp = await context.new_cdp_session(page)
+            info = await cdp.send("Target.getTargetInfo")
+            target_info = info.get("targetInfo") if isinstance(info, dict) else None
+            target_id = target_info.get("targetId") if isinstance(target_info, dict) else None
+            return (str(target_id) if target_id else None), bool(target_id)
+        except Exception:
+            return None, False
+        finally:
+            if cdp is not None:
+                try:
+                    await cdp.detach()
+                except Exception as exc:
+                    internal_logger.debug("[Playwright] Failed to detach CDP helper session: %s", exc)
+
+    def get_reattach_params(self, *, strict: bool = False) -> dict[str, Any]:
+        """Return CDP endpoint and active tab identity when backed by a live remote CDP session."""
+        if not self.supports_session_migration:
+            return {}
+        url = str(self.config["url"])
+        active_page_url = self.page.url if self.page is not None and not self.page.is_closed() else None
+        active_target_id: Optional[str] = None
+        probe_ok = False
+        if self.page is not None and not self.page.is_closed() and self._context is not None:
+            active_target_id, probe_ok = self.run(self._page_target_id_async(self._context, self.page))
+        if strict and (not probe_ok or not active_target_id):
+            raise OpticsError(
+                Code.E0102,
+                "Failed to verify active CDP tab target ID for session migration.",
+            )
+        return {
+            "session_id": url,
+            "executor_url": url,
+            "capabilities": {
+                "protocol": "cdp",
+                "context": "existing",
+                "browser": self._setting("browser", "chromium"),
+                "active_page_url": active_page_url,
+                "active_target_id": active_target_id,
+            },
+        }
+
+    def detach(self) -> None:
+        """Disconnect from a remote CDP browser without ending external tabs; sticky sessions terminate."""
+        self.terminate()
+
+    def attach_to_existing(self, reattach_params: dict[str, Any], *, strict: bool = True) -> None:
+        """Reattach to an existing remote Chromium browser over CDP without opening a fresh browser."""
+        executor_url = reattach_params.get("executor_url") or reattach_params.get("session_id") or self.config.get("url")
+        if not executor_url:
+            raise OpticsError(Code.E0104, message="Cannot reattach Playwright driver without a CDP endpoint URL.")
+        caps = dict(self.config.get("capabilities") or {})
+        extra_caps = reattach_params.get("capabilities") or {}
+        if isinstance(extra_caps, dict):
+            for key in ("protocol", "context", "browser"):
+                if key in extra_caps and key not in caps:
+                    caps[key] = extra_caps[key]
+        caps.setdefault("protocol", "cdp")
+        caps.setdefault("context", "existing")
+        self.config = {**self.config, "url": str(executor_url), "capabilities": caps}
+        remote = self._remote()
+        if remote is None or remote.protocol != "cdp" or remote.context != "existing":
+            raise OpticsError(Code.E0102, message="Playwright reattachment requires protocol='cdp' and context='existing'.")
+        active_page_url = extra_caps.get("active_page_url") if isinstance(extra_caps, dict) else None
+        active_target_id = extra_caps.get("active_target_id") if isinstance(extra_caps, dict) else None
+        self.run(
+            self._attach_cdp_async(
+                remote,
+                active_page_url,
+                active_target_id,
+                strict=strict,
+            ),
+            timeout_s=self._launch_budget_s(),
+        )
+
+    async def _find_page_by_target_id(self, pages: list[Any], active_target_id: str) -> tuple[Any, bool]:
+        all_probes_ok = True
+        for candidate in pages:
+            target_id, probe_ok = await self._page_target_id_async(self._context, candidate)
+            if not probe_ok:
+                all_probes_ok = False
+            elif target_id == active_target_id:
+                return candidate, True
+        return None, all_probes_ok
+
+    async def _reattach_page_by_target_id(self, pages: list[Any], active_target_id: str, *, strict: bool) -> Any:
+        matched, all_probes_ok = await self._find_page_by_target_id(pages, active_target_id)
+        if matched is not None:
+            return matched
+        if strict:
+            msg = (
+                "Exported CDP tab is no longer open to reattach to."
+                if all_probes_ok
+                else "Failed to probe CDP tab identity during reattachment."
+            )
+            raise OpticsError(Code.E0102, msg, meta={"dead_backend": True} if all_probes_ok else None)
+        return None
+
+    async def _select_reattach_page_async(
+        self,
+        pages: list[Any],
+        active_page_url: Optional[str],
+        active_target_id: Optional[str],
+        *,
+        strict: bool,
+    ) -> Any:
+        if strict:
+            if not pages:
+                raise OpticsError(
+                    Code.E0102,
+                    "Remote CDP browser context has no open pages to reattach to.",
+                    meta={"dead_backend": True},
+                )
+            if not active_target_id:
+                raise OpticsError(
+                    Code.E0102,
+                    "Strict CDP reattachment requires active_target_id.",
+                )
+            return await self._reattach_page_by_target_id(pages, active_target_id, strict=True)
+        if active_target_id:
+            matched = await self._reattach_page_by_target_id(pages, active_target_id, strict=False)
+            if matched is not None:
+                return matched
+        if active_page_url:
+            matched_by_url = next((p for p in pages if p.url == active_page_url), None)
+            if matched_by_url is not None:
+                return matched_by_url
+        return pages[0] if pages else await self._context.new_page()
+
+    async def _attach_cdp_async(
+        self,
+        remote: RemoteBrowser,
+        active_page_url: Optional[str],
+        active_target_id: Optional[str] = None,
+        *,
+        strict: bool,
+    ) -> None:
+        await self._cleanup_resources()
+        try:
+            self._pw = await async_playwright().start()
+            browser_type = getattr(self._pw, self._setting("browser", "chromium"))
+            self._browser = await browser_type.connect_over_cdp(
+                expand_env(remote.url), headers=remote.expanded_headers(), timeout=self._connect_timeout_ms()
+            )
+            contexts = self._browser.contexts
+            if not contexts:
+                raise OpticsError(
+                    Code.E0102,
+                    "Remote CDP browser has no active context to reattach to.",
+                    meta={"dead_backend": True},
+                )
+            self._context = contexts[0]
+            pages = [p for p in self._context.pages if not p.is_closed()]
+            self.page = await self._select_reattach_page_async(
+                pages, active_page_url, active_target_id, strict=strict
+            )
+            await self.page.bring_to_front()
+            self._context.set_default_timeout(self.element_timeout_s() * 1000)
+            self._follow_pages()
+        except OpticsError:
+            await self._cleanup_resources()
+            raise
+        except PlaywrightError as e:
+            await self._cleanup_resources()
+            msg = str(e)
+            is_dead = "has been closed" in msg
+            raise OpticsError(
+                Code.E0102,
+                remote.mask(msg),
+                meta={"dead_backend": True} if is_dead else None,
+            ) from None
+        except BaseException:
+            await self._cleanup_resources()
+            raise
+
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript in the current browser context.

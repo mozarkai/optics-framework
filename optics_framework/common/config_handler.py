@@ -12,7 +12,7 @@ from optics_framework.common.logging_config import initialize_handlers, is_secre
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
 
-_ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
+_ENV_IDENT = re.compile(r"[A-Za-z_]\w*")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
@@ -22,14 +22,67 @@ _BASE_KEY = "$from"
 MAX_YAML_NODES = 1_000_000
 
 
+def _parse_braced_env_ref(
+    value: str, idx: int, last_close: int
+) -> Optional[tuple[int, str, str, Optional[str]]]:
+    """Parse ``${NAME}`` or ``${NAME:-default}`` starting at ``$`` index ``idx``."""
+    ident = _ENV_IDENT.match(value, idx + 2)
+    if ident is None:
+        return None
+    after = ident.end()
+    if after < len(value) and value[after] == "}":
+        return after + 1, value[idx:after + 1], ident.group(0), None
+    if value.startswith(":-", after) and after + 2 <= last_close:
+        close = value.find("}", after + 2)
+        if close != -1:
+            return close + 1, value[idx:close + 1], ident.group(0), value[after + 2:close]
+    return None
+
+
+def _scan_env_references(value: str):
+    """Yield ``(start, end, token, name, default)`` for ``$$``, ``$NAME``, ``${NAME}``, and ``${NAME:-default}`` in linear time."""
+    last_close = value.rfind("}")
+    pos = 0
+    n = len(value)
+    while pos < n:
+        idx = value.find("$", pos)
+        if idx == -1 or idx + 1 >= n:
+            break
+        nxt = idx + 1
+        if value[nxt] == "$":
+            yield idx, nxt + 1, "$$", None, None
+            pos = nxt + 1
+            continue
+        if value[nxt] == "{":
+            parsed = _parse_braced_env_ref(value, idx, last_close)
+            if parsed is not None:
+                end, token, name, default = parsed
+                yield idx, end, token, name, default
+                pos = end
+                continue
+        ident = _ENV_IDENT.match(value, nxt)
+        pos = ident.end() if ident is not None else nxt + 1
+        if ident is not None:
+            yield idx, pos, value[idx:pos], ident.group(0), None
+
+
 def expand_env(value: str) -> str:
     """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
-    return _ENV_REFERENCE.sub(_env_value, value)
+    parts: list[str] = []
+    last = 0
+    for start, end, token, name, default in _scan_env_references(value):
+        parts.append(value[last:start])
+        parts.append(_env_value(token, name, default))
+        last = end
+    if last == 0:
+        return value
+    parts.append(value[last:])
+    return "".join(parts)
 
 
 def env_names(value: str) -> list[str]:
     """The NAMEs of the environment references in ``value``."""
-    return [braced or bare for braced, _default, bare in _ENV_REFERENCE.findall(value) if braced or bare]
+    return [name for _start, _end, _token, name, _default in _scan_env_references(value) if name is not None]
 
 
 class ProjectYamlError(OpticsError, yaml.YAMLError):
@@ -174,16 +227,14 @@ def _checked(value: Any) -> Any:
     return value
 
 
-def _env_value(reference: re.Match[str]) -> str:
-    if reference.group(0) == "$$":
+def _env_value(raw_ref: str, name: Optional[str], default: Optional[str]) -> str:
+    if raw_ref == "$$" or name is None:
         return "$"
-    braced, default, bare = reference.groups()
-    name = braced or bare
     value = os.environ.get(name) or default
     if value is None:
         raise OpticsError(
             Code.E0501,
-            message=f"The config uses {reference.group(0)}, but the {name} environment variable is not set or is empty.",
+            message=f"The config uses {raw_ref}, but the {name} environment variable is not set or is empty.",
         )
     register_config_secret(name, value)
     return value

@@ -288,6 +288,7 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
 class Appium(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
+    supports_session_migration = True
     # appium-xa11y-driver says this when text went out after the field lost keyboard focus.
     TYPED_ELSEWHERE = "lost keyboard focus while the text was typed"
     NOT_INITIALIZED = "Appium driver is not initialized. Please start the session first."
@@ -489,15 +490,18 @@ class Appium(DriverInterface):
         existing_sid = session_to_attach(all_caps)
         if not existing_sid:
             return None
+        strict = bool(all_caps.get("strictAttach") or all_caps.get("appium:strictAttach"))
         internal_logger.info(
             f"Existing Appium session id detected in capabilities: {existing_sid}. Attempting to attach to existing session."
         )
         try:
             attached = self.attach_to_session(
-                existing_sid, executor_url=self.appium_server_url, event_name=event_name
+                existing_sid, executor_url=self.appium_server_url, event_name=event_name, strict=strict
             )
             return attached.session_id
         except Exception as attach_error:
+            if strict:
+                raise
             internal_logger.warning(f"Failed to attach to existing session {existing_sid}: {attach_error}")
             internal_logger.info("Falling back to creating a new Appium session.")
             for key in SESSION_ID_CAPS:
@@ -784,25 +788,39 @@ class Appium(DriverInterface):
         except Exception:
             return UiAutomator2Options()
 
-    def _populate_attached_driver_capabilities(self, driver: WebDriver) -> None:
+    def _populate_attached_driver_capabilities(self, driver: WebDriver, *, strict: bool = False) -> None:
         """Fetch capabilities from the attached session and set them on the driver if possible."""
         try:
             resp = driver.execute(MobileCommand.GET_SESSION, None)
             value = resp.get(self.RESPONSE_VALUE, {}) if isinstance(resp, dict) else {}
             capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
             if not isinstance(capabilities, dict):
+                if strict:
+                    raise OpticsError(
+                        Code.E0102,
+                        message="Appium GET_SESSION returned non-mapping capabilities.",
+                    )
                 return
             live = {name.removeprefix("appium:") for name in capabilities}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
             capabilities = {**configured, **capabilities}
             if hasattr(driver, "caps"):
                 driver.caps = capabilities
-            if hasattr(driver, "capabilities"):
+            else:
                 driver.capabilities = capabilities
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
-    def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
+    def attach_to_session(
+        self,
+        session_id: str,
+        executor_url: Optional[str] = None,
+        event_name: Optional[str] = None,
+        *,
+        strict: bool = False,
+    ) -> WebDriver:
         """
         Attach this driver instance to an existing Appium session.
 
@@ -813,6 +831,7 @@ class Appium(DriverInterface):
             session_id: The target Appium session id to attach to.
             executor_url: Appium server URL. Defaults to configured `self.appium_server_url`.
             event_name: Optional event name to record when attaching.
+            strict: When True, verify the backend session is live and raise on failure.
 
         Returns:
             A WebDriver instance bound to the existing session.
@@ -823,10 +842,13 @@ class Appium(DriverInterface):
         if not session_id:
             raise OpticsError(Code.E0104, message="A non-empty session_id is required to attach.")
 
-        self._cleanup_existing_driver()
         executor = executor_url or self.appium_server_url
         if not executor:
             raise OpticsError(Code.E0104, message="Appium server URL is not configured.")
+        if self.driver is not None and self.get_session_id() == str(session_id) and str(self.appium_server_url) == str(executor):
+            self.detach()
+        else:
+            self._cleanup_existing_driver()
 
         command_executor, client_config = _command_executor_and_config(executor, self.CONNECTION_TIMEOUT)
 
@@ -864,9 +886,19 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
-            self._populate_attached_driver_capabilities(attached_driver)
+            self._populate_attached_driver_capabilities(attached_driver, strict=strict)
 
             self.driver = attached_driver
+            if strict:
+                try:
+                    attached_driver.get_window_size()
+                except InvalidSessionIdException:
+                    raise
+                except Exception as e:
+                    raise WebDriverException(
+                        f"Appium session {session_id} could not be verified as active: {e}"
+                    ) from e
+            self.appium_server_url = str(executor)
             self.ui_helper = UIHelper(self)
             if event_name:
                 self.event_sdk.capture_event(event_name)
@@ -880,6 +912,59 @@ class Appium(DriverInterface):
                 message=f"Failed to attach to existing Appium session: {session_id} due to: {plain(e)}",
                 cause=e,
             ) from e
+
+    def get_reattach_params(self) -> Dict[str, Any]:
+        """Return the Appium session id, server url and capabilities for cross-process reattachment."""
+        if self.driver is None:
+            return {}
+        sid = self.get_session_id()
+        if not sid:
+            return {}
+        return {
+            "session_id": str(sid),
+            "executor_url": self.appium_server_url,
+            "capabilities": dict(self._session_capabilities()),
+        }
+
+    def attach_to_existing(self, reattach_params: Dict[str, Any], *, strict: bool = True) -> None:
+        """Reattach this driver to an existing Appium session without creating a new one."""
+        session_id = reattach_params.get("session_id")
+        if not session_id:
+            raise OpticsError(Code.E0104, message="Cannot reattach Appium driver without 'session_id'.")
+        executor_url = reattach_params.get("executor_url") or self.appium_server_url
+        caps = reattach_params.get("capabilities")
+        if isinstance(caps, dict):
+            merged = dict(caps)
+            merged.update(self.capabilities or {})
+            self.capabilities = promote_appium_options(merged)
+        target_sid = str(session_id)
+        target_url = str(executor_url) if executor_url else self.appium_server_url
+        if self.driver is not None and self.get_session_id() == target_sid and str(self.appium_server_url) == str(target_url):
+            if strict:
+                try:
+                    self.driver.get_window_size()
+                except Exception as e:
+                    raise OpticsError(
+                        Code.E0102,
+                        message=f"Failed to verify active Appium session: {target_sid} due to: {plain(e)}",
+                        cause=e,
+                    ) from e
+            return
+        self.attach_to_session(target_sid, executor_url=str(executor_url), strict=strict)
+
+    def detach(self) -> None:
+        """Drop local WebDriver handles while leaving the remote Appium session running."""
+        if self.driver is None:
+            return
+        internal_logger.debug("Detaching from Appium session %s without terminating it", self.get_session_id())
+        self.driver = None
+        self.ui_helper = None
+        self._tv = None
+        self._ios_web_context = None
+        self._attached_tabs.clear()
+        self._known_web_contexts.clear()
+        self._frozen_web_contexts.clear()
+        self.event_sdk.send_all_events()
 
     def _get_platform_and_options(self, all_caps: Dict[str, Any]) -> tuple[Any, Dict[str, Any]]:
         """Helper to determine platform, create options, and set defaults."""

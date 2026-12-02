@@ -1,6 +1,7 @@
-from uuid import uuid4
+import time
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
+from uuid import uuid4
 from lxml import etree  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
@@ -452,3 +453,45 @@ def merge_popup_rules(existing: List[PopupRule], new: List[PopupRule]) -> List[P
     replaced = {rule.name: rule for rule in new}
     kept = [replaced.pop(rule.name, rule) for rule in existing]
     return kept + list(replaced.values())
+
+
+class SessionStatus(str, Enum):
+    """Lifecycle status of a session in the shared SessionStore."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DETACHED = "detached"
+    TERMINATED = "terminated"
+
+
+class DriverBinding(BaseModel):
+    """Serializable binding connecting a session to its underlying driver endpoint and session handle."""
+
+    driver_type: str
+    driver_index: Optional[int] = None
+    endpoint: Optional[str] = None
+    reattach_handle: Optional[str] = None
+    capabilities: Dict[str, Any] = Field(default_factory=dict)
+    device_id: Optional[str] = None
+    migratable: bool = False
+
+
+class SessionState(BaseModel):
+    """Durable, JSON-serializable representation of a session's configuration and state."""
+
+    session_id: str
+    config: Dict[str, Any] = Field(default_factory=dict)
+    modules: Optional[ModuleData] = None
+    elements: Optional[ElementData] = None
+    apis: Optional[ApiData] = None
+    error_definitions: Optional[ErrorDefinitions] = None
+    inline_templates: Dict[str, str] = Field(default_factory=dict)
+    driver_binding: Optional[DriverBinding] = None
+    status: SessionStatus = SessionStatus.CREATING
+    owner_instance_id: Optional[str] = None
+    lease_expires_at: Optional[float] = None
+    lease_generation: int = 0
+    busy: bool = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: float = Field(default_factory=time.time)
+    updated_at: float = Field(default_factory=time.time)

@@ -30,6 +30,20 @@ class DriverInterface(ABC):
     for interacting with applications.
     """
 
+    supports_session_migration: bool = False
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        """Return driver-specific parameters needed to reattach to the active backend session."""
+        return {}
+
+    def detach(self) -> None:
+        """Drop local client handles without closing the backend session when migration is supported."""
+        self.terminate()
+
+    def attach_to_existing(self, reattach_params: dict[str, Any], *, strict: bool = True) -> None:
+        """Attach this driver instance to an existing backend session described by ``reattach_params``."""
+        self._unsupported("attach_to_existing")
+
     @abstractmethod
     def launch_app(
         self,
