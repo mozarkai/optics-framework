@@ -26,6 +26,11 @@ class TestPressElement:
         action.press_element("Pay")
         assert phone.taps == [(60, 80)]
 
+    def test_repeating_a_coordinate_press_taps_each_time_and_names_the_last(self, keywords):
+        phone, action = keywords(Node("Pay", (60, 80), web=True))
+        action.press_element("Pay", repeat="3", event_name="paid")
+        assert (phone.taps, phone.named) == ([(60, 80)] * 3, ["paid"])
+
     def test_a_session_that_ends_during_the_lookup_stops_the_step_as_a_dead_session(self, keywords):
         phone, action = keywords(Node("Pay", (60, 80)))
         phone.gone = True
@@ -48,6 +53,20 @@ class TestPressElement:
         with pytest.raises(OpticsError) as missed:
             action.press_element("Pay")
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
+
+
+class TestPressByCoordinates:
+    def test_repeating_press_by_coordinates_taps_each_time_and_names_the_last(self, keywords):
+        phone, action = keywords(Node("Pay", (60, 80)))
+        action.press_by_coordinates("60", "80", repeat="3", event_name="paid")
+        assert (phone.taps, phone.named) == ([(60, 80)] * 3, ["paid"])
+
+    @pytest.mark.parametrize("repeat", ["0", "-1", "abc"])
+    def test_invalid_repeat_is_refused(self, keywords, repeat):
+        phone, action = keywords(Node("Pay", (60, 80)))
+        with pytest.raises(OpticsError) as failure:
+            action.press_by_coordinates("60", "80", repeat=repeat)
+        assert (failure.value.code, phone.taps) == (Code.E0403, [])
 
 
 class TestEnterText:

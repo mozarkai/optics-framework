@@ -785,6 +785,13 @@ class ActionKeyword:
         if outcome.verdict in (Verdict.STOP, Verdict.UNKNOWN_POPUP):
             raise outcome.error()
 
+    def _press_coordinates_repeated(
+        self, x: int, y: int, count: int, event_name: Optional[str] = None
+    ) -> None:
+        """Press at ``(x, y)`` ``count`` times, passing ``event_name`` on the final press."""
+        for i in range(count):
+            self.driver.press_coordinates(x, y, event_name=event_name if i == count - 1 else None)
+
     # Click actions
     def press_element(
         self, element: str, repeat: str = "1", offset_x: str = "0", offset_y: str = "0", index: str = "0", aoi_x: str = "0",
@@ -810,7 +817,7 @@ class ActionKeyword:
             if isinstance(located, tuple):
                 x, y = located
                 internal_logger.info(f"Pressing at coordinates ({x + dx}, {y + dy}) with offset ({dx}, {dy})")
-                self.driver.press_coordinates(x + dx, y + dy, event_name=event_name)
+                self._press_coordinates_repeated(x + dx, y + dy, count, event_name=event_name)
             else:
                 internal_logger.info(f"Pressing element '{element}'")
                 self.driver.press_element(located, count, event_name=event_name)
@@ -883,7 +890,7 @@ class ActionKeyword:
         self._save_screenshot_if_available(screenshot_np, "press_by_percentage")
         self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
 
-    def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:  # NOSONAR repeat is part of the keyword's CSV signature
+    def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """
         Press an element by absolute coordinates.
 
@@ -892,11 +899,11 @@ class ActionKeyword:
         :param repeat: Number of times to repeat the press.
         :param event_name: The event triggering the press.
         """
-        x, y = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y")
+        x, y, count = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y"), _repeat(repeat)
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "press_by_coordinates")
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
-        self.driver.press_coordinates(x, y, event_name=event_name)
+        self._press_coordinates_repeated(x, y, count, event_name=event_name)
 
 
     def detect_and_press(self, element: str, timeout: str = "30", event_name: Optional[str] = None) -> None:
