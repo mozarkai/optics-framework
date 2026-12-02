@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 from appium import webdriver as appium_webdriver
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
@@ -144,6 +144,37 @@ def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, cl
     if status == 401:
         assert resp.headers["WWW-Authenticate"] == "Bearer"
 
+
+
+@pytest.mark.parametrize(("allowed", "host", "status"), [
+    ("api.example.com", "api.example.com:8000", 200),
+    ("*.example.com", "api.example.com", 200),
+    ("*.example.com", "example.org", 421),
+], ids=["exact_host", "wildcard_host", "other_host"])
+def test_the_server_answers_only_the_allowed_host_patterns(monkeypatch, client, allowed, host, status):
+    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    assert client.get("/health", headers={"Host": host}).status_code == status
+
+
+@pytest.mark.parametrize("allowed", ["*", "*.com", "*com", "api.example.com,*.org"])
+def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(monkeypatch, allowed):
+    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
+    app = FastAPI()
+    with pytest.raises(OpticsError) as err:
+        http_guard.add_http_guards(app)
+    assert err.value.code == Code.E0501
+
+
+def test_the_rest_guards_expose_no_response_header(monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_CORS_ORIGINS, "https://app.example.com")
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    app = FastAPI()
+    app.get("/health")(lambda: {})
+    http_guard.add_http_guards(app)
+    response = TestClient(app).get("/health", headers={"Origin": "https://app.example.com"})
+    assert response.headers["access-control-allow-origin"] == "https://app.example.com"
+    assert "access-control-expose-headers" not in response.headers
 
 def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")

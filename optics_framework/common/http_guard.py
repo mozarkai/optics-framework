@@ -42,8 +42,23 @@ def cors_origins() -> list[str]:
 
 
 def allowed_hosts() -> list[str]:
-    """Host names answered besides loopback names, from ``OPTICS_ALLOWED_HOSTS``; any entry turns the Host check on."""
-    return [host.strip().lower() for host in os.environ.get(ENV_ALLOWED_HOSTS, "").split(",") if host.strip()]
+    """Host names answered besides loopback names, from ``OPTICS_ALLOWED_HOSTS``; any entry turns the Host check on.
+
+    An entry may be a pattern such as ``*.example.com``, as fastmcp's own check reads it. A wildcard must keep a
+    domain after it: ``*`` or ``*.com`` would answer every host, or a whole top-level domain, and is refused.
+    """
+    hosts = [host.strip().lower() for host in os.environ.get(ENV_ALLOWED_HOSTS, "").split(",") if host.strip()]
+    if broad := [host for host in hosts if _too_broad(host)]:
+        raise OpticsError(
+            Code.E0501, f"{ENV_ALLOWED_HOSTS} wildcards must keep a domain, such as '*.example.com': {', '.join(broad)}"
+        )
+    return hosts
+
+
+def _too_broad(pattern: str) -> bool:
+    # ponytail: two labels after the wildcard, so '*.co.uk' still passes; a public-suffix list if that matters
+    tail = _hostname(pattern).rsplit("*", 1)[-1] if "*" in pattern else "a.b"
+    return len([label for label in tail.split(".") if label]) < 2
 
 
 class HostGuard:
@@ -51,13 +66,11 @@ class HostGuard:
 
     Without it, a web page can rebind its own domain to 127.0.0.1 and drive the server. The check runs on a
     loopback-bound server, and on any server once ``OPTICS_ALLOWED_HOSTS`` is set, such as one in a container
-    published on the host's loopback.
+    published on the host's loopback. The variable is read on each request, as the token is.
     """
 
-    def __init__(self, app: Any, hosts: list[str]) -> None:
+    def __init__(self, app: Any) -> None:
         self.app = app
-        # Patterns such as ``*.example.com``, read as fastmcp reads them, so one value means the same on both servers.
-        self.hosts = frozenset(_hostname(host) for host in hosts)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] == "http" and self._refuses(scope):
@@ -65,13 +78,14 @@ class HostGuard:
             return
         await self.app(scope, receive, send)
 
-    def _refuses(self, scope: Any) -> bool:
+    @staticmethod
+    def _refuses(scope: Any) -> bool:
         host = Headers(scope=scope).get("host", "")
         if is_loopback(host):
             return False
-        if self.hosts:
+        if hosts := allowed_hosts():
             name = _hostname(host.strip()).lower()
-            return not any(fnmatchcase(name, pattern) for pattern in self.hosts)
+            return not any(fnmatchcase(name, _hostname(pattern)) for pattern in hosts)
         server = scope.get("server")
         return bool(server) and is_loopback(str(server[0]))
 
@@ -106,15 +120,16 @@ class TokenGuard:
         return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
 
 
-def http_guards(open_paths: frozenset[str] = OPEN_PATHS) -> list[Middleware]:
+def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
     """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
+    allowed_hosts()  # a bad value stops the server at startup, not at its first request
     origins = cors_origins()
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
-        expose_headers=["mcp-session-id"],  # a browser MCP client reads its session from it
+        expose_headers=expose_headers,
     )] if origins else []
     # The token runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
-    return [Middleware(HostGuard, hosts=allowed_hosts()), *cors, Middleware(TokenGuard, open_paths=open_paths)]
+    return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths)]
 
 
 def add_http_guards(app: Any) -> None:
@@ -124,9 +139,16 @@ def add_http_guards(app: Any) -> None:
 
 
 def warn_if_exposed(server: str, host: str) -> None:
-    """Warn that a server bound beyond loopback has no authentication of its own."""
-    if not is_loopback(host):
+    """Warn that a server bound beyond loopback has no authentication, or sends its token over plain HTTP."""
+    if is_loopback(host):
+        return
+    if api_token():
         internal_logger.warning(
-            "%s listens on %s with no authentication: anyone who can reach it can drive its devices "
-            "and browsers. Put it behind an authenticating gateway or a network policy.", server, host,
+            "%s listens on %s over plain HTTP, so the API token travels in clear text. Reach it through TLS "
+            "(a reverse proxy) or an encrypted tunnel.", server, host,
         )
+        return
+    internal_logger.warning(
+        "%s listens on %s with no authentication: anyone who can reach it can drive its devices "
+        "and browsers. Put it behind an authenticating gateway or a network policy.", server, host,
+    )
