@@ -1,10 +1,16 @@
+import json
+import sqlite3
 import tempfile
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
+from optics_framework.common import session_store
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.session_manager import SessionManager
+from optics_framework.common.session_transfer import MoveSession, TransferError
 
 
 def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch):
@@ -21,3 +27,40 @@ def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch
     session_id = manager.create_session(Config(execution_output_path=output), None, None, None, None)
     manager.terminate_session(session_id)
     assert sorted(path.name for path in (tmp_path / "output").glob("junit_output*.xml")) == ["junit_output.xml"]
+
+
+def test_an_older_store_keeps_its_events_and_releases_expired_holders(monkeypatch, tmp_path):
+    sid, destination = str(uuid4()), uuid4()
+    path = tmp_path / "sessions.db "
+    endpoint = "http://user:password@grid.test:4444"
+    state = {"variables": {}, "secrets": [], "modules": None, "apis": None, "popup_rules": [], "templates": {},
+             "driver": {"name": "selenium", "params": {"reattach_handle": "browser"}, "endpoint": endpoint},
+             "pinned_to": None, "pending_events": [{"message": "old"}]}
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, recipe TEXT, state TEXT, version INTEGER, owner TEXT, lease_until REAL)")
+        db.execute("INSERT INTO sessions VALUES (?, '{}', ?, 1, NULL, 0)", (sid, json.dumps(state)))
+    monkeypatch.setenv(session_store.ENV_SESSION_STORE, str(path))
+    monkeypatch.setattr(session_store, "MAX_PENDING_EVENTS", 3)
+    store = session_store.store_from_env()
+    snap = store.export(sid)
+    assert snap.state.pending_events == [{"message": "old"}]
+    assert endpoint not in snap.state.driver.endpoint
+    assert store.take(sid, "command")[0] is session_store.Take.TAKEN
+    store.open_stream(sid, "subscriber")
+    assert store.next_event(sid, "subscriber") == {"message": "old"}
+    for number in range(5):
+        store.append_event(sid, "command", {"number": number})
+    store.give_back(sid, "command", None)
+    with pytest.raises(TransferError, match="request or stream"):
+        store.export(sid)
+    store.take(sid, "command")
+    expired = session_store.time.time() + store.lease_s + 1
+    monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: expired))
+    snap = store.export(sid)
+    assert snap.state.pending_events == [{"number": 2}, {"number": 3}, {"number": 4}]
+    assert not store.renew(sid, "command")
+    assert not store.renew_stream("subscriber")
+    move = MoveSession(destination=destination, digest=snap.digest())
+    ticket = store.depart(sid, move)
+    assert store.depart(sid, move) == ticket
+    assert not store.exists(sid)

@@ -792,6 +792,7 @@ class Appium(DriverInterface):
             capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
             if not isinstance(capabilities, dict):
                 return
+            driver._optics_reported_capabilities = capabilities
             live = {name.removeprefix("appium:") for name in capabilities}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
             capabilities = {**configured, **capabilities}
@@ -838,6 +839,7 @@ class Appium(DriverInterface):
                 target_session_id: str,
                 client_config: Optional[AppiumClientConfig] = None,
             ) -> None:
+                self._optics_reported_capabilities: dict[str, Any] = {}
                 self._target_session_id = target_session_id
                 super().__init__(
                     command_executor=command_executor,
@@ -2301,7 +2303,10 @@ class Appium(DriverInterface):
     REATTACH_HANDLE = "reattach_handle"
 
     def session_location(self) -> tuple[str | None, str | None]:
-        caps = self._session_capabilities()
+        # Attached clients merge config into capabilities for keywords. Only the backend can attest its identity.
+        caps = getattr(self.driver, "_optics_reported_capabilities", None)
+        if caps is None:
+            caps = getattr(self.driver, "capabilities", None) or {}
         device = caps.get("appium:udid") or caps.get("udid") or caps.get("deviceUDID")
         return self.appium_server_url, str(device) if device else None
 

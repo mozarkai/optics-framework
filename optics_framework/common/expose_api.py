@@ -19,11 +19,11 @@ from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from fastapi.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
-from anyio import CancelScope
+from anyio import CancelScope, create_task_group
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, SessionParts, Session
-from optics_framework.common.session_store import InMemorySessionStore, SessionStore, store_from_env
+from optics_framework.common.session_store import ENV_TRANSFER_KEY, InMemorySessionStore, SessionStore, store_from_env
 from optics_framework.common.session_transfer import ExportedSession, MoveSession, SessionTransfer, TransferError
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
@@ -90,13 +90,9 @@ STATUS_RUNNING = "RUNNING"
 STATUS_SUCCESS = "SUCCESS"
 STATUS_FAIL = "FAIL"
 STATUS_HEARTBEAT = "HEARTBEAT"
-STATUS_ERROR = "ERROR"
-STATUS_CANCELLED = "CANCELLED"
 KEYWORD_LAUNCH_APP = "launch_app"
-KEYWORD_CLOSE_AND_TERMINATE_APP = "close_and_terminate_app"
 KEY_RESULT = "result"
 EXECUTION_ID_HEARTBEAT = "heartbeat"
-EXECUTION_ID_UNKNOWN = "unknown"
 
 # --- Config / dependency keys ---
 SOURCE_APPIUM = "appium"
@@ -689,7 +685,7 @@ async def create_session(config: SessionConfig):
         _warn_on_start(config)
         defaults = _env_self_heal_defaults()
         parts, normalized = _session_parts(config, defaults)
-        session_id = await asyncio.to_thread(
+        creation = asyncio.create_task(asyncio.to_thread(
             session_manager.create_session,
             parts.config,
             test_cases=None,
@@ -698,7 +694,13 @@ async def create_session(config: SessionConfig):
             apis=parts.apis,
             templates=parts.templates,
             recipe={**config.model_dump(mode="json"), "self_heal_defaults": defaults},
-        )
+        ))
+        try:
+            session_id = await asyncio.shield(creation)
+        except asyncio.CancelledError:
+            with CancelScope(shield=True):
+                await _end_after(None, await creation)
+            raise
         launch: Optional[asyncio.Future] = None
         try:
             reconfigure_logging(parts.config)
@@ -717,7 +719,8 @@ async def create_session(config: SessionConfig):
             driver_session = await asyncio.shield(launch)
         except BaseException:
             # The caller never gets this id, so nothing else can end the session.
-            await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
+            with CancelScope(shield=True):
+                await _finish_before_release(_end_after(launch, session_id))
             raise
         return SessionResponse(
             session_id=session_id,
@@ -803,9 +806,15 @@ def _decode_template_base64(value: str) -> bytes:
 
 
 def _write_bytes_to_path(path: str, data: bytes) -> None:
-    """Write bytes to a file (sync). Use via asyncio.to_thread in async code."""
-    with open(path, "wb") as f:
-        f.write(data)
+    """Replace the file only after every byte is ready for readers on other threads."""
+    staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)
+    try:
+        with staged:
+            staged.write(data)
+        os.replace(staged.name, path)
+    finally:
+        if os.path.exists(staged.name):
+            os.unlink(staged.name)
 
 
 def _safe_template_filename(name: str) -> str:
@@ -989,7 +998,7 @@ async def _handle_execution_failure(
     e: Exception, session: Session, execution_id: str, keyword: str
 ) -> None:
     """Put FAIL event and raise HTTPException. Never returns."""
-    await session.event_queue.put(ExecutionEvent(
+    await session_manager.publish_event(session, ExecutionEvent(
         execution_id=execution_id,
         status=STATUS_FAIL,
         message=f"{keyword}: {plain(e)}"
@@ -1029,7 +1038,7 @@ async def _execute_in(session: Session, session_id: str, request: ExecuteRequest
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
     try:
-        await session.event_queue.put(ExecutionEvent(
+        await session_manager.publish_event(session, ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_RUNNING,
             message=f"Starting keyword: {request.keyword}"
@@ -1049,7 +1058,7 @@ async def _execute_in(session: Session, session_id: str, request: ExecuteRequest
             engine, session_id, request.keyword, request.params, method
         )
 
-        await session.event_queue.put(ExecutionEvent(
+        await session_manager.publish_event(session, ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
             message=f"Keyword {request.keyword} executed successfully"
@@ -1349,7 +1358,7 @@ async def screen_elements(session_id: str):
     return await run_keyword_endpoint(session_id, "get_screen_elements")
 
 class SessionStream(Response):
-    """Hold the lease until SSE finishes, including cancellation before the first event."""
+    """Track a subscriber independently of the worker executing driver commands."""
 
     media_type = "text/event-stream"
 
@@ -1359,8 +1368,34 @@ class SessionStream(Response):
         self.events = events
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        async with _held(self.session_id) as session:
-            await EventSourceResponse(self.events(session))(scope, receive, send)
+        sid = self.session_id
+        shared = session_manager.shared
+        token = uuid.uuid4().hex
+        response = EventSourceResponse(self.events(sid, token))
+        if shared is None:
+            if not session_manager.is_open(sid):
+                raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+            await response(scope, receive, send)
+            return
+
+        store = shared.store
+        try:
+            await _finish_before_release(asyncio.to_thread(store.open_stream, sid, token))
+            async with create_task_group() as group:
+                group.start_soon(self._renew, store, token, group.cancel_scope)
+                await response(scope, receive, send)
+                group.cancel_scope.cancel()
+        finally:
+            with CancelScope(shield=True):
+                await asyncio.to_thread(store.close_stream, token)
+
+    @staticmethod
+    async def _renew(store: SessionStore, token: str, scope: CancelScope):
+        while True:
+            await asyncio.sleep(store.lease_s / 3)
+            if not await asyncio.to_thread(store.renew_stream, token):
+                scope.cancel()
+                return
 
 
 @app.get(
@@ -1387,8 +1422,11 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
+    # Report a pinned or unreachable driver before sending the SSE response headers.
+    async with _held(session_id):
+        pass
     interval_seconds = max(0.5, interval_ms / 1000.0)
-    return SessionStream(session_id, lambda session: workspace_generator(session, interval_seconds, include_source, filter_config))
+    return SessionStream(session_id, lambda sid, _: workspace_generator(sid, interval_seconds, include_source, filter_config))
 
 
 @app.get("/v1/keywords", response_model=List[KeywordInfo])
@@ -1476,7 +1514,7 @@ def _compute_workspace_hash(workspace_data: Dict[str, Any]) -> str:
     return hashlib.sha256(hash_str.encode()).hexdigest()
 
 async def workspace_generator(
-    session: Session,
+    session_id: str,
     interval_seconds: float,
     include_source: bool = False,
     filter_config: Optional[List[str]] = None
@@ -1491,103 +1529,69 @@ async def workspace_generator(
 
     while True:
         try:
-            # Check if session still exists
-            if not await asyncio.to_thread(session_manager.is_open, session.session_id):
-                internal_logger.warning(f"Session {session.session_id} no longer exists, ending workspace stream")
-                break
-
-            # Gather workspace data
-            workspace_data = await _finish_before_release(_gather_workspace_data(session, include_source, filter_config))
-
-            # Compute hash for change detection
-            current_hash = _compute_workspace_hash(workspace_data)
-            last_hash = session.workspace_hash
-
-            # Only emit if data changed
-            if first_frame or current_hash != last_hash:
-                first_frame = False
+            async with _held(session_id) as session:
+                workspace_data = await _finish_before_release(_gather_workspace_data(session, include_source, filter_config))
+                current_hash = _compute_workspace_hash(workspace_data)
+                changed = first_frame or current_hash != session.workspace_hash
                 session.workspace_hash = current_hash
-                internal_logger.debug(f"Workspace data changed for session {session.session_id}, emitting update")
+
+            now = asyncio.get_running_loop().time()
+            if changed:
+                first_frame = False
                 yield {KEY_DATA: json.dumps(workspace_data)}
-                last_heartbeat = asyncio.get_event_loop().time()
-            else:
-                # No change, check if we need to send heartbeat
-                now = asyncio.get_event_loop().time()
-                if now - last_heartbeat >= HEARTBEAT_INTERVAL:
-                    internal_logger.debug(f"Heartbeat for workspace stream session {session.session_id}")
-                    yield {KEY_DATA: json.dumps({KEY_TYPE: WORKSPACE_TYPE_HEARTBEAT, KEY_TIMESTAMP: now})}
-                    last_heartbeat = now
-
-            # Wait for next interval
-            await asyncio.sleep(interval_seconds)
-
-        except asyncio.CancelledError:
-            internal_logger.warning(f"Workspace stream cancelled for session {session.session_id}")
-            raise
-        except Exception as e:
-            internal_logger.error(f"Error in workspace stream for session {session.session_id}: {e}")
+                last_heartbeat = now
+            elif now - last_heartbeat >= HEARTBEAT_INTERVAL:
+                yield {KEY_DATA: json.dumps({KEY_TYPE: WORKSPACE_TYPE_HEARTBEAT, KEY_TIMESTAMP: now})}
+                last_heartbeat = now
+        except Exception as exc:
+            if isinstance(exc, HTTPException) and exc.status_code == 404:
+                return
+            internal_logger.error("Error in workspace stream for session %s: %s", session_id, exc)
             yield {KEY_DATA: json.dumps({
-                KEY_TYPE: WORKSPACE_TYPE_ERROR,
-                KEY_MESSAGE: plain(e),
-                KEY_SCREENSHOT: "",
-                KEY_ELEMENTS: [],
-                KEY_SCREENSHOT_FAILED: True
+                KEY_TYPE: WORKSPACE_TYPE_ERROR, KEY_MESSAGE: plain(exc), KEY_SCREENSHOT: "",
+                KEY_ELEMENTS: [], KEY_SCREENSHOT_FAILED: True,
             })}
-            # Wait before retrying to avoid tight error loops
-            await asyncio.sleep(interval_seconds)
+        await asyncio.sleep(interval_seconds)
 
-async def event_generator(session: Session):
-    """
-    Generator for streaming execution events and heartbeats for a session.
-    Yields events as SSE data.
-    """
-    HEARTBEAT_INTERVAL = 15  # seconds
-    while session_manager.get_session(session.session_id) is session:
+
+async def _next_stream_event(sid: str, token: str, timeout: float) -> dict | None:
+    shared = session_manager.shared
+    if shared is None:
+        session = session_manager.get_session(sid)
+        if session is None:
+            raise TransferError(404, SESSION_NOT_FOUND)
         try:
-            try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
-                internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
-                yield {KEY_DATA: json.dumps(event)}
-            except asyncio.TimeoutError:
-                # Send heartbeat if no event in interval
-                internal_logger.debug(f"Heartbeat for session {session.session_id}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_HEARTBEAT,
-                    status=STATUS_HEARTBEAT,
-                    message="No new event, sending heartbeat"
-                ).model_dump())}
-            except Exception as exc:
-                internal_logger.error(f"Unexpected error while waiting for event: {exc}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_UNKNOWN,
-                    status=STATUS_ERROR,
-                    message=f"Unexpected error while waiting for event: {exc}"
-                ).model_dump())}
-                break
-        except AttributeError as attr_err:
-            internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"AttributeError: {attr_err}"
-            ).model_dump())}
-            break
-        except asyncio.CancelledError as cancel_err:
-            internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_CANCELLED,
-                message=f"Event streaming cancelled: {cancel_err}"
-            ).model_dump())}
-            raise
-        except Exception as e:
-            internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"Event streaming failed: {e}"
-            ).model_dump())}
-            break
+            return await asyncio.wait_for(session.event_queue.get(), timeout)
+        except asyncio.TimeoutError:
+            return None
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        event = await asyncio.to_thread(shared.store.next_event, sid, token)
+        if event is not None:
+            return event
+        await asyncio.sleep(0.1)
+    return None
+
+
+async def event_generator(sid: str, token: str):
+    """Consume each pending event once across subscribers, including events from other workers."""
+    while True:
+        try:
+            event = await _next_stream_event(sid, token, 15)
+        except TransferError:
+            return
+        except Exception as exc:
+            internal_logger.error("Error in execution stream for session %s: %s", sid, exc)
+            yield {KEY_DATA: json.dumps(ExecutionEvent(execution_id="unknown", status="ERROR",
+                                                      message="Could not read execution events").model_dump())}
+            return
+        if event is None:
+            event = ExecutionEvent(execution_id=EXECUTION_ID_HEARTBEAT, status=STATUS_HEARTBEAT,
+                                   message="No new event, sending heartbeat").model_dump()
+        yield {KEY_DATA: json.dumps(event)}
+
 
 @app.delete(
     "/v1/sessions/{session_id}/stop",
@@ -1601,17 +1605,12 @@ async def delete_session(session_id: str):
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
-    kill_request = ExecuteRequest(
-        mode=MODE_KEYWORD,
-        keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
-        params=[]
-    )
-    async with _held(session_id):
-        try:
-            await execute_keyword(session_id, kill_request)
-        except Exception as e:
-            internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
-        session_manager.terminate_session(session_id)
+    try:
+        stopped = await _finish_before_release(session_manager.stop(session_id))
+    except OpticsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.to_payload(include_status=True)) from exc
+    if not stopped:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
 
@@ -1623,7 +1622,7 @@ def _transfer_store() -> SessionStore:
 
 
 def _transfer_key() -> bytes:
-    key = os.environ.get("OPTICS_SESSION_TRANSFER_KEY", "").encode()
+    key = os.environ.get(ENV_TRANSFER_KEY, "").encode()
     if not api_token() or not key:
         raise TransferError(403, "Cross-store transfers require OPTICS_API_TOKEN and OPTICS_SESSION_TRANSFER_KEY.")
     return key
@@ -1639,7 +1638,15 @@ async def session_store_info():
 async def export_session(session_id: str, response: Response):
     """Snapshot an idle session. Its source still owns the session until migrate succeeds."""
     _transfer_key()
-    snapshot = await asyncio.to_thread(_transfer_store().export, session_id)
+    store = _transfer_store()
+    snapshot = await asyncio.to_thread(store.export, session_id)
+    binding = snapshot.state.driver
+    if binding and (binding.endpoint or "").startswith("store-sha256:"):
+        # The operator enabled transfers after the session started. Verify the local binding
+        # before checkpointing it with the key the destination shares.
+        async with _held(session_id):
+            pass
+        snapshot = await asyncio.to_thread(store.export, session_id)
     response.headers["Cache-Control"] = "no-store"
     return ExportedSession(snapshot=snapshot, digest=await asyncio.to_thread(snapshot.digest))
 
