@@ -127,7 +127,9 @@ class Runner:
             if hasattr(driver, attr)
         )
 
-    def _capture_end_of_run_artifacts(self) -> Event | None:
+    def _capture_end_of_run_artifacts(
+        self, save_source: Callable[[str, Optional[str], str], None] | None = None,
+    ) -> Event | None:
         if not self._screen_readable():
             internal_logger.debug(
                 "End-of-run artifact capture skipped: driver session unavailable."
@@ -138,7 +140,9 @@ class Runner:
             strategy_manager = self._strategy_manager()
             if config.capture_dir is not None:
                 self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
-            page_source, timestamp, source = self._save_end_of_run_pagesource(strategy_manager, config.capture_dir)
+            page_source, timestamp, source = self._read_final_page_source(strategy_manager)
+            if save_source is not None and page_source is not None and config.capture_dir is not None:
+                save_source(page_source, timestamp, config.capture_dir)
             return self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path, source)
         except Exception as e:
             internal_logger.warning("End-of-run artifact capture failed: %s", e)
@@ -158,24 +162,18 @@ class Runner:
         except Exception as e:
             internal_logger.warning("End-of-run screenshot skipped: %s", e)
 
-    def _save_end_of_run_pagesource(
-        self, strategy_manager: StrategyManager, output_dir: str | None
+    def _read_final_page_source(
+        self, strategy_manager: StrategyManager,
     ) -> tuple[Optional[str], Optional[str], Optional[ElementSourceInterface]]:
-        """The final page source for error detection, saved masked only when captures are on."""
+        """Read the final page source for error detection."""
         if not strategy_manager.pagesource_strategies:
             return None, None, None
         try:
             (page_source, timestamp), source = strategy_manager.capture_pagesource_from()
+            return page_source, timestamp, source
         except Exception as e:
             internal_logger.warning("End-of-run page source capture skipped: %s", e)
             return None, None, None
-        if output_dir is not None:
-            save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
-            try:
-                save(mask_secrets(page_source), timestamp, output_dir)
-            except OSError as e:
-                internal_logger.warning("End-of-run page source could not be saved: %s", e)
-        return page_source, timestamp, source
 
     def _run_end_of_run_detection(
         self, page_source: Optional[str], timestamp: Optional[str], output_dir: str, source: Optional[ElementSourceInterface]
@@ -1178,9 +1176,17 @@ class TestRunner(Runner):
         self.result_printer.stop_live()
 
     async def _publish_final_screen(self) -> None:
-        event = self._capture_end_of_run_artifacts()
+        event = self._capture_end_of_run_artifacts(self._save_final_page_source)
         if event is not None:
             await queue_event(event, self.event_manager)
+
+    @staticmethod
+    def _save_final_page_source(page_source: str, timestamp: Optional[str], output_dir: str) -> None:
+        save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
+        try:
+            save(mask_secrets(page_source), timestamp, output_dir)
+        except OSError as error:
+            internal_logger.warning("End-of-run page source could not be saved: %s", error)
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
         node.state = State.SKIPPED

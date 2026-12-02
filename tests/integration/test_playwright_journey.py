@@ -164,7 +164,7 @@ def test_final_screen_error_detection_ignores_hidden_web_text(tmp_path, show_err
 
 
 @pytest.mark.parametrize(("close_browser", "blocked_source"), [(True, False), (False, False), (True, True)])
-def test_pytest_runner_reports_errors_on_the_final_screen(tmp_path, close_browser, blocked_source):
+def test_runner_reports_errors_on_the_final_screen(tmp_path, close_browser, blocked_source):
     page = tmp_path / "error.html"
     page.write_text("<h1>Session expired</h1>", encoding="utf-8")
     project = _project(tmp_path, [f"Launch App,{page.as_uri()}", "Assert Presence,Session expired,2"])
@@ -183,8 +183,9 @@ def test_pytest_runner_reports_errors_on_the_final_screen(tmp_path, close_browse
     if blocked_source:
         (output / "page_sources_log.html").mkdir(parents=True)
 
+    runner_args = [] if blocked_source else ["--runner", "pytest"]
     result = subprocess.run(
-        [sys.executable, "-m", "optics_framework.helper.cli", "execute", project, "--runner", "pytest"],
+        [sys.executable, "-m", "optics_framework.helper.cli", "execute", project, *runner_args],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
     )
 
@@ -194,6 +195,8 @@ def test_pytest_runner_reports_errors_on_the_final_screen(tmp_path, close_browse
     assert [failure.get("code") for failure in detections] == ["EXPIRED"]
     assert len(list(output.glob("*-end_of_run.jpg"))) == 1
     assert len(list(output.glob("detected_errors_*.json"))) == 1
+    if not blocked_source:
+        assert not (output / "page_sources_log.html").exists()
 
 
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
