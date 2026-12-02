@@ -113,6 +113,40 @@ class TestResolveParams:
     def test_unknown_method_keeps_name_value_as_kwarg(self):
         assert _resolve("pytest", ["mode=fast"], {}, "custom_widget_tap") == ["mode='fast'"]
 
+    @pytest.mark.parametrize(
+        ("generator", "positional", "named"),
+        [
+            (
+                PytestGenerator,
+                "optics.get_interactive_elements('all', 'False', 'False')",
+                "optics.get_interactive_elements('all', 'False', scale_bounds='False')",
+            ),
+            (
+                RobotGenerator,
+                "Get Interactive Elements    all    False    False",
+                "Get Interactive Elements    all    False    scale_bounds=False",
+            ),
+        ],
+    )
+    def test_interactive_elements_scale_bounds_generation(self, generator, positional, named):
+        code = generator().generate(
+            {"Case": ["Elements"]},
+            {
+                "Elements": [
+                    ("Get Interactive Elements", ["all", "False", "False"]),
+                    (
+                        "Get Interactive Elements",
+                        ["all", "False", "scale_bounds=False"],
+                    ),
+                ]
+            },
+            {},
+            {},
+        )
+
+        assert positional in code
+        assert named in code
+
 
 def _generated_output(folder: Path, framework: str) -> str:
     ext = "py" if framework == "pytest" else "robot"

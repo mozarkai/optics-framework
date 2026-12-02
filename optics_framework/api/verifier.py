@@ -564,7 +564,7 @@ class Verifier:
         :return: A list of interactive elements.
         """
         compact = utils.to_bool(compact)
-        scale_bounds = utils.to_bool(scale_bounds)
+        scale_bounds = utils.to_bool(scale_bounds, default=True)
         screenshot_np = (
             self._safe_capture_screenshot_np()
             if scale_bounds and self._bounds_need_screenshot()

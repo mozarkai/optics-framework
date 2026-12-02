@@ -1,7 +1,8 @@
 """Measure the scaling-only I/O in Verifier.get_interactive_elements.
 
-Run from the repository root, once with each ``--scale-bounds`` value. The fake
-Appium source models screenshot round-trip latency without requiring a device.
+Run ``python -m benchmarks.interactive_elements`` from the repository root,
+once with each ``--scale-bounds`` value. The fake Appium source models screenshot
+round-trip latency without requiring a device.
 """
 
 import argparse
