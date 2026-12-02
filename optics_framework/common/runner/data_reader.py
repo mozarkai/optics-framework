@@ -5,7 +5,7 @@ import re
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache
-from typing import Iterable, Optional, Dict, Set, List, Tuple, cast
+from typing import Iterable, Iterator, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -322,9 +322,24 @@ def _overflow_names(header: list[str], count: int) -> list[str]:
     return names
 
 
-def csv_rows(lines: Iterable[str]) -> list:
+_CSV_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _reject_control_chars(lines: Iterable[str], source: str = "<csv>") -> Iterator[str]:
+    for line_no, line in enumerate(lines, 1):
+        match = _CSV_CONTROL_CHARS.search(line)
+        if match is not None:
+            code = ord(match.group())
+            raise OpticsError(
+                Code.E0501,
+                message=f"Invalid CSV '{source}' at line {line_no}: unexpected control character (0x{code:02x}).",
+            )
+        yield line
+
+
+def csv_rows(lines: Iterable[str], source: str = "<csv>") -> list:
     """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column."""
-    reader = csv.reader(lines)
+    reader = csv.reader(_reject_control_chars(lines, source))
     header = [h.strip().lower() for h in next(reader, [])]
     rows = []
     for cells in reader:
@@ -395,7 +410,7 @@ class CSVDataReader(DataReader):
         :rtype: list
         """
         with open(file_path, "r", encoding="utf-8-sig") as f:
-            return csv_rows(f)
+            return csv_rows(f, source=file_path)
 
     def read_test_cases(self, file_path: str) -> dict:
         """

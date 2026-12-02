@@ -108,7 +108,7 @@ def discover_templates(project_path: str) -> TemplateData:
     return template_data
 
 
-def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
+def find_files(folder_path: str, *, strict_yaml: bool = True) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
     """
     Recursively search for CSV and YAML files under `folder_path` and categorize them by content.
 
@@ -126,7 +126,7 @@ def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[
 
             # Only consider common file extensions
             if lname.endswith((".yml", ".yaml")):
-                config_obj = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
+                config_obj = _process_yaml_file(file_path, file_collections, config_obj, folder_path, strict_yaml=strict_yaml)
             elif lname.endswith(".csv"):
                 _process_csv_file(file_path, file_collections)
 
@@ -171,15 +171,17 @@ def _initialize_file_collections():
 
 
 def _process_yaml_file(
-    file_path: str, file_collections: dict, current_config: Config | None, folder_path: str
+    file_path: str, file_collections: dict, current_config: Config | None, folder_path: str, *, strict_yaml: bool = True
 ) -> Config | None:
     """Process a YAML file for config detection and content categorization."""
-    config_obj = _try_load_config_from_yaml(file_path, current_config, folder_path)
-    _categorize_file_by_content(file_path, file_collections)
+    config_obj = _try_load_config_from_yaml(file_path, current_config, folder_path, strict_yaml=strict_yaml)
+    _categorize_file_by_content(file_path, file_collections, strict_yaml=strict_yaml)
     return config_obj
 
 
-def _try_load_config_from_yaml(file_path: str, current_config: Config | None, folder_path: str) -> Config | None:
+def _try_load_config_from_yaml(
+    file_path: str, current_config: Config | None, folder_path: str, *, strict_yaml: bool = True
+) -> Config | None:
     """Attempt to load configuration from YAML file."""
     try:
         yaml_data = load_project_yaml(file_path) or {}
@@ -190,10 +192,20 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
 
         return current_config
     except OpticsError as e:
+        if not strict_yaml:
+            internal_logger.warning(f"Skipping invalid YAML {file_path}: {e}")
+            return current_config
         abort_with_panel([e.message, "", f"Fix it in {file_path}, then re-run."], e.code.value)
-    except Exception as e:
-        internal_logger.error(f"Failed to load config from {file_path}: {e}")
-        return current_config
+    except (yaml.YAMLError, RecursionError) as e:
+        if not strict_yaml:
+            internal_logger.warning(f"Skipping malformed YAML {file_path}: {e}")
+            return current_config
+        abort_with_panel([f"Invalid YAML in {file_path}: {e}", "", f"Fix it in {file_path}, then re-run."], Code.E0501.value)
+    except (OSError, UnicodeDecodeError) as e:
+        if not strict_yaml:
+            internal_logger.warning(f"Skipping unreadable YAML {file_path}: {e}")
+            return current_config
+        abort_with_panel([f"Cannot read {file_path}: {e}", "", f"Check permissions or encoding on {file_path}, then re-run."], Code.E0501.value)
 
 
 def _is_config_file(yaml_data: dict) -> bool:
@@ -211,9 +223,9 @@ def _process_csv_file(file_path: str, file_collections: dict):
         abort_with_panel([e.message, "", f"Fix it in {file_path}, then re-run."], e.code.value)
 
 
-def _categorize_file_by_content(file_path: str, file_collections: dict):
+def _categorize_file_by_content(file_path: str, file_collections: dict, *, strict_yaml: bool = True):
     """Categorize a file based on its content type."""
-    content_type = identify_file_content(file_path)
+    content_type = identify_file_content(file_path, strict_yaml=strict_yaml)
 
     if "test_cases" in content_type:
         file_collections['test_case'].append(file_path)
@@ -290,7 +302,7 @@ def _normalize_yaml_keys(data: Dict) -> Set[str]:
     return {str(k).strip().lower() for k in data.keys()}
 
 
-def identify_file_content(file_path: str) -> Set[str]:
+def identify_file_content(file_path: str, *, strict_yaml: bool = True) -> Set[str]:
     """
     Identify the content type of a file based on its headers (CSV) or keys (YAML).
 
@@ -301,9 +313,21 @@ def identify_file_content(file_path: str) -> Set[str]:
         return _identify_csv_content(read_csv_headers(file_path))
     try:
         return _identify_yaml_content(load_project_yaml(file_path) or {})
-    except Exception as e:
-        internal_logger.exception(f"Error reading {file_path}: {e}")
-        return set()
+    except OpticsError as e:
+        if not strict_yaml:
+            internal_logger.warning(f"Skipping invalid YAML {file_path}: {e}")
+            return set()
+        raise
+    except (yaml.YAMLError, RecursionError) as e:
+        if not strict_yaml:
+            internal_logger.warning(f"Skipping malformed YAML {file_path}: {e}")
+            return set()
+        raise OpticsError(Code.E0501, message=f"Invalid YAML in {file_path}", cause=e) from e
+    except (OSError, UnicodeDecodeError) as e:
+        if not strict_yaml:
+            internal_logger.warning(f"Skipping unreadable YAML {file_path}: {e}")
+            return set()
+        raise OpticsError(Code.E0501, message=f"Cannot read {file_path}", cause=e) from e
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
@@ -315,7 +339,14 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
     """
     try:
         with open(file_path, "r", encoding="utf-8-sig") as f:
-            header = f.readline().strip().split(",")
+            first_line = f.readline()
+            for ch in first_line:
+                if ord(ch) < 0x20 and ch not in ("\t", "\n", "\r"):
+                    raise OpticsError(
+                        Code.E0501,
+                        message=f"Invalid CSV '{file_path}' at line 1: unexpected control character (0x{ord(ch):02x}).",
+                    )
+            header = first_line.strip().split(",")
             return {h.strip().lower() for h in header}
     except (OSError, UnicodeDecodeError) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")

@@ -11,9 +11,11 @@ from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
 import json
+import yaml
 
 from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
@@ -534,13 +536,18 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
         data = load_project_yaml(file_path) or {}
         if os.path.basename(file_path) == "config.yaml":
             return "yaml", "config"
+        if not isinstance(data, Mapping):
+            return None
         if TestCaseKey in data:
             return "yaml", "test_cases"
         if "Modules" in data:
             return "yaml", "modules"
         if "Elements" in data:
             return "yaml", "elements"
-    except Exception as e:
+    except (yaml.YAMLError, RecursionError, OpticsError, UnicodeDecodeError) as e:
+        logger.exception(f"Error parsing YAML {file_path}: {e}")
+        raise OpticsError(Code.E0501, message=f"Invalid YAML in {file_path}", cause=e) from e
+    except OSError as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
     return None
 
