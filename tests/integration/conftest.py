@@ -25,10 +25,14 @@ def server_url():
     )
     try:
         for _ in range(50):
+            if server.poll() is not None:
+                pytest.skip(f"chromedriver exited with code {server.returncode} before it opened port {port}")
             with socket.socket() as ready:
                 if ready.connect_ex(("127.0.0.1", port)) == 0:
                     break
             time.sleep(0.2)
+        else:
+            pytest.skip(f"chromedriver did not open port {port} within 10 s")
         yield f"http://127.0.0.1:{port}/wd/hub"
     finally:
         server.kill()
