@@ -10,9 +10,12 @@ from pathlib import Path
 import pytest
 
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler
+from optics_framework.common.error import OpticsError
 from optics_framework.common.events import EntityType, Event, EventStatus
+from optics_framework.common.logging_config import register_config_secret
 from optics_framework.helper.execute import find_files
 from optics_framework.helper.generate import _detect_yaml_type
+from optics_framework.helper.live import LiveController
 
 
 _DRIVER_FREE_YAML = """\
@@ -220,3 +223,50 @@ def test_live_tolerant_discovery_and_scalar_yaml_handling(tmp_path: Path) -> Non
     _tcs, mods, _els, _apis, _errs, cfg = find_files(str(tmp_path), strict_yaml=False)
     assert cfg is not None
     assert mods == []
+
+
+def test_junit_masks_secret_revealed_by_sanitization(tmp_path: Path) -> None:
+    """Bug 3 (#1252): Re-masking after XML sanitization catches secrets split by illegal control chars."""
+    secret = "CANARY_SPLIT_SECRET_987"
+    register_config_secret("api_key", secret)
+    xml_path = tmp_path / "junit_masked.xml"
+    handler = JUnitEventHandler(output_path=xml_path)
+    split_msg = "leaked CANARY_SPLIT\x01_SECRET_987 here"
+    asyncio.run(handler.on_event(Event(
+        entity_type=EntityType.TEST_CASE,
+        entity_id="tc1",
+        name="TC_mask",
+        status=EventStatus.RUNNING,
+        message="start",
+        extra={"session_id": "s1"},
+    )))
+    asyncio.run(handler.on_event(Event(
+        entity_type=EntityType.TEST_CASE,
+        entity_id="tc1",
+        name="TC_mask",
+        status=EventStatus.FAIL,
+        message=split_msg,
+        extra={"session_id": "s1"},
+    )))
+    handler.close()
+
+    raw = xml_path.read_text(encoding="utf-8")
+    assert secret not in raw
+    assert "****" in raw
+
+
+def test_live_save_aborts_before_writing_csvs_when_elements_discovery_fails(tmp_path: Path) -> None:
+    """Live save resolves elements CSV before appending modules.csv or test_cases.csv."""
+    (tmp_path / "bad.csv").write_bytes(b"col1\x00,col2\n")
+    ctrl = LiveController.__new__(LiveController)
+    ctrl.folder_path = str(tmp_path)
+    ctrl.recorded = [("Sleep", ["1"])]
+    ctrl._artifacts_dir = str(tmp_path / "missing_artifacts")
+    ctrl._agent_elements = {}
+    ctrl.ensure_elements_loaded = lambda: None
+
+    with pytest.raises(OpticsError):
+        ctrl.save("TC1", "Mod1")
+
+    assert not (tmp_path / "modules" / "modules.csv").exists()
+    assert not (tmp_path / "test_cases" / "test_cases.csv").exists()

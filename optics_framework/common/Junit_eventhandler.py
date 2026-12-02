@@ -393,6 +393,7 @@ class JUnitEventHandler(EventSubscriber):
 
             _mask_tree(self.testsuites)
             _sanitize_xml_tree(self.testsuites)
+            _mask_tree(self.testsuites)
             # Convert ElementTree to string
             rough_string = ET.tostring(self.testsuites, encoding="utf-8")   #nosec B318
             reparsed = xml.dom.minidom.parseString(rough_string) #nosec B318
