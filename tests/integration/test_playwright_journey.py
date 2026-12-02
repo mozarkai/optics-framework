@@ -633,3 +633,152 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+def _stop_process(proc: subprocess.Popen, timeout_s: float = 10.0) -> None:
+    """Terminate ``proc`` gracefully, falling back to SIGKILL and reaping if it does not exit."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=timeout_s)
+
+
+def _launch_cdp_chromium(
+    user_data_dir: pathlib.Path, startup_timeout_s: float = 20.0
+) -> tuple[subprocess.Popen, str]:
+    """Start headless Chromium with CDP enabled and return ``(proc, ws_endpoint)`` within ``startup_timeout_s``."""
+    import queue
+    import threading
+    import time
+
+    from playwright.sync_api import sync_playwright
+
+    pw = sync_playwright().start()
+    exe = pw.chromium.executable_path
+    pw.stop()
+    proc = subprocess.Popen(
+        [exe, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={user_data_dir}", "--no-sandbox"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert proc.stdout is not None
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def _drain_stdout() -> None:
+        assert proc.stdout is not None
+        try:
+            for line in iter(proc.stdout.readline, ""):
+                lines.put(line)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=_drain_stdout, daemon=True).start()
+    deadline = time.monotonic() + startup_timeout_s
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            line = lines.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if line is None:
+            break
+        if "DevTools listening on " in line:
+            return proc, line.split("DevTools listening on ", 1)[1].strip()
+    _stop_process(proc)
+    raise RuntimeError("Chromium did not emit a DevTools listening URL within deadline")
+
+
+def test_remote_cdp_session_migrates_and_reattaches_preserving_dom(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+    from optics_framework.common.error import Code
+    from optics_framework.common.session_manager import InMemorySessionStore, SessionManager
+
+    manager = SessionManager(store=InMemorySessionStore(), instance_id="cdp-worker-1")
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    proc, ws_url = _launch_cdp_chromium(tmp_path / "cdp-profile")
+    try:
+        with TestClient(expose_api.app) as client:
+            start = client.post(
+                "/v1/sessions/start",
+                json={
+                    "driver_sources": [
+                        {
+                            "playwright": {
+                                "url": ws_url,
+                                "capabilities": {"protocol": "cdp", "context": "existing"},
+                            }
+                        }
+                    ],
+                    "elements_sources": ["playwright_find_element"],
+                },
+            )
+            assert start.status_code == 200, start.text
+            sid = start.json()["session_id"]
+
+            nav = client.post(
+                f"/v1/sessions/{sid}/action",
+                json={"mode": "keyword", "keyword": "launch_app", "params": [(FIXTURE / "locators.html").as_uri()]},
+            )
+            assert nav.status_code == 200, nav.text
+            pressed = client.post(
+                f"/v1/sessions/{sid}/action",
+                json={"mode": "keyword", "keyword": "press_element", "params": ["Save changes"]},
+            )
+            assert pressed.status_code == 200, pressed.text
+
+            exported = client.post(f"/v1/sessions/{sid}/export")
+            assert exported.status_code == 200
+            payload = exported.json()
+            assert payload["driver_binding"]["driver_type"] == "playwright"
+            assert payload["driver_binding"]["migratable"] is True
+            assert payload["driver_binding"]["capabilities"].get("active_target_id")
+
+            migrated = client.post(f"/v1/sessions/{sid}/migrate")
+            assert migrated.status_code == 200
+            assert migrated.json()["status"] == "detached"
+            assert proc.poll() is None
+
+            reimported = client.post("/v1/sessions/import", json=payload)
+            assert reimported.status_code == 200, reimported.text
+            assert reimported.json()["session_id"] == sid
+
+            status_text = client.post(
+                f"/v1/sessions/{sid}/action",
+                json={"mode": "keyword", "keyword": "get_text", "params": ["css=#status"]},
+            )
+            assert status_text.status_code == 200, status_text.text
+            assert status_text.json()["data"]["result"] == "hit save"
+
+            assert client.post(f"/v1/sessions/{sid}/migrate").status_code == 200
+
+            # Closing the exported tab while leaving a second tab open at the same URL must fail strict target-id reattach.
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as pw:
+                browser = pw.chromium.connect_over_cdp(ws_url)
+                ctx = browser.contexts[0]
+                orig_page = ctx.pages[0]
+                replacement = ctx.new_page()
+                replacement.goto((FIXTURE / "locators.html").as_uri(), wait_until="domcontentloaded")
+                orig_page.close()
+                browser.close()
+
+            wrong_tab_import = client.post("/v1/sessions/import", json=payload)
+            assert wrong_tab_import.status_code == 500
+            assert wrong_tab_import.json()["detail"]["code"] == Code.E0102.value
+
+            _stop_process(proc)
+
+            dead_import = client.post("/v1/sessions/import", json=payload)
+            assert dead_import.status_code == 500
+            assert dead_import.json()["detail"]["code"] == Code.E0102.value
+    finally:
+        manager.terminate_all()
+        _stop_process(proc)
