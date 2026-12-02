@@ -138,6 +138,7 @@ jobs:
           path: |
             appium.log
             android-journey.xml
+            android-journey-tmp/**/execution_output/**
 
   electron:
     runs-on: ubuntu-latest
