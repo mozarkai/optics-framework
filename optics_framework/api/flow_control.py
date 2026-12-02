@@ -3,7 +3,7 @@ import ast
 import itertools
 import operator
 import re
-from urllib.parse import urlparse, parse_qsl
+from urllib.parse import urlparse, parse_qsl, unquote_plus
 import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -1193,23 +1193,30 @@ class FlowControl:
     @staticmethod
     def _sent_secrets(headers: dict, body: Any) -> set[str]:
         """What a request sends under a secret-looking name, and its cookies."""
-        cookies = (pair.partition("=")[2].strip() for name, value in headers.items() if name.lower() == "cookie" for pair in str(value).split(";"))
+        cookies = (text for name, value in headers.items() if name.lower() == "cookie" for pair in str(value).split(";") for text in FlowControl._cookie_value(pair))
         return {*FlowControl._secret_texts(headers), *FlowControl._secret_texts(body), *cookies}
+
+    @staticmethod
+    def _cookie_value(pair: str) -> set[str]:
+        """A ``name=value`` cookie's value as sent, and without the quotes it may carry."""
+        value = pair.partition("=")[2].strip()
+        return {value, value.strip('"')}
 
     def _received_secrets(self, response: requests.Response) -> set[str]:
         """What a response holds under a secret-looking name, and each cookie it sets."""
         body = self._response_body(response)
         if isinstance(body, str) and "x-www-form-urlencoded" in response.headers.get("Content-Type", "").lower():
             fields: dict[str, list[str]] = {}
-            for name, value in parse_qsl(body):
-                fields.setdefault(name, []).append(value)
+            # As sent and decoded, since the returned body keeps the encoded text.
+            for name, _, value in (pair.partition("=") for pair in body.split("&")):
+                fields.setdefault(unquote_plus(name), []).extend({value, unquote_plus(value)})
             body = fields
         cookies = set()
         # The raw headers, since the cookie jar drops a cookie it refuses while its header still reaches the logs.
         for answer in (*getattr(response, "history", ()), response):
             raw = getattr(getattr(answer, "raw", None), "headers", None)
             set_cookies = raw.getlist("Set-Cookie") if hasattr(raw, "getlist") else [answer.headers.get("Set-Cookie", "")]
-            cookies.update(header.split(";", 1)[0].partition("=")[2].strip() for header in set_cookies)
+            cookies.update(text for header in set_cookies for text in self._cookie_value(header.split(";", 1)[0]))
         return {*self._secret_texts(dict(response.headers)), *self._secret_texts(body), *cookies}
 
     @staticmethod
