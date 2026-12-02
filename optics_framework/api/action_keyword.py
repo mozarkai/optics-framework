@@ -574,14 +574,15 @@ class ActionKeyword:
                 if not self._look_again(miss, element, deadline):
                     return _missed(miss), screenshot_np
 
-    def _located(self, element: Any, func_name: str, index: int, wait_s: float = LOCATE_WAIT_S) -> Any:
-        """The located value of ``element``, the first result that nothing covers, for a keyword that acts on it
-        together with another element. A miss asks the popup guard first, as the ladder does, and fails naming it."""
+    def _located(self, element: Any, func_name: str, index: int, wait_s: float = LOCATE_WAIT_S) -> Tuple[Any, Any]:
+        """The located value of ``element``, the first result that nothing covers, and the driver of the source that
+        found it, for a keyword that acts on it together with another element. A miss asks the popup guard first, as
+        the ladder does, and fails naming it."""
         results, _ = self._look(element, func_name, _NO_AOI, index, False, wait_s)
         try:
             for result in results:
                 if not _is_covered(result.value, False):
-                    return result.value
+                    return result.value, getattr(result.strategy.element_source, "driver", None)
             error = OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
         except OpticsError as miss:
             if miss.code in (Code.E0305, Code.E0106):
@@ -589,6 +590,11 @@ class ActionKeyword:
             error = miss
         self._popup_before_self_heal()
         raise _not_located(element, error)
+
+    def _drives(self, owner: Any) -> bool:
+        """Whether ``self.driver`` reaches ``owner`` alone now, as inside ``routed_to(owner)``; an unknown owner passes."""
+        instances = getattr(self.driver, "instances", [self.driver])
+        return owner is None or (len(instances) == 1 and instances[0] is owner)
 
     def _save_look(self, screenshot_np: Any, func_name: str, area: Tuple[float, float, float, float], is_aoi_used: bool) -> None:
         if is_aoi_used and screenshot_np is not None and self.capture_output_dir is not None:
@@ -1385,14 +1391,20 @@ class ActionKeyword:
 
         def attempt() -> None:
             with one_capture_per_source():
-                drop = self._located(target, "drag_element_target", target_at)
+                drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
                 results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
                 if read_again(frames):
                     # The element was found on a newer screen than the target: look for the target on it, without waiting.
-                    drop = self._located(target, "drag_element_target", target_at, wait_s=0)
+                    drop, owner = self._located(target, "drag_element_target", target_at, wait_s=0)
 
                 def act(located: Any) -> None:
+                    # An element handle is only of use to the driver that found it, which may not be the one acting.
+                    if not isinstance(drop, tuple) and not self._drives(owner):
+                        raise OpticsError(
+                            Code.E0401,
+                            message=f"'{target}' was found by another driver than '{element}', so one drag cannot reach both.",
+                        )
                     internal_logger.info(f"Dragging '{element}' onto '{target}'")
                     self.driver.drag(located, drop, event_name=event_name)
 
