@@ -27,8 +27,11 @@ OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's ex
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
-# A web field's innerText is empty; what it shows is its value.
-TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
+# A web field's innerText is empty; what it shows is its value, and for a select the selected option's label.
+TEXT_OR_VALUE_JS = (
+    "el => el.tagName === 'SELECT' ? (el.selectedOptions[0]?.text.trim() ?? '')"
+    " : ['INPUT', 'TEXTAREA'].includes(el.tagName) ? el.value : el.innerText"
+)
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
 # Each is [left, top, right, bottom] of what shows (on screen, the part left after those clips), or null.
 VISIBLE_RECTS_JS = """
