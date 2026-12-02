@@ -41,6 +41,29 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
 
+To give each person or pipeline its own key, set `OPTICS_API_KEYS_FILE` instead, to a YAML file that lists each caller by name with the SHA-256 of its key. The file holds hashes, not keys:
+
+```sh
+KEY=$(openssl rand -hex 32)                     # give this to the caller
+printf %s "$KEY" | sha256sum | cut -d' ' -f1    # put this in the file
+```
+
+```yaml
+callers:
+  - name: alice
+    key_sha256: <alice's hash>
+  - name: ci
+    key_sha256: <ci's hash>
+```
+
+```sh
+docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost \
+  -e OPTICS_API_KEYS_FILE=/run/optics/keys.yaml -v "$PWD/keys.yaml:/run/optics/keys.yaml:ro" \
+  --name optics-api-prod optics-api-prod
+```
+
+A session then belongs to the caller that started it: another caller's requests for it get `404`, as for a session that does not exist. With `OPTICS_API_TOKEN`, every token holder is the same caller, `default`, and shares every session. The file is read when the server starts, so restart it after changing a key; a file the server cannot use, or both variables set, stops it with `E0501`.
+
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
 
