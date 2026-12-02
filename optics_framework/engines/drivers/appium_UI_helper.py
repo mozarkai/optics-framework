@@ -1336,9 +1336,8 @@ class UIHelper:
         """The nodes ``strategy`` finds for ``locator``. A TV page's are told apart by position: the app still counts
         the nodes the snapshot leaves out (the head, an svg, a hidden menu), so an nth match or a shared name there
         can be another node."""
-        if self._on_dom():
-            return [node for node, value in strategy_values(self.tree, strategy) if value == locator]
-        return self.tree.xpath(f"//*[@{strategy}=$value]", value=locator)
+        target = locator.strip()
+        return [node for node, value in strategy_values(self.tree, strategy) if value == target]
 
     def _on_dom(self) -> bool:
         return self.root is not None and self.root.tag == DOM_ROOT
