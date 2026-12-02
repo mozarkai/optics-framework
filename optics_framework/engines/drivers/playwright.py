@@ -870,7 +870,7 @@ class Playwright(DriverInterface):
         if control:
             return control
         text = (await locator.inner_text()).strip()
-        frame = await (await locator.element_handle()).owner_frame() if text else None
+        frame = await self._frame_of(locator) if text else None
         for exact in (True, False) if text else ():
             labelled = (frame or self.page).get_by_label(text, exact=exact)
             if await labelled.count() == 1:
@@ -880,6 +880,14 @@ class Playwright(DriverInterface):
         if nearby:
             internal_logger.info(f"'{text}' is not a text field; using the only field next to it.")
         return nearby or locator
+
+    @staticmethod
+    async def _frame_of(locator):
+        handle = await locator.element_handle()
+        try:
+            return await handle.owner_frame()
+        finally:
+            await handle.dispose()
 
     def _type(self, keyboard, text):
         if isinstance(text, SpecialKey):

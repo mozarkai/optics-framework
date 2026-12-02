@@ -210,9 +210,12 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
-def test_an_iframe_below_the_fold_is_present_but_not_visible_until_pressed(tmp_path):
+def test_an_element_in_an_iframe_is_visible_only_where_the_page_shows_it(tmp_path):
     below = (FIXTURE / "below_fold.html").as_uri()
+    partly = (FIXTURE / "partly_shown.html").as_uri()
     hidden = _project(tmp_path / "hidden", [f"Launch App,{below}", "Assert Presence,Pay now,2", "Assert Visibility,Pay now,2"])
+    top_shown = _project(tmp_path / "top", [f"Launch App,{partly}", "Assert Visibility,Card number,2"])
+    bottom_cut = _project(tmp_path / "bottom", [f"Launch App,{partly}", "Assert Visibility,Pay now,2"])
     pressed = _project(tmp_path / "pressed", [
         f"Launch App,{below}",
         "Enter Text,Card number,4242424242424242",
@@ -220,6 +223,8 @@ def test_an_iframe_below_the_fold_is_present_but_not_visible_until_pressed(tmp_p
         "Assert Visibility,Pay now,2",
     ])
     assert run_project(hidden, use_printer=False) is False
+    assert run_project(top_shown, use_printer=False) is True
+    assert run_project(bottom_cut, use_printer=False) is False
     assert run_project(pressed, use_printer=False) is True
 
 

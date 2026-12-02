@@ -1,5 +1,6 @@
 """Turns an Optics element value into a Playwright locator, for every Playwright source."""
 
+import contextlib
 import json
 import time
 from typing import Any, Callable
@@ -14,6 +15,12 @@ _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
 _POLL_INTERVAL_S = 0.25
+# Where an iframe's content starts in its parent's viewport, and the part of the iframe shown there.
+_FRAME_BOX_JS = f"""el => {{
+    const shown = ({utils.VISIBLE_RECTS_JS})([el], true)[0];
+    const box = el.getBoundingClientRect();
+    return shown && [box.left + el.clientLeft, box.top + el.clientTop, shown];
+}}"""
 
 
 def _strip_prefix(element: str, prefix: str) -> str | None:
@@ -57,9 +64,9 @@ def _unquote(value: str) -> str | None:
     return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
 
 
-def candidates(page: Any, element: str, *, exact: bool = False, frames: list[Any] | None = None) -> list[Any]:
+def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
     """The locators ``element`` may mean, most specific first, in the top document and then in each frame inside it."""
-    return [locator for frame in (page.frames if frames is None else frames) for locator in _frame_candidates(frame, element, exact)]
+    return [locator for frame in page.frames for locator in _frame_candidates(frame, element, exact)]
 
 
 def _frame_candidates(frame: Any, element: str, exact: bool) -> list[Any]:
@@ -81,12 +88,17 @@ def _frame_candidates(frame: Any, element: str, exact: bool) -> list[Any]:
     return _semantic(frame, element, text_kinds, exact)
 
 
-def _nth_match(locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
+def _nth_match(
+    locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable, view: tuple | None = None
+) -> tuple[Any | None, int]:
     try:
         if not visible_only:
             count = run(locator.count())
             return (locator.nth(index) if count > index else None), count
-        flags = run(locator.evaluate_all(utils.VISIBLE_FLAGS_JS, on_screen))
+        if view is None:
+            flags = run(locator.evaluate_all(utils.VISIBLE_FLAGS_JS, on_screen))
+        else:
+            flags = [_shows(rect, view) for rect in run(locator.evaluate_all(utils.VISIBLE_RECTS_JS, True))]
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
@@ -134,36 +146,77 @@ def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
 
 
 def _match_on(page: Any, element: str, index: int, exact: bool, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
-    frames = _frames_on_screen(page, run) if on_screen else None
-    return _first_match(candidates(page, element, exact=exact, frames=frames), index, visible_only, on_screen, run)
+    if not on_screen:
+        return _first_match(candidates(page, element, exact=exact), index, visible_only, False, run)
+    count = 0
+    for frame in page.frames:
+        # Inside a frame the visibility script sees only that frame's viewport, so a child frame's matches are
+        # clipped again by the part of the page each iframe around it shows.
+        view = None
+        if frame.parent_frame is not None:
+            view = _frame_view(frame, run)
+            if view is None:
+                continue
+        match, count = _first_match(_frame_candidates(frame, element, exact), index, visible_only, True, run, view)
+        if match is not None:
+            return match, count
+    return None, count
 
 
-def _frames_on_screen(page: Any, run: Callable) -> list[Any]:
-    """The page's frames whose iframe shows on screen in every frame around it.
-
-    VISIBLE_FLAGS_JS run inside a frame sees only that frame's viewport, so an iframe below the fold would pass."""
-    return [frame for frame in page.frames if _frame_on_screen(frame, run)]
-
-
-def _frame_on_screen(frame: Any, run: Callable) -> bool:
+def _frame_view(frame: Any, run: Callable) -> tuple[float, float, tuple] | None:
+    """Where ``frame``'s viewport starts in the top viewport and the part of the top viewport it shows, or None if none."""
+    chain = []
     while frame.parent_frame is not None:
-        try:
-            owner = run(frame.frame_element())
-            shown = run(owner.evaluate(f"el => ({utils.VISIBLE_FLAGS_JS})([el], true)[0]"))
-        except PlaywrightError as e:
-            if Playwright.is_dead_session_error(e):
-                raise
-            return False  # a frame detached during the lookup shows nothing
-        if not shown:
-            return False
+        chain.append(frame)
         frame = frame.parent_frame
-    return True
+    x = y = 0.0
+    region = None
+    for child in reversed(chain):
+        box = _owner_box(child, run)
+        if box is None:
+            return None
+        left, top, (shown_top, shown_left, shown_bottom, shown_right) = box
+        shown = (shown_top + y, shown_left + x, shown_bottom + y, shown_right + x)
+        region = shown if region is None else _intersect(region, shown)
+        if region is None:
+            return None
+        x, y = x + left, y + top
+    return x, y, region
 
 
-def _first_match(options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable) -> tuple[Any | None, int]:
+def _owner_box(frame: Any, run: Callable) -> list | None:
+    owner = None
+    try:
+        owner = run(frame.frame_element())
+        return run(owner.evaluate(_FRAME_BOX_JS))
+    except PlaywrightError as e:
+        if Playwright.is_dead_session_error(e):
+            raise
+        return None  # a frame detached during the lookup shows nothing
+    finally:
+        if owner is not None:
+            with contextlib.suppress(PlaywrightError):
+                run(owner.dispose())
+
+
+def _intersect(a: tuple, b: tuple) -> tuple | None:
+    top, left, bottom, right = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    return (top, left, bottom, right) if bottom > top and right > left else None
+
+
+def _shows(rect: list | None, view: tuple) -> bool:
+    if rect is None:
+        return False
+    x, y, region = view
+    return _intersect((rect[0] + y, rect[1] + x, rect[2] + y, rect[3] + x), region) is not None
+
+
+def _first_match(
+    options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable, view: tuple | None = None
+) -> tuple[Any | None, int]:
     count = 0
     for locator in options:
-        match, count = _nth_match(locator, index, visible_only, on_screen, run)
+        match, count = _nth_match(locator, index, visible_only, on_screen, run, view)
         if match is not None:
             return match, count
     return None, count

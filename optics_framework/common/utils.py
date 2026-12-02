@@ -29,19 +29,20 @@ XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
-# Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
-VISIBLE_FLAGS_JS = """
+# Per element: its [top, left, bottom, right] in its frame's viewport, or null unless it is rendered, not visibility:hidden
+# and, when onScreen, neither transparent nor wholly clipped by the viewport or an overflow ancestor (then the part shown).
+VISIBLE_RECTS_JS = """
 (els, onScreen) => els.map((el) => {
     const rect = el.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     const style = window.getComputedStyle(el);
-    if (style.visibility === 'hidden') return false;
-    if (!onScreen) return true;
-    if (style.opacity === '0') return false;
+    if (style.visibility === 'hidden') return null;
     let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
+    if (!onScreen) return [top, left, bottom, right];
+    if (style.opacity === '0') return null;
     for (let node = el.parentElement; node; node = node.parentElement) {
         const nodeStyle = window.getComputedStyle(node);
-        if (nodeStyle.opacity === '0') return false;
+        if (nodeStyle.opacity === '0') return null;
         if (nodeStyle.overflow === 'visible') continue;
         const clip = node.getBoundingClientRect();
         [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
@@ -51,9 +52,10 @@ VISIBLE_FLAGS_JS = """
     left = Math.max(left, 0);
     bottom = Math.min(bottom, window.innerHeight);
     right = Math.min(right, window.innerWidth);
-    return bottom > top && right > left;
+    return bottom > top && right > left ? [top, left, bottom, right] : null;
 })
 """
+VISIBLE_FLAGS_JS = f"(els, onScreen) => ({VISIBLE_RECTS_JS})(els, onScreen).map((rect) => rect !== null)"
 @dataclass(frozen=True)
 class VarRef:
     """One ``${name}`` in a text; ``escaped`` means it was written ``$${name}``, a literal."""
