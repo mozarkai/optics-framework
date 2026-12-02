@@ -2,6 +2,7 @@
 import hmac
 import ipaddress
 import os
+from fnmatch import fnmatchcase
 from typing import Any
 
 from starlette.datastructures import Headers
@@ -55,7 +56,8 @@ class HostGuard:
 
     def __init__(self, app: Any, hosts: list[str]) -> None:
         self.app = app
-        self.hosts = frozenset(hosts)
+        # Patterns such as ``*.example.com``, read as fastmcp reads them, so one value means the same on both servers.
+        self.hosts = frozenset(_hostname(host) for host in hosts)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] == "http" and self._refuses(scope):
@@ -68,7 +70,8 @@ class HostGuard:
         if is_loopback(host):
             return False
         if self.hosts:
-            return _hostname(host.strip()).lower() not in self.hosts
+            name = _hostname(host.strip()).lower()
+            return not any(fnmatchcase(name, pattern) for pattern in self.hosts)
         server = scope.get("server")
         return bool(server) and is_loopback(str(server[0]))
 
