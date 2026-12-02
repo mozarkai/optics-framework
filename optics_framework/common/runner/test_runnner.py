@@ -1574,6 +1574,7 @@ def runner():
             result = pytest.main(
                 [
                     temp_dir,
+                    f"--confcutdir={temp_dir}",
                     "-q",
                     "--capture=sys",
                     "--disable-warnings",
