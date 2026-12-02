@@ -2,7 +2,7 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Layer, Node, Phone, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, ScriptedModel, phone_keywords
 
 COUNTRY = (50, 10)
 
@@ -58,12 +58,15 @@ class TestLongPressElement:
 
 
 class TestSelfHealGestures:
-    def test_a_heal_step_can_pinch_an_element_and_the_catalog_offers_it(self, keywords):
-        phone, action = keywords(Node("Map", (60, 80)))
-        result = action._heal_execute("pinch_element Map out 3")
-        assert result.ok
+    def test_a_failed_press_heals_by_pinching_the_map_and_the_model_is_offered_the_pinch(self, tmp_path, fake_time):
+        phone = Phone([Node("Map", (60, 80))])
+        pinch = {"action": "keyword", "keyword": "pinch_element", "params": ["Map", "out", "3"], "completed": True,
+                 "reason": "zoom in on the map"}
+        model = ScriptedModel(pinch)
+        action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+        action.press_element("Zoom")
         assert phone.gestures[0][:5] == ("pinch", 60, 80, "out", 3.0)
-        assert "pinch_element" in {spec.name for spec in action._heal_catalog()}
+        assert "pinch_element" in model.prompts[0]
 
 
 class TestDragFromElement:

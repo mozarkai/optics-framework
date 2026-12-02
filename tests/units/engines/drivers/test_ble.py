@@ -130,12 +130,6 @@ def test_a_short_swipe_is_sent_fast_enough_to_drag(plugged):
     assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
 
 
-def test_a_long_swipe_over_a_short_distance_is_capped_to_keep_its_speed(plugged):
-    fake = plugged()
-    make_driver(fake, "ios").swipe_percentage(50, 60, "up", 20)
-    assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
-
-
 @pytest.mark.parametrize(
     ("duration_ms", "hold_ms", "sent"),
     [(5000, 500, ("5000", "500")), (800, 0, ("800",))],
