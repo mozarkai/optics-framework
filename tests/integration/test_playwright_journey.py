@@ -152,6 +152,36 @@ def test_generated_robot_runs_suite_setup_for_a_selected_case(tmp_path):
     assert "1 test, 1 passed" in result.stdout
 
 
+@pytest.mark.parametrize("teardown_fails", [False, True], ids=["success", "teardown-fails"])
+def test_generated_robot_runs_and_closes_a_session_for_each_case(tmp_path, teardown_fails):
+    pytest.importorskip("robot")
+    project = _project(tmp_path, ["Assert Presence,Sign in,1"])
+    (tmp_path / "test_cases/test_cases.csv").write_text(
+        "test_case,test_step\nTest Setup,Open Store\nShop,Journey\nBrowse,Journey\nTest Teardown,Finish\n",
+        encoding="utf-8",
+    )
+    target = "#missing-in-teardown" if teardown_fails else "Sign in"
+    with (tmp_path / "modules/modules.csv").open("a", encoding="utf-8") as file:
+        file.write(f"Finish,Assert Presence,{target},1\n")
+    generate_test_file(project, framework="robot", output_filename="exported.robot")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "robot", "--log", "NONE", "--report", "NONE", "generated/Tests/exported.robot"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+
+    assert result.returncode == (2 if teardown_fails else 0), result.stdout + result.stderr
+    cases = ElementTree.parse(tmp_path / "output.xml").findall(".//test")
+    assert [case.get("name") for case in cases] == ["Shop", "Browse"]
+    for case in cases:
+        assert case.find("kw[@type='SETUP']/kw[@name='Setup Optics']/status").get("status") == "PASS"
+        assert case.find("kw[@name='Journey']/status").get("status") == "PASS"
+        teardown = case.find("kw[@type='TEARDOWN']")
+        assert [kw.get("name") for kw in teardown.findall("kw")] == ["Finish", "Quit Optics"]
+        assert teardown.find("kw[@name='Finish']/status").get("status") == ("FAIL" if teardown_fails else "PASS")
+        assert teardown.find("kw[@name='Quit Optics']/status").get("status") == "PASS"
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 
