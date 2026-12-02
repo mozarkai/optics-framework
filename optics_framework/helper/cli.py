@@ -315,6 +315,32 @@ class DoctorCommand(Command):
         raise SystemExit(run_doctor(folder=args.folder, check=args.check))
 
 
+class BenchCommand(Command):
+    def register(self, subparsers: argparse._SubParsersAction):
+        parser = subparsers.add_parser(
+            "bench", help="Score the project's OCR engines on its own screens, labelled by the app's element tree"
+        )
+        parser.add_argument(
+            "folder", nargs="?", default=None,
+            help="Project folder whose config.yaml names the driver and the text_detection engines (default: current directory)",
+        )
+        parser.add_argument(
+            "--open", nargs="+", action="extend", default=[], metavar="APP_OR_URL", dest="opens",
+            help="Open each app or URL and score the screen it shows (default: the app config.yaml names)",
+        )
+        parser.add_argument(
+            "--screens", default=None, metavar="FOLDER",
+            help="Score the screens an earlier run saved instead of opening the app",
+        )
+        parser.add_argument("--output", choices=["table", "json"], default="table", help="How to print the results")
+        parser.set_defaults(func=self.execute)
+
+    def execute(self, args):
+        from optics_framework.helper.bench import run_bench
+
+        raise SystemExit(run_bench(args.folder, args.opens, args.screens, args.output))
+
+
 class UpgradeCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
         parser = subparsers.add_parser("upgrade", help="Upgrade Optics to the newest release")
@@ -713,6 +739,7 @@ def main():
         ConfigureCommand(),
         ConfigCommand(),
         DoctorCommand(),
+        BenchCommand(),
         UpgradeCommand(),
         QuickstartCommand(),
         DryRunCommand(),
