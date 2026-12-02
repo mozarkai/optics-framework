@@ -101,6 +101,7 @@ def find(
     visible_only: bool = True,
     on_screen: bool = False,
     warn_if_ambiguous: bool = False,
+    stop_waiting: Callable[[], bool] | None = None,
 ) -> Any | None:
     """The ``index``-th (visible) match of ``element`` on the page in front, or ``None`` after ``timeout_s``."""
     deadline = time.monotonic() + timeout_s
@@ -119,9 +120,15 @@ def find(
             if warn_if_ambiguous:
                 utils.warn_if_ambiguous(element, count, index)
             return match
-        if time.monotonic() >= deadline:
+        if not _wait_for_next_probe(deadline, stop_waiting):
             return None
-        time.sleep(_POLL_INTERVAL_S)
+
+
+def _wait_for_next_probe(deadline: float, stop_waiting: Callable[[], bool] | None) -> bool:
+    if time.monotonic() >= deadline or (stop_waiting is not None and stop_waiting()):
+        return False
+    time.sleep(_POLL_INTERVAL_S)
+    return True
 
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:

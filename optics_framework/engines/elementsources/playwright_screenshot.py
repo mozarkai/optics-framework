@@ -11,6 +11,7 @@ class PlaywrightScreenshot(EncodedScreenshotSource):
     """
 
     REQUIRED_DRIVER_TYPE = "playwright"
+    SUPPORTS_OCR_RACE = True
 
     page: Optional[Page]
 

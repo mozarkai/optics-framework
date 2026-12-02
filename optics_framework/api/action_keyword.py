@@ -23,6 +23,7 @@ from optics_framework.common.error import Code, ElementNotFound, OpticsError, el
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
+from optics_framework.common.session_liveness import raise_if_session_dead
 from .verifier import Verifier
 
 # Class/tag substrings (case-insensitive) that identify a scrollable dropdown-list
@@ -515,14 +516,14 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        *,
+        race_text: bool = False,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
-        This is fallback level 2, shared by every locate-based keyword. ``act`` receives
-        each successful locate value in strategy-priority order (XPath -> text -> OCR ->
-        image); the first call that returns without raising wins. When no strategy yields
-        a result, or every ``act`` call raises, AI self-heal gets one chance before
-        E0201/X0201 is raised.
+        This is fallback level 2, shared by every locate-based keyword. The sequential
+        ladder tries each successful locate value until ``act`` succeeds. A raced match
+        is dispatched once. A lookup miss can go to AI self-heal before E0201 is raised.
 
         ``intent_args`` are the keyword's action parameters (everything after the
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
@@ -542,20 +543,28 @@ class ActionKeyword:
 
         def attempt() -> Any:
             with one_capture_per_source():
-                results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
+                results, screenshot_np = self._look(
+                    element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used, race_text
+                )
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
 
         return self._popup_step(func_name, element, attempt)
 
-    def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool) -> Tuple[Any, Any]:
+    def _look(
+        self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int,
+        is_aoi_used: bool, race_text: bool,
+    ) -> Tuple[Any, Any]:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or time runs out."""
         deadline = time.monotonic() + LOCATE_WAIT_S
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
-            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
+            if race_text and not is_aoi_used:
+                results = self.strategy_manager.locate(element, index=index, race_text=True)
+            else:
+                results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
             try:
                 return itertools.chain([next(results)], results), screenshot_np
             except OpticsError as miss:
@@ -620,6 +629,13 @@ class ActionKeyword:
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
             error = e
+        if result.single_dispatch:
+            raise_if_session_dead(error)
+            if _unsupported(error):
+                raise error
+            raise OpticsError(
+                Code.E0405, message=f"The press on {element_label(element)} may already have reached the device", cause=error,
+            ) from error
         internal_logger.warning(f"Action '{func_name}' failed with {result.strategy.__class__.__name__}: {error}")
         keyword_outcome.act_failed()
         return None, error
@@ -642,7 +658,6 @@ class ActionKeyword:
         locate_error: Optional[OpticsError] = None
         unsupported = True
 
-        # Lazy, so a later strategy locates only after this act fails.
         results_iter = iter(results)
         while True:
             try:
@@ -818,6 +833,7 @@ class ActionKeyword:
         self._locate_and_act(
             element, "press_element", act, (repeat, offset_x, offset_y),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            race_text=self._config.parallel_text_lookup and count == 1 and dx == 0 and dy == 0 and not event_name,
         )
 
     def upload_file(self, element: str, paths: str, index: str = "0", event_name: Optional[str] = None) -> None:

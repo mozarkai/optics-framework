@@ -1,5 +1,5 @@
 import time
-from typing import Optional, Any, List, Tuple
+from typing import Optional, Any, Callable, List, Tuple
 
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
@@ -88,6 +88,12 @@ class PlaywrightFindElement(ElementSourceInterface):
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
         """Locate a visible element, waiting up to the driver's element timeout."""
+        return self.locate_until(element, index)
+
+    def locate_until(
+        self, element: str, index: Optional[int], stop_waiting: Callable[[], bool] | None = None,
+    ) -> Any:
+        """Poll without changing the page, stopping between probes if another source finds it."""
         self._require_page()
         if utils.determine_element_type(element) == "Image":
             return None
@@ -99,6 +105,7 @@ class PlaywrightFindElement(ElementSourceInterface):
                 exact=self._strict_element_match(),
                 timeout_s=self._element_timeout_s(),
                 warn_if_ambiguous=True,
+                stop_waiting=stop_waiting,
             )
         except Exception as e:
             internal_logger.error(f"Error locating element: {element}", exc_info=True)

@@ -246,6 +246,7 @@ class Config(BaseModel):
     halt_duration: float = 0.1
     ai_self_heal: bool = False
     strict_element_match: bool = False
+    parallel_text_lookup: bool = True
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)
     permissions: Permissions = Field(default_factory=dict)

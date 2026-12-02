@@ -8,7 +8,9 @@ import signal
 import socket
 import subprocess
 import sys
+from contextlib import ExitStack
 from html import escape
+from threading import Event
 from xml.etree import ElementTree
 
 import pytest
@@ -93,6 +95,225 @@ def _project(tmp_path, steps, config=CONFIG):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     return str(tmp_path)
+
+
+@pytest.fixture
+def text_press_page(tmp_path, monkeypatch):
+    from optics_framework.common.factories import TextFactory
+    from optics_framework.common.instance_fallback import InstanceFallback
+    from optics_framework.common.text_interface import TextInterface
+
+    class ScreenOCR(TextInterface):
+        SUPPORTS_OCR_RACE = True
+
+        def __init__(self):
+            self.started, self.ready, self.finished = Event(), Event(), Event()
+            self.ready.set()
+
+        def detect_text(self, frame):
+            self.started.set()
+            self.ready.wait(timeout=8)
+            self.finished.set()
+            if tuple(frame[18, 18]) == (0, 0, 255):
+                box = [(16, 16), (120, 16), (120, 56), (16, 56)]
+                return "Pay now", [(box, "Pay now", 1.0)]
+            return "", []
+
+    models = []
+
+    def create_model(_):
+        ocr = ScreenOCR()
+        models.append(ocr)
+        return InstanceFallback([ocr])
+
+    monkeypatch.setattr(TextFactory, "get_driver", create_model)
+
+    page = tmp_path / "race.html"
+    page.write_text('''<!doctype html>
+<body style="margin:0">
+<canvas id="pay" width="180" height="80" style="display:block"></canvas>
+<button id="continue" onclick="record('continue')">Continue</button>
+<button id="dom-pay" onclick="record('dom')" hidden>Pay now</button>
+<output id="clicks">ready</output>
+<script>
+const pad = document.querySelector('#pay');
+const clicks = document.querySelector('#clicks');
+function record(target) { clicks.textContent += ' ' + target; }
+pad.onclick = () => record('canvas');
+const paint = pad.getContext('2d');
+paint.fillStyle = 'red'; paint.fillRect(10, 10, 120, 50);
+paint.font = '24px Arial'; paint.fillStyle = 'white'; paint.fillText('Pay now', 24, 45);
+function showPay() { document.querySelector('#dom-pay').hidden = false; }
+function movePay() {
+    pad.style.marginTop = '100px';
+    showPay();
+}
+</script>
+''', encoding="utf-8")
+    return page.as_uri(), models
+
+
+@pytest.fixture
+def open_text_press(tmp_path, text_press_page):
+    from optics_framework import Optics
+
+    url, models = text_press_page
+    with ExitStack() as sessions:
+        def open_session(*, parallel=True):
+            optics = sessions.enter_context(Optics())
+            config = CONFIG + "text_detection:\n  - rapidocr: {enabled: true}\nsave_captures: false\n"
+            if not parallel:
+                config += "parallel_text_lookup: false\n"
+            optics.setup(config, execution_output_path_param=str(tmp_path / f"output-{len(models)}"))
+            optics.launch_app(url)
+            return optics, models[-1]
+
+        try:
+            yield open_session
+        finally:
+            for ocr in models:
+                ocr.ready.set()
+
+
+@pytest.fixture
+def text_press(open_text_press):
+    return open_text_press()
+
+
+def test_a_fast_dom_press_skips_ocr_and_a_canvas_press_beats_the_browser_timeout(text_press):
+    from time import monotonic
+
+    optics, ocr = text_press
+    optics.press_element("Continue")
+    assert not ocr.started.is_set()
+
+    started = monotonic()
+    optics.press_element("Pay now")
+    elapsed = monotonic() - started
+    assert optics.get_text("css=#clicks") == "ready continue canvas"
+    assert elapsed < 2.5, f"Canvas lookup took {elapsed:.2f}s with a 3s browser timeout"
+
+
+def test_a_dom_press_can_finish_while_ocr_is_still_working(text_press, monkeypatch):
+    from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
+
+    optics, ocr = text_press
+    capture = PlaywrightScreenshot.capture_screenshot_bytes
+
+    def reveal_after_capture(source):
+        frame = capture(source)
+        source.driver.run(source.driver.page.evaluate("showPay()"))
+        return frame
+
+    monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", reveal_after_capture)
+    ocr.ready.clear()
+    optics.press_element("Pay now")
+    assert ocr.started.wait(timeout=2)
+    assert not ocr.finished.is_set()
+    optics.press_element("Continue")
+    ocr.ready.set()
+    assert ocr.finished.wait(timeout=2)
+    assert optics.get_text("css=#clicks") == "ready dom continue"
+
+
+def test_a_canvas_match_is_discarded_if_its_screen_region_moves(text_press, monkeypatch):
+    from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
+
+    optics, _ = text_press
+    capture = PlaywrightScreenshot.capture_screenshot_bytes
+    shots = 0
+
+    def move_before_confirmation(source):
+        nonlocal shots
+        shots += 1
+        if shots == 2:
+            source.driver.run(source.driver.page.evaluate("movePay()"))
+        return capture(source)
+
+    monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", move_before_confirmation)
+    optics.press_element("Pay now")
+    assert optics.get_text("css=#clicks") == "ready dom"
+
+
+def test_a_lost_press_response_does_not_click_the_fallback(text_press, monkeypatch):
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    optics, _ = text_press
+    press = Playwright.press_coordinates
+
+    def lose_response(driver, *args, **kwargs):
+        press(driver, *args, **kwargs)
+        raise TimeoutError("lost the response after sending the click")
+
+    monkeypatch.setattr(Playwright, "press_coordinates", lose_response)
+    with pytest.raises(OpticsError) as failure:
+        optics.press_element(["Pay now", "Continue"])
+    assert failure.value.code == Code.E0405
+    assert optics.get_text("css=#clicks") == "ready canvas"
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["opt-out", "saturated"])
+def test_ocr_fallback_captures_only_once_without_a_race_slot(open_text_press, monkeypatch, parallel):
+    from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
+
+    optics, _ = open_text_press(parallel=parallel)
+    other, other_ocr = open_text_press() if parallel else (None, None)
+    other_driver = other.action_keyword.driver.active_instance if other is not None else None
+    capture = PlaywrightScreenshot.capture_screenshot_bytes
+    captures = []
+
+    def track_captures(source):
+        frame = capture(source)
+        if source.driver is other_driver:
+            source.driver.run(source.driver.page.evaluate("showPay()"))
+        else:
+            captures.append(source.driver)
+        return frame
+
+    monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", track_captures)
+    if other is not None:
+        other_ocr.ready.clear()
+        other.press_element("Pay now")
+        assert other_ocr.started.wait(timeout=2)
+
+    optics.press_element("Pay now")
+    assert optics.get_text("css=#clicks") == "ready canvas"
+    assert captures == [optics.action_keyword.driver.active_instance]
+    if other is not None:
+        assert not other_ocr.finished.is_set()
+        assert other.get_text("css=#clicks") == "ready dom"
+
+
+def test_served_canvas_press_uses_sequential_ocr(text_press_page, monkeypatch):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+    from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
+
+    url, _ = text_press_page
+    capture = PlaywrightScreenshot.capture_screenshot_bytes
+    captures = []
+
+    def track_capture(source):
+        captures.append(source.driver)
+        return capture(source)
+
+    monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", track_capture)
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True, "element_timeout_ms": 1500}}}],
+            "elements_sources": ["playwright_find_element", "playwright_screenshot"],
+            "text_detection": ["rapidocr"],
+        })
+        assert started.status_code == 200, started.text
+        action = f"/v1/sessions/{started.json()['session_id']}/action"
+        for keyword, value in (("Launch App", url), ("Press Element", "Pay now")):
+            response = client.post(action, json={"mode": "keyword", "keyword": keyword, "params": [value]})
+            assert response.status_code == 200, response.text
+        read = client.post(action, json={"mode": "keyword", "keyword": "Get Text", "params": ["css=#clicks"]})
+        assert read.status_code == 200, read.text
+        assert read.json()["data"]["result"] == "ready canvas"
+        assert len(captures) == 1
 
 
 TEST_CASES = """\

@@ -613,6 +613,7 @@ async def create_session(config: SessionConfig):
             log_level=LOG_LEVEL_DEBUG,
             save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
             strict_element_match=bool(config.strict_element_match),
+            parallel_text_lookup=False,
             popup_rules=parse_popup_rules(config.popup_rules),
             permissions=config.permissions,
         )

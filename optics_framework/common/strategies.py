@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 import inspect
+from threading import Lock
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
@@ -31,6 +34,8 @@ NO_SCREEN_MSG = (
 )
 
 _held_frames: ContextVar[dict[int, Any] | None] = ContextVar("held_frames", default=None)
+_ocr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="optics-ocr")
+_ocr_slot = Lock()
 
 
 @contextmanager
@@ -256,6 +261,9 @@ class TextDetectionStrategy(LocatorStrategy):
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         screenshot = screen_of(self.element_source)
         found = self.text_detection.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
+        return self._frame_result(screenshot, found)
+
+    def _frame_result(self, screenshot: np.ndarray, found: tuple | None) -> LocateValueWithFrame | None:
         if found is None:
             return None
         _, coor, bbox = found
@@ -785,11 +793,113 @@ class LocateResult:
         value: object | Tuple[int, int],
         strategy: LocatorStrategy,
         annotated_frame: Optional[Any] = None,
+        *,
+        single_dispatch: bool = False,
     ):
         self.value = value
         self.strategy = strategy
         self.annotated_frame = annotated_frame
         self.is_coordinates = isinstance(value, tuple)
+        self.single_dispatch = single_dispatch
+
+
+def _timed_ocr(model, frame, text, index, strict):
+    found = model.find_element(frame, text, index=index, strict=strict)
+    return time.monotonic(), found
+
+
+class _ScreenTextLookup:
+    """Keep the driver in the caller and send only frame recognition to a worker."""
+
+    def __init__(self, strategy: TextDetectionStrategy, model, element: str, index: int):
+        self.strategy = strategy
+        self.source = strategy.element_source
+        self.model = model
+        self.element = element
+        self.index = index
+        self.future = None
+        self.frame = None
+        self.page = None
+        self.error: Exception | None = None
+        self.hit: LocateResult | None = None
+        self.consumed = False
+        self.skip_sequential = False
+        self.started = False
+
+    def race(self, native: TextElementStrategy, locate_until) -> tuple[LocateResult | None, Exception | None]:
+        try:
+            value = locate_until(self.element, self.index, self._ready)
+        except Exception as e:
+            raise_if_session_dead(e)
+            self.start()
+            return self.take(wait=True), e
+        if value is None:
+            self.start()
+            return self.hit or self.take(wait=True), None
+        if self.future is None:
+            return LocateResult(value, native), None
+        hit = self.take(time.monotonic()) or LocateResult(value, native, single_dispatch=True)
+        self.future.cancel()
+        return hit, None
+
+    def _ready(self) -> bool:
+        self.start()
+        self.hit = self.take()
+        return self.hit is not None
+
+    def start(self) -> None:
+        if self.started:
+            return
+        self.started = True
+        if not _ocr_slot.acquire(blocking=False):
+            return
+        try:
+            self.page = self.source.driver.page
+            self.frame = screen_of(self.source)
+            if self.frame is not None:
+                self.future = _ocr_executor.submit(
+                    _timed_ocr, self.model, self.frame.copy(), _ocr_text(self.element), self.index, self.strategy._strict()
+                )
+                self.future.add_done_callback(lambda _: _ocr_slot.release())
+        except Exception as e:
+            raise_if_session_dead(e)
+            self.error = e
+        finally:
+            if self.future is None:
+                _ocr_slot.release()
+
+    def take(self, app_found_at: float | None = None, *, wait: bool = False) -> LocateResult | None:
+        if self.future is None or self.consumed or (not wait and not self.future.done()):
+            return None
+        self.consumed = True
+        try:
+            finished_at, match = self.future.result()
+            if app_found_at is not None and finished_at >= app_found_at:
+                return None
+            if match is None:
+                self.skip_sequential = True
+                return None
+            if self._still_on_screen(match[2]):
+                located = self.strategy._frame_result(self.frame, match)
+                if located is not None:
+                    return LocateResult(located.value, self.strategy, located.annotated_frame, single_dispatch=True)
+        except Exception as e:
+            raise_if_session_dead(e)
+            self.skip_sequential = True
+            self.error = e
+        return None
+
+    def _still_on_screen(self, box: tuple) -> bool:
+        # Re-read only after a hit. Match its pixels to allow unrelated animations elsewhere in the viewport.
+        drop_held_frames()
+        fresh = screen_of(self.source)
+        if self.source.driver.page is not self.page or fresh is None or fresh.shape != self.frame.shape:
+            return False
+        (left, top), (right, bottom) = box
+        height, width = fresh.shape[:2]
+        return 0 <= left < right <= width and 0 <= top < bottom <= height and np.array_equal(
+            self.frame[top:bottom, left:right], fresh[top:bottom, left:right]
+        )
 
 
 class StrategyManager:
@@ -940,7 +1050,10 @@ class StrategyManager:
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 
-    def locate(self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0) -> Generator[LocateResult, None, None]:
+    def locate(
+        self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0,
+        *, race_text: bool = False,
+    ) -> Generator[LocateResult, None, None]:
         self.require_screen()
         effective_element, text_only = utils.parse_text_only_prefix(element)
         if not text_only:
@@ -949,15 +1062,35 @@ class StrategyManager:
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
 
-        yielded = False
         last_error: Exception | None = None
+        hit = None
+        strategies = self._locate_strategies(text_only)
+        tried = ()
+        if race_text and not use_aoi and not text_only and element_type == "Text":
+            hit, tried, last_error = self._race_text(strategies, effective_element, index)
+            if hit is not None:
+                yield hit
+                if hit.single_dispatch:
+                    return
+        lookup = partial(
+            self._try_strategy_locate, element=effective_element, element_type=element_type, use_aoi=use_aoi,
+            aoi_x=aoi_x, aoi_y=aoi_y, aoi_width=aoi_width, aoi_height=aoi_height, index=index,
+        )
+        yield from self._locate_in_order(
+            (strategy for strategy in strategies if strategy not in tried), lookup, element,
+            effective_element, text_only, last_error, found=hit is not None,
+        )
+
+    def _locate_in_order(
+        self, strategies: Iterator[LocatorStrategy], lookup: Callable[[LocatorStrategy], LocateResult | None],
+        element: str, effective_element: str, text_only: bool, last_error: Exception | None, *, found: bool = False,
+    ) -> Generator[LocateResult, None, None]:
+        yielded = found
         blind: Exception | None = None
-        for strategy in self._locate_strategies(text_only):
+        for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
-                locate_result = self._try_strategy_locate(
-                    strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
-                )
+                locate_result = lookup(strategy)
             except Exception as e:
                 raise_if_session_dead(e)
                 # A missing OCR engine explains nothing when a native lookup also ran.
@@ -969,8 +1102,40 @@ class StrategyManager:
                 yielded = True
                 yield locate_result
         if not yielded:
-            hint = self._ocr_not_tried_hint(element_type, text_only)
+            hint = self._ocr_not_tried_hint(utils.determine_element_type(element), text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    def _screen_text_lookup(self, strategies: list[LocatorStrategy], element: str, index: int):
+        if "=" in element and not element.lower().startswith("text="):
+            return None
+        native = next((s for s in strategies if isinstance(s, TextElementStrategy) and s.can_assert(element)), None)
+        locate_until = getattr(native.element_source, "locate_until", None) if native else None
+        if locate_until is None:
+            return None
+        driver = native.element_source.driver
+        vision = next((s for s in strategies if isinstance(s, TextDetectionStrategy)
+                       and getattr(s.element_source, "SUPPORTS_OCR_RACE", False)
+                       and s.element_source.driver is driver), None)
+        models = getattr(vision.text_detection, "instances", ()) if vision else ()
+        if len(models) != 1 or not getattr(models[0], "SUPPORTS_OCR_RACE", False):
+            return None
+        return native, locate_until, _ScreenTextLookup(vision, models[0], element, index)
+
+    def _race_text(self, strategies: list[LocatorStrategy], element: str, index: int):
+        candidates = self._screen_text_lookup(strategies, element, index)
+        if candidates is None:
+            return None, (), None
+
+        native, locate_until, screen = candidates
+        hit, native_error = screen.race(native, locate_until)
+        if hit is not None:
+            execution_tracer.log_attempt(hit.strategy, element, "success")
+        else:
+            execution_tracer.log_attempt(native, element, "fail", error=str(native_error) if native_error else None)
+            if screen.skip_sequential:
+                execution_tracer.log_attempt(screen.strategy, element, "fail", error=str(screen.error) if screen.error else None)
+        tried = (native, screen.strategy) if screen.skip_sequential else (native,)
+        return hit, tried, screen.error or native_error
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
