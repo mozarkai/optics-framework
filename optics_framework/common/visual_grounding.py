@@ -57,7 +57,10 @@ class VisualMatch:
 
 def description_from_locator(locator: str) -> str | None:
     """Extract a bounded natural-language target from an explicit visual locator."""
-    if not isinstance(locator, str) or not locator.casefold().startswith(VISUAL_LOCATOR_PREFIX):
+    if not isinstance(locator, str):
+        return None
+    locator = locator.strip()
+    if not locator.casefold().startswith(VISUAL_LOCATOR_PREFIX):
         return None
     description = locator[len(VISUAL_LOCATOR_PREFIX):].strip()
     if (
