@@ -37,7 +37,19 @@ jobs:
       - name: Run tests
         env:
           OPTICS_TEST_PLAYWRIGHT_ENGINES: ${{ runner.os == 'Linux' && 'chromium,firefox,webkit' || 'chromium' }}
-        run: poetry run pytest -c pytest.toml --no-cov -q
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            poetry run pytest -c pytest.toml --cov-report=xml:coverage.xml --cov-report=term-missing:skip-covered -q
+          else
+            poetry run pytest -c pytest.toml --no-cov -q
+          fi
+      - name: Upload coverage report
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 7
 
   wheel:
     runs-on: ubuntu-latest
@@ -95,6 +107,37 @@ jobs:
         run: .venv/bin/optics --version
       - name: List the keywords
         run: .venv/bin/optics list > /dev/null
+
+  docker:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api-dev
+            dockerfile: Docker/dev/Dockerfile
+            tag: optics/app:dev-ci
+          - name: mcp-dev
+            dockerfile: Docker/mcp/dev/Dockerfile
+            tag: optics/mcp:dev-ci
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wheel
+          path: dist
+      - name: Build ${{ matrix.name }} image
+        run: |
+          WHL_FILE=$(basename dist/*.whl)
+          docker build -f "${{ matrix.dockerfile }}" --build-arg "WHL_FILE=${WHL_FILE}" -t "${{ matrix.tag }}" .
+      - name: Smoke test ${{ matrix.name }} image
+        run: docker run --rm --entrypoint optics "${{ matrix.tag }}" --version
 
   electron:
     runs-on: ubuntu-latest
