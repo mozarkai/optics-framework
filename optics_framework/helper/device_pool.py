@@ -129,11 +129,13 @@ class _Pool:
                     split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
                     output_dir=self.output_dir))
                 self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
+                if self.stopping:
+                    # The run ends as it was stopped, with its report written: one more stop would only change its exit
+                    # code. Inside the block, so no moment of the default handler comes between.
+                    ignore_stops()
         finally:
             self.loop.close()
         if self.stopping:
-            # The run ends as it was stopped, with its report written; one more stop would only change its exit code.
-            ignore_stops()
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
         return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
