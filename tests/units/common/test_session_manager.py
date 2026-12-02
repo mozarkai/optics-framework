@@ -4,8 +4,10 @@ import pytest
 
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import mask_secrets, use_secrets
 from optics_framework.common.models import DriverBinding, ElementData, SessionState
 from optics_framework.common.session_manager import InMemorySessionStore, SessionManager
+from optics_framework.common.utils import store_result
 
 
 def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch):
@@ -34,6 +36,7 @@ def test_another_manager_rebuilds_a_driverless_recipe_and_leaves_a_driver_where_
     config = Config(execution_output_path=str(tmp_path / "output"))
     session_id = origin.create_session(config, None, None, elements, None)
     origin.get_session(session_id).elements.store("balance", "42")
+    store_result(origin.get_session(session_id).elements, "password", "s3cret-value")
     recipe = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
     sticky = recipe.model_copy(deep=True)
     sticky.driver_binding = DriverBinding(driver_type="appium", endpoint="http://127.0.0.1:4723")
@@ -46,6 +49,8 @@ def test_another_manager_rebuilds_a_driverless_recipe_and_leaves_a_driver_where_
     assert (session.session_id, session.elements.get_first("login"), session.elements.get_first("balance"), session.driver) == (
         session_id, "id:login", "42", None,
     )
+    use_secrets(session.elements.secrets)
+    assert mask_secrets("see s3cret-value here") == "see **** here"
     session.elements.store("after", "1")
     kept = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
     moved.terminate_session(session_id)

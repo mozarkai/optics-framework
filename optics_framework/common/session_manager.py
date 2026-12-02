@@ -16,7 +16,7 @@ from optics_framework.common.models import (
 )
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, is_secret_name
 
 _LEASE_TTL_S = 30.0
 
@@ -354,7 +354,19 @@ class SessionManager(SessionHandler):
 def _copied(value: Any) -> Any:
     if value is None:
         return None
-    return type(value).model_validate(value.model_dump(mode="json"))
+    restored = type(value).model_validate(value.model_dump(mode="json"))
+    if isinstance(restored, ElementData):
+        _restore_secrets(restored)
+    return restored
+
+
+def _restore_secrets(elements: ElementData) -> None:
+    """The secrets set is not stored. A secret-named value is masked again by the rule that registered it."""
+    for name, values in elements.elements.items():
+        for value in values:
+            text = str(value)
+            if is_secret_name(name) and len(text) >= MIN_SECRET_LENGTH:
+                elements.secrets.add(text)
 
 
 def _driver_binding_from_config(config: Config) -> DriverBinding:
