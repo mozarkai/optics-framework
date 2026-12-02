@@ -120,6 +120,17 @@ class TestIsElement:
         check.is_element("Missing|Loading", "visible", 5)
         assert fake_time.now < 1
 
+    def test_a_visibility_check_that_cannot_look_leaves_the_presence_check_to_decide(self, verifier, monkeypatch):
+        check = verifier(Node("Loading", SUBMIT))
+        monkeypatch.setattr(check.strategy_manager, "can_tell_visible", lambda locators, kind: locators != ["Loading"])
+
+        def blind(*_args):
+            raise OpticsError(Code.E0305, message="The camera does not see the screen.")
+        monkeypatch.setattr(check.strategy_manager, "assert_visibility", blind)
+        check.is_element("Spinner|Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Spinner|Loading", "invisible", 0), Code.E0401,
+                       "Element 'Spinner|Loading' is visible but expected invisible.")
+
     def test_a_source_that_cannot_tell_shown_from_present_reads_presence(self, verifier, monkeypatch):
         monkeypatch.delattr(PhoneSource, "assert_elements_visible")
         check = verifier(Node("Loading", SUBMIT, hidden=True))

@@ -124,17 +124,18 @@ class Verifier:
         return found[0]
 
     def _look_once(self, checks: dict[str, dict[str, list[str]]]) -> tuple[bool, OpticsError | None]:
-        """One look of each check: whether any locator is shown, and the first miss when none is."""
-        miss = None
+        """One look of each check: whether any locator is shown, and the first error when none is. A check that
+        cannot look (a camera that lost the screen) does not keep the other from finding its locator."""
+        error = None
         for method, groups in checks.items():
             try:
                 if any(self._process_element_groups(groups, 0, "any", method)[0]):
                     return True, None
             except OpticsError as e:
-                if not _is_miss(e):
+                if e.code in _POPUP_ENDS:
                     raise
-                miss = miss or e
-        return False, miss
+                error = error or e
+        return False, error
 
     def _checks_by_locator(self, element: str) -> dict[str, dict[str, list[str]]]:
         """``element``'s locators by type under the check each gets: visibility where a source can tell, else presence."""
