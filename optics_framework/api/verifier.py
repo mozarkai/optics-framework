@@ -26,6 +26,10 @@ def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
 
 
+def _is_visual_locator_error(error: OpticsError) -> bool:
+    return bool(getattr(error, "_visual_locator_error", False))
+
+
 class Verifier:
     """
     Provides methods to verify elements, screens, and data integrity.
@@ -49,6 +53,8 @@ class Verifier:
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection,
             annotate_assertions=builder.session_config.save_captures,
+            llm_provider=builder.get_llm,
+            template_resolver=getattr(builder.session, "_template_resolver", None),
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
@@ -112,7 +118,7 @@ class Verifier:
             return self._popup_step("is_element", element, lambda: self._assert_common(
                 element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or _is_visual_locator_error(e):
                 raise
             return False
 
@@ -140,6 +146,8 @@ class Verifier:
         try:
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
+            if utils.determine_element_type(element) == "Visual" and not _is_miss(e):
+                raise
             result, missed = None, e
         else:
             missed = None
@@ -321,12 +329,13 @@ class Verifier:
         return result
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+        """Group elements by their type (Text, XPath, Image, Visual)."""
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
+            'Visual': [el for el in elements_list if types[el] == 'Visual'],
         }
 
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
@@ -340,6 +349,9 @@ class Verifier:
             try:
                 status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps)
             except OpticsError as e:
+                if elem_type == "Visual" and not _is_miss(e):
+                    e._visual_locator_error = True
+                    raise
                 if rule != "any" or not _is_miss(e):
                     raise
                 misses.append(e)
@@ -410,7 +422,7 @@ class Verifier:
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
             return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or _is_visual_locator_error(e):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
