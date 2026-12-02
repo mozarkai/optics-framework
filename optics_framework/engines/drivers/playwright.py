@@ -63,6 +63,9 @@ def _unused_path(target: pathlib.Path) -> pathlib.Path:
     return path
 
 
+_REPLACED = object()
+
+
 @dataclass(frozen=True, repr=False)
 class RemoteBrowser:
     """A browser to connect to; its repr names only the host, since tracebacks log locals that can carry credentials."""
@@ -166,7 +169,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
-        self._captures: dict[str, list[Response]] = {}
+        self._captures: dict[str, Optional[Response]] = {}
         self._listened_context = None
 
         internal_logger.info("[Playwright] Driver initialized")
@@ -642,12 +645,12 @@ class Playwright(DriverInterface):
         if self._listened_context is not self._context:
             self._context.on("response", self._on_response)
             self._listened_context = self._context
-        self._captures[url_pattern] = []
+        self._captures[url_pattern] = None
 
     def _on_response(self, response: Response) -> None:
-        for pattern, captured in self._captures.items():
+        for pattern in self._captures:
             if pattern in response.url:
-                captured.append(response)
+                self._captures[pattern] = response
 
     def wait_for_network_response(self, url_pattern: str, timeout_s: float, with_body: bool) -> NetworkResponse:
         return self.run(
@@ -660,19 +663,35 @@ class Playwright(DriverInterface):
             raise OpticsError(Code.E0401, message=f"No capture is running for '{url_pattern}'; capture the responses before waiting for them.")
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
-        while not self._captures[url_pattern]:
+        while (response := self._captures[url_pattern]) is None:
             if loop.time() >= deadline:
                 raise OpticsError(Code.E0401, message=f"No response from a URL with '{url_pattern}' came within {timeout_s:g}s.")
             await asyncio.sleep(self.SETTLE_POLL_S)
-        response = self._captures[url_pattern][-1]
-        body = None
-        if with_body:
-            # A streamed response, such as server-sent events, never ends, so its text is read only up to the deadline.
-            try:
-                body = await asyncio.wait_for(response.text(), max(deadline - loop.time(), self.SETTLE_POLL_S))
-            except (PlaywrightError, TimeoutError) as e:
-                raise OpticsError(Code.E0401, message=f"The body of the response from '{response.url}' could not be read: {e}") from e
+        if not with_body:
+            return NetworkResponse(url=response.url, status=response.status, body=None)
+        body = await self._read_body_unless_replaced(url_pattern, response, deadline)
+        if body is _REPLACED:
+            return await self._wait_for_network_response_async(url_pattern, max(deadline - loop.time(), 0), with_body)
         return NetworkResponse(url=response.url, status=response.status, body=body)
+
+    async def _read_body_unless_replaced(self, url_pattern: str, response: Response, deadline: float) -> Any:
+        """The body of ``response``, or ``_REPLACED`` when a newer response arrives first; a streamed body never ends, so it times out at the deadline."""
+        loop = asyncio.get_running_loop()
+        read = asyncio.ensure_future(response.text())
+        try:
+            while not read.done():
+                if self._captures.get(url_pattern) is not response:
+                    return _REPLACED
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise OpticsError(Code.E0401, message=f"The body of the response from '{response.url}' did not finish in time.")
+                await asyncio.wait({read}, timeout=min(remaining, self.SETTLE_POLL_S))
+            return read.result()
+        except PlaywrightError as e:
+            raise OpticsError(Code.E0401, message=f"The body of the response from '{response.url}' could not be read: {e}") from e
+        finally:
+            if not read.done():
+                read.cancel()
 
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:

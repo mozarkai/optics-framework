@@ -221,18 +221,19 @@ class Verifier:
         :param timeout: The time to wait for a matching response, in seconds.
         :param event_name: The name of the event associated with the check, if any.
         """
-        expected_status, seconds = int(status), float(timeout)
-        deadline = time.monotonic() + seconds
+        expected_status = int(status)
+        deadline = time.monotonic() + float(timeout)
         while True:
             response = self.driver.wait_for_network_response(
-                url_pattern, max(deadline - time.monotonic(), self._TEXT_MIN_LOOKUP_S), with_body=text is not None,
+                url_pattern, max(deadline - time.monotonic(), 0.0), with_body=text is not None,
             )
             problem = _network_problem(response, expected_status, text)
             if problem is None:
                 break
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise OpticsError(Code.E0401, message=mask_secrets(problem))
-            time.sleep(self._TEXT_POLL_INTERVAL_S)
+            time.sleep(min(self._TEXT_POLL_INTERVAL_S, remaining))
         if event_name:
             self.event_sdk.capture_event(event_name)
 

@@ -18,6 +18,9 @@ PAGE = """<!doctype html>
 <button id="load-broken" onclick="load('/api/broken')">Load broken</button>
 <button id="load-flaky" onclick="loadFlaky()">Load flaky</button>
 <button id="open-stream" onclick="fetch('/api/stream')">Open stream</button>
+<button id="release-flaky" onclick="fetch('/api/release-flaky')">Release flaky</button>
+<button id="open-mix" onclick="fetch('/api/mix/stream')">Open mix stream</button>
+<button id="load-mix" onclick="fetch('/api/mix/data')">Load mix data</button>
 <pre id="result"></pre>
 <script>
   async function load(url) {
@@ -37,6 +40,7 @@ ORDERS = '{"orders": [{"id": "Order #1042"}]}'
 
 
 STREAMS_OPEN = threading.Event()
+RETRY_RELEASED = threading.Event()
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -52,21 +56,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(500, "text/plain", "database offline")
         elif self.path == "/api/flaky":
             self._flaky()
-        elif self.path == "/api/stream":
+        elif self.path in ("/api/stream", "/api/mix/stream"):
             self._stream()
+        elif self.path == "/api/mix/data":
+            self._send(200, "application/json", ORDERS)
+        elif self.path == "/api/release-flaky":
+            RETRY_RELEASED.set()
+            self._send(200, "text/plain", "released")
         else:
             self._send(404, "text/plain", "not found")
 
     def _flaky(self):
-        # The first call fails at once; the retry answers only after a delay, so a check that reads the
-        # response too early sees the failure.
+        # The first call fails at once. The retry is held until the suite releases it, so the failure is the
+        # latest response for as long as the suite needs to observe it.
         with _Handler.flaky_lock:
             _Handler.flaky_calls += 1
             first = _Handler.flaky_calls == 1
         if first:
             self._send(503, "text/plain", "busy")
         else:
-            threading.Event().wait(1.0)
+            RETRY_RELEASED.wait(30)
             self._send(200, "application/json", ORDERS)
 
     def _stream(self):
@@ -96,6 +105,7 @@ def site_url():
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}/"
     STREAMS_OPEN.set()
+    RETRY_RELEASED.set()
     server.shutdown()
     server.server_close()
 
@@ -143,7 +153,10 @@ Element_Name,Element_ID
 load_orders,#load-orders
 load_broken,#load-broken
 load_flaky,#load-flaky
+release_flaky,#release-flaky
 open_stream,#open-stream
+open_mix,#open-mix
+load_mix,#load-mix
 """
 
 
@@ -191,22 +204,44 @@ def test_a_suite_asserts_the_response_a_page_loaded(tmp_path, site_url, assertio
 
 def test_an_assertion_waits_for_the_retry_that_succeeds(tmp_path, site_url):
     _Handler.flaky_calls = 0
+    RETRY_RELEASED.clear()
     steps = [
         "Capture Network Responses,/api/flaky",
         "Press Element,${load_flaky}",
+        "Assert Network Response,/api/flaky,503,busy,5",
+        "Press Element,${release_flaky}",
         "Assert Network Response,/api/flaky,200,Order #1042,10",
     ]
     assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is True
 
 
-def test_a_stream_passes_on_its_status_and_fails_a_body_check_at_the_timeout(tmp_path, site_url):
+def test_a_stream_passes_on_its_status_alone(tmp_path, site_url):
     steps = [
         "Capture Network Responses,/api/stream",
         "Press Element,${open_stream}",
         "Assert Network Response,/api/stream,200",
+    ]
+    assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is True
+
+
+def test_a_stream_body_check_fails_at_the_timeout(tmp_path, site_url):
+    steps = [
+        "Capture Network Responses,/api/stream",
+        "Press Element,${open_stream}",
         "Assert Network Response,/api/stream,200,data: tick,2",
     ]
     assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is False
+
+
+def test_a_newer_response_replaces_a_stream_whose_body_is_still_pending(tmp_path, site_url):
+    steps = [
+        "Capture Network Responses,/api/mix",
+        "Press Element,${open_mix}",
+        "Assert Network Response,/api/mix,200",
+        "Press Element,${load_mix}",
+        "Assert Network Response,/api/mix,200,Order #1042,10",
+    ]
+    assert run_project(_project(tmp_path, site_url, steps), use_printer=False) is True
 
 
 def test_a_response_captured_before_its_request_is_not_asserted_after_the_capture_restarts(tmp_path, site_url):
