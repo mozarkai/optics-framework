@@ -507,12 +507,15 @@ async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
             # The full list gives a shadow element its css locator, not an xpath that cannot enter its
             # root, and numbers a light element's xpath among light elements only.
             screen = await client.read_resource(f"optics://session/{session_id}/screen_elements")
-            xpaths = {el["text"]: el["xpath"] for el in json.loads(screen[0].text)["elements"]}
+            full = json.loads(screen[0].text)["elements"]
+            xpaths = {el["text"]: el["xpath"] for el in full}
             assert xpaths["Save draft"] == 'css=save-bar [data-testid="save"]'
             assert xpaths["Save"] == '//button[@data-testid="save"]'
             assert not [xpath for xpath in xpaths.values() if "/template/" in xpath and "name=" not in xpath]
             # An xpath reads only light text, so a host's xpath leaves out its root's text.
             assert "Details" not in xpaths["Summary"]
+            # A host's light text still counts, so the plain div with the same text is numbered after it.
+            assert [el["xpath"] for el in full if el["text"] == "Heads up"][1] == '(//div[normalize-space(.)="Heads up"])[2]'
             # An xpath whose attribute value holds "/template/" still names a light element.
             assert ("Odd name", 'css=input[name="/template/"]') in rows
             # The page source, as failure dumps and the source resource read it, holds the shadow roots.

@@ -432,11 +432,20 @@ def _class_tokens(node: etree.Element) -> List[str]:
     return [token for token in _XML_SPACE.split(node.get("class") or "") if token]
 
 
-def _normalized_text(node: etree.Element) -> List[str]:
-    # A browser xpath reads light text only, so a node holding a shadow root has no text key.
-    if node.xpath(".//template[@shadowrootmode]"):
-        return []
-    return [node.xpath("normalize-space()")]
+def _light_text(node: etree.Element) -> str:
+    """``node``'s text as a browser xpath reads it: what the open shadow roots inside it hold is left out."""
+    if not node.xpath(".//template[@shadowrootmode]"):
+        return "".join(node.itertext())
+    text = node.text or ""
+    for child in node:
+        if isinstance(child.tag, str) and not _is_shadow_root(child):
+            text += _light_text(child)
+        text += child.tail or ""
+    return text
+
+
+def _normalized_text(node: etree.Element) -> Tuple[str]:
+    return (_XML_SPACE.sub(" ", _light_text(node)).strip(" \t\r\n"),)
 
 
 def _has_word(text: str) -> bool:
@@ -1121,14 +1130,11 @@ class WebDomInspector:
         return self._probe(node, xpath, lambda index: index.matches(tag, ((a1, v1), (a2, v2))))
 
     def _text_xpath(self, node: etree.Element) -> Optional[str]:
-        raw = "".join(node.itertext()).strip()
+        raw = _light_text(node).strip()
         # Long or multi-line text makes a noisy selector.
         if not raw or len(raw) > 80 or "\n" in raw:
             return None
-        keys = _normalized_text(node)
-        if not keys:
-            return None
-        text = keys[0]
+        (text,) = _normalized_text(node)
         tag = node.tag
         xpath = f"//{tag}[normalize-space(.)={utils.xpath_literal(text)}]"
         return self._probe(node, xpath, lambda index: index.derived_matches(tag, "text", text, _normalized_text))
