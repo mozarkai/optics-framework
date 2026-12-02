@@ -2513,3 +2513,16 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_press_element_toggles_a_checkbox_in_both_directions(tmp_path, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'state.html').as_uri()}",
+        "Assert Presence,css=#terms:not(:checked),2",
+        "Press Element,css=#terms",
+        "Assert Presence,css=#terms:checked,2",
+        "Press Element,css=#terms",
+        "Assert Presence,css=#terms:not(:checked),2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
