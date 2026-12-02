@@ -51,9 +51,10 @@ class TestLocate:
         )
         caplog.set_level(logging.INFO, logger="optics.execution")
         screen = phone_screen(Phone([]))
+        results = screen.locate("Missing")
 
         with pytest.raises(OpticsError):
-            list(screen.locate("Missing"))
+            list(results)
 
         assert "MISS, duration: 0.25s" in caplog.text
 
@@ -64,11 +65,12 @@ class TestLocate:
         )
         caplog.set_level(logging.INFO, logger="optics.execution")
         screen = phone_screen(Phone([Node("Submit", (10, 10))]))
+        results = screen.locate(
+            "Submit", aoi_x=50, aoi_y=50, aoi_width=20, aoi_height=20
+        )
 
         with pytest.raises(OpticsError):
-            list(
-                screen.locate("Submit", aoi_x=50, aoi_y=50, aoi_width=20, aoi_height=20)
-            )
+            list(results)
 
         assert "FAIL (error: match outside AOI), duration: 0.25s" in caplog.text
 
@@ -83,9 +85,10 @@ class TestLocate:
             source, "locate", _raises(RuntimeError("source unavailable"))
         )
         screen = phone_screen(None, sources=[source])
+        results = screen.locate("Submit")
 
         with pytest.raises(OpticsError):
-            list(screen.locate("Submit"))
+            list(results)
 
         assert "FAIL (error: source unavailable), duration: 0.25s" in caplog.text
 
@@ -301,3 +304,4 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == code
+
