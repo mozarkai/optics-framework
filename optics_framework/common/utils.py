@@ -112,11 +112,18 @@ class ElementStore(Protocol):
     def store(self, name: str, value: str) -> None: ...
 
 
-def _inline_targets(method: Any, params: list) -> set[int]:
+def _inline_targets(
+    method: Any, params: list, param_indices: list[int | None] | None = None
+) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    return {i for i, p in enumerate(params) if i not in raw and isinstance(p, str) and "${" in p}
+    indices = range(len(params)) if param_indices is None else param_indices
+    return {
+        i
+        for i, (param_index, param) in enumerate(zip(indices, params, strict=True))
+        if param_index not in raw and isinstance(param, str) and "${" in param
+    }
 
 
 def substitute_inline(method: Any, params: list, elements: ElementStore) -> list:
@@ -136,8 +143,11 @@ def substitute_inline(method: Any, params: list, elements: ElementStore) -> list
     return [substitute(p) if i in targets and whole_var_name(p) is None else p for i, p in enumerate(params)]
 
 
-def unescape_vars(method: Any, params: list) -> list:
-    targets = _inline_targets(method, params)
+def unescape_vars(
+    method: Any, params: list, param_indices: list[int | None] | None = None
+) -> list:
+    """Unescape literal variable references, optionally using each value's method-parameter index."""
+    targets = _inline_targets(method, params, param_indices)
     return [p.replace("$${", "${") if i in targets else p for i, p in enumerate(params)]
 
 

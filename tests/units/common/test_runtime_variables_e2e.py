@@ -111,6 +111,36 @@ def _logs(tmp_path):
     return "".join(p.read_text() for p in (tmp_path / "execution_output").glob("*.log"))
 
 
+@pytest.mark.parametrize(
+    ("keyword", "params", "expected"),
+    [
+        (
+            "Enter Text",
+            ("${title_label}", "$${price}"),
+            ("enter_text", "#title", "${price}"),
+        ),
+        (
+            "Enter Text",
+            ("${title_label}", "text=$${price}"),
+            ("enter_text", "#title", "${price}"),
+        ),
+        (
+            "Enter Text",
+            ("${title_label}", "text=$${price} ${title_label}"),
+            ("enter_text", "#title", "${price} #title"),
+        ),
+        ("Press Element", ("element=$${price}",), ("press_element", "${price}")),
+    ],
+)
+def test_runner_unescapes_literal_variables_in_positional_and_named_params(
+    run, device, keyword, params, expected
+):
+    results = run({"M": [(keyword, *params)]}, {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert expected in device.calls
+
+
 def test_the_pytest_runner_keeps_a_value_across_test_cases_too(run, device):
     run({"Store": [("Get Text", "${price_label}", "store_as=price")],
          "Use": [("Press Element", "${price}")]},
