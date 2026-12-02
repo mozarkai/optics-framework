@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import os
+import pkgutil
 import re
 import shutil
 import tempfile
@@ -13,6 +14,7 @@ import warnings
 import hashlib
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
+import yaml
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
@@ -28,7 +30,7 @@ from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import Config, DependencyConfig, env_names
+from optics_framework.common.config_handler import Config, DependencyConfig, env_names, parse_yaml, register_secret_values
 from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
@@ -37,6 +39,7 @@ from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64,
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
+from optics_framework.engines import llm_models as llm_engines
 from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
@@ -45,7 +48,9 @@ session_manager = SessionManager()
 
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
-    """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    """Refuses to start on a bad ``OPTICS_LLM_CONFIG``, and on shutdown releases remote browsers and devices
+    now instead of at their provider's idle timeout."""
+    llm_config_from_env()
     try:
         yield
     finally:
@@ -507,7 +512,47 @@ _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 ENV_AI_SELF_HEAL = "OPTICS_AI_SELF_HEAL"
 ENV_LLM_PROVIDER = "OPTICS_LLM_PROVIDER"
 ENV_LLM_MODEL = "OPTICS_LLM_MODEL"
+ENV_LLM_CONFIG = "OPTICS_LLM_CONFIG"
 DEFAULT_LLM_PROVIDER = "gemini"
+_LLM_ENTRY_KEYS = ("capabilities", "enabled", "url")
+
+
+def llm_config_from_env() -> Optional[Tuple[str, DependencyConfig]]:
+    """The operator's ``llm_models`` entry in ``OPTICS_LLM_CONFIG``, as JSON or YAML; None when it is unset.
+
+    It reaches what the provider/model pair cannot: Claude on Bedrock or Vertex
+    (``capabilities.platform``), a key held in another variable (``capabilities.api_key_env``)
+    and an endpoint (``url``). Only the operator sets it, because ``SessionConfig`` has no
+    ``url`` or ``api_key_env``: a caller cannot send the server's key to a URL it chooses.
+    Messages name fields, never values, since a session start returns them to the caller.
+    """
+    text = os.getenv(ENV_LLM_CONFIG, "").strip()
+    if not text:
+        return None
+    try:
+        parsed = parse_yaml(text, ENV_LLM_CONFIG)
+    except (yaml.YAMLError, ValueError, TypeError, AttributeError):
+        # PyYAML's own text quotes the value it stopped at (a tag, a scalar), which can hold a key, and a
+        # malformed explicit tag (!!int abc, !!timestamp x) fails with a plain ValueError or AttributeError.
+        raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG} could not be read as JSON or YAML") from None
+    if not isinstance(parsed, dict) or len(parsed) != 1:
+        raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG} holds one llm_models entry, such as "
+                          '{"anthropic": {"capabilities": {"model": "claude-sonnet-5-5", "platform": "bedrock"}}}')
+    [(name, settings)] = parsed.items()
+    engines = sorted(m.name for m in pkgutil.iter_modules(llm_engines.__path__) if not m.name.startswith("_"))
+    if name not in engines:
+        raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG} names an LLM engine that is not one of {', '.join(engines)}")
+    settings = {} if settings is None else settings
+    if not isinstance(settings, dict) or not set(settings) <= set(_LLM_ENTRY_KEYS):
+        raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG}: the {name} entry takes only {', '.join(_LLM_ENTRY_KEYS)}")
+    try:
+        entry = DependencyConfig(**{"enabled": True, **settings})
+    except ValidationError as e:
+        fields = sorted({".".join(map(str, problem["loc"])) for problem in e.errors()})
+        # The fields are named above; pydantic's own text would quote their values.
+        raise OpticsError(Code.E0501, message=f"{ENV_LLM_CONFIG}: the {name} entry has a wrong {', '.join(fields)}") from None
+    register_secret_values(entry.capabilities)
+    return name, entry
 
 
 def _env_self_heal_defaults() -> Tuple[bool, Optional[str], Optional[str]]:
@@ -532,19 +577,27 @@ def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[
     Precedence, per field: explicit per-session request value > service-level env-var
     default > built-in default. A single serve/mcp process is multi-tenant, so a
     caller can enable/disable self-heal and choose its own LLM provider/model per
-    session rather than being locked to the operator's choice. LLM credentials never
-    flow through here — each engine reads its own credentials and endpoint from the
-    process environment — so exposing provider/model per session adds no credential surface.
+    session rather than being locked to the operator's choice. ``OPTICS_LLM_CONFIG``
+    replaces the ``OPTICS_LLM_PROVIDER``/``OPTICS_LLM_MODEL`` pair; a session that names
+    its engine keeps the operator's url and capabilities, and may change only the model.
+    A session that names another engine gets none of them, since they belong to the
+    operator's engine. Credentials never ride the request: each engine reads them from
+    the process environment.
     """
     env_enabled, env_provider, env_model = _env_self_heal_defaults()
     enabled = config.ai_self_heal if config.ai_self_heal is not None else env_enabled
     if not enabled:
         return False, []
-    provider = config.llm_provider or env_provider or DEFAULT_LLM_PROVIDER
-    model = config.llm_model or env_model
-    capabilities = {"model": model} if model else {}
-    llm_models = [{provider: DependencyConfig(enabled=True, capabilities=capabilities)}]
-    return True, llm_models
+    operator = llm_config_from_env()
+    if operator is None:
+        provider = config.llm_provider or env_provider or DEFAULT_LLM_PROVIDER
+        entry, model = DependencyConfig(enabled=True), config.llm_model or env_model
+    else:
+        provider = config.llm_provider or operator[0]
+        entry = operator[1] if provider == operator[0] else DependencyConfig(enabled=True)
+        model = config.llm_model
+    capabilities = {**entry.capabilities, **({"model": model} if model else {})}
+    return True, [{provider: entry.model_copy(update={"capabilities": capabilities})}]
 
 
 def _warn_on_start(config: SessionConfig) -> None:

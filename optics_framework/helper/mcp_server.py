@@ -76,7 +76,7 @@ from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.elementsources import camera_screenshot
 from optics_framework.engines.vision_models.ocr_models import installed_local_engines
 from optics_framework.helper import feedback, updates
-from optics_framework.helper.abort import MissingExtraError
+from optics_framework.helper.abort import MissingExtraError, abort_with_panel
 from optics_framework.common.optics_home import optics_home
 from optics_framework.helper.version import VERSION
 
@@ -1378,6 +1378,10 @@ def run_mcp_server(
 ) -> None:
     """Build and run the Optics MCP server on stdio or http."""
     _require_fastmcp()
+    try:
+        expose_api.llm_config_from_env()
+    except OpticsError as e:
+        abort_with_panel([e.summary], code=e.code)
     if transport == "stdio":
         # A stdio client may never read stderr; a full pipe must not block the logger.
         decouple_console_logs()
