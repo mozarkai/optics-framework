@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common import ocr_probe, poll_wait
+from optics_framework.common import ocr_probe, poll_wait, strategies
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
@@ -192,7 +192,11 @@ def test_a_lookup_that_scrolls_before_ocr_is_used_makes_ocr_read_again(web):
     assert phone.taps == [moved]
 
 
-def test_with_the_setting_off_the_step_waits_out_the_lookup_as_before(web):
+def test_with_the_setting_off_the_step_waits_out_the_lookup_as_before(web, monkeypatch):
+    def no_probe(*args, **kwargs):
+        raise AssertionError("an OCR probe was started with ocr_while_waiting off")
+
+    monkeypatch.setattr(strategies, "OcrProbe", no_probe)
     phone, action = web.build(Node("Pay", PAY, ocr=True), setting=False)
 
     action.press_element("Pay")
