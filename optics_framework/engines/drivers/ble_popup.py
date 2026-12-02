@@ -100,7 +100,7 @@ class OCRPopupScreen(BlankScreen):
         return banner if gap >= max(0.08 * self._height, 3 * height) else []
 
     def has_dialog(self) -> bool:
-        return bool(self._banner())
+        return self.readable and bool(self._banner())
 
     def popup_text(self) -> str:
         return " ".join(row[1] for row in self._banner() or self._detections)[:_TEXT_LIMIT]

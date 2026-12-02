@@ -108,6 +108,7 @@ def guard(rig, *rules):
 
 @pytest.mark.parametrize(("rows", "unknown"), [
     (BANNER, True),
+    ([*BANNER, text("Clipped body", 480, 150, height=100)], False),
     ([text("New message", 30, 60), text("Not now", 300, 100), *BODY], True),
     ([text("New message", 30, 60), text("Close", 300, 100, width=60), *BODY], True),
     ([text("New message", 30, 60), text("Not", 300, 100, width=35), text("now", 340, 95, width=45, height=25), *BODY], True),
@@ -124,7 +125,9 @@ def guard(rig, *rules):
     ([text("New message", 30, 350), text("Dismiss", 300, 390), *BODY], False),
 ])
 def test_only_a_separated_top_banner_is_an_unknown_popup(rig, rows, unknown):
-    popup, run = guard(rig(rows), rule("Other", detect={"text_contains": ["unrelated"]}))
+    device = rig(rows)
+    assert device.driver.popup_screen(None).has_dialog() is unknown
+    popup, run = guard(device, rule("Other", detect={"text_contains": ["unrelated"]}))
     outcome = popup.on_failure()
     assert outcome.code == (Code.E0206 if unknown else None)
     assert bool(run.unknown) is unknown
