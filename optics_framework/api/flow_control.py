@@ -1351,16 +1351,9 @@ class FlowControl:
                 self._write_api_log(
                     api_log_file_path, method, url, headers, body, response, time_taken
                 )
-                self._write_api_har(
-                    api_har_file_path,
-                    start_time,
-                    time_taken,
-                    method,
-                    url,
-                    headers,
-                    body,
-                    response,
-                )
+                for exchange in (*response.history, response):
+                    self._write_api_har(api_har_file_path, start_time, headers, exchange)
+                    start_time += exchange.elapsed
 
             return response, time_taken
         except requests.RequestException as e:
@@ -1475,39 +1468,34 @@ class FlowControl:
 
     def _write_api_har(
         self,
-        har_file_path,
-        start_time,
-        time_taken,
-        method,
-        url,
-        headers,
-        body,
-        response,
-    ):
-        """Writes API request/response details to a HAR file."""
-        parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
-        safe_req_headers = _redact_headers(headers)
+        har_file_path: str,
+        start_time: datetime,
+        configured_headers: dict[str, str],
+        response: requests.Response,
+    ) -> None:
+        """Write one HAR entry for the request that produced this response."""
+        request = response.request
+        parsed_url = urlparse(request.url)
+        query_string = [{"name": key, "value": value} for key, value in parse_qsl(parsed_url.query, keep_blank_values=True)]
+        safe_req_headers = _redact_headers({name: request.headers[name] for name in configured_headers if name in request.headers})
         safe_resp_headers = _redact_headers(response.headers)
+        time_taken = response.elapsed.total_seconds() * 1000
 
         post_data = None
         request_body_size = 0
-        if body:
-            if _is_raw_text_request(body, headers):
-                request_body_text = body
-                mime_type = _explicit_content_type(headers) or "text/plain"
-            else:
-                request_body_text = json.dumps(body)
-                mime_type = "application/json"
-            request_body_size = len(request_body_text.encode("utf-8"))
-            post_data = {"mimeType": mime_type, "text": request_body_text}
+        if request.body is not None:
+            request_body_size = len(request.body)
+            post_data = {
+                "mimeType": request.headers.get("Content-Type", ""),
+                "text": request.body.decode("utf-8"),
+            }
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
             "request": {
-                "method": method,
-                "url": url,
+                "method": request.method,
+                "url": request.url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
