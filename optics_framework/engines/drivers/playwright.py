@@ -1033,7 +1033,12 @@ class Playwright(DriverInterface):
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
 
     def is_element_checked(self, element: Any) -> bool:
-        return self.run(self._as_locator(element).is_checked(), timeout_s=self._call_budget_s(self.element_timeout_s()))
+        return self.run(self._is_element_checked_async(element), timeout_s=self._call_budget_s(self.element_timeout_s()))
+
+    async def _is_element_checked_async(self, element: Any) -> bool:
+        locator = self._as_locator(element)
+        selected = await locator.evaluate("el => el.tagName === 'OPTION' ? el.selected : null")
+        return await locator.is_checked() if selected is None else selected
 
     def get_text_element(self, element: str) -> str:
         return self.run(
