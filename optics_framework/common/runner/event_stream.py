@@ -21,17 +21,17 @@ _DEPTH = {
 }
 _PROBLEMS = (EventStatus.FAIL, EventStatus.ERROR)
 _HEALED = "HEALED"
-_STATUS_WIDTH = max(len(_HEALED), *(len(status.value) for status in EventStatus))
+STATUS_WIDTH = max(len(_HEALED), *(len(status.value) for status in EventStatus))
 
 
 def _popup_fields(event: Event) -> dict:
     return event.args if event.entity_type == EntityType.POPUP and isinstance(event.args, dict) else {}
 
 
-def _on_device(event: Event) -> str:
-    """The device of a step's event; a test case runs on several devices, so its line names none."""
+def _on_device(event: Event, case_on_device: bool) -> str:
+    """The device of a step's event. A test case can run on several devices, so its line names one only in a pool run."""
     device = event.extra.get("device")
-    return f" on {device}" if device and event.entity_type != EntityType.TEST_CASE else ""
+    return f" on {device}" if device and (case_on_device or event.entity_type != EntityType.TEST_CASE) else ""
 
 
 class OutputMode(str, Enum):
@@ -70,14 +70,17 @@ class EventStreamPrinter(EventSubscriber):
     themselves, for tools. Events reach subscribers already redacted.
     """
 
-    def __init__(self, mode: OutputMode, stream: TextIO | None = None):
+    def __init__(self, mode: OutputMode, stream: TextIO | None = None, case_on_device: bool = False):
         if not prints_lines(mode):
             raise ValueError(f"EventStreamPrinter writes plain or jsonl lines, not {mode.value}")
         self.mode = mode
+        # In a pool run each test case runs on one device, so its line names it.
+        self.case_on_device = case_on_device
         # Bound now: pytest swaps sys.stdout while the pytest runner's cases run.
         self.stream = stream or sys.stdout
         self._run_reported = False
-        self._last_reason: str | None = None
+        # By device: a pool run's devices report at once, and each step's reason belongs to its own device.
+        self._last_reason: dict[str | None, str | None] = {}
 
     async def on_event(self, event: Event) -> None:
         if event.entity_type not in _LABELS or _popup_fields(event).get("verdict") == "none":
@@ -100,7 +103,7 @@ class EventStreamPrinter(EventSubscriber):
         status = _HEALED if healed else event.status.value
         popup = _popup_fields(event)
         subject = (popup.get("rule") or "no rule") if event.entity_type == EntityType.POPUP else event.name
-        line = f'{clock} {status:<{_STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"{_on_device(event)}'
+        line = f'{clock} {status:<{STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"{_on_device(event, self.case_on_device)}'
         if event.entity_type == EntityType.POPUP:
             line += f" {popup.get('verdict')}"
         if event.elapsed is not None and event.status is not EventStatus.RUNNING:
@@ -115,11 +118,12 @@ class EventStreamPrinter(EventSubscriber):
         """The failure's message and code; a parent that failed for its step's reason shows only the code."""
         message = " ".join(event.message.split())
         code = f" [{event.code}]" if event.code else ""
-        repeated = event.entity_type != EntityType.KEYWORD and message and message == self._last_reason
+        device = event.extra.get("device")
+        repeated = event.entity_type != EntityType.KEYWORD and message and message == self._last_reason.get(device)
         if event.entity_type == EntityType.TEST_CASE:
-            self._last_reason = None
+            self._last_reason[device] = None
         elif message:
-            self._last_reason = message
+            self._last_reason[device] = message
         if repeated:
             return code
         return f": {message}{code}" if message else code
