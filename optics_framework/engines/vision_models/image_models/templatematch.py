@@ -258,6 +258,15 @@ class TemplateMatchingHelper(ImageInterface):
             self._flann = cv2.FlannBasedMatcher(index_params, search_params)
         return self._flann
 
+    def _evict_template_cache(self) -> None:
+        total_bytes = sum(entry.nbytes for entry in self._template_cache.values())
+        while self._template_cache and (
+            len(self._template_cache) > self._template_cache_max
+            or total_bytes > self._template_cache_max_bytes
+        ):
+            _, evicted = self._template_cache.popitem(last=False)
+            total_bytes -= evicted.nbytes
+
     def _get_prepared_template(self, image: str) -> _PreparedTemplate:
         """Load ``image`` once per (path, mtime_ns, size) and cache its derived artifacts."""
         if (
@@ -287,13 +296,7 @@ class TemplateMatchingHelper(ImageInterface):
             return prepared
 
         self._template_cache[key] = prepared
-        total_bytes = sum(entry.nbytes for entry in self._template_cache.values())
-        while self._template_cache and (
-            len(self._template_cache) > self._template_cache_max
-            or total_bytes > self._template_cache_max_bytes
-        ):
-            _, evicted = self._template_cache.popitem(last=False)
-            total_bytes -= evicted.nbytes
+        self._evict_template_cache()
         return prepared
 
     def _match_template_fast(
@@ -502,25 +505,27 @@ class TemplateMatchingHelper(ImageInterface):
             raise ValueError("Input data is None.")
         prepared = self._get_prepared_template(image)
         template = prepared.bgr
-
-        fast = self._match_template_fast(
-            input_data, template, confidence_level, index, prepared=prepared
-        )
-        if fast is _INDEX_MISS:
-            # SIFT has no ``index`` notion; consulting it would return its
-            # single best match -- a false positive at the wrong location.
-            internal_logger.debug(
-                "Template matches exist but index %s selects none; reporting not found.",
-                index,
+        try:
+            fast = self._match_template_fast(
+                input_data, template, confidence_level, index, prepared=prepared
             )
-            return None
-        if fast is not None:
-            return fast
+            if fast is _INDEX_MISS:
+                # SIFT has no ``index`` notion; consulting it would return its
+                # single best match -- a false positive at the wrong location.
+                internal_logger.debug(
+                    "Template matches exist but index %s selects none; reporting not found.",
+                    index,
+                )
+                return None
+            if fast is not None:
+                return fast
 
-        center_x, center_y, top_left, bottom_right = self._sift_match(
-            input_data, template, confidence_level, min_inliers, prepared=prepared
-        )
-        return True, (center_x, center_y), (top_left, bottom_right)
+            center_x, center_y, top_left, bottom_right = self._sift_match(
+                input_data, template, confidence_level, min_inliers, prepared=prepared
+            )
+            return True, (center_x, center_y), (top_left, bottom_right)
+        finally:
+            self._evict_template_cache()
 
     def assert_elements(self, input_data, elements, rule="any"):
         """Locate each template in the frame per ``rule`` ("any"/"all").
