@@ -18,7 +18,7 @@ def test_one_input(data: bytes) -> None:
         # Malformed CSV (e.g. a NUL byte) is rejected with csv.Error. That is expected.
         return
     for row in rows:
-        assert isinstance(row, dict)
+        assert isinstance(row, dict)  # nosec B101 - the assert is the fuzz oracle: a wrong row type is the crash we want
 
 
 if __name__ == "__main__":
