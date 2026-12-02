@@ -95,6 +95,13 @@ def test_images_over_max_image_pixels_are_scaled_down_with_their_aspect_ratio(fa
     assert abs(width / height - 1440 / 3200) < 1 / height
 
 
+@pytest.mark.parametrize(("width", "height"), [(1, 10_000), (10_000, 1)])
+def test_an_image_too_thin_to_scale_evenly_still_fits_max_image_pixels(fake_client, width, height):
+    _llm(max_image_pixels=100).generate_json("look", SCHEMA, images=[_png(width, height)])
+    sent_height, sent_width = cv2.imdecode(np.frombuffer(_sent_image(fake_client), np.uint8), cv2.IMREAD_COLOR).shape[:2]
+    assert sent_width * sent_height <= 100
+
+
 @pytest.mark.parametrize(
     ("caps", "image"),
     [

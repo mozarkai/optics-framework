@@ -84,8 +84,8 @@ def capped_image(data: bytes, max_pixels: int) -> bytes:
     scale = math.sqrt(max_pixels / (width * height))
     if scale >= 1:
         return data
-    # Rounding down keeps the product at or under the cap.
-    size = (max(1, int(width * scale)), max(1, int(height * scale)))
+    # Rounding down keeps the product under the cap; bounding each side covers a side held at one pixel.
+    size = (min(max(1, int(width * scale)), max_pixels), min(max(1, int(height * scale)), max_pixels))
     ok, buffer = cv2.imencode(".png", cv2.resize(frame, size, interpolation=cv2.INTER_AREA))
     return buffer.tobytes() if ok else data
 
