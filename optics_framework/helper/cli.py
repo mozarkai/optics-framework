@@ -516,6 +516,8 @@ class ExecuteArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
+    split: bool = False
 
 
 class ExecuteCommand(Command):
@@ -534,7 +536,23 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        parser.add_argument(
+            "--on",
+            nargs="+",
+            action="extend",
+            metavar="DEVICE",
+            help=(
+                "Run the suite on these devices of the devices block in config.yaml, at once. Matching ignores case "
+                "and accepts * and ? wildcards. Each device's own run goes to execution_output/<device>/."
+            ),
+        )
+        parser.add_argument(
+            "--split",
+            action="store_true",
+            help="With --on, share the test cases out across the devices instead of running each on every device.",
+        )
         parser.set_defaults(func=self.execute)
+        self.parser = parser
 
     def execute(self, args):
         execute_args = ExecuteArgs(
@@ -543,6 +561,8 @@ class ExecuteCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
+            split=args.split,
         )
         if execute_args.split and not execute_args.on:
             self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
