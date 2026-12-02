@@ -334,6 +334,10 @@ class BLEDriver(DriverInterface):
         self._begin_action(event_name)
         self._drag(self._to_fractions(x_coor, y_coor), self._to_fractions(end_x, end_y), SWIPE_MS)
 
+    def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, hold_ms: int = 500, event_name: Optional[str] = None) -> None:
+        self._begin_action(event_name)
+        self._drag(self._to_fractions(start_x, start_y), self._to_fractions(end_x, end_y), duration_ms)
+
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: Optional[str] = None) -> None:
         dx, _ = _direction(direction)
         frame = self.capabilities.frame
