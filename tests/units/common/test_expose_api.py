@@ -246,6 +246,7 @@ def test_a_new_session_has_no_variables(client, session):
 def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps(monkeypatch, session):
     session.elements = ElementData()
     register_secret(session.elements.secrets, "token", "tok-secret-99")
+    use_secrets(set())
     captures = iter([
         {"page_source": "<screen token='tok-secret-99'>home</screen>", "timestamp": "t1"},
         {"page_source": "<screen token='tok-secret-99'>home</screen>", "timestamp": "t2"},
