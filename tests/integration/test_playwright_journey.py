@@ -131,13 +131,20 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     assert run_project(project, use_printer=False) is True
 
 
-@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, engine):
-    pytest.importorskip("rapidocr")
+OCR_ENGINES = ["rapidocr", *(["apple_vision"] if sys.platform == "darwin" else [])]
+
+
+@pytest.mark.parametrize("browser", JOURNEY_ENGINES)
+@pytest.mark.parametrize("ocr_engine", OCR_ENGINES)
+def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, browser, ocr_engine):
+    if ocr_engine == "rapidocr":
+        pytest.importorskip("rapidocr")
     canvas = (FIXTURE / "canvas_ocr.html").as_uri()
-    config = _browser_config(engine) + "\ntext_detection:\n  - rapidocr:\n      enabled: true\n"
+    config = _browser_config(browser) + f"\ntext_detection:\n  - {ocr_engine}:\n      enabled: true\n"
     project = _project(tmp_path, [
         f"Launch App,{canvas}",
+        "Press By Coordinates,10,10",
+        "Assert Presence,Place order,10",
         "Press Element,Place order,10",
         "Assert Presence,Order confirmed,10",
     ], config=config)

@@ -16,6 +16,11 @@ function show(message) {
   context.fillText(message, canvas.width / 2, canvas.height / 2);
 }
 show("Place order");
-canvas.addEventListener("click", () => show("Order confirmed"));
+canvas.addEventListener("click", (event) => {
+  const bounds = canvas.getBoundingClientRect();
+  const x = (event.clientX - bounds.left) * canvas.width / bounds.width;
+  const y = (event.clientY - bounds.top) * canvas.height / bounds.height;
+  if (x >= 220 && x <= 580 && y >= 180 && y <= 320) show("Order confirmed");
+});
 </script>
 </html>
