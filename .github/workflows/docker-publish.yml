@@ -8,10 +8,6 @@ on:
   release:
     types: [published]
 
-concurrency:
-  group: docker-publish-${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   validate:
     if: github.event_name == 'pull_request'
@@ -30,8 +26,8 @@ jobs:
       - name: Build image without publishing
         env:
           DOCKERFILE: ${{ matrix.dockerfile }}
-          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          SOURCE_REF: ${{ github.event.pull_request.head.sha }}
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_REF: refs/pull/${{ github.event.pull_request.number }}/merge
         run: |
           if [ -z "$SOURCE_REPOSITORY" ]; then
             echo "The pull request source repository is unavailable." >&2
@@ -45,6 +41,9 @@ jobs:
   publish:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    concurrency:
+      group: docker-publish-${{ github.ref }}-${{ matrix.image }}
+      cancel-in-progress: ${{ github.event_name != 'release' }}
     permissions:
       contents: read
       packages: write
@@ -69,6 +68,7 @@ jobs:
         env:
           IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.image }}
           DOCKERFILE: ${{ matrix.dockerfile }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           image="${IMAGE,,}"
           if [ "$GITHUB_EVENT_NAME" = "release" ]; then
@@ -78,8 +78,6 @@ jobs:
               --file "$DOCKERFILE" \
               --tag "$image:$tag" .
             docker push "$image:$tag"
-            docker tag "$image:$tag" "$image:latest"
-            docker push "$image:latest"
           else
             docker build --pull \
               --build-arg OPTICS_FRAMEWORK_GIT_REF="$GITHUB_SHA" \
@@ -87,3 +85,39 @@ jobs:
               --tag "$image:unstable" .
             docker push "$image:unstable"
           fi
+
+  promote-latest:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: publish
+    runs-on: ubuntu-latest
+    concurrency:
+      group: optics-docker-latest-promotion
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Promote the current latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          if [ "$GITHUB_REF_NAME" != "$latest_tag" ]; then
+            echo "Skipping latest: $GITHUB_REF_NAME is not the current latest release ($latest_tag)."
+            exit 0
+          fi
+
+          tag="${GITHUB_REF_NAME#v}"
+          for name in api mcp; do
+            image="ghcr.io/${GITHUB_REPOSITORY}-${name}"
+            image="${image,,}"
+            docker pull "$image:$tag"
+            docker tag "$image:$tag" "$image:latest"
+            docker push "$image:latest"
+          done
