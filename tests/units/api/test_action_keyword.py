@@ -95,3 +95,39 @@ class TestScrollUntilElementAppears:
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
+
+
+class TestIndexParam:
+    SECOND = (50, 80)
+
+    def test_the_index_names_its_match(self, keywords):
+        phone, action = keywords(Node("field", (5, 50)), Node("field", self.SECOND))
+        action.enter_text("field", "hi", index="1")
+        assert phone.typed == [(self.SECOND, "hi")]
+
+    @pytest.mark.parametrize("index", ["first", "1.5", ""])
+    def test_an_index_that_is_not_a_whole_number_fails_as_e0403(self, keywords, index):
+        phone, action = keywords(Node("field", (5, 50)))
+        with pytest.raises(OpticsError) as failure:
+            action.enter_text("field", "hi", index=index)
+        assert failure.value.code == Code.E0403
+        assert "'index' must be a whole number" in failure.value.message
+        assert phone.typed == []
+
+    @pytest.mark.parametrize("check", ["enter_text", "get_text", "swipe_from_element", "scroll_from_element"])
+    def test_every_keyword_with_an_index_refuses_a_bad_one(self, keywords, check):
+        phone, action = keywords(Node("field", (5, 50)))
+        with pytest.raises(OpticsError) as failure:
+            if check == "enter_text":
+                action.enter_text("field", "hi", index="first")
+            elif check == "get_text":
+                action.get_text("field", index="first")
+            else:
+                getattr(action, check)("field", "down", "10", index="first")
+        assert failure.value.code == Code.E0403
+
+    def test_a_negative_index_is_refused_instead_of_counting_from_the_end(self, keywords):
+        phone, action = keywords(Node("field", (5, 50)), Node("field", self.SECOND))
+        with pytest.raises(OpticsError) as failure:
+            action.enter_text("field", "hi", index="-1")
+        assert (failure.value.code, phone.typed) == (Code.E0403, [])
