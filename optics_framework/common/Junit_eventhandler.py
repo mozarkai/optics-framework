@@ -191,7 +191,9 @@ def _add_heal(element: ET.Element, event: Event) -> None:
 
 def _add_lookups(element: ET.Element, event: Event) -> None:
     """List the seconds a keyword spent in each locate strategy, so a slow step shows where it waited."""
-    for strategy, seconds in json.loads((event.extra or {}).get("lookup_times") or "{}").items():
+    if not event.extra or "lookup_times" not in event.extra:
+        return
+    for strategy, seconds in json.loads(event.extra["lookup_times"]).items():
         ET.SubElement(element, "lookup", strategy=strategy, time=f"{seconds:.3f}")
 
 
