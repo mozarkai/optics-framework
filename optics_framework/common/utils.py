@@ -314,12 +314,24 @@ def dom_text_xpath(text: str) -> str:
     return f"//*[{named}][not(.//*[{named}])]"
 
 
+# Locator prefixes that name a web/DOM selector, not visible text. Classifying them as "CSS" keeps OCR from
+# searching the screen for the literal selector (TextDetectionStrategy.can_assert refuses "CSS") and routes
+# them to the web element source, which resolves the prefix. Mirrors the prefixes playwright_locator.candidates
+# resolves, less text= (visible text) and xpath= (XPath).
+WEB_LOCATOR_PREFIXES = (
+    "role=", "id=", "data-testid=", "data-test=", "data-test-id=", "testid=",
+    "label=", "placeholder=", "alt=", "title=", "loc=css:", "loc=role:", "loc=href:",
+)
+
+
 def determine_element_type(element):
     element = element.strip()
     el = element.lower()
 
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
+    if el.startswith(WEB_LOCATOR_PREFIXES):
+        return "CSS"
     if el.startswith(ID_PREFIX):
         return "XPath"
     if el.endswith((".jpg", ".jpeg", ".png", ".bmp")):
