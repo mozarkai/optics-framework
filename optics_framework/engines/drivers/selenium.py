@@ -3,6 +3,7 @@ from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowEx
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
+from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
@@ -333,20 +334,34 @@ class SeleniumDriver(DriverInterface):
     def get_app_version(self) -> str:
         raise NotImplementedError
 
+    @staticmethod
+    def _has_element_arg(value: Any) -> bool:
+        if isinstance(value, WebElement):
+            return True
+        if isinstance(value, (list, tuple)):
+            return any(SeleniumDriver._has_element_arg(item) for item in value)
+        if isinstance(value, dict):
+            return any(SeleniumDriver._has_element_arg(item) for item in value.values())
+        return False
+
+    def _press_coordinates_on(
+        self, driver: webdriver.Remote, coor_x: int, coor_y: int, event_name: str | None = None
+    ) -> None:
+        script = f"""
+        var element = document.elementFromPoint({coor_x}, {coor_y});
+        if (element) element.click();
+        """
+        timestamp = self.event_sdk.get_current_time_for_events()
+        driver.execute_script(script)
+        self._follow_windows(driver)
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
+
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
         try:
-            driver = self.require_webdriver()
-            script = f"""
-            var element = document.elementFromPoint({coor_x}, {coor_y});
-            if (element) element.click();
-            """
-            timestamp = self.event_sdk.get_current_time_for_events()
-            driver.execute_script(script)
-            self._follow_windows(driver)
-            if event_name:
-                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-            internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
+            self._press_coordinates_on(self.require_webdriver(), coor_x, coor_y, event_name=event_name)
         except Exception as e:
             internal_logger.error(f"Failed to click at coordinates: {e}")
             raise
@@ -354,10 +369,11 @@ class SeleniumDriver(DriverInterface):
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int = 1, event_name: str | None = None) -> None:
         """Click based on screen percentage coordinates."""
         try:
-            size = self.driver.get_window_size()
+            driver = self.require_webdriver()
+            size = driver.get_window_size()
             abs_x = int(size['width'] * percentage_x / 100)
             abs_y = int(size['height'] * percentage_y / 100)
-            self.press_coordinates(abs_x, abs_y, event_name=event_name)
+            self._press_coordinates_on(driver, abs_x, abs_y, event_name=event_name)
         except Exception as e:
             internal_logger.error(f"Failed to click using percentage coordinates: {e}")
             raise
@@ -521,7 +537,7 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
         try:
-            driver = self.require_webdriver(follow_windows=not args)
+            driver = self.require_webdriver(follow_windows=not self._has_element_arg(args))
             result = driver.execute_script(script, *args)
             self._follow_windows(driver)
             internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars

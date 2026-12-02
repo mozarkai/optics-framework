@@ -5,6 +5,7 @@ import pytest
 pytest.importorskip("selenium")
 
 from selenium.common.exceptions import NoSuchWindowException  # noqa: E402
+from selenium.webdriver.remote.webelement import WebElement  # noqa: E402
 
 from optics_framework.engines.drivers import selenium_locator  # noqa: E402
 from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
@@ -100,7 +101,7 @@ def test_execute_script_keeps_element_arg_context_when_delayed_popup_opens():
     driver, fake_wd = _selenium_driver(tabs)
     tabs["tab-2"] = ("Delayed Popup", {})
     seen_handles: list[str] = []
-    element_arg = object()
+    element_arg = WebElement(fake_wd, "el-1")
 
     def _execute_script(script: str, *args: object) -> str:
         seen_handles.append(fake_wd.current_window_handle)
@@ -110,6 +111,50 @@ def test_execute_script_keeps_element_arg_context_when_delayed_popup_opens():
 
     assert driver.execute_script("return arguments[0];", element_arg) == "ok"
     assert seen_handles == ["tab-1"]
+    assert fake_wd.current_window_handle == "tab-2"
+
+
+def test_execute_script_recovers_with_scalar_args_when_active_tab_closes():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {
+        "tab-1": ("Home", {}),
+        "tab-2": ("Popup", {}),
+    }
+    driver, fake_wd = _selenium_driver(tabs)
+    fake_wd.switch_to.window("tab-2")
+    del tabs["tab-2"]
+    seen_handles: list[str] = []
+
+    def _execute_script(script: str, *args: object) -> int:
+        seen_handles.append(fake_wd.current_window_handle)
+        return int(args[0]) + 1
+
+    fake_wd.execute_script = _execute_script
+
+    assert driver.execute_script("return arguments[0] + 1;", 1) == 2
+    assert seen_handles == ["tab-1"]
+    assert fake_wd.current_window_handle == "tab-1"
+
+
+def test_press_percentage_coordinates_keeps_measurement_and_click_in_same_window():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {})}
+    driver, fake_wd = _selenium_driver(tabs)
+    seen: list[tuple[str, str]] = []
+
+    def _get_window_size() -> dict[str, int]:
+        tabs["tab-2"] = ("Delayed Popup", {})
+        return {"width": 1200, "height": 800}
+
+    def _execute_script(script: str, *args: object) -> None:
+        seen.append((fake_wd.current_window_handle, script))
+
+    fake_wd.get_window_size = _get_window_size
+    fake_wd.execute_script = _execute_script
+
+    driver.press_percentage_coordinates(80, 50)
+
+    assert len(seen) == 1
+    assert seen[0][0] == "tab-1"
+    assert "960, 400" in seen[0][1]
     assert fake_wd.current_window_handle == "tab-2"
 
 
