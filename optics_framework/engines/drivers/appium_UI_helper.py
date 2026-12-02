@@ -1,4 +1,5 @@
 import re
+import threading
 from typing import Any, List, Dict, Tuple, Optional, cast
 from fuzzywuzzy import fuzz
 from lxml import etree
@@ -164,15 +165,63 @@ def _element_xpath(element) -> str:
     return "//" + "/".join(steps)
 
 
+_UNSET = object()
+
+
 class UIHelper:
     def __init__(self, appium_driver):
         """
         Initialize UIHelper with Appium object (not just WebDriver).
         """
         self.driver = appium_driver
-        self.tree = None
-        self.root = None
-        self.prev_hash = None
+        self._thread_state = threading.local()
+        self._latest_snapshot = (None, None)
+
+    def _state(self) -> threading.local:
+        local = self.__dict__.get("_thread_state")
+        if local is None:
+            local = self.__dict__.setdefault("_thread_state", threading.local())
+        return local
+
+    def _latest_pair(self) -> tuple[Any, Any]:
+        return self.__dict__.get("_latest_snapshot", (None, None))
+
+    def _publish_parsed(self, tree, root) -> None:
+        state = self._state()
+        state.tree = tree
+        state.root = root
+        self.__dict__["_latest_snapshot"] = (tree, root)
+
+    @property
+    def tree(self):
+        value = getattr(self._state(), "tree", _UNSET)
+        return self._latest_pair()[0] if value is _UNSET else value
+
+    @tree.setter
+    def tree(self, value) -> None:
+        self._state().tree = value
+        _, root = self._latest_pair()
+        self.__dict__["_latest_snapshot"] = (value, root)
+
+    @property
+    def root(self):
+        value = getattr(self._state(), "root", _UNSET)
+        return self._latest_pair()[1] if value is _UNSET else value
+
+    @root.setter
+    def root(self, value) -> None:
+        self._state().root = value
+        tree, _ = self._latest_pair()
+        self.__dict__["_latest_snapshot"] = (tree, value)
+
+    @property
+    def prev_hash(self):
+        value = getattr(self._state(), "prev_hash", _UNSET)
+        return None if value is _UNSET else value
+
+    @prev_hash.setter
+    def prev_hash(self, value) -> None:
+        self._state().prev_hash = value
 
     def get_page_source(self):
         """
@@ -180,8 +229,8 @@ class UIHelper:
         """
         time_stamp = utils.get_timestamp()
         page_source = self.driver.page_source()
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
-        self.root = self.tree.getroot()
+        tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+        self._publish_parsed(tree, tree.getroot())
         internal_logger.debug(f"Page source fetched at: {time_stamp}")
         return page_source, time_stamp
 
@@ -202,8 +251,8 @@ class UIHelper:
             return None, time_stamp
 
         self.prev_hash = new_hash
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
-        self.root = self.tree.getroot()
+        tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+        self._publish_parsed(tree, tree.getroot())
         internal_logger.debug(f"Page source fetched at: {time_stamp}")
         return page_source, time_stamp
 
