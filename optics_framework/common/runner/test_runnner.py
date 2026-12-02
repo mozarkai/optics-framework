@@ -52,6 +52,7 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
+from optics_framework.common.runner.module_targets import validate_module_targets
 from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
@@ -1031,6 +1032,7 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
+        validate_module_targets(keyword_node.name, written, self.modules, self.keyword_map)
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
         """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
@@ -1248,7 +1250,7 @@ class PytestRunner(Runner):
         func_name = "_".join(keyword.split()).lower()
 
         if dry_run:
-            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id)
+            return self._execute_keyword_dry_run(keyword, params, func_name, keyword_id, module_id)
 
         self._queue_event_running(keyword, keyword_id, module_id)
         method = self.keyword_map.get(func_name)
@@ -1268,9 +1270,13 @@ class PytestRunner(Runner):
                     self.event_manager,
                 )
 
-    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id):
+    def _execute_keyword_dry_run(self, keyword, params, func_name, keyword_id, module_id):
         if not self.keyword_map.get(func_name):
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
+        try:
+            validate_module_targets(keyword, params, self.modules, self.keyword_map)
+        except OpticsError as error:
+            self._handle_keyword_fail(keyword, keyword_id, module_id, error)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
