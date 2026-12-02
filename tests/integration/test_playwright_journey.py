@@ -167,6 +167,34 @@ def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine)
     assert run_project(loose, use_printer=False) is True
 
 
+def test_closing_and_reopening_browser_flushes_events_only_on_quit(tmp_path, monkeypatch):
+    from optics_framework.optics import Optics
+
+    event_config = tmp_path / "events.json"
+    event_config.write_text("{}")
+    with Optics() as optics:
+        optics.setup(config={
+            "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+            "elements_sources": [],
+            "event_attributes_json": str(event_config),
+            "execution_output_path": str(tmp_path),
+        })
+        event_sdk = optics.session_manager.get_session(optics.session_id).event_sdk
+        batches = []
+
+        def record_batch(events):
+            batches.append([event["eventName"] for event in events])
+            return True
+
+        monkeypatch.setattr(event_sdk, "send_batch_events", record_batch)
+        for name in ("First browser", "Second browser"):
+            optics.launch_app(event_name=name)
+            optics.close_and_terminate_app()
+            assert batches == []
+
+    assert batches == [["First browser", "Second browser"]]
+
+
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
