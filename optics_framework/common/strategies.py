@@ -1020,47 +1020,119 @@ class StrategyManager:
 
         return lanes if len(lanes) > 1 else None
 
+    def _run_race_lane(
+        self,
+        lane: list[tuple[int, Any]],
+        out_q: queue.Queue[tuple[str, Any]],
+        effective_element: str,
+        element_type: str,
+        use_aoi: bool,
+        aoi_x, aoi_y, aoi_width, aoi_height,
+        index: int,
+    ) -> None:
+        try:
+            for prio, strategy in lane:
+                execution_logger.debug(
+                    f"Trying strategy (race): {type(strategy).__name__} for element: {effective_element}"
+                )
+                try:
+                    res = self._try_strategy_locate(
+                        strategy, effective_element, element_type, use_aoi,
+                        aoi_x, aoi_y, aoi_width, aoi_height, index,
+                    )
+                except Exception as exc:
+                    out_q.put(("error", (prio, strategy, exc)))
+                    try:
+                        raise_if_session_dead(exc)
+                    except OpticsError:
+                        return
+                    continue
+                if res is not None:
+                    out_q.put(("result", (prio, strategy, res)))
+        finally:
+            out_q.put(("done", None))
+
+    def _raise_race_not_found(
+        self,
+        errors_by_prio: dict[int, tuple[Any, Exception]],
+        element: str,
+        effective_element: str,
+        element_type: str,
+        text_only: bool,
+    ) -> None:
+        last_error: Exception | None = None
+        blind: Exception | None = None
+        for prio in sorted(errors_by_prio):
+            strategy, exc = errors_by_prio[prio]
+            if text_only or not _is_unconfigured_ocr(strategy):
+                last_error = exc
+            blind = exc if _is_blind(exc) else blind
+        hint = self._ocr_not_tried_hint(element_type, text_only)
+        raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    def _refresh_vision_fallback(
+        self,
+        strategy: Any,
+        effective_element: str,
+        element_type: str,
+        use_aoi: bool,
+        aoi_x, aoi_y, aoi_width, aoi_height,
+        index: int,
+    ) -> LocateResult | None:
+        held = _held_frames.get()
+        if held is not None:
+            held.pop(id(strategy.element_source), None)
+        try:
+            return self._try_strategy_locate(
+                strategy, effective_element, element_type, use_aoi,
+                aoi_x, aoi_y, aoi_width, aoi_height, index,
+            )
+        except Exception as exc:
+            raise_if_session_dead(exc)
+            return None
+
+    def _drain_remaining_lanes(
+        self,
+        out_q: queue.Queue[tuple[str, Any]],
+        remaining_lanes: int,
+        winner_prio: int,
+        errors_by_prio: dict[int, tuple[Any, Exception]],
+    ) -> dict[int, tuple[Any, LocateResult]]:
+        pending_results: dict[int, tuple[Any, LocateResult]] = {}
+        while remaining_lanes > 0:
+            kind, payload = out_q.get()
+            if kind == "done":
+                remaining_lanes -= 1
+            elif kind == "error":
+                prio, strategy, exc = payload
+                raise_if_session_dead(exc)
+                errors_by_prio[prio] = (strategy, exc)
+            elif kind == "result":
+                prio, strategy, res = payload
+                if prio != winner_prio:
+                    pending_results[prio] = (strategy, res)
+        return pending_results
+
     def _locate_race(
         self, lanes: list[list[tuple[int, Any]]], element: str, effective_element: str,
         element_type: str, text_only: bool, use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
     ) -> Generator[LocateResult, None, None]:
         out_q: queue.Queue[tuple[str, Any]] = queue.Queue()
-
-        def _run_lane(lane: list[tuple[int, Any]]) -> None:
-            try:
-                for prio, strategy in lane:
-                    execution_logger.debug(
-                        f"Trying strategy (race): {type(strategy).__name__} for element: {effective_element}"
-                    )
-                    try:
-                        res = self._try_strategy_locate(
-                            strategy, effective_element, element_type, use_aoi,
-                            aoi_x, aoi_y, aoi_width, aoi_height, index,
-                        )
-                    except Exception as exc:
-                        out_q.put(("error", (prio, strategy, exc)))
-                        try:
-                            raise_if_session_dead(exc)
-                        except OpticsError:
-                            return
-                        continue
-                    if res is not None:
-                        out_q.put(("result", (prio, strategy, res)))
-            finally:
-                out_q.put(("done", None))
-
         executor = ThreadPoolExecutor(max_workers=len(lanes))
         try:
             for lane in lanes:
                 ctx = copy_context()
-                executor.submit(ctx.run, _run_lane, lane)
+                executor.submit(
+                    ctx.run,
+                    self._run_race_lane,
+                    lane, out_q, effective_element, element_type, use_aoi,
+                    aoi_x, aoi_y, aoi_width, aoi_height, index,
+                )
 
             remaining_lanes = len(lanes)
             winner_prio: int | None = None
-            pending_results: dict[int, tuple[Any, LocateResult]] = {}
             errors_by_prio: dict[int, tuple[Any, Exception]] = {}
 
-            # Phase 1: yield the first winning result as soon as it arrives.
             while remaining_lanes > 0 and winner_prio is None:
                 kind, payload = out_q.get()
                 if kind == "done":
@@ -1070,54 +1142,26 @@ class StrategyManager:
                     raise_if_session_dead(exc)
                     errors_by_prio[prio] = (strategy, exc)
                 elif kind == "result":
-                    prio, strategy, res = payload
+                    prio, _strategy, res = payload
                     winner_prio = prio
                     yield res
 
             if winner_prio is None:
-                last_error: Exception | None = None
-                blind: Exception | None = None
-                for prio in sorted(errors_by_prio):
-                    strategy, exc = errors_by_prio[prio]
-                    if text_only or not _is_unconfigured_ocr(strategy):
-                        last_error = exc
-                    blind = exc if _is_blind(exc) else blind
-                hint = self._ocr_not_tried_hint(element_type, text_only)
-                raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+                self._raise_race_not_found(errors_by_prio, element, effective_element, element_type, text_only)
+                return
 
-            # Phase 2: caller's act on the winner failed; drain remaining lanes and yield in priority order.
-            while remaining_lanes > 0:
-                kind, payload = out_q.get()
-                if kind == "done":
-                    remaining_lanes -= 1
-                elif kind == "error":
-                    prio, strategy, exc = payload
-                    raise_if_session_dead(exc)
-                    errors_by_prio[prio] = (strategy, exc)
-                elif kind == "result":
-                    prio, strategy, res = payload
-                    if prio != winner_prio:
-                        pending_results[prio] = (strategy, res)
-
+            pending_results = self._drain_remaining_lanes(out_q, remaining_lanes, winner_prio, errors_by_prio)
             for prio in sorted(pending_results):
                 strategy, res = pending_results[prio]
-                if _is_vision(strategy):
-                    # Re-read a fresh frame in case the failed act changed the screen.
-                    held = _held_frames.get()
-                    if held is not None:
-                        held.pop(id(strategy.element_source), None)
-                    try:
-                        fresh = self._try_strategy_locate(
-                            strategy, effective_element, element_type, use_aoi,
-                            aoi_x, aoi_y, aoi_width, aoi_height, index,
-                        )
-                    except Exception as exc:
-                        raise_if_session_dead(exc)
-                        continue
-                    if fresh is not None:
-                        yield fresh
-                else:
+                if not _is_vision(strategy):
                     yield res
+                    continue
+                fresh = self._refresh_vision_fallback(
+                    strategy, effective_element, element_type, use_aoi,
+                    aoi_x, aoi_y, aoi_width, aoi_height, index,
+                )
+                if fresh is not None:
+                    yield fresh
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 

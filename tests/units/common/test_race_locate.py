@@ -167,8 +167,9 @@ def test_race_mode_raises_e0106_immediately_on_dead_session():
     vision = _FakeVisionStrategy(_FakeSource(), delay_s=0.30, result=(10, 10))
 
     sm = _make_manager([native, vision], locate_mode="race")
+    gen = sm.locate("Home")
     with pytest.raises(OpticsError) as exc_info:
-        next(sm.locate("Home"))
+        next(gen)
     assert exc_info.value.code == Code.E0106
 
 
@@ -177,8 +178,9 @@ def test_race_mode_raises_e0201_when_all_miss():
     vision = _FakeVisionStrategy(_FakeSource(), delay_s=0.02, result=None)
 
     sm = _make_manager([native, vision], locate_mode="race")
+    gen = sm.locate("Missing")
     with pytest.raises(ElementNotFound) as exc_info:
-        list(sm.locate("Missing"))
+        list(gen)
     assert exc_info.value.code == Code.E0201
 
 
