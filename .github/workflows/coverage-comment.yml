@@ -42,8 +42,13 @@ jobs:
 
       - name: Download this run's coverage
         if: env.PR != ''
-        run: gh run download "${{ github.event.workflow_run.id }}" --repo "$REPO" --name coverage --dir head
-
+        run: |
+          found=$(gh api "repos/$REPO/actions/runs/${{ github.event.workflow_run.id }}/artifacts" --jq '[.artifacts[] | select(.name == "coverage" and .expired == false)] | length')
+          if [ "$found" -gt 0 ]; then
+            gh run download "${{ github.event.workflow_run.id }}" --repo "$REPO" --name coverage --dir head
+          else
+            echo "No coverage artifact on this run."
+          fi
       - name: Download the latest coverage from main
         if: env.PR != ''
         continue-on-error: true
@@ -85,6 +90,11 @@ jobs:
       - name: Post or update the comment
         if: env.PR != ''
         run: |
+          current=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "The pull request has a newer commit. Skipping."
+            exit 0
+          fi
           marker='<!-- coverage-comment -->'
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)
           if [ -n "$id" ]; then
