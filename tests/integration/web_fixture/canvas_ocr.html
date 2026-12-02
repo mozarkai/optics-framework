@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Canvas order</title>
+<canvas id="screen" width="800" height="500" aria-label="Order screen"></canvas>
+<script>
+const canvas = document.querySelector("#screen");
+const context = canvas.getContext("2d");
+function show(message) {
+  context.fillStyle = "white";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "black";
+  context.font = "56px Arial, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(message, canvas.width / 2, canvas.height / 2);
+}
+show("Place order");
+canvas.addEventListener("click", () => show("Order confirmed"));
+</script>
+</html>
