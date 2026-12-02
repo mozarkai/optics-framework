@@ -8,6 +8,7 @@ from optics_framework.common.Junit_eventhandler import (
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.events import Event, EventStatus
+from optics_framework.common.logging_config import register_secret
 
 
 def _config(output_dir, json_log=False, json_path=None):
@@ -32,6 +33,35 @@ async def _run_testcase(handler, session_id, tc_id, name):
     """Drive a RUNNING -> PASS test-case pair through the handler."""
     await handler.on_event(_tc_event(session_id, tc_id, name, EventStatus.RUNNING))
     await handler.on_event(_tc_event(session_id, tc_id, name, EventStatus.PASS))
+
+
+async def test_ci_reports_keep_session_filenames_and_masked_errors(tmp_path):
+    registry = JUnitHandlerRegistry()
+    secret = "ci-export-private-value"
+    register_secret(set(), "api_key", secret)
+    for sid in ("first", "second"):
+        registry.setup_junit_for_session(sid, Config(execution_output_path=str(tmp_path), junit_ci=True))
+    for sid in ("first", "second"):
+        handler = registry.get_handler(sid)
+        await handler.on_event(_tc_event(sid, sid, sid, EventStatus.RUNNING))
+        await handler.on_event(Event(
+            entity_type="test_case", entity_id=sid, name=sid,
+            status=EventStatus.ERROR, message=f"Request failed: {secret}", code="E0106",
+            extra={"session_id": sid},
+        ))
+        registry.cleanup_session(sid)
+    assert sorted(path.name for path in (tmp_path / "ci").glob("*.xml")) == [
+        "junit_output.xml", "junit_output_second.xml",
+    ]
+    for sid, filename in (("first", "junit_output.xml"), ("second", "junit_output_second.xml")):
+        original = (tmp_path / filename).read_text()
+        compatible = (tmp_path / "ci" / filename).read_text()
+        assert secret not in original + compatible
+        suite = ET.fromstring(compatible).find("testsuite")  # nosec B314
+        assert (suite.get("tests"), suite.get("errors")) == ("1", "1")
+        case = suite.find("testcase")
+        assert case.get("name") == sid
+        assert case.find("error").get("message") == "Request failed: ****"
 
 
 class TestKeywordFailureMessage:

@@ -1,5 +1,6 @@
 from optics_framework.common.events import EntityType, EventSubscriber, Event, EventStatus, get_event_manager
 import json
+from copy import deepcopy
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
 from typing import List, Dict, NamedTuple, Optional
@@ -36,7 +37,7 @@ class JUnitHandlerRegistry:
             # Create session-specific output path
             junit_path = self._get_session_junit_path(session_id, config)
             json_log_path = self._get_json_log_path(config)
-            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config))
+            handler = JUnitEventHandler(junit_path, json_output_path=json_log_path, suite_name=_suite_name(config), junit_ci=config.junit_ci)
 
             # Subscribe to session-specific EventManager
             event_manager = get_event_manager(session_id)
@@ -190,8 +191,9 @@ def _add_heal(element: ET.Element, event: Event) -> None:
 
 
 class JUnitEventHandler(EventSubscriber):
-    def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None):
+    def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None, junit_ci: bool = False):
         self.output_path = output_path
+        self.junit_ci = junit_ci
         self.json_output_path = json_output_path
         self.suite_name = suite_name
         self.testsuites = ET.Element("testsuites")
@@ -398,6 +400,14 @@ class JUnitEventHandler(EventSubscriber):
 
             with open(self.output_path, "w", encoding="utf-8") as f:
                 f.write(pretty_xml)
+            if self.junit_ci:
+                report = deepcopy(self.testsuites)
+                for case in report.iter("testcase"):
+                    for keyword in case.findall("kw"):
+                        case.remove(keyword)
+                ci_path = self.output_path.parent / "ci" / self.output_path.name
+                ci_path.parent.mkdir(exist_ok=True)
+                ET.ElementTree(report).write(ci_path, encoding="utf-8", xml_declaration=True)
         except Exception as e:
             internal_logger.error(f"Failed to flush Robot-style XML: {str(e)}")
         self._flush_json()
