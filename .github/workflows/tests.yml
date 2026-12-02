@@ -192,6 +192,89 @@ jobs:
           path: appium.log
           if-no-files-found: ignore
 
+  # Not on pull requests: an emulator run takes several minutes. API 35 is the
+  # first google_apis image whose Messages shows the sign-in screen the journey
+  # passes; API 33 opens straight to the inbox.
+  android-journey:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      OPTICS_E2E_APPIUM_URL: http://127.0.0.1:4723
+      OPTICS_E2E_EMULATOR: emulator-5554
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ':all:'
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry install --with test --extras appium
+      # Started in its own step with its output in a file, so no open pipe keeps
+      # the emulator step waiting after the tests end.
+      - name: Start Appium
+        env:
+          npm_config_ignore_scripts: 'true'
+        run: |
+          npm install --global --ignore-scripts appium@4.0.2
+          appium driver install uiautomator2@10.4.1
+          # The install skips scripts, so no chromedriver comes with the driver;
+          # Appium fetches the one that matches the emulator's Chrome.
+          appium --address 127.0.0.1 --allow-insecure uiautomator2:chromedriver_autodownload             > "$RUNNER_TEMP/appium.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/appium.pid"
+          for _ in {1..30}; do
+            if curl -fs --max-time 2 "$OPTICS_E2E_APPIUM_URL/status" > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Appium did not start" >&2
+          exit 1
+      - name: Run the Android journey
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: poetry run pytest -c pytest.toml --no-cov -q tests/integration/test_appium_app_to_browser.py --junitxml "$RUNNER_TEMP/android-journey.xml" --basetemp "$RUNNER_TEMP/android-journey"
+      - name: Check that no case was skipped
+        run: |
+          python - "$RUNNER_TEMP/android-journey.xml" <<'PY'
+          from sys import argv
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(argv[1]).findall('.//testcase')
+          if not cases or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('The Android journey must run without skips.')
+          PY
+      - name: Stop Appium
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/appium.pid" ]; then kill "$(cat "$RUNNER_TEMP/appium.pid")" || true; fi
+      - name: Show the Appium log on failure
+        if: failure()
+        run: if [ -f "$RUNNER_TEMP/appium.log" ]; then tail -n 150 "$RUNNER_TEMP/appium.log"; fi
+      - name: Upload the journey output on failure
+        if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: android-journey-output
+          path: |
+            ${{ runner.temp }}/android-journey/*0/execution_output/
+            ${{ runner.temp }}/appium.log
+          if-no-files-found: ignore
+
   # Windows-only, and deliberately not run on pull requests: the pytest matrix
   # above already runs real suites in headless Chromium on every OS. This job
   # adds the CLI installed the way a user installs it, scaffolding and running
