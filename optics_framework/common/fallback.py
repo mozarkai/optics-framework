@@ -3,6 +3,7 @@ import inspect
 import math
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextvars import ContextVar
 from itertools import islice, product
 from typing import Any
 
@@ -13,6 +14,13 @@ MAX_ATTEMPTS = 20
 KEPT_FAILURES = 5
 
 Combo = tuple[Any, ...]
+
+_more_to_try: ContextVar[bool] = ContextVar("fallback_more_to_try", default=False)
+
+
+def more_to_try() -> bool:
+    """True while the running combination is not the ladder's last, so a keyword that would report a miss as a value raises it instead."""
+    return _more_to_try.get()
 
 
 def advances(exc: BaseException) -> bool:
@@ -74,6 +82,7 @@ class _Ladder:
             raise OpticsError(Code.E0403, message=f"A parameter of {subject} has no value to try")
         self.subject = subject
         self.total = math.prod(len(values) for values in candidates)
+        self.limit = min(self.total, MAX_ATTEMPTS)
         self.tried = 0
         self._candidates = candidates
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
@@ -99,10 +108,13 @@ def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subj
     """``call`` on each combination until one succeeds; a non-element error is raised as is."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
+        token = _more_to_try.set(ladder.tried < ladder.limit)
         try:
             return call(combo)
         except Exception as exc:
             ladder.failed(combo, exc)
+        finally:
+            _more_to_try.reset(token)
     raise ladder.exhausted()
 
 
@@ -110,8 +122,11 @@ async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Comb
     """``run`` for a coroutine ``call``."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
+        token = _more_to_try.set(ladder.tried < ladder.limit)
         try:
             return await call(combo)
         except Exception as exc:
             ladder.failed(combo, exc)
+        finally:
+            _more_to_try.reset(token)
     raise ladder.exhausted()

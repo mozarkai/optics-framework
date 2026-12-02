@@ -60,7 +60,7 @@ from optics_framework.common.runner.data_reader import (
     csv_rows,
     test_steps,
 )
-from optics_framework.common.runner.step_params import refuse_store_as, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import step_arguments, step_candidates
 from optics_framework.common.utils import escape_csv_value
 from optics_framework.common.nl_agent import (
     NaturalLanguageAgent,
@@ -509,7 +509,7 @@ class LiveController:
             return
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
-        elements = self.session.elements
+        elements = self.session.elements if self.session.elements is not None else ElementData()
         for path, lname in self._iter_element_files():
             try:
                 if "elements" not in identify_file_content(path):
@@ -524,10 +524,14 @@ class LiveController:
     def element_names(self) -> List[str]:
         """Names of loaded elements (loads them on first call)."""
         self.ensure_elements_loaded()
+        if self.session.elements is None:
+            return []
         return sorted(self.session.elements.elements.keys())
 
     def element_first_locator(self, name: str) -> Optional[str]:
         """First (highest-priority) locator for an element, for inline autocomplete display."""
+        if self.session.elements is None:
+            return None
         if name in self._secret_names:
             return REDACTED
         return self.session.elements.get_first(name)
@@ -633,7 +637,6 @@ class LiveController:
 
     def _run_single_combo(self, method: Callable[..., Any], combo: Tuple[str, ...]) -> tuple[Any, str | None]:
         """Run one combination; returns its value and strategy, raising E0401 for an error logged without a raise."""
-        refuse_store_as(method.__name__, method, combo)
         with keyword_outcome.capture() as outcome:
             positional, keywords = step_arguments(method, combo, self._session_elements(), _undefined_element)
             value = method(*positional, **keywords)
@@ -731,6 +734,8 @@ class LiveController:
 
     def _session_elements(self) -> ElementData:
         self.ensure_elements_loaded()
+        if self.session.elements is None:
+            self.session.elements = ElementData()
         return self.session.elements
 
     @staticmethod
@@ -950,7 +955,7 @@ class LiveController:
         appending so the first new row doesn't glue onto it.
         """
         elements = self.session.elements
-        if not elements.elements:
+        if elements is None or not elements.elements:
             return
         present = self._existing_element_names(path)
         rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
