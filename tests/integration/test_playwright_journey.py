@@ -138,7 +138,10 @@ OCR_ENGINES = ["rapidocr", *(["apple_vision"] if sys.platform == "darwin" else [
 @pytest.mark.parametrize("ocr_engine", OCR_ENGINES)
 def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, browser, ocr_engine):
     if ocr_engine == "rapidocr":
-        pytest.importorskip("rapidocr")
+        if os.environ.get("CI"):
+            import rapidocr  # noqa: F401
+        else:
+            pytest.importorskip("rapidocr")
     elif ocr_engine == "apple_vision":
         if os.environ.get("CI"):
             import Vision  # noqa: F401
