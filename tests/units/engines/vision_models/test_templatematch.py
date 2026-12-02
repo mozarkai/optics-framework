@@ -120,30 +120,39 @@ class TestFindElement:
         assert abs(center[1] - (y + 42)) <= 6
 
 
+def _track_loads(monkeypatch) -> dict[str, int]:
+    loads: dict[str, int] = {}
+    orig_load = tm_mod.load_template
+
+    def counted_load(element, template_data=None):
+        loads[element] = loads.get(element, 0) + 1
+        return orig_load(element, template_data)
+
+    monkeypatch.setattr(tm_mod, "load_template", counted_load)
+    return loads
+
+
+def _register_templates(helper, tmp_path, frame, rng, specs):
+    for name, pos, shape in specs:
+        tpl = noise(rng, *shape)
+        path = tmp_path / name
+        cv2.imwrite(str(path), tpl)
+        helper.templates.add_template(name, str(path))
+        frame_with(frame, tpl, [pos])
+
+
 class TestTemplateCache:
     def test_repeated_find_element_reuses_cached_template(self, rng, tmp_path, monkeypatch):
-        template = noise(rng, 20, 28, 3)
-        path = tmp_path / "btn.png"
-        cv2.imwrite(str(path), template)
         helper = make_helper()
-        helper.templates.add_template("btn.png", str(path))
-
-        frame = frame_with(noise(rng, 140, 180, 3), template, [(30, 50)])
-        load_calls = 0
-        orig_load = tm_mod.load_template
-
-        def counted_load(element, template_data=None):
-            nonlocal load_calls
-            load_calls += 1
-            return orig_load(element, template_data)
-
-        monkeypatch.setattr(tm_mod, "load_template", counted_load)
+        frame = noise(rng, 140, 180, 3)
+        _register_templates(helper, tmp_path, frame, rng, [("btn.png", (30, 50), (20, 28, 3))])
+        loads = _track_loads(monkeypatch)
 
         first = helper.find_element(frame, "btn.png")
         second = helper.find_element(frame, "btn.png")
 
         assert first == second
-        assert load_calls == 1
+        assert loads["btn.png"] == 1
 
     def test_repeated_sift_fallback_reuses_template_features(self, rng, tmp_path):
         small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
@@ -203,22 +212,15 @@ class TestTemplateCache:
     def test_template_cache_evicts_least_recently_used(self, rng, tmp_path, monkeypatch):
         helper = make_helper(template_cache_size=2)
         frame = noise(rng, 120, 140, 3)
-
-        for name, pos in [("a.png", (10, 10)), ("b.png", (10, 50)), ("c.png", (60, 10))]:
-            tpl = noise(rng, 16, 20, 3)
-            path = tmp_path / name
-            cv2.imwrite(str(path), tpl)
-            helper.templates.add_template(name, str(path))
-            frame_with(frame, tpl, [pos])
-
-        loads: dict[str, int] = {}
-        orig_load = tm_mod.load_template
-
-        def counted_load(element, template_data=None):
-            loads[element] = loads.get(element, 0) + 1
-            return orig_load(element, template_data)
-
-        monkeypatch.setattr(tm_mod, "load_template", counted_load)
+        _register_templates(
+            helper, tmp_path, frame, rng,
+            [
+                ("a.png", (10, 10), (16, 20, 3)),
+                ("b.png", (10, 50), (16, 20, 3)),
+                ("c.png", (60, 10), (16, 20, 3)),
+            ],
+        )
+        loads = _track_loads(monkeypatch)
 
         helper.find_element(frame, "a.png")
         helper.find_element(frame, "b.png")
@@ -236,27 +238,16 @@ class TestTemplateCache:
         # Budget of 2000 bytes holds one template, evicts on a second, and skips oversized ones.
         helper = make_helper(template_cache_size=64, template_cache_bytes=2000)
         frame = noise(rng, 140, 180, 3)
-
-        for name, pos, shape in [
-            ("a.png", (10, 10), (20, 20, 3)),
-            ("b.png", (10, 60), (20, 20, 3)),
-            ("grows.png", (60, 60), (24, 24, 3)),  # 1728 BGR -> 2304 w/ gray (> 2000)
-            ("huge.png", (60, 10), (30, 30, 3)),  # 2700 BGR bytes > 2000 budget
-        ]:
-            tpl = noise(rng, *shape)
-            path = tmp_path / name
-            cv2.imwrite(str(path), tpl)
-            helper.templates.add_template(name, str(path))
-            frame_with(frame, tpl, [pos])
-
-        loads: dict[str, int] = {}
-        orig_load = tm_mod.load_template
-
-        def counted_load(element, template_data=None):
-            loads[element] = loads.get(element, 0) + 1
-            return orig_load(element, template_data)
-
-        monkeypatch.setattr(tm_mod, "load_template", counted_load)
+        _register_templates(
+            helper, tmp_path, frame, rng,
+            [
+                ("a.png", (10, 10), (20, 20, 3)),
+                ("b.png", (10, 60), (20, 20, 3)),
+                ("grows.png", (60, 60), (24, 24, 3)),  # 1728 BGR -> 2304 w/ gray (> 2000)
+                ("huge.png", (60, 10), (30, 30, 3)),  # 2700 BGR bytes > 2000 budget
+            ],
+        )
+        loads = _track_loads(monkeypatch)
 
         helper.find_element(frame, "a.png")
         helper.find_element(frame, "b.png")  # Exceeds byte budget -> evicts a.png.
