@@ -80,8 +80,8 @@ _TEMPLATE_PLATFORMS = {
     "windows_cloud": "desktop",
 }
 
-# The config editor has no TV platform, so its answers would replace these with a phone's settings.
-_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv"}
+# The config editor cannot write TV or mobile-browser capabilities (webOS/Tizen, browserName: Chrome).
+_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "mobile_web"}
 
 
 @dataclass(frozen=True)
@@ -158,6 +158,8 @@ def _align_template_domain(
             f"Template '{resolved_template}' targets '{template_domain}', "
             f"which does not match --platform '{options.platform}'."
         )
+    if template_domain == domain and specific_platform is None:
+        return domain, _TEMPLATE_PLATFORMS.get(resolved_template)
     return domain, specific_platform
 
 

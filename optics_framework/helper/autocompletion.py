@@ -63,7 +63,7 @@ _optics_completions() {
           _arguments \
             '(-y --yes)'{-y,--yes}'[Accept defaults for every prompt]' \
             '--platform=[Target domain or platform]:platform:(mobile web desktop bluetooth android ios web-playwright web-selenium)' \
-            "--template=[Starting template]:template:(blank ${templates[@]})" \
+            "--template=[Starting template]:template:(blank ${(j: :)templates})" \
             '--name=[Project name]' \
             '--path=[Project directory]:directory:_files -/' \
             '--help[-h]'

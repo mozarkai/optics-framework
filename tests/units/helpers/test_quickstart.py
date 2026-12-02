@@ -123,14 +123,34 @@ class TestQuickstartNonInteractive:
         assert _enabled_drivers(config) == ["playwright"]
         assert stub_side_effects.calls["install"] == [["playwright"]]
 
-    def test_tv_template_keeps_shipped_config_under_yes(self, tmp_path, monkeypatch, stub_side_effects):
+    @pytest.mark.parametrize(
+        ("template", "expected_snippet"),
+        [
+            ("lg_tv", "webOS"),
+            ("mobile_web", "browserName: Chrome"),
+        ],
+    )
+    def test_specialized_templates_keep_shipped_config_under_yes(
+        self, tmp_path, monkeypatch, stub_side_effects, template, expected_snippet,
+    ):
         _run_cli(
             monkeypatch,
-            ["quickstart", "--yes", "--platform", "mobile", "--template", "lg_tv", "--name", "tv-demo", "--path", str(tmp_path)],
+            ["quickstart", "--yes", "--platform", "mobile", "--template", template, "--name", f"demo-{template}", "--path", str(tmp_path)],
         )
 
-        config_text = (tmp_path / "tv-demo" / "config.yaml").read_text(encoding="utf-8")
-        assert "webOS" in config_text or "LGWebOS" in config_text
+        config_text = (tmp_path / f"demo-{template}" / "config.yaml").read_text(encoding="utf-8")
+        assert expected_snippet in config_text
+
+    def test_domain_platform_with_ios_template_uses_ios_defaults(self, tmp_path, monkeypatch, stub_side_effects):
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "mobile", "--template", "ios", "--name", "ios-demo", "--path", str(tmp_path)],
+        )
+
+        config = yaml.safe_load((tmp_path / "ios-demo" / "config.yaml").read_text(encoding="utf-8"))
+        appium = next(item["appium"] for item in config["driver_sources"] if "appium" in item)
+        assert appium["capabilities"]["automationName"] == "XCUITest"
+        assert "bundleId" in appium["capabilities"]
 
     def test_runs_first_test_automatically_when_doctor_reports_ready(self, tmp_path, monkeypatch, stub_side_effects):
         stub_side_effects.ready["value"] = True

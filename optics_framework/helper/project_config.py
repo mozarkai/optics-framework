@@ -124,6 +124,10 @@ def _ask_bluetooth(answers: dict) -> None:
         answers["camera_url"] = _ask("Camera screenshot URL").strip()
 
 
+_DEFAULT_APP_ID = "com.example.app"
+_DEFAULT_ANDROID_ACTIVITY = "com.example.app.MainActivity"
+
+
 def prompt_project_config(domain: str | None = None, platform: str | None = None) -> dict:
     """Ask the beginner about their target, one platform at a time.
 
@@ -155,10 +159,10 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
         answers["platform_name"] = _ask(
             "Platform name", default="Android")
         answers["app_package"] = _ask(
-            "App package id (e.g. com.example.app)", default="com.example.app")
+            "App package id (e.g. com.example.app)", default=_DEFAULT_APP_ID)
         answers["app_activity"] = _ask(
             "App main activity (e.g. com.example.app.MainActivity)",
-            default="com.example.app.MainActivity")
+            default=_DEFAULT_ANDROID_ACTIVITY)
         answers["appium_url"] = _ask_appium_url()
     elif chosen_platform == "ios":
         # iOS launches apps by bundle identifier — appPackage/appActivity are
@@ -169,7 +173,7 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
         answers["platform_name"] = _ask(
             "Platform name", default="iOS")
         answers["bundle_id"] = _ask(
-            "Bundle identifier (e.g. com.example.app)", default="com.example.app")
+            "Bundle identifier (e.g. com.example.app)", default=_DEFAULT_APP_ID)
         answers["appium_url"] = _ask_appium_url()
     elif chosen_platform == "web-selenium":
         answers["selenium_url"] = _ask(
@@ -203,15 +207,15 @@ def default_project_config(domain: str | None = None, platform: str | None = Non
         answers.update(
             device_name="emulator-5554",
             platform_name="Android",
-            app_package="com.example.app",
-            app_activity="com.example.app.MainActivity",
+            app_package=_DEFAULT_APP_ID,
+            app_activity=_DEFAULT_ANDROID_ACTIVITY,
             appium_url=_APPIUM_URL,
         )
     elif chosen == "ios":
         answers.update(
             device_name=_DEFAULT_IOS_DEVICE,
             platform_name="iOS",
-            bundle_id="com.example.app",
+            bundle_id=_DEFAULT_APP_ID,
             appium_url=_APPIUM_URL,
         )
     elif chosen == "web-selenium":
@@ -268,9 +272,9 @@ def _appium_block(answers: dict, enabled: bool) -> list[str]:
 
 def _android_capabilities(answers: dict) -> list[str]:
     return [
-        f"        appPackage: {_quote(answers.get('app_package') or 'com.example.app')}",
+        f"        appPackage: {_quote(answers.get('app_package') or _DEFAULT_APP_ID)}",
         "        appActivity: "
-        + _quote(answers.get("app_activity") or "com.example.app.MainActivity"),
+        + _quote(answers.get("app_activity") or _DEFAULT_ANDROID_ACTIVITY),
         "        automationName: UiAutomator2",
         f"        deviceName: {_quote(answers.get('device_name') or 'emulator-5554')}",
         f"        platformName: {_quote(answers.get('platform_name') or 'Android')}",
@@ -280,7 +284,7 @@ def _android_capabilities(answers: dict) -> list[str]:
 def _ios_capabilities(answers: dict) -> list[str]:
     """XCUITest launches apps by bundleId; appPackage/appActivity are Android-only and must not appear here."""
     return [
-        f"        bundleId: {_quote(answers.get('bundle_id') or 'com.example.app')}",
+        f"        bundleId: {_quote(answers.get('bundle_id') or _DEFAULT_APP_ID)}",
         "        automationName: XCUITest",
         f"        deviceName: {_quote(answers.get('device_name') or _DEFAULT_IOS_DEVICE)}",
         f"        platformName: {_quote(answers.get('platform_name') or 'iOS')}",
