@@ -1,6 +1,7 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
 import pytest
 
+from optics_framework.api.flow_control import raw_params
 from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
@@ -58,9 +59,48 @@ def cards(count):
 
 
 class TestRunAll:
-    async def test_a_keyword_that_passes(self):
+    @pytest.mark.parametrize("params", [
+        ["${card}", "${target}"],
+        ["element=${card}", "target=${target}"],
+        ["${card}", "target=${target}"],
+        ["target=${target}", "element=${card}"],
+    ])
+    async def test_a_backup_combination_can_succeed(self, params):
+        tried = []
+
+        def drag_element(element, target):
+            tried.append((element, target))
+            if (element, target) != ("//v1", "//t1"):
+                raise OpticsError(Code.E0201, message="miss")
+
+        runner, events = setup({"T": ["M"]}, {"M": [("Drag Element", params)]},
+                               {"drag_element": drag_element},
+                               elements(card=["//v0", "//v1"], target=["//t0", "//t1"]))
+        await runner.run_all()
+        assert set(tried) == {("//v0", "//t0"), ("//v0", "//t1"), ("//v1", "//t0"), ("//v1", "//t1")}
+        assert len(tried) == 4
+        assert events.records()[-1] == record("test_case", "T", PASS, extra=TEST)
+
+    @pytest.mark.parametrize("name", ["${result}", "name=${result}"])
+    async def test_fallback_keeps_a_raw_destination_name(self, name):
+        tried = []
+
+        @raw_params(0)
+        def save(name, element):
+            tried.append((name, element))
+            if element == "//v0":
+                raise OpticsError(Code.E0201, message="miss")
+
+        runner, events = setup({"T": ["M"]}, {"M": [("Save", [name, "element=${card}"])]},
+                               {"save": save}, elements(result=["old value"], card=["//v0", "//v1"]))
+        await runner.run_all()
+        assert tried == [("${result}", "//v0"), ("${result}", "//v1")]
+        assert events.records()[-1] == record("test_case", "T", PASS, extra=TEST)
+
+    @pytest.mark.parametrize("param", ["${card}", "element=${card}"])
+    async def test_a_keyword_that_passes(self, param):
         press = Locators()
-        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
+        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", [param])]},
                                {"press_element": press.press_element}, cards(2))
         await runner.run_all()
         assert press.tried == ["//v0"]
@@ -69,36 +109,40 @@ class TestRunAll:
             record("test_case", "T", PASS, extra=TEST),
         ]
 
-    async def test_every_locator_of_an_element_not_found(self):
+    @pytest.mark.parametrize(("param", "prefix"), [("${card}", ""), ("element=${card}", "element=")])
+    async def test_every_locator_of_an_element_not_found(self, param, prefix):
         press = Locators(Code.X0201)
-        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
+        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", [param])]},
                                {"press_element": press.press_element}, cards(3))
         await runner.run_all()
         assert press.tried == ["//v0", "//v1", "//v2"]
         assert events.records()[-3:] == failed(
-            "Press Element", FAIL, "All 3 tries of keyword 'Press Element' failed:\n'//v0': miss\n'//v1': miss\n'//v2': miss",
+            "Press Element", FAIL,
+            f"All 3 tries of keyword 'Press Element' failed:\n'{prefix}//v0': miss\n'{prefix}//v1': miss\n'{prefix}//v2': miss",
             "X0201", NOT_FOUND)
 
-    async def test_more_locators_than_the_ladder_tries(self):
+    @pytest.mark.parametrize(("param", "prefix"), [("${card}", ""), ("element=${card}", "element=")])
+    async def test_more_locators_than_the_ladder_tries(self, param, prefix):
         press = Locators(Code.E0201)
-        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
+        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", [param])]},
                                {"press_element": press.press_element}, cards(25))
         await runner.run_all()
         assert press.tried == [f"//v{i}" for i in range(20)]
         assert events.records()[-3:] == failed(
             "Press Element", FAIL,
             "All 20 tries of keyword 'Press Element' failed (tried 20 of 25 combinations):\n(15 earlier tries not shown)\n"
-            "'//v15': miss\n'//v16': miss\n'//v17': miss\n'//v18': miss\n'//v19': miss", "E0201", NOT_FOUND)
+            f"'{prefix}//v15': miss\n'{prefix}//v16': miss\n'{prefix}//v17': miss\n'{prefix}//v18': miss\n'{prefix}//v19': miss", "E0201", NOT_FOUND)
 
+    @pytest.mark.parametrize("param", ["${card}", "element=${card}"])
     @pytest.mark.parametrize(("code", "status", "hint"), [
         pytest.param(Code.E0105, FAIL, "Use a different keyword on this platform.",
                      id="a keyword the platform does not support"),
         pytest.param(Code.E0106, ERROR, "The device or the driver server stopped the session. Examine the device, then run again.",
                      id="a driver session that is gone"),
     ])
-    async def test_an_error_that_is_not_element_not_found(self, code, status, hint):
+    async def test_an_error_that_is_not_element_not_found(self, code, status, hint, param):
         press = Locators(code)
-        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
+        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", [param])]},
                                {"press_element": press.press_element}, cards(3))
         await runner.run_all()
         assert press.tried == ["//v0"]
@@ -110,9 +154,10 @@ class TestRunAll:
         assert events.records() == [*started("Bogus Step"), *failed("Bogus Step", FAIL, "'Bogus Step' is not a keyword.",
                                                                     "E0402", NOT_A_KEYWORD)]
 
-    async def test_an_undefined_variable(self):
+    @pytest.mark.parametrize("param", ["${missing}", "element=${missing}"])
+    async def test_an_undefined_variable(self, param):
         press = Locators()
-        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${missing}"])]}, {"press_element": press.press_element})
+        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", [param])]}, {"press_element": press.press_element})
         await runner.run_all()
         assert press.tried == []
         assert events.records()[-3:] == failed(

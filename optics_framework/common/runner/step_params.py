@@ -94,16 +94,25 @@ def name_locators(params: Iterable[str], locators: Callable[[str], list[str] | N
 
 
 def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
-    """Each param's values for the fallback ladder: every value of a whole ``${name}`` param, else the param itself."""
+    """Every value of a whole ``${name}`` argument, keeping named arguments named and raw arguments unchanged."""
+    positional, named = split_params_by_signature(method, params)
     raw = utils.raw_param_indices(method)
-    candidates = []
-    for i, param in enumerate(params):
-        name = None if i in raw else utils.whole_var_name(param)
+    signature = readable_signature(method)
+    raw_names = {p.name for i, p in enumerate(signature.parameters.values()) if i in raw} if signature else set()
+
+    def values_for(param: Any, is_raw: bool) -> List[Any]:
+        name = None if is_raw else utils.whole_var_name(param)
         values = [param] if name is None else elements.get_element(name)
         if not values:
             raise undefined(str(name))
-        candidates.append(list(values))
-    name_locators(params, elements.get_element)
+        return list(values)
+
+    candidates = [values_for(param, i in raw) for i, param in enumerate(positional)]
+    candidates.extend(
+        [f"{key}={value}" for value in values_for(param, key in raw_names)]
+        for key, param in named.items()
+    )
+    name_locators([*positional, *named.values()], elements.get_element)
     return candidates
 
 
