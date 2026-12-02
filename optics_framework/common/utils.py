@@ -22,6 +22,7 @@ from optics_framework.common.logging_config import (
     register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.locator_registry import registered_element_type
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 TEXT_ONLY_PREFIX = "text_only:"
@@ -320,6 +321,11 @@ def determine_element_type(element):
 
     if el.startswith((TEXT_ONLY_PREFIX, "text=")):
         return "Text"
+    # A driver claims its own syntax (UiAutomator, an iOS predicate) before the CSS
+    # heuristic, which would read a predicate's brackets as a stylesheet.
+    registered = registered_element_type(element)
+    if registered is not None:
+        return registered
     if el.startswith(ID_PREFIX):
         return "XPath"
     if el.endswith((".jpg", ".jpeg", ".png", ".bmp")):

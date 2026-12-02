@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
+from optics_framework.common.locator_registry import LocatorRegistration, registered_locator_strategies
 from optics_framework.common import utils
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
@@ -739,12 +740,61 @@ class ScreenshotStrategy:
     def supports(element_source: ElementSourceInterface) -> bool:
         return LocatorStrategy._is_method_implemented(element_source, "capture")
 
+class NativeLocatorStrategy(LocatorStrategy):
+    """A locator a driver registered. The element source runs the lookup.
+
+    ``supports`` is fixed per registration, so each registration gets its own
+    subclass. The built-in strategies stay on ``StrategyFactory._registry``.
+    """
+
+    registration: LocatorRegistration
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+        self._element_source = element_source
+        self._strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
+        return self.element_source.locate(element, index)
+
+    def can_assert(self, element: str) -> bool:
+        return self.registration.matches(element) and self.element_source.can_locate(element)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        return self.element_source.check_elements(elements, visible), None
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        """Overridden on the subclass bound to one registration."""
+        return False
+
+
+def native_strategy_for(registration: LocatorRegistration) -> type[NativeLocatorStrategy]:
+    """The strategy class that runs ``registration`` and no other locator."""
+
+    class BoundNativeLocator(NativeLocatorStrategy):
+        @staticmethod
+        def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+            return element_type == registration.element_type and registration.accepts(element_source)
+
+    BoundNativeLocator.registration = registration
+    BoundNativeLocator.__name__ = "NativeLocatorStrategy"
+    BoundNativeLocator.__qualname__ = "NativeLocatorStrategy"
+    return BoundNativeLocator
+
+
 class StrategyFactory:
     """Factory for creating locator strategies with priority ordering."""
     def __init__(self, text_detection, image_detection, strategy_manager):
         self.text_detection = text_detection
         self.image_detection = image_detection
         self.strategy_manager = strategy_manager
+        # Fixed built-in chain. Drivers add locators through locator_registry, not by editing this list.
         self._registry = [
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
@@ -758,6 +808,10 @@ class StrategyFactory:
             for cls, etype, args, priority in self._registry
             if cls.supports(etype, element_source)
         ]
+        for registration in registered_locator_strategies():
+            cls = native_strategy_for(registration)
+            if cls.supports(registration.element_type, element_source):
+                strategies.append((cls(element_source, strategy_manager=self.strategy_manager), registration.priority))
         strategies.sort(key=lambda x: x[1])  # Sort by priority value
         return [strategy for strategy, _ in strategies]
 

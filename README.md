@@ -129,7 +129,7 @@ sign_in,Sign in
 sign_in,sign_in_button.png
 ```
 
-A value can be an XPath, `text=…`, `css=…`, plain text, an image file from `input_templates/`, or `TEXT_ONLY:…` to search with OCR only.
+A value can be an XPath, `text=…`, `css=…`, plain text, an image file from `input_templates/`, `TEXT_ONLY:…` to search with OCR only, or a platform locator such as `-android uiautomator:new UiSelector().text("Login")` or `-ios predicate string:name == "Login"`.
 
 **`modules.csv`** holds the steps, one keyword for each row. `${name}` reads a value from `elements.csv`.
 

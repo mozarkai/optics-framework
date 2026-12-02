@@ -17,7 +17,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
         "common.xpath_index", "helper.version", "helper.abort", "helper.environment",
     )),
-    ("utils", ("common.utils",)),
+    ("utils", ("common.utils", "common.locator_registry")),
     ("project model", (
         "common.config_handler", "common.models", "common.expression", "common.permissions",
         "common.runner.step_params", "helper.case_selection",

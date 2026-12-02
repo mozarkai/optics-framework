@@ -44,6 +44,7 @@ from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
+from optics_framework.engines.drivers.appium_locators import register_appium_locators
 from optics_framework.engines.drivers.appium_platforms import (
     PlatformProfile,
     get_profile,
@@ -67,6 +68,9 @@ from optics_framework.engines.drivers.appium_platforms import (
 )
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+
+# UiAutomator and iOS predicate locators join the locate chain with this driver.
+register_appium_locators()
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)

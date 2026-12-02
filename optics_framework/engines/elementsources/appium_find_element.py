@@ -11,10 +11,13 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.engines.drivers.appium_locators import split_native_locator
 
 
 class AppiumFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
+    # UiAutomator and iOS predicate locators run here. A page-source lookup cannot evaluate them.
+    EXECUTES_NATIVE_LOCATORS = True
     """
     Appium Find Element Class
     """
@@ -90,7 +93,25 @@ class AppiumFindElement(ElementSourceInterface):
             'Appium Find Element does not support getting interactive elements. Please use AppiumPageSource for this functionality.'
         )
 
+    def _native_platform(self) -> Optional[str]:
+        native = getattr(self.driver, "native_ui_platform", None)
+        return native() if callable(native) else None
+
+    def _native_query(self, element: str) -> Optional[tuple]:
+        """``(by, value)`` when this session's platform runs ``element``, else None.
+
+        A missing platform is not "any platform": a TV or desktop session must not
+        be handed a UiAutomator or iOS predicate selector.
+        """
+        platform = self._native_platform()
+        if not platform:
+            return None
+        return split_native_locator(element, platform)
+
     def can_locate(self, element: str) -> bool:
+        if split_native_locator(element) is not None:
+            query = self._native_query(element)
+            return query is not None and bool(query[1])
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
@@ -121,6 +142,8 @@ class AppiumFindElement(ElementSourceInterface):
             The found element object if found, None otherwise.
         """
         driver = self._require_driver()
+        if split_native_locator(element) is not None:
+            return self._locate_native(driver, element, index)
         element_type = utils.determine_element_type(element)
 
         if element_type == 'Image':
@@ -142,6 +165,24 @@ class AppiumFindElement(ElementSourceInterface):
             return found_element
         return None
 
+    def _locate_native(self, driver: Any, element: str, index: Optional[int]) -> Any:
+        """The element named by a UiAutomator or iOS predicate locator."""
+        query = self._native_query(element)
+        if query is None or not query[1]:
+            raise ElementNotFound(element)
+        by, value = query
+        position = 0 if index is None else index
+        try:
+            found_element = self._find_nth(driver, by, value, position)
+        except NoSuchElementException as e:
+            raise ElementNotFound(element, cause=e) from e
+        except Exception as e:
+            internal_logger.exception("Unexpected error finding element %s: %s", element, e)
+            raise ElementNotFound(element, cause=e) from e
+        if found_element is None:
+            raise ElementNotFound(element)
+        return found_element
+
     def _locate_xpath(self, driver: Any, element: str) -> Any:
         try:
             found_element = driver.find_element(AppiumBy.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))
@@ -151,6 +192,13 @@ class AppiumFindElement(ElementSourceInterface):
         return found_element or None
 
     def count(self, element: str) -> Optional[int]:
+        if split_native_locator(element) is not None:
+            native = self._native_query(element)
+            if native is None:
+                return None
+            if not native[1]:
+                return 0
+            return len(self._require_driver().find_elements(*native))
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             query = (AppiumBy.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))

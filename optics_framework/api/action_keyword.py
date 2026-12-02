@@ -519,8 +519,9 @@ class ActionKeyword:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
         This is fallback level 2, shared by every locate-based keyword. ``act`` receives
-        each successful locate value in strategy-priority order (XPath -> text -> OCR ->
-        image); the first call that returns without raising wins. When no strategy yields
+        each successful locate value in strategy-priority order (a platform locator
+        where its driver registered it, then XPath, text, OCR and image); the first
+        call that returns without raising wins. When no strategy yields
         a result, or every ``act`` call raises, AI self-heal gets one chance before
         E0201/X0201 is raised.
 

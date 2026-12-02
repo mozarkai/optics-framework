@@ -321,13 +321,24 @@ class Verifier:
         return result
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+        """Group elements by the type the assertion asks for.
+
+        Text and CSS share one group, because the text strategy reads both.
+        A type a driver registered keeps its own group, so the strategy that
+        owns it is the one asked. Class names stay out, as they always have.
+        """
         types = {el: utils.determine_element_type(el) for el in elements_list}
-        return {
+        grouped = {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
         }
+        for el in elements_list:
+            kind = types[el]
+            if kind in ('Text', 'CSS', 'XPath', 'Image', 'Class'):
+                continue
+            grouped.setdefault(kind, []).append(el)
+        return grouped
 
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
