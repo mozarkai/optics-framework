@@ -178,6 +178,15 @@ def _meeting(link: Connection, cases: PulledCases) -> Callable[[str, Optional[st
     return meet
 
 
+def _report_problem(link: Connection, lines: list[str], code: str) -> None:
+    """Tell the pool why this device cannot start. A pool that died has no one to tell, and the device still writes its
+    report and ends what it started."""
+    try:
+        link.send((Ask.PROBLEM, lines, code))
+    except OSError:
+        pass
+
+
 def work(link: Connection, meeting: Connection, stop_link: Connection, assignment: Assignment) -> None:
     """The body of a device's process."""
     silence_console_logs()
@@ -188,13 +197,13 @@ def work(link: Connection, meeting: Connection, stop_link: Connection, assignmen
     try:
         runner = _DeviceRun(args)
     except OpticsError as error:
-        link.send((Ask.PROBLEM, [error.summary], error.code.value))
+        _report_problem(link, [error.summary], error.code.value)
         return
     stops = _Stops(stop_link)
     stops.start()
     problem = start_problem(runner, assignment.folder_path)
     if problem is not None:
-        link.send((Ask.PROBLEM, problem.lines, problem.code))
+        _report_problem(link, problem.lines, problem.code)
         if not assignment.split:
             runner.report_no_start(problem)
         runner.cleanup()

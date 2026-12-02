@@ -466,25 +466,30 @@ class _Silent(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def silent_devices():
-    """The config of PH1 and PH2, each a browser whose connect hangs; the semaphore counts the connects begun."""
+    """The config of PH1 and PH2, each a browser whose connect hangs, and the server: its ``asked`` counts the connects
+    begun, and setting its ``release`` closes them unanswered."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Silent)
     server.asked, server.release = threading.Semaphore(0), threading.Event()
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     config = SOURCES + "devices:\n" + "".join(
         f"  {device}:\n    driver_sources:\n      - playwright: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
         "capabilities: {context: existing}}\n" for device in ("PH1", "PH2"))
-    yield config, server.asked
+    yield config, server
     server.release.set()
     server.shutdown()
 
 
 def test_stops_that_come_again_end_devices_that_hold_the_first_one_for_their_connect(tmp_path, silent_devices):
     """A device holds the first stop while its session starts, so the server is not left a session nothing ends; the
-    next stop ends it at once. Two devices whose connect hangs are stopped from the terminal until the run ends."""
-    config, asked = silent_devices
+    next stop ends it at once. Two devices whose connect hangs are stopped from the terminal until the run ends.
+
+    On Windows, Ctrl-Break reaches every process of the console group, the browser driver a device connects through
+    too: when the driver ends, the connect fails at the first stop and nothing is left to hold. There the run must
+    still end at once, with its exit code and no device left."""
+    config, server = silent_devices
     folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
     run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
-    assert all(asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
+    assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
     devices = _pool_and_devices(run)[1]
     # Ctrl-C exits 130 as KeyboardInterrupt does; Ctrl-Break, Windows' only stop for a group, exits 128 + SIGBREAK.
     stop, code = (signal.SIGBREAK, 149) if sys.platform == "win32" else (signal.SIGINT, 130)
@@ -494,7 +499,24 @@ def test_stops_that_come_again_end_devices_that_hold_the_first_one_for_their_con
         stops += 1
         time.sleep(0.5)
     took = time.monotonic() - stopped
-    assert (run.wait(5), stops > 1, took < 10, _still_running(devices, within=5)) == (code, True, True, [])
+    held = stops > 1 or sys.platform == "win32"
+    assert (run.wait(5), held, took < 10, _still_running(devices, within=5)) == (code, True, True, [])
+
+
+def test_a_pool_killed_while_its_devices_connect_leaves_each_its_report(tmp_path, silent_devices):
+    """A device whose pool dies while it connects has no pool to tell that it could not start. It still writes its own
+    report, with the start problem as each test case's error, ends what it started and exits."""
+    config, server = silent_devices
+    folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
+    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
+    assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
+    pool, devices = _pool_and_devices(run)
+    _kill(pool)
+    run.wait(60)
+    server.release.set()
+    left = _still_running(devices, within=20)
+    reports = {device: [(name, status) for name, status, _ in _own_results(folder, device)] for device in ("PH1", "PH2")}
+    assert (left, reports) == ([], {device: [("Store Is Open", "ERROR")] for device in ("PH1", "PH2")})
 
 
 def test_test_cases_no_device_could_start_are_errors_in_a_suite_of_their_own(tmp_path, cli):

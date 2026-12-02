@@ -1193,7 +1193,10 @@ def stops(handler):
         yield
     finally:
         for stop, earlier in previous.items():
-            signal.signal(stop, earlier)
+            # A handler the block replaced stays, as ignore_stops after a stop: the run ends as stopped, and the default
+            # handler back for its last moments would let one more stop end it with no exit code of its own.
+            if signal.getsignal(stop) == handler:
+                signal.signal(stop, earlier)
 
 
 def run_until_stopped(coroutine):
