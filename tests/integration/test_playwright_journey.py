@@ -306,7 +306,7 @@ async def test_mcp_session_lists_only_the_keywords_its_browser_runs():
 
     names = {entry["keyword"] for entry in during}
     assert {entry["keyword"] for entry in before} - names == {"force_terminate_app"}
-    assert "press_element" in names
+    assert {"press_element", "long_press_element", "drag_from_element", "pinch_element"} <= names
     assert "force_terminate_app is not supported" in refused.content[0].text
     assert "https://optics-framework.org/docs/reference/keywords/index.md" in refused.content[0].text
 
@@ -477,6 +477,23 @@ def test_a_phone_profile_taps_and_scrolls_with_touch(tmp_path, page, engine, dev
         "Press Element,Buy",
         "Assert Presence,Bought",
     ], config=_browser_config(engine, device))
+    assert run_project(project, use_printer=False) is True
+
+
+# A touch press is a held CDP touch, which fires no contextmenu; native drag and drop needs a mouse.
+@pytest.mark.parametrize("engine,device", [("chromium", None), ("chromium", "Pixel 7")], ids=["desktop", "pixel-7"])
+def test_a_journey_long_presses_drags_and_pinches_elements(tmp_path, engine, device):
+    steps = [
+        f"Launch App,{(FIXTURE / 'gestures.html').as_uri()}",
+        "Long Press Element,Hold me,900",
+        "Assert Presence,Held,3",
+        "Drag From Element,Slide me,Slide target",
+        "Assert Presence,Slid into target,3",
+        *(["Drag From Element,Drag me,Drop here", "Assert Presence,Dropped,3"] if device is None else []),
+        "Pinch Element,Map,out,2",
+        "Assert Presence,Zoomed in,3",
+    ]
+    project = _project(tmp_path, steps, config=_browser_config(engine, device))
     assert run_project(project, use_printer=False) is True
 
 

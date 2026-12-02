@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestures</title>
+  <style>
+    body { font-family: sans-serif; margin: 8px; }
+    .row { display: flex; gap: 12px; margin-bottom: 12px; align-items: center; }
+    .box { width: 120px; height: 56px; border: 2px solid #444; display: flex; align-items: center; justify-content: center; user-select: none; -webkit-user-select: none; }
+    #hold { width: 160px; }
+    #slide { touch-action: none; cursor: grab; }
+    #map { width: 240px; height: 120px; border-color: #06c; touch-action: pan-x pan-y; }
+    p { margin: 2px 0; min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <div class="row"><div id="hold" class="box">Hold me</div><div><p id="held"></p><p id="menu"></p></div></div>
+  <div class="row"><div id="drag" class="box" draggable="true">Drag me</div><div id="drop" class="box">Drop here</div><p id="dropped"></p></div>
+  <div class="row"><div id="slide" class="box">Slide me</div><div id="target" class="box">Slide target</div><p id="slid"></p></div>
+  <div class="row"><div id="map" class="box">Map</div><p id="zoom"></p></div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const HOLD_MS = 700;
+
+    // Mouse, pointer and touch each time their own press, since a touch also sends mouse events when it ends.
+    const downAt = {};
+    const hold = $("hold");
+    const starts = { mousedown: "mouse", pointerdown: "pointer", touchstart: "touch" };
+    const ends = { mouseup: "mouse", pointerup: "pointer", touchend: "touch" };
+    for (const [type, family] of Object.entries(starts)) {
+      hold.addEventListener(type, () => { downAt[family] = performance.now(); });
+    }
+    for (const [type, family] of Object.entries(ends)) {
+      hold.addEventListener(type, () => {
+        if (downAt[family] !== undefined && performance.now() - downAt[family] >= HOLD_MS) {
+          $("held").textContent = "Held";
+        }
+        delete downAt[family];
+      });
+    }
+    hold.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      $("menu").textContent = "Menu opened";
+    });
+
+    $("drop").addEventListener("dragover", (event) => event.preventDefault());
+    $("drop").addEventListener("drop", (event) => {
+      event.preventDefault();
+      $("dropped").textContent = "Dropped";
+    });
+
+    const handle = $("slide");
+    let sliding = false;
+    handle.addEventListener("pointerdown", (event) => {
+      sliding = true;
+      handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointerup", (event) => {
+      if (!sliding) return;
+      sliding = false;
+      const under = document.elementFromPoint(event.clientX, event.clientY);
+      if (under && under.id === "target") $("slid").textContent = "Slid into target";
+    });
+    handle.addEventListener("pointercancel", () => { sliding = false; });
+
+    const zoomed = (grew) => { $("zoom").textContent = grew ? "Zoomed in" : "Zoomed out"; };
+    const map = $("map");
+    window.addEventListener("wheel", (event) => {
+      if (event.ctrlKey && event.deltaY !== 0) zoomed(event.deltaY < 0);
+    }, { passive: true });
+    const gap = (touches) => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    let startGap = 0;
+    map.addEventListener("touchstart", (event) => {
+      if (event.touches.length === 2) startGap = gap(event.touches);
+    }, { passive: true });
+    map.addEventListener("touchmove", (event) => {
+      if (event.touches.length === 2 && startGap) {
+        const now = gap(event.touches);
+        if (Math.abs(now - startGap) > 10) zoomed(now > startGap);
+      }
+    }, { passive: true });
+    map.addEventListener("gesturechange", (event) => {
+      if (event.scale !== 1) zoomed(event.scale > 1);
+    });
+    let lastScale = window.visualViewport.scale;
+    window.visualViewport.addEventListener("resize", () => {
+      const scale = window.visualViewport.scale;
+      if (Math.abs(scale - lastScale) > 0.01) zoomed(scale > lastScale);
+      lastScale = scale;
+    });
+  </script>
+</body>
+</html>
