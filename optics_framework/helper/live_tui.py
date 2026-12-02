@@ -743,7 +743,7 @@ class LiveTUI:
             self._info("Current action is still running; waiting for it to finish.")
         get_app().invalidate()
 
-    def _finish_command(self, failed: bool = False) -> None:
+    def _finish_command(self, failed: bool = False, *, launch: bool = False) -> None:
         task = asyncio.current_task()
         if task is not None and task.cancelling():
             # Cancelling the await does not stop its executor thread. Never release
@@ -757,9 +757,11 @@ class LiveTUI:
             self._clear_commands("previous action failed or was aborted")
         if self._exit_when_idle:
             self._exit_when_idle = False
-            self._request_quit()
-        else:
-            self._drain_commands()
+            if self._request_quit():
+                return
+        if launch and not failed:
+            self._commands.appendleft(("launch_app", False))
+        self._drain_commands()
         get_app().invalidate()
 
     def _run_keyword_async(self, text: str) -> None:
@@ -979,13 +981,11 @@ class LiveTUI:
             try:
                 await asyncio.get_running_loop().run_in_executor(None, self.controller.switch_device, serial)
                 self._info(f"Active device is now {serial}")
-                if launch and not self._exit_when_idle:
-                    self._commands.appendleft(("launch_app", False))
             except Exception as exc:  # noqa: BLE001
                 failed = True
                 self._info(f"Device switch failed: {exc}")
             finally:
-                self._finish_command(failed)
+                self._finish_command(failed, launch=launch)
 
         get_app().create_background_task(task())
 
@@ -1034,14 +1034,15 @@ class LiveTUI:
     def _cmd_quit(self, _arg: str) -> None:
         self._request_quit()
 
-    def _request_quit(self) -> None:
+    def _request_quit(self) -> bool:
+        """Return whether quitting is proceeding rather than awaiting confirmation."""
         self._clear_commands("quitting")
         if self._busy:
             self._exit_when_idle = True
             if self._nl_running:
                 self._abort_nl()
             self._info("Waiting for the current action before quitting.")
-            return
+            return True
         if not self.controller.saved and self.controller.recorded and not self._quit_armed:
             self._quit_armed = True
             self._info(
@@ -1049,8 +1050,9 @@ class LiveTUI:
                 "Use /save <test_case> <module_name> to keep them, or /quit again to "
                 "discard and exit."
             )
-            return
+            return False
         get_app().exit()
+        return True
 
     # -- Keyword browser ----------------------------------------------------------
 
