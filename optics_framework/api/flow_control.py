@@ -1027,20 +1027,147 @@ class FlowControl:
                     filters.append(resolved_part)
         return select_cols, filters
 
+    @staticmethod
+    def _is_raw_string_prefix(fragment: str, quote_idx: int) -> bool:
+        """Return True when the quote at ``quote_idx`` opens a Python raw-string literal (e.g. ``r'...'``)."""
+        idx = quote_idx - 1
+        prefix_chars = []
+        while idx >= 0 and len(prefix_chars) < 2 and fragment[idx].lower() in ("r", "f", "b", "u"):
+            prefix_chars.append(fragment[idx].lower())
+            idx -= 1
+        if "r" not in prefix_chars:
+            return False
+        return idx < 0 or not (fragment[idx].isalnum() or fragment[idx] == "_")
+
+    @staticmethod
+    def _quote_token_at(fragment: str, index: int, quote: Optional[str]) -> Optional[str]:
+        """Return the quote delimiter opened or closed at ``index``, or ``None``."""
+        if quote is not None:
+            return quote if fragment.startswith(quote, index) else None
+        triple = fragment[index:index + 3]
+        if triple in ("'''", '"""'):
+            return triple
+        ch = fragment[index]
+        return ch if ch in ("'", '"', "`") else None
+
+    @classmethod
+    def _advance_quote_state(
+        cls,
+        fragment: str,
+        quote: Optional[str],
+        escaped: bool = False,
+        raw: bool = False,
+    ) -> tuple[Optional[str], bool, bool]:
+        """Advance active quote, backslash-escape state, and raw-string flag across literal text."""
+        i = 0
+        while i < len(fragment):
+            if escaped:
+                escaped = False
+                i += 1
+            elif fragment[i] == "\\" and quote not in (None, "`"):
+                escaped = True
+                i += 1
+            elif (delimiter := cls._quote_token_at(fragment, i, quote)) is not None:
+                is_raw = delimiter != "`" and cls._is_raw_string_prefix(fragment, i)
+                quote, raw = (None, False) if quote == delimiter else (delimiter, is_raw)
+                i += len(delimiter)
+            else:
+                i += 1
+        return quote, escaped, raw
+
+    @staticmethod
+    def _neutralize_trailing_backslash(literal: str, escaped: bool, raw: bool, should_neutralize: bool) -> str:
+        """Escape an odd trailing backslash inside an ordinary quoted string before variable insertion."""
+        if escaped and not raw and should_neutralize:
+            return f"{literal}\\"
+        return literal
+
+    def _substitute_quoted_vars(
+        self,
+        text: str,
+        render_ref: Callable[[utils.VarRef, Optional[str], bool, str], str],
+        *,
+        track_quotes: bool = True,
+        neutralize_unescaped: bool = True,
+    ) -> str:
+        """Replace ``${var}`` and ``$${var}`` refs while tracking surrounding quote and raw-string state."""
+        parts: list[str] = []
+        pos = 0
+        quote: Optional[str] = None
+        escaped = False
+        raw = False
+        for ref in utils.var_refs(text):
+            literal_end = ref.start - 1 if ref.escaped else ref.start
+            literal = text[pos:literal_end]
+            if track_quotes:
+                quote, escaped, raw = self._advance_quote_state(literal, quote, escaped, raw)
+                literal = self._neutralize_trailing_backslash(literal, escaped, raw, ref.escaped or neutralize_unescaped)
+                escaped = False
+            parts.extend((literal, render_ref(ref, quote, raw, text[ref.end:])))
+            pos = ref.end
+        parts.append(text[pos:])
+        return "".join(parts)
+
+    @staticmethod
+    def _format_raw_value(text: str, quote: str, tail: str) -> str:
+        """Validate and return text inserted into a Python raw string literal without backslash doubling."""
+        trailing_bs = len(text) - len(text.rstrip("\\"))
+        ends_at_delimiter = tail.startswith(quote)
+        invalid_end = (
+            (ends_at_delimiter and trailing_bs % 2 == 1)
+            or (len(quote) == 3 and ends_at_delimiter and text.endswith(quote[0]))
+        )
+        if quote in text or invalid_end:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Value '{text}' cannot be represented inside a {quote} raw string literal.",
+            )
+        return text
+
+    @classmethod
+    def _format_query_value(
+        cls,
+        value: Any,
+        quote: Optional[str],
+        raw_select: bool,
+        raw: bool = False,
+        tail: str = "",
+    ) -> str:
+        """Format a resolved variable value for a ``Read Data`` query clause."""
+        if raw_select:
+            return str(value)
+        if quote == "`":
+            text = str(value)
+            if "`" in text:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Backtick-quoted identifier value '{text}' cannot contain '`'.",
+                )
+            return text
+        if not isinstance(value, str):
+            return str(value)
+        if quote is not None and raw:
+            return cls._format_raw_value(value, quote, tail)
+        active_quote = quote[0] if quote is not None else "'"
+        escaped = value.replace("\\", "\\\\").replace(active_quote, f"\\{active_quote}")
+        return escaped if quote is not None else f"'{escaped}'"
+
     def _resolve_query_vars(self, q):
         runner_elements = self._get_or_create_session_elements()
-        def replacer(ref: utils.VarRef) -> str:
+        is_select = q.lstrip().startswith(expression.SELECT)
+
+        def render_ref(ref: utils.VarRef, quote: Optional[str], raw: bool, tail: str) -> str:
+            if ref.escaped:
+                written = f"${{{ref.name}}}"
+                return written if is_select or quote is None else self._format_query_value(written, quote, is_select, raw, tail)
             var_name = ref.name.strip()
             value = runner_elements.get_first(var_name)
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise _unknown_in_query(ref, q)
-            if not isinstance(value, str):
-                return str(value)
-            text = value.replace("\\", "\\\\").replace("'", "\\'")
-            quoted = q[ref.start - 1:ref.start] == "'" and q[ref.end:ref.end + 1] == "'"
-            return text if quoted else f"'{text}'"
-        return utils.substitute_vars(q, replacer)
+            return self._format_query_value(value, quote, is_select, raw, tail)
+
+        return self._substitute_quoted_vars(q, render_ref, track_quotes=not is_select)
 
     def _apply_filter(self, df, filters, query):
         if filters:
@@ -1157,13 +1284,18 @@ class FlowControl:
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
 
-        def replace_var(ref: utils.VarRef) -> str:
+        def render_ref(ref: utils.VarRef, quote: Optional[str], raw: bool, tail: str) -> str:
+            if ref.escaped:
+                written = f"${{{ref.name}}}"
+                return self._format_query_value(written, quote, raw_select=False, raw=raw, tail=tail) if quote is not None else written
             value = runner_elements.get_first(ref.name)
             if value is None:
                 raise _unknown_in_expression(ref, param2)
             return str(value)
 
-        return self._safe_eval(utils.substitute_vars(param2, replace_var))
+        return self._safe_eval(
+            self._substitute_quoted_vars(param2, render_ref, neutralize_unescaped=False)
+        )
 
     def _safe_eval(self, text: str, values: dict[str, Any] | None = None) -> Any:
         """Evaluate ``text`` with session variables and ``values`` as names, through the restricted evaluator."""
