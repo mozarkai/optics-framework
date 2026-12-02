@@ -160,3 +160,28 @@ llm_models:
 
         requirements = (csv_project / "generated" / "requirements.txt").read_text(encoding="utf-8").splitlines()
         assert requirements == ["optics-framework[anthropic,google-vision,playwright]", runner]
+
+    def test_generated_requirements_resolve_enabled_flags(self, csv_project, monkeypatch):
+        monkeypatch.delenv("OPTICS_ENABLE_OCR", raising=False)
+        monkeypatch.delenv("OPTICS_TEST_LLM_TOKEN", raising=False)
+        monkeypatch.setenv("OPTICS_BROWSER_SETTINGS", '{"enabled": true}')
+        _write(csv_project, "config.yaml", """\
+driver_sources:
+  - playwright:
+      $from: ${OPTICS_BROWSER_SETTINGS}
+  - selenium:
+      $from: ${OPTICS_BROWSER_SETTINGS}
+      enabled: false
+elements_sources: []
+text_detection:
+  - easyocr:
+      enabled: ${OPTICS_ENABLE_OCR:-true}
+llm_models:
+  - anthropic:
+      enabled: true
+      api_key: ${OPTICS_TEST_LLM_TOKEN}
+""")
+        generate_test_file(str(csv_project))
+
+        requirements = (csv_project / "generated" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        assert requirements == ["optics-framework[anthropic,easyocr,playwright]", "pytest"]

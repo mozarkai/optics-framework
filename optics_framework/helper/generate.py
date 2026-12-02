@@ -14,7 +14,7 @@ import json
 from pydantic import TypeAdapter, ValidationError
 
 from optics_framework.common import safe_fs
-from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.config_handler import load_project_yaml, resolve_config_file
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, named_entries
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
@@ -464,28 +464,31 @@ class RobotGenerator(TestFrameworkGenerator):
         ]
 
 
-def _enabled_engine_names(config: Mapping[str, Any]) -> Iterator[str]:
+def _enabled_engine_names(config: Mapping[str, Any], folder_path: str) -> Iterator[str]:
     enabled_type = TypeAdapter(bool)
     for section in ("driver_sources", "text_detection", "image_detection", "llm_models"):
         for name, settings in named_entries(config.get(section)):
             if not isinstance(name, str) or not isinstance(settings, Mapping):
                 continue
+            # Dependency selection needs the flag, even when runtime credentials are unset.
+            flag_settings = {key: settings[key] for key in ("enabled", "$from") if key in settings}
+            resolved = resolve_config_file({"engine": flag_settings}, folder_path)
             try:
-                enabled = enabled_type.validate_python(settings.get("enabled"))
+                enabled = enabled_type.validate_python(resolved["engine"].get("enabled"))
             except ValidationError:
                 continue
             if enabled:
                 yield name.replace("-", "_")
 
 
-def _generated_requirements(config: Mapping[str, Any], framework: str) -> list[str]:
+def _generated_requirements(config: Mapping[str, Any], framework: str, folder_path: str) -> list[str]:
     extras_by_engine = {
         key.replace("-", "_"): engine.extra
         for engine in ALL_ENGINES.values()
         for key in (engine.extra, *engine.aliases)
     }
     extras = {
-        extras_by_engine[name] for name in _enabled_engine_names(config) if name in extras_by_engine
+        extras_by_engine[name] for name in _enabled_engine_names(config, folder_path) if name in extras_by_engine
     }
     optics = f"{DISTRIBUTION_NAME}[{','.join(sorted(extras))}]" if extras else DISTRIBUTION_NAME
     return [optics, "pytest" if framework == "pytest" else "robotframework"]
@@ -720,8 +723,9 @@ def generate_test_file(
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
 
     output_filename = output_filename or default_filename
+    requirements = _generated_requirements(config, framework, folder_path)
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
     code = generator.generate(test_cases, modules, elements, config)
-    FileWriter().write(generated_folder, output_filename, code, _generated_requirements(config, framework))
+    FileWriter().write(generated_folder, output_filename, code, requirements)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)
