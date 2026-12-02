@@ -49,6 +49,8 @@ _VALUE = "value"
 # pandas ``query`` reads these as and/or/not before parsing, so they bind looser than comparisons.
 _QUERY_BOOLEANS = {"&": " and ", "|": " or ", "~": "not "}
 _CONDITION_FUNCTIONS: dict[str, Callable[..., Any]] = {"len": len, "str": str, "int": int, "float": float, "bool": bool}
+# A condition checks a JSON value, so it may name JSON's literals as the API file writes them.
+_JSON_LITERALS = {"true": True, "false": False, "null": None}
 
 
 def _refuse(expression: str, reason: str) -> OpticsError:
@@ -273,7 +275,7 @@ def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, 
 def check_condition(condition: str, value: Any) -> Any:
     """Evaluate a JSONPath assertion such as ``len($) > 0`` with ``$`` bound to ``value``, never pasted into the source."""
     source, _ = _rewrite(condition, {"$": _VALUE})
-    return _Evaluator(condition, {_VALUE: value}, _CONDITION_FUNCTIONS, source).run()
+    return _Evaluator(condition, {**_JSON_LITERALS, _VALUE: value}, _CONDITION_FUNCTIONS, source).run()
 
 
 def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
