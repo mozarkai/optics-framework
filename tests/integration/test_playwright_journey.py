@@ -510,7 +510,11 @@ async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
             xpaths = {el["text"]: el["xpath"] for el in json.loads(screen[0].text)["elements"]}
             assert xpaths["Save draft"] == 'css=save-bar [data-testid="save"]'
             assert xpaths["Save"] == '//button[@data-testid="save"]'
-            assert not [xpath for xpath in xpaths.values() if "template" in xpath]
+            assert not [xpath for xpath in xpaths.values() if "/template/" in xpath and "name=" not in xpath]
+            # An xpath reads only light text, so a host's xpath leaves out its root's text.
+            assert "Details" not in xpaths["Summary"]
+            # An xpath whose attribute value holds "/template/" still names a light element.
+            assert ("Odd name", 'css=input[name="/template/"]') in rows
             # The page source, as failure dumps and the source resource read it, holds the shadow roots.
             source = await client.read_resource(f"optics://session/{session_id}/source")
             assert '<template shadowrootmode="open">' in json.loads(source[0].text)["page_source"]

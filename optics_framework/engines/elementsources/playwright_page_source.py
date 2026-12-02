@@ -72,7 +72,8 @@ PAGE_HTML_JS = r"""
 NODE_AT_JS = r"""
     const up = (node) => node.parentElement || node.getRootNode().host || null;
     const nodeAt = (xp) => {
-        if (!/\/template(\[\d+\])?\//.test(xp)) {
+        // Only a path from the root can cross into a shadow root; '//' ones are attribute xpaths.
+        if (xp.startsWith('//') || !/\/template(\[\d+\])?\//.test(xp)) {
             return document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
         }
         let node = document;
@@ -431,8 +432,11 @@ def _class_tokens(node: etree.Element) -> List[str]:
     return [token for token in _XML_SPACE.split(node.get("class") or "") if token]
 
 
-def _normalized_text(node: etree.Element) -> Tuple[str]:
-    return (node.xpath("normalize-space()"),)
+def _normalized_text(node: etree.Element) -> List[str]:
+    # A browser xpath reads light text only, so a node holding a shadow root has no text key.
+    if node.xpath(".//template[@shadowrootmode]"):
+        return []
+    return [node.xpath("normalize-space()")]
 
 
 def _has_word(text: str) -> bool:
@@ -1121,7 +1125,10 @@ class WebDomInspector:
         # Long or multi-line text makes a noisy selector.
         if not raw or len(raw) > 80 or "\n" in raw:
             return None
-        (text,) = _normalized_text(node)
+        keys = _normalized_text(node)
+        if not keys:
+            return None
+        text = keys[0]
         tag = node.tag
         xpath = f"//{tag}[normalize-space(.)={utils.xpath_literal(text)}]"
         return self._probe(node, xpath, lambda index: index.derived_matches(tag, "text", text, _normalized_text))
