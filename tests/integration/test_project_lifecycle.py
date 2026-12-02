@@ -7,9 +7,7 @@ import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
-pytest.importorskip("playwright.async_api")
-
-pytestmark = pytest.mark.black_box
+pytestmark = [pytest.mark.black_box, pytest.mark.usefixtures("chromium")]
 
 STORE_URL = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
 
@@ -33,17 +31,35 @@ welcome,#welcome,
 nothing_here,text=Not on this page,
 """
 
-TEST_CASES = """\
+PASSING_CASES = """\
 test_case,test_step
 Store Suite Setup,Open Store
 Sign In As Ava,Sign In
 Welcome Is Shown,Check Welcome
-Missing Text Is Not Shown,Check Missing
 Store Suite Teardown,Close Store
 """
 
+FAILING_CASES = PASSING_CASES.replace(
+    "Store Suite Teardown", "Missing Text Is Not Shown,Check Missing\nStore Suite Teardown"
+)
+
+PASSING = {
+    "Store Suite Setup": "passed",
+    "Sign In As Ava": "passed",
+    "Welcome Is Shown": "passed",
+    "Store Suite Teardown": "passed",
+}
+FAILING = {**PASSING, "Missing Text Is Not Shown": "failed"}
+
+SCENARIOS = pytest.mark.parametrize(
+    "test_cases, exit_code, outcomes",
+    [(PASSING_CASES, 0, PASSING), (FAILING_CASES, 1, FAILING)],
+    ids=["passing", "one-missing-element"],
+)
+
+
 @pytest.fixture
-def project(tmp_path, cli):
+def project(tmp_path, cli, test_cases):
     assert cli("init", "store", "--template", "browser", "--path", str(tmp_path)).returncode == 0
     root = tmp_path / "store"
     config = (root / "config.yaml").read_text()
@@ -53,55 +69,51 @@ def project(tmp_path, cli):
     )
     (root / "modules" / "modules.csv").write_text(MODULES)
     (root / "test_data" / "elements.csv").write_text(ELEMENTS)
-    (root / "test_cases" / "test_cases.csv").write_text(TEST_CASES)
+    (root / "test_cases" / "test_cases.csv").write_text(test_cases)
     return root
 
 
-def _outcomes(root: pathlib.Path) -> dict[str, str]:
-    suite = ET.parse(root / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
+def _kind(case: ET.Element) -> str:
+    for kind in ("failure", "error", "skipped"):
+        if case.find(kind) is not None:
+            return "failed" if kind == "failure" else kind
+    return "passed"
+
+
+def _outcomes(report: pathlib.Path) -> dict[str, str]:
+    suite = ET.parse(report).getroot().find("testsuite")  # nosec B314
     assert suite is not None
-    return {
-        case.get("name"): "failed" if case.find("failure") is not None or case.find("error") is not None else "passed"
-        for case in suite.findall("testcase")
-    }
+    return {case.get("name"): _kind(case) for case in suite.findall("testcase")}
 
 
 def _generated_pytest(root: pathlib.Path) -> dict[str, str]:
-    run = subprocess.run(  # nosec B603
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rA", "test_generated.py"],
+    report = root / "generated" / "pytest_report.xml"
+    subprocess.run(  # nosec B603
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", "test_generated.py"],
         cwd=root / "generated" / "Tests", capture_output=True, text=True, timeout=180,
     )
-    return {
-        line.split()[1].split("::")[1]: line.split()[0].lower()
-        for line in run.stdout.splitlines() if line.startswith(("PASSED ", "FAILED "))
-    }
+    suite = ET.parse(report).getroot().find("testsuite")  # nosec B314
+    assert suite is not None
+    entries = [(case.get("name"), _kind(case)) for case in suite.findall("testcase")]
+    assert len(entries) == len({name for name, _ in entries}), f"a test reported twice: {entries}"
+    return dict(entries)
 
 
-def test_a_template_project_runs_and_its_generated_code_agrees(project, cli):
+@SCENARIOS
+def test_a_template_project_runs_and_its_generated_code_agrees(project, cli, exit_code, outcomes):
     assert cli("dry_run", str(project)).returncode == 0
 
     executed = cli("execute", str(project), "--output", "plain")
-    assert executed.returncode == 1
-    assert "E0201" in executed.stdout
-    assert _outcomes(project) == {
-        "Store Suite Setup": "passed",
-        "Sign In As Ava": "passed",
-        "Welcome Is Shown": "passed",
-        "Missing Text Is Not Shown": "failed",
-        "Store Suite Teardown": "passed",
-    }
+    assert executed.returncode == exit_code
+    assert ("E0201" in executed.stdout) == (exit_code == 1)
+    assert _outcomes(project / "execution_output" / "junit_output.xml") == outcomes
 
-    generated = cli("generate", str(project))
-    assert generated.returncode == 0
-    assert _generated_pytest(project) == {
-        "test_store_suite_setup": "passed",
-        "test_sign_in_as_ava": "passed",
-        "test_welcome_is_shown": "passed",
-        "test_missing_text_is_not_shown": "failed",
-        "test_store_suite_teardown": "passed",
-    }
+    assert cli("generate", str(project)).returncode == 0
+    generated = _generated_pytest(project)
+    assert generated == {f"test_{name.lower().replace(' ', '_')}": kind for name, kind in outcomes.items()}
 
 
+@pytest.mark.parametrize("test_cases", [FAILING_CASES], ids=["any-project"])
 def test_generated_robot_suite_calls_the_keywords_of_the_project(project, cli):
     assert cli("generate", str(project), "--framework", "robot", "--output", "store.robot").returncode == 0
     robot = (project / "generated" / "Tests" / "store.robot").read_text()
