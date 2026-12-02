@@ -864,7 +864,8 @@ class ActionKeyword:
 
         def drag(source: Any) -> None:
             # Locating the source can scroll a web page and move the destination, so the drop point is read again after
-            # it. shortcut: assumes both ends fit on screen (this lookup then scrolls nothing, so the source stays put).
+            # it. shortcut: this lookup can scroll a web page too (AppiumWeb centres every lookup) and move the source;
+            # upgrade by having AppiumWeb.locate skip the scroll for an element already in view.
             self.driver.drag(source, locate(destination, destination_index), event_name=event_name)
 
         # The destination is looked up first so a missing one fails before anything is touched.
