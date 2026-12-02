@@ -32,6 +32,20 @@ class TestCreateProject:
         assert config.driver_sources
 
 
+class TestForce:
+    @pytest.mark.parametrize("name", [".", ".."])
+    def test_force_refuses_to_delete_the_folder_it_runs_in(self, tmp_path, monkeypatch, name):
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "notes.txt").write_text("mine")
+        monkeypatch.chdir(work)
+
+        with pytest.raises(ValueError, match="current folder"):
+            create_project(_args(name, force=True))
+
+        assert (work / "notes.txt").read_text() == "mine"
+
+
 class TestInteractivePicker:
     def test_cancelled_picker_creates_no_directory(self, tmp_path, typed):
         typed("")

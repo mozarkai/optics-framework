@@ -174,10 +174,16 @@ file_log: true
 def _check_and_prepare_directory(project_path: str, force: bool) -> None:
     """Check if project directory exists and prepare it based on force flag.
 
-    Raises ``ValueError`` when the path exists and ``force`` is False, so the
-    CLI maps it to a non-zero exit instead of silently skipping creation."""
+    Raises ``ValueError`` when the path exists and ``force`` is False, or when
+    ``force`` would delete the current folder, so the CLI maps it to a non-zero
+    exit instead of silently skipping creation."""
     if os.path.exists(project_path):
         if force:
+            if pathlib.Path.cwd().resolve().is_relative_to(pathlib.Path(project_path).resolve()):
+                raise ValueError(
+                    f"--force cannot delete '{project_path}': it is the current folder or contains it,"
+                    " so the files there would be lost. Run `optics init` from the folder that should"
+                    " hold the project, and pass a new project name.")
             shutil.rmtree(project_path)
             print(
                 f"Existing project folder removed due to --force: {project_path}")
