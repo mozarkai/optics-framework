@@ -1,8 +1,7 @@
 """The act-once rules of a located step, pinned through Press Element on the fake phone.
 
 A step acts on at most one element at a time, only through the driver that found it, and never again after an action
-that ran (E0405), a dead session (E0106), a driver's refusal (E0105) or a blind camera (E0305). These hold however the
-strategies look (in turn today), so a change that makes them look at once must keep every test here green (#843).
+that ran (E0405), a dead session (E0106), a driver's refusal (E0105) or a blind camera (E0305).
 """
 from types import SimpleNamespace
 
@@ -15,20 +14,19 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData, ModuleData
 from tests.units.fakes import Node, Phone, PhoneBuilder, PhoneCamera, PhoneDriver, PhoneSource, ScriptedModel, phone_keywords
 
-pytestmark = pytest.mark.white_box
-
 PAY = (60, 80)
 
 
-def _refusing(phone, *errors):
-    """Each tap on ``phone`` is recorded, then raises the next of ``errors``; once they run out, taps land."""
+def _refusing(phone, *errors, every=False):
+    """Each tap on ``phone`` is recorded, then raises the next of ``errors`` (``every``: always the first); once they
+    run out, taps land."""
     queue, tap = list(errors), phone.tap
 
     def refused(x, y):
         if not queue:
             return tap(x, y)
         phone.taps.append((x, y))
-        raise queue.pop(0)
+        raise queue[0] if every else queue.pop(0)
 
     phone.tap = refused
 
@@ -59,22 +57,22 @@ def test_a_failed_act_moves_to_the_next_found_result(seen_twice):
     assert phone.taps == [PAY, PAY]
 
 
-@pytest.mark.parametrize(("errors", "code", "taps"), [
-    pytest.param([OpticsError(Code.E0405, "the tap ran but the screen did not change")], Code.E0405, [PAY],
+@pytest.mark.parametrize(("error", "every", "taps"), [
+    pytest.param(OpticsError(Code.E0405, "the tap ran but the screen did not change"), False, [PAY],
                  id="an action that ran is never tried again"),
-    pytest.param([OpticsError(Code.E0106, "the session ended")], Code.E0106, [PAY],
+    pytest.param(OpticsError(Code.E0106, "the session ended"), False, [PAY],
                  id="a session that dies during the act stops the step"),
-    pytest.param([OpticsError(Code.E0105, "this driver cannot press")] * 2, Code.E0105, [PAY, PAY],
+    pytest.param(OpticsError(Code.E0105, "this driver cannot press"), True, [PAY, PAY],
                  id="a driver that refuses every act ends the step with its refusal"),
 ])
-def test_an_act_error_ends_the_step_with_that_error_and_no_self_heal(seen_twice, errors, code, taps):
+def test_an_act_error_ends_the_step_with_that_error_and_no_self_heal(seen_twice, error, every, taps):
     phone, model, action = seen_twice
-    _refusing(phone, *errors)
+    _refusing(phone, error, every=every)
 
     with pytest.raises(OpticsError) as caught:
         action.press_element("Pay")
 
-    assert caught.value.code == code
+    assert caught.value.code == error.code
     assert phone.taps == taps
     assert model.prompts == []
 
@@ -97,7 +95,7 @@ def test_a_blind_camera_ends_the_step_as_blind(tmp_path, fake_time, monkeypatch)
 
 
 def test_only_the_driver_that_found_the_element_acts(tmp_path, fake_time):
-    first, second = Phone([Node("Menu", (10, 10))]), Phone([Node("Pay", PAY)])
+    first, second = Phone([]), Phone([Node("Pay", PAY)])
     config = Config(execution_output_path=str(tmp_path))
     builder = PhoneBuilder(first, config)
     second_driver = PhoneDriver(second)
