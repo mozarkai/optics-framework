@@ -35,6 +35,7 @@ jobs:
           POETRY_INSTALLER_ONLY_BINARY: ':all:'
         run: poetry run playwright install --with-deps ${{ runner.os == 'Linux' && 'chromium firefox webkit' || 'chromium' }}
       - name: Run tests
+        shell: bash
         env:
           OPTICS_TEST_PLAYWRIGHT_ENGINES: ${{ runner.os == 'Linux' && 'chromium,firefox,webkit' || 'chromium' }}
         run: |
