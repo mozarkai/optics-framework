@@ -328,6 +328,37 @@ def test_hotplug_switch_reserves_the_device_until_it_finishes(monkeypatch, cance
     asyncio.run(journey())
 
 
+@pytest.mark.parametrize("unsaved", [False, True])
+def test_quit_during_hotplug_launches_only_if_session_stays_open(monkeypatch, unsaved):
+    async def journey():
+        ctrl, tui, app = session(monkeypatch)
+        if unsaved:
+            ctrl.saved = False
+            ctrl.recorded = ["previous action"]
+        tui._auto_init_device("second", app)
+        await asyncio.wait_for(ctrl.started.wait(), 5)
+        try:
+            submit(tui, "discard this")
+            submit(tui, "/quit")
+            assert app.exited is False
+        finally:
+            ctrl.release.set()
+        await app.finish()
+        expected = [("device: second", "first")]
+        if unsaved:
+            assert app.exited is False
+            assert "recorded step(s) are unsaved" in messages(tui)
+            expected.append(("launch_app", "second"))
+            assert ctrl.calls == expected
+            submit(tui, "press_element Login")
+            await app.finish()
+            expected.append(("press_element Login", "second"))
+        else:
+            assert app.exited is True
+        assert ctrl.calls == expected
+    asyncio.run(journey())
+
+
 @pytest.mark.parametrize("initializing", [False, True])
 def test_hotplug_while_busy_notifies_without_switching_later(monkeypatch, initializing):
     async def journey():
