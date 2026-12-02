@@ -36,8 +36,12 @@ def timeout_seconds(value: Any, name: str = "timeout") -> int:
     except (TypeError, ValueError, OverflowError):
         seconds = None
     if seconds is None or not 0 <= seconds <= MAX_TIMEOUT_SECONDS:
+        try:
+            shown = str(value)[:20]
+        except ValueError:
+            shown = "a number with too many digits"
         raise OpticsError(
-            Code.E0403, message=f"'{name}' must be a whole number of seconds from 0 to {MAX_TIMEOUT_SECONDS}, got '{str(value)[:20]}'"
+            Code.E0403, message=f"'{name}' must be a whole number of seconds from 0 to {MAX_TIMEOUT_SECONDS}, got '{shown}'"
         )
     return seconds
 
@@ -86,9 +90,9 @@ class Verifier:
         :param rule: The rule used for verification ("all" or "any").
         :param event_name: The name of the event associated with the verification, if any.
         """
-        internal_logger.debug(f"Validating element: {element}")
-        internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         seconds, rule = timeout_seconds(timeout), checked_rule(rule)
+        internal_logger.debug(f"Validating element: {element}")
+        internal_logger.debug(f"Timeout: {seconds} and Rule: {rule}")
         self._popup_step("validate_element", element, lambda: self._assert_common(
             element, seconds, rule, event_name, True, method_name="assert_presence"))
 
@@ -418,9 +422,9 @@ class Verifier:
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the verification, if any.
         """
-        internal_logger.debug(f"Validating screen for elements: {elements}")
-        internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         seconds = timeout_seconds(timeout)
+        internal_logger.debug(f"Validating screen for elements: {elements}")
+        internal_logger.debug(f"Timeout: {seconds} and Rule: {rule}")
         try:
             rule = checked_rule(rule)
             self._popup_step("validate_screen", elements, lambda: self._assert_common(
