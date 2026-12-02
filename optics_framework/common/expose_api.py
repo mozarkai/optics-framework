@@ -30,6 +30,7 @@ from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import Config, DependencyConfig, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
+from optics_framework.common.test_context import request_templates
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
@@ -876,11 +877,12 @@ async def _execute_keyword_with_fallback(
 
 
 async def _setup_request_template_overrides(
-    session: Session, template_images: Optional[Dict[str, str]]
-) -> List[str]:
-    """Write template images to a temp dir and update session.request_template_overrides. Returns temp dirs for cleanup."""
+    template_images: Optional[Dict[str, str]],
+) -> Tuple[Dict[str, str], List[str]]:
+    """Write template images to a temp dir. Returns the request's name-to-path map and the temp dirs for cleanup."""
+    templates: Dict[str, str] = {}
     if not template_images:
-        return []
+        return templates, []
     temp_dir = tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
     for name, b64_value in template_images.items():
         try:
@@ -895,8 +897,8 @@ async def _setup_request_template_overrides(
             raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
         path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
         await asyncio.to_thread(_write_bytes_to_path, path, raw)
-        session.request_template_overrides[name] = path
-    return [temp_dir]
+        templates[name] = path
+    return templates, [temp_dir]
 
 
 async def _handle_execution_failure(
@@ -939,7 +941,8 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
     engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
-    request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
+    templates, request_temp_dirs = await _setup_request_template_overrides(request.template_images)
+    bound_templates = request_templates.set(templates)
 
     try:
         await session.event_queue.put(ExecutionEvent(
@@ -977,7 +980,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     except Exception as e:
         await _handle_execution_failure(e, session, execution_id, request.keyword)
     finally:
-        session.request_template_overrides.clear()
+        request_templates.reset(bound_templates)
         for dir_path in request_temp_dirs:
             try:
                 shutil.rmtree(dir_path, ignore_errors=True)

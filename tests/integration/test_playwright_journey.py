@@ -1,6 +1,7 @@
 """Web journeys against a local fixture site in headless Playwright browsers."""
 
 import asyncio
+import base64
 import json
 import os
 import pathlib
@@ -537,6 +538,63 @@ def test_serve_refuses_read_data_from_its_environment():
 
     assert refused.status_code == 400, refused.text
     assert os.environ["PATH"] not in refused.text
+
+
+def _noise_png(seed):
+    import cv2
+    import numpy as np
+
+    pixels = np.random.default_rng(seed).integers(0, 256, (64, 64, 3), dtype=np.uint8)
+    return base64.b64encode(cv2.imencode(".png", pixels)[1].tobytes()).decode()
+
+
+@pytest.mark.parametrize("stale_upload", [False, True], ids=["no-other-template", "stale-upload-of-same-name"])
+async def test_serve_keeps_a_waiting_requests_template_images(stale_upload):
+    import httpx2
+    from optics_framework.common import expose_api
+
+    pay, cancel = _noise_png(1), _noise_png(2)
+    show = "document.getElementById('pressed').textContent="
+    page = (
+        '<body style="margin:40px"><p id="pressed">nothing</p>'
+        f'<img src="data:image/png;base64,{pay}" onclick="{show}\'pay\'">'
+        f'<img style="margin-left:200px" src="data:image/png;base64,{cancel}" onclick="{show}\'cancel\'">'
+    )
+    url = "data:text/html;base64," + base64.b64encode(page.encode()).decode()
+
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=expose_api.app), base_url="http://localhost", timeout=60) as client:
+        async def action(keyword, *params, templates=None):
+            reply = await client.post(f"/v1/sessions/{session_id}/action", json={
+                "mode": "keyword", "keyword": keyword, "params": list(params), "template_images": templates,
+            })
+            return reply.status_code, reply.json()
+
+        started = await client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
+            "elements_sources": ["playwright_find_element", "playwright_screenshot"],
+            "image_detection": ["templatematch"],
+        })
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+        session = expose_api.session_manager.get_session(session_id)
+        try:
+            assert (await action("Launch App", url))[0] == 200
+            if stale_upload:
+                uploaded = await client.post(f"/v1/sessions/{session_id}/templates", json={"name": "pay.png", "image_base64": cancel})
+                assert uploaded.status_code == 200, uploaded.text
+            holder = asyncio.create_task(action("Sleep", "2"))
+            async with asyncio.timeout(10):
+                while not session.keyword_lock.locked():
+                    await asyncio.sleep(0.01)
+            pressed = await action("Press Element", "pay.png", templates={"pay.png": pay})
+            held = await holder
+            shown = await action("Get Text", "#pressed")
+        finally:
+            await client.delete(f"/v1/sessions/{session_id}/stop")
+
+    assert held[0] == 200, held
+    assert pressed[0] == 200, pressed
+    assert shown[1]["data"]["result"] == "pay", shown
 
 
 def test_a_launched_browser_does_not_announce_automation():
