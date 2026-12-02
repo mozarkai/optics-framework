@@ -24,17 +24,20 @@ def dry_run(cli):
 
 @pytest.fixture
 def project(tmp_path):
-    (tmp_path / "config.yaml").write_text(CONFIG)
-    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nAdd,Press Seven\n")
-    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\n")
-    return tmp_path
+    # Longer than a log's 80 columns, so a message that names a file in it must keep the path whole.
+    folder = tmp_path / "a-project-folder-whose-path-is-longer-than-a-log-line-of-eighty-columns"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(CONFIG)
+    (folder / "test_cases.csv").write_text("test_case,test_step\nAdd,Press Seven\n")
+    (folder / "modules.csv").write_text("module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\n")
+    return folder
 
 
 def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_run):
     (project / "elements.csv").write_text("Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n")
     result = dry_run(project)
     assert result.returncode != 0
-    assert "elements.csv" in result.stderr
+    assert str(project / "elements.csv") in result.stderr
     assert "Element_ID" in result.stderr
     assert not (project / "execution_output" / "junit_output.xml").exists()
 

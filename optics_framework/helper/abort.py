@@ -61,8 +61,11 @@ def show_start_panel(lines: list[str], code: str | None = None) -> None:
         from rich.text import Text
 
         title = f"Cannot start: {code}" if code else "Cannot start"
-        Console(file=sys.stderr).print(
-            Panel(Text(text), title=title, border_style="red"))
+        console = Console(file=sys.stderr)
+        if not console.is_terminal:
+            # A log has no screen edge, and a path folded at 80 columns breaks between the panel's borders.
+            console.width = max([console.width, *(len(line) + 4 for line in text.splitlines())])
+        console.print(Panel(Text(text), title=title, border_style="red"))
     except ImportError:
         print(f"{code}\n{text}" if code else text, file=sys.stderr)
 
