@@ -1367,14 +1367,20 @@ class TestCodeRabbitRegressions:
         monkeypatch.setattr(strategies_mod, "_partition_lanes", spy_partition)
 
         drivers = [_AuditedDriver() for _ in range(8)]
+        release_natives = threading.Event()
         ninth_started = threading.Event()
-        # 1 two-entry precaptured vision lane + 7 two-entry native lanes occupy all 8 workers,
-        # leaving ninth_ts queued as the 9th lane conflicting with vision_0's action on drivers[0].
+        # 1 two-entry precaptured vision lane + 7 held native lanes occupy all 8 workers,
+        # keeping ninth_ts queued while vision_0 yields first on drivers[0].
         vision_0 = _CaptureOnlySource(driver=drivers[0])
         vision_0b = _CaptureOnlySource(driver=drivers[0])
         sources: list[ElementSourceInterface] = [vision_0, vision_0b]
         for i in range(1, 8):
-            sources.append(_LocateOnlySource(driver=drivers[i], locate_fn=lambda el, idx, tag=i: f"hit-{tag}"))
+            sources.append(
+                _LocateOnlySource(
+                    driver=drivers[i],
+                    locate_fn=lambda el, idx, tag=i: (release_natives.wait(timeout=5.0), f"hit-{tag}")[1],
+                )
+            )
             sources.append(_LocateOnlySource(driver=drivers[i], locate_fn=lambda el, idx, tag=i: f"hit2-{tag}"))
         sources.append(
             _LocateOnlySource(
@@ -1401,6 +1407,7 @@ class TestCodeRabbitRegressions:
                 assert not ninth_started.is_set()
             finally:
                 gen.close()
+                release_natives.set()
 
     def test_thread_safe_and_ordinary_lookup_on_same_driver_serialize(self):
         shared_driver = _AuditedDriver()
@@ -1593,12 +1600,16 @@ class TestCodeRabbitRegressions:
     def test_idle_conflicting_lane_paused_before_yield_cannot_run_during_action(self, monkeypatch):
         shared_driver = _AuditedDriver()
         step1_done = threading.Event()
+        step2_gate_reached = threading.Event()
         allow_step2_begin = threading.Event()
         step2_started = threading.Event()
+        native_lane_holder: list[Any] = []
         orig_begin = strategies_mod._LocateLane.begin_step
 
         def gated_begin(self, cancel_event, result_queue, deadline):
             if len(self.entries) == 2 and step1_done.is_set():
+                native_lane_holder.append(self)
+                step2_gate_reached.set()
                 allow_step2_begin.wait(timeout=5.0)
             return orig_begin(self, cancel_event, result_queue, deadline)
 
@@ -1616,8 +1627,9 @@ class TestCodeRabbitRegressions:
         try:
             first = next(gen)
             assert first.value == (10, 12)
+            assert step2_gate_reached.wait(timeout=5.0)
+            assert native_lane_holder[0].pause_event.is_set()
             allow_step2_begin.set()
-            # Even once the idle native lane reaches begin_step, it must stay paused during the caller's action.
             assert not step2_started.is_set()
             second = next(gen)
             assert second.value == "step2-hit"
@@ -1625,12 +1637,31 @@ class TestCodeRabbitRegressions:
             allow_step2_begin.set()
             gen.close()
 
-    def test_revalidation_resumes_paused_native_lane_after_yield_and_on_drop(self):
+    def test_revalidation_resumes_paused_native_lane_after_yield_and_on_drop(self, monkeypatch):
         shared_driver = _AuditedDriver()
+        captured_lanes: list[Any] = []
+        lanes_ready = threading.Event()
         native_s1_started = threading.Event()
         release_native_s1 = threading.Event()
-        vision_queued = threading.Event()
+        vision_published = threading.Event()
         screen_state = {"present": True}
+        real_partition = strategies_mod._partition_lanes
+        orig_step = StrategyManager._run_lane_step
+
+        def spy_partition(ranked, pre_captured_ids):
+            lanes = real_partition(ranked, pre_captured_ids)
+            captured_lanes[:] = lanes
+            lanes_ready.set()
+            return lanes
+
+        def spy_step(self, lane, lane_frames, rank, strategy, *args, **kwargs):
+            hit = orig_step(self, lane, lane_frames, rank, strategy, *args, **kwargs)
+            if hit and strategy.element_source is vision_src:
+                vision_published.set()
+            return hit
+
+        monkeypatch.setattr(strategies_mod, "_partition_lanes", spy_partition)
+        monkeypatch.setattr(StrategyManager, "_run_lane_step", spy_step)
 
         def native_s1_miss(el, idx):
             native_s1_started.set()
@@ -1638,8 +1669,7 @@ class TestCodeRabbitRegressions:
             return None
 
         def ocr_fn(frame):
-            vision_queued.set()
-            if screen_state["present"]:
+            if int(frame[0, 0, 0]) == 1:
                 return _ocr_hit("Submit", 10, 12)
             return "", []
 
@@ -1657,27 +1687,52 @@ class TestCodeRabbitRegressions:
             locate_timeout=3.0,
         )
         gen = manager.locate("Submit")
+        second_result: list[Any] = []
+
+        def resume_consumer():
+            second_result.append(next(gen).value)
+
         try:
             assert next(gen).value == "first-hit"
+            assert lanes_ready.wait(timeout=5.0)
             assert native_s1_started.wait(timeout=5.0)
-            assert vision_queued.wait(timeout=5.0)
-            # Drop the queued vision hit during revalidation while native_s1 is active; native_s2 must still run.
+            assert vision_published.wait(timeout=5.0)
             screen_state["present"] = False
+            native_lane = next(lane for lane in captured_lanes if len(lane.entries) == 2)
+            consumer = threading.Thread(target=resume_consumer)
+            consumer.start()
+            assert native_lane.pause_event.wait(timeout=5.0)
             release_native_s1.set()
-            second = next(gen)
-            assert second.value == "native-s2-fallback"
+            consumer.join(timeout=5.0)
+            assert not consumer.is_alive()
+            assert second_result == ["native-s2-fallback"]
         finally:
             release_native_s1.set()
             gen.close()
 
-    def test_dropped_stale_vision_hit_does_not_cancel_remaining_active_lanes(self):
+    def test_dropped_stale_vision_hit_does_not_cancel_remaining_active_lanes(self, monkeypatch):
         screen_state = {"present": True}
         slow_entered = threading.Event()
         release_slow = threading.Event()
-        vision_done = threading.Event()
+        vision_published = threading.Event()
+        orig_step = StrategyManager._run_lane_step
+        orig_wait = StrategyManager._wait_for_next_event
+
+        def spy_step(self, lane, lane_frames, rank, strategy, *args, **kwargs):
+            hit = orig_step(self, lane, lane_frames, rank, strategy, *args, **kwargs)
+            if hit and strategy.element_source is vision_src:
+                vision_published.set()
+            return hit
+
+        def spy_wait(self, state, *args, **kwargs):
+            if not screen_state["present"] and not state.ready_hits:
+                release_slow.set()
+            return orig_wait(self, state, *args, **kwargs)
+
+        monkeypatch.setattr(StrategyManager, "_run_lane_step", spy_step)
+        monkeypatch.setattr(StrategyManager, "_wait_for_next_event", spy_wait)
 
         def ocr_fn(frame):
-            vision_done.set()
             if int(frame[0, 0, 0]) == 1:
                 return _ocr_hit("Submit", 10, 12)
             return "", []
@@ -1702,11 +1757,297 @@ class TestCodeRabbitRegressions:
         gen = manager.locate("Submit")
         try:
             assert next(gen).value == "fast-hit"
-            assert vision_done.wait(timeout=5.0)
+            assert vision_published.wait(timeout=5.0)
             assert slow_entered.wait(timeout=5.0)
             screen_state["present"] = False
-            release_slow.set()
             assert next(gen).value == "slow-native-hit"
         finally:
             release_slow.set()
+            gen.close()
+
+    def test_revalidation_does_not_drop_lower_rank_hit_or_duplicate_vision_hit(self, monkeypatch):
+        shared_driver = _AuditedDriver()
+        captured_lanes: list[Any] = []
+        lanes_ready = threading.Event()
+        native_started = threading.Event()
+        release_native = threading.Event()
+        vision_published = threading.Event()
+        screen_version = {"v": 1}
+        real_partition = strategies_mod._partition_lanes
+        orig_step = StrategyManager._run_lane_step
+
+        def spy_partition(ranked, pre_captured_ids):
+            lanes = real_partition(ranked, pre_captured_ids)
+            captured_lanes[:] = lanes
+            lanes_ready.set()
+            return lanes
+
+        def spy_step(self, lane, lane_frames, rank, strategy, *args, **kwargs):
+            hit = orig_step(self, lane, lane_frames, rank, strategy, *args, **kwargs)
+            if hit and strategy.element_source is vision_src:
+                vision_published.set()
+            return hit
+
+        monkeypatch.setattr(strategies_mod, "_partition_lanes", spy_partition)
+        monkeypatch.setattr(StrategyManager, "_run_lane_step", spy_step)
+
+        def native_hit_when_released(el, idx):
+            native_started.set()
+            release_native.wait(timeout=5.0)
+            return "native-higher-hit"
+
+        def ocr_by_version(frame):
+            if int(frame[0, 0, 0]) == 1:
+                return _ocr_hit("Submit", 10, 12)
+            return _ocr_hit("Submit", 80, 90)
+
+        first_winner = _LocateOnlySource(driver=_AuditedDriver(), locate_fn=lambda el, idx: "first-hit", thread_safe=True)
+        native_src = _LocateOnlySource(driver=shared_driver, locate_fn=native_hit_when_released)
+        vision_src = _CaptureOnlySource(
+            driver=shared_driver,
+            capture_fn=lambda: np.full((16, 16, 3), screen_version["v"], dtype=np.uint8),
+        )
+        manager = _manager(
+            [first_winner, native_src, vision_src],
+            text_detection=_StubOCR(ocr_by_version),
+            parallel_locate=True,
+            locate_timeout=3.0,
+        )
+        gen = manager.locate("Submit")
+        remaining_values: list[Any] = []
+
+        def drain_rest():
+            remaining_values.extend(r.value for r in gen)
+
+        try:
+            assert next(gen).value == "first-hit"
+            assert lanes_ready.wait(timeout=5.0)
+            assert native_started.wait(timeout=5.0)
+            assert vision_published.wait(timeout=5.0)
+            screen_version["v"] = 2
+            native_lane = next(lane for lane in captured_lanes if any(s.element_source is native_src for _, s in lane.entries))
+            drainer = threading.Thread(target=drain_rest)
+            drainer.start()
+            assert native_lane.pause_event.wait(timeout=5.0)
+            release_native.set()
+            drainer.join(timeout=5.0)
+            assert not drainer.is_alive()
+            assert remaining_values == ["native-higher-hit", (80, 90)]
+        finally:
+            release_native.set()
+            gen.close()
+
+    def test_cancelled_queued_lane_releases_driver_reservation(self):
+        drivers = [_AuditedDriver() for _ in range(8)]
+        release_natives = threading.Event()
+        ninth_started = threading.Event()
+        vision_0 = _CaptureOnlySource(driver=drivers[0])
+        vision_0b = _CaptureOnlySource(driver=drivers[0])
+        sources: list[ElementSourceInterface] = [vision_0, vision_0b]
+        for i in range(1, 8):
+            sources.append(
+                _LocateOnlySource(
+                    driver=drivers[i],
+                    locate_fn=lambda el, idx, tag=i: (release_natives.wait(timeout=5.0), f"hit-{tag}")[1],
+                )
+            )
+            sources.append(_LocateOnlySource(driver=drivers[i], locate_fn=lambda el, idx, tag=i: f"hit2-{tag}"))
+        sources.append(
+            _LocateOnlySource(
+                driver=drivers[0],
+                locate_fn=lambda el, idx: (ninth_started.set(), "late-ninth")[1],
+                thread_safe=True,
+            )
+        )
+        manager = _manager(
+            sources,
+            text_detection=_StubOCR(lambda frame: _ocr_hit("Submit", 10, 12)),
+            parallel_locate=True,
+            locate_timeout=2.0,
+        )
+        with one_capture_per_source():
+            strategies_mod.screen_of(vision_0)
+            strategies_mod.screen_of(vision_0b)
+            gen = manager.locate("Submit")
+            try:
+                assert next(gen).value == (10, 12)
+                assert not ninth_started.is_set()
+            finally:
+                gen.close()
+                release_natives.set()
+        frame = manager.capture_screenshot()
+        assert frame.shape == (20, 20, 3)
+
+    def test_dropped_revalidated_vision_hit_resumes_own_multi_entry_lane(self, monkeypatch):
+        screen_version = {"v": 1}
+        vision1_published = threading.Event()
+        orig_step = StrategyManager._run_lane_step
+
+        def spy_step(self, lane, lane_frames, rank, strategy, *args, **kwargs):
+            hit = orig_step(self, lane, lane_frames, rank, strategy, *args, **kwargs)
+            if hit and strategy.element_source is vision_1:
+                vision1_published.set()
+            return hit
+
+        monkeypatch.setattr(StrategyManager, "_run_lane_step", spy_step)
+
+        def ocr_fn(frame):
+            tag = int(frame[0, 0, 0])
+            if tag == 1:
+                return _ocr_hit("Submit", 10, 12)
+            if tag == 20:
+                return _ocr_hit("Submit", 50, 60)
+            return "", []
+
+        first_winner = _LocateOnlySource(driver=_AuditedDriver(), locate_fn=lambda el, idx: "first-hit", thread_safe=True)
+        vision_1 = _CaptureOnlySource(
+            driver=_AuditedDriver(),
+            capture_fn=lambda: np.full((16, 16, 3), 1 if screen_version["v"] == 1 else 2, dtype=np.uint8),
+        )
+        vision_2 = _CaptureOnlySource(
+            driver=_AuditedDriver(),
+            capture_fn=lambda: np.full((16, 16, 3), 20, dtype=np.uint8),
+        )
+        manager = _manager(
+            [first_winner, vision_1, vision_2],
+            text_detection=_StubOCR(ocr_fn),
+            parallel_locate=True,
+            locate_timeout=3.0,
+        )
+        gen = manager.locate("Submit")
+        try:
+            assert next(gen).value == "first-hit"
+            assert vision1_published.wait(timeout=5.0)
+            screen_version["v"] = 2
+            assert next(gen).value == (50, 60)
+        finally:
+            gen.close()
+
+    def test_parallel_retry_honors_abandoned_reservation_without_blocking_independent_driver(self):
+        shared_driver = _AuditedDriver()
+        independent_driver = _AuditedDriver()
+        abandoned_entered = threading.Event()
+        abandoned_active = threading.Event()
+        release_abandoned = threading.Event()
+        overlap_detected = threading.Event()
+        run_count = {"n": 0}
+
+        def shared_locate(el, idx):
+            run_count["n"] += 1
+            if run_count["n"] == 1:
+                abandoned_active.set()
+                abandoned_entered.set()
+                release_abandoned.wait(timeout=5.0)
+                abandoned_active.clear()
+                return None
+            if abandoned_active.is_set():
+                overlap_detected.set()
+            return "shared-retry-hit"
+
+        independent_ready = threading.Event()
+
+        def independent_locate(el, idx):
+            if not independent_ready.is_set():
+                return None
+            return "independent-hit"
+
+        shared_src = _LocateOnlySource(driver=shared_driver, locate_fn=shared_locate)
+        indep_src = _LocateOnlySource(driver=independent_driver, locate_fn=independent_locate)
+        manager = _manager([shared_src, indep_src], parallel_locate=True, locate_timeout=0.05)
+        try:
+            with pytest.raises(OpticsError) as caught:
+                next(manager.locate("Submit"))
+            assert caught.value.code == Code.E0201
+            assert abandoned_entered.is_set()
+
+            independent_ready.set()
+            manager.locate_timeout = 2.0
+            gen = manager.locate("Submit")
+            try:
+                assert next(gen).value == "independent-hit"
+                assert not overlap_detected.is_set()
+            finally:
+                gen.close()
+        finally:
+            release_abandoned.set()
+
+        independent_ready.clear()
+        assert next(manager.locate("Submit")).value == "shared-retry-hit"
+        assert not overlap_detected.is_set()
+
+    def test_precaptured_vision_hit_revalidated_after_conflicting_native_scroll_miss(self):
+        shared_driver = _AuditedDriver()
+        screen_version = {"v": 1}
+
+        def scrolling_native_miss(el, idx):
+            screen_version["v"] = 2
+            return None
+
+        def ocr_by_version(frame):
+            if int(frame[0, 0, 0]) == 1:
+                return _ocr_hit("Submit", 10, 10)
+            return _ocr_hit("Submit", 70, 80)
+
+        native_src = _LocateOnlySource(driver=shared_driver, locate_fn=scrolling_native_miss)
+        vision_src = _CaptureOnlySource(
+            driver=shared_driver,
+            capture_fn=lambda: np.full((16, 16, 3), screen_version["v"], dtype=np.uint8),
+        )
+        manager = _manager(
+            [native_src, vision_src],
+            text_detection=_StubOCR(ocr_by_version),
+            parallel_locate=True,
+        )
+        result = next(manager.locate("Submit"))
+        assert result.value == (70, 80)
+        assert vision_src.capture_calls == 2
+
+        indep_native = _LocateOnlySource(driver=_AuditedDriver(), locate_fn=lambda el, idx: None, thread_safe=True)
+        indep_vision = _CaptureOnlySource(
+            driver=_AuditedDriver(),
+            capture_fn=lambda: np.full((16, 16, 3), 1, dtype=np.uint8),
+        )
+        indep_mgr = _manager(
+            [indep_native, indep_vision],
+            text_detection=_StubOCR(ocr_by_version),
+            parallel_locate=True,
+        )
+        indep_result = next(indep_mgr.locate("Submit"))
+        assert indep_result.value == (10, 10)
+        assert indep_vision.capture_calls == 1
+
+    def test_revalidation_respects_locate_deadline_before_recapture(self, monkeypatch):
+        now = [100.0]
+        monkeypatch.setattr(strategies_mod.time, "monotonic", lambda: now[0])
+        vision_published = threading.Event()
+        orig_step = StrategyManager._run_lane_step
+
+        def spy_step(self, lane, lane_frames, rank, strategy, *args, **kwargs):
+            hit = orig_step(self, lane, lane_frames, rank, strategy, *args, **kwargs)
+            if hit and strategy.element_source is vision_src:
+                vision_published.set()
+            return hit
+
+        monkeypatch.setattr(StrategyManager, "_run_lane_step", spy_step)
+
+        first_winner = _LocateOnlySource(driver=_AuditedDriver(), locate_fn=lambda el, idx: "first-hit", thread_safe=True)
+        vision_src = _CaptureOnlySource(
+            driver=_AuditedDriver(),
+            capture_fn=lambda: np.full((16, 16, 3), 1, dtype=np.uint8),
+        )
+        manager = _manager(
+            [first_winner, vision_src],
+            text_detection=_StubOCR(lambda frame: _ocr_hit("Submit", 10, 12)),
+            parallel_locate=True,
+            locate_timeout=0.5,
+        )
+        gen = manager.locate("Submit")
+        try:
+            assert next(gen).value == "first-hit"
+            assert vision_published.wait(timeout=5.0)
+            initial_captures = vision_src.capture_calls
+            now[0] = 101.0
+            assert list(gen) == []
+            assert vision_src.capture_calls == initial_captures
+        finally:
             gen.close()

@@ -1014,8 +1014,9 @@ class _ConcurrentState:
     result_queue: queue.Queue[_LaneEvent]
     cancel_event: threading.Event
     deadline: Optional[float]
-    ready_hits: list[tuple[int, int, LocateResult]] = field(default_factory=list)
-    stale_vision: list[tuple[int, LocatorStrategy]] = field(default_factory=list)
+    pre_captured_ids: set[int] = field(default_factory=set)
+    ready_hits: list[tuple[int, int, LocateResult, int]] = field(default_factory=list)
+    native_mutated_resources: set[_ResourceToken] = field(default_factory=set)
     screen_epoch: int = 0
     yielded: bool = False
     last_error: Optional[Exception] = None
@@ -1354,16 +1355,28 @@ class StrategyManager:
             self._inflight_cond.notify_all()
 
     def _await_reserved_resources(
-        self, required: frozenset[_ResourceToken], deadline: Optional[float] = None
+        self,
+        required: frozenset[_ResourceToken],
+        deadline: Optional[float] = None,
+        exclude_events: Optional[set[int]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> bool:
         """Wait until no abandoned locate lane holds resources conflicting with ``required``."""
+        if not required:
+            return True
         effective_deadline = deadline if deadline is not None else time.monotonic() + _ABANDONED_WAIT_S
+        excluded = exclude_events or set()
         with self._inflight_cond:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    return False
                 self._inflight_lanes = [
                     (res, evt) for res, evt in self._inflight_lanes if not evt.is_set()
                 ]
-                if not any(_resources_conflict(res, required) for res, _ in self._inflight_lanes):
+                if not any(
+                    id(evt) not in excluded and _resources_conflict(res, required)
+                    for res, evt in self._inflight_lanes
+                ):
                     return True
                 remaining = effective_deadline - time.monotonic()
                 if remaining <= 0:
@@ -1418,8 +1431,19 @@ class StrategyManager:
         cancel_event: threading.Event,
         result_queue: queue.Queue[_LaneEvent],
         deadline: Optional[float] = None,
+        exclude_events: Optional[set[int]] = None,
     ) -> None:
         try:
+            if lane.quiescence_resources and not self._await_reserved_resources(
+                lane.quiescence_resources, deadline, exclude_events=exclude_events, cancel_event=cancel_event
+            ):
+                if not cancel_event.is_set() and lane.entries:
+                    rank0, strat0 = lane.entries[0]
+                    result_queue.put(_LaneEvent(
+                        kind="error", lane_id=lane.lane_id, rank=rank0, strategy=strat0,
+                        error=TimeoutError("Driver busy with an abandoned locate operation"),
+                    ))
+                return
             for pos, (rank, strategy) in enumerate(lane.entries):
                 if not lane.begin_step(cancel_event, result_queue, deadline):
                     return
@@ -1493,9 +1517,11 @@ class StrategyManager:
             state.active_lane_ids.discard(event.lane_id)
             return
         strategy = event.strategy
+        if strategy is not None and not _is_vision(strategy):
+            state.native_mutated_resources.update(_source_driver_resources(strategy.element_source))
         if event.kind == "hit" and event.result is not None:
             execution_tracer.log_attempt(strategy, effective_element, "success")
-            heapq.heappush(state.ready_hits, (event.rank, event.lane_id, event.result))
+            heapq.heappush(state.ready_hits, (event.rank, event.lane_id, event.result, -1))
         elif event.kind == "outside_aoi":
             execution_tracer.log_attempt(strategy, effective_element, "fail", error="match outside AOI")
         elif event.kind == "error" and event.error is not None:
@@ -1556,10 +1582,24 @@ class StrategyManager:
 
     @staticmethod
     def _resume_quiesced(lanes: list[_LocateLane], state: _ConcurrentState, exclude_lane_id: int = -1) -> None:
-        pending_hit_lanes = {lid for _, lid, _ in state.ready_hits}
+        pending_hit_lanes = {lid for _, lid, _, _ in state.ready_hits}
         for lane in lanes:
             if lane.lane_id != exclude_lane_id and lane.lane_id not in pending_hit_lanes:
                 lane.resume()
+
+    @staticmethod
+    def _needs_vision_revalidation(result: LocateResult, validated_epoch: int, state: _ConcurrentState) -> bool:
+        if not _is_vision(result.strategy):
+            return False
+        if state.screen_epoch > 0 and validated_epoch < state.screen_epoch:
+            return True
+        return (
+            validated_epoch < 0
+            and id(result.strategy.element_source) in state.pre_captured_ids
+            and _resources_conflict(
+                frozenset(state.native_mutated_resources), _source_driver_resources(result.strategy.element_source)
+            )
+        )
 
     def _revalidate_stale_vision(
         self,
@@ -1584,6 +1624,10 @@ class StrategyManager:
             and _resources_conflict(lane.quiescence_resources, src_res)
         ]
         if quiesce and not self._await_quiescence(quiesce, state, effective_element, False):
+            return None, quiesce
+        remaining = state.remaining()
+        if remaining is not None and remaining <= 0:
+            state.timed_out = True
             return None, quiesce
         try:
             with changing_screen():
@@ -1620,8 +1664,14 @@ class StrategyManager:
     ) -> Optional[tuple[int, LocateResult, list[_LocateLane]]]:
         paused_for_quiescence: list[_LocateLane] = []
         while state.ready_hits:
-            rank, lane_id, result = state.ready_hits[0]
-            if state.screen_epoch > 0 and _is_vision(result.strategy):
+            rank, lane_id, result, validated_epoch = state.ready_hits[0]
+            conflicting = self._conflicting_lanes(lane_id, result, state)
+            if conflicting:
+                paused_for_quiescence.extend(conflicting)
+                if not self._await_quiescence(conflicting, state, effective_element, text_only):
+                    return None
+                continue
+            if self._needs_vision_revalidation(result, validated_epoch, state):
                 heapq.heappop(state.ready_hits)
                 fresh, quiesced = self._revalidate_stale_vision(
                     lane_id, result, state, effective_element,
@@ -1630,17 +1680,13 @@ class StrategyManager:
                 if fresh is None:
                     if state.timed_out:
                         return None
+                    state.lanes[lane_id].resume()
                     continue
                 paused_for_quiescence.extend(quiesced)
-                heapq.heappush(state.ready_hits, (rank, lane_id, fresh))
-                result = fresh
-            conflicting = self._conflicting_lanes(lane_id, result, state)
-            if not conflicting:
-                heapq.heappop(state.ready_hits)
-                return lane_id, result, paused_for_quiescence
-            paused_for_quiescence.extend(conflicting)
-            if not self._await_quiescence(conflicting, state, effective_element, text_only):
-                return None
+                heapq.heappush(state.ready_hits, (rank, lane_id, fresh, state.screen_epoch))
+                continue
+            _, popped_lane_id, popped_result, _ = heapq.heappop(state.ready_hits)
+            return popped_lane_id, popped_result, paused_for_quiescence
         if not state.timed_out:
             self._resume_quiesced(paused_for_quiescence, state)
         return None
@@ -1728,10 +1774,12 @@ class StrategyManager:
             result_queue=result_queue,
             cancel_event=cancel_event,
             deadline=deadline,
+            pre_captured_ids=set(pre_captured),
             blind=pre_blind,
         )
+        current_run_events = {id(lane.done_event) for lane in lanes}
         executor = ThreadPoolExecutor(max_workers=min(len(lanes), _MAX_LOCATE_WORKERS), thread_name_prefix="optics-locate")
-        futures = []
+        submitted: list[tuple[_LocateLane, Any]] = []
         try:
             for lane in lanes:
                 lane_frames = {
@@ -1740,10 +1788,12 @@ class StrategyManager:
                     if _is_vision(strat) and id(strat.element_source) in pre_captured
                 }
                 self._register_inflight_lane(lane)
-                futures.append(executor.submit(
+                fut = executor.submit(
                     self._run_lane, lane, lane_frames, effective_element, use_aoi,
                     aoi_x, aoi_y, aoi_width, aoi_height, index, cancel_event, result_queue, deadline,
-                ))
+                    current_run_events,
+                )
+                submitted.append((lane, fut))
             yield from self._stream_parallel_hits(
                 state, effective_element, text_only, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
             )
@@ -1751,8 +1801,12 @@ class StrategyManager:
             cancel_event.set()
             for lane in lanes:
                 lane.cancel_wake()
-            for fut in futures:
-                fut.cancel()
+            with self._inflight_cond:
+                self._inflight_cond.notify_all()
+            for lane, fut in submitted:
+                if fut.cancel():
+                    lane.finish()
+                    self._release_inflight_lane(lane)
             executor.shutdown(wait=False, cancel_futures=True)
 
         if not state.yielded:
