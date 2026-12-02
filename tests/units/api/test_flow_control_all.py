@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.flow_control import FlowControl
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, explain
 from optics_framework.common.expression import MAX_CHARS
 from optics_framework.common.models import (
     ApiCollection,
@@ -176,6 +176,7 @@ class TestInvokeApi:
             flow_control.invoke_api("testcol.bar")
 
         assert error.value.code == Code.E0403
+        assert "api_details.log" in (explain(error.value).hint or "")
 
     @pytest.mark.parametrize(
         ("base", "endpoint", "timeout", "expected_url", "expected_timeout"),
