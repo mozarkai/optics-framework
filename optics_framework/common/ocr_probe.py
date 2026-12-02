@@ -12,8 +12,8 @@ from typing import Any, Callable, NamedTuple, Optional
 
 import numpy as np
 
+from optics_framework.common import keyword_outcome
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.session_liveness import raise_if_session_dead
 
 # A web lookup that answers within this long costs no OCR at all.
 HEAD_START_S = 1.0
@@ -69,6 +69,15 @@ class OcrProbe:
         self.hit: Optional[ScreenHit] = None
 
     def wait(self, pause: float, left: float) -> bool:
+        try:
+            return self._wait(pause, left)
+        except Exception as e:  # noqa: BLE001 - the probe only helps: a fault in it must never end the web lookup
+            internal_logger.debug(f"Speculative OCR stopped after a fault: {e}")
+            self._reads, self._pending = MAX_READS, None  # from here on, a plain pause
+            time.sleep(pause)
+            return False
+
+    def _wait(self, pause: float, left: float) -> bool:
         if self.hit is not None:
             return True
         if (self._pending is None and self._reads < MAX_READS and time.monotonic() >= self._next_read_at
@@ -109,14 +118,15 @@ class OcrProbe:
         self._next_read_at = self._started_at + READ_GAP_S
         frame = self._frame()
         if frame is not None:
-            self._pending = _worker.submit(copy_context().run, self._recognise, frame)
+            self._pending = _worker.submit(copy_context().run, _read_apart, self._recognise, frame)
 
     def _frame(self) -> Any:
-        """A new capture, or None when it failed: a failed screenshot must not end the web lookup it rides along."""
+        """A new capture, or None when it failed. A failed screenshot must not end the web lookup it rides along, not
+        even one that looks like a dead session (Playwright says so of a popup tab that closed mid-screenshot, which
+        the lookup itself follows): a session that really ended fails the lookup's own next poll."""
         try:
             return self._capture()
-        except Exception as e:
-            raise_if_session_dead(e)
+        except Exception as e:  # noqa: BLE001
             internal_logger.debug(f"Capture for a speculative OCR read failed: {e}")
             return None
 
@@ -127,3 +137,9 @@ class OcrProbe:
         except Exception as e:  # noqa: BLE001 - a read that fails is a miss; the ladder's own OCR still runs
             internal_logger.debug(f"Speculative OCR read failed: {e}")
             return None
+
+
+def _read_apart(recognise: Callable[[Any], Optional[ScreenHit]], frame: Any) -> Optional[ScreenHit]:
+    """The read on the worker. It can outlive its step, so what it logs belongs to no keyword's outcome."""
+    with keyword_outcome.apart():
+        return recognise(frame)
