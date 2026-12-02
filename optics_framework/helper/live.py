@@ -1126,12 +1126,13 @@ class LiveController:
             self.keyword_map["launch_app"]()
             return
 
-        session_id = self.manager.create_session(
-            config, old.test_cases, old.modules, old.elements, old.apis,
-            old.templates, old.error_definitions,
-        )
-        session = self.manager.get_session(session_id)
-        keywords = self._start_replacement(session_id, session, driver if same_platform else None)
+        with old.optics.suspend_exclusive_sources():
+            session_id = self.manager.create_session(
+                config, old.test_cases, old.modules, old.elements, old.apis,
+                old.templates, old.error_definitions,
+            )
+            session = self.manager.get_session(session_id)
+            keywords = self._start_replacement(session_id, session, driver if same_platform else None)
 
         self.session, self.session_id, self.config = session, session_id, config
         self.keyword_map, self._action_keyword = keywords.keyword_map, keywords.action_keyword

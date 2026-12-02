@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from itertools import combinations
 from typing import Callable, Optional, Dict, Any, List, Literal
 import json
@@ -515,6 +516,25 @@ class CameraScreenshot(ElementSourceInterface):
         if self.webcam is None:
             raise RuntimeError("No valid webcam connection.")
         return self.webcam.frame()
+
+    @contextmanager
+    def suspend_for_replacement(self):
+        """Free the local camera for another session, reopening it if the switch fails."""
+        webcam = self.webcam
+        if webcam is None:
+            yield
+            return
+        webcam.release()
+        self.webcam = None
+        try:
+            yield
+        except Exception:
+            caps = self.capabilities_model
+            try:
+                self.webcam = open_webcam(caps.camera_index, caps.camera_width, caps.camera_height)
+            except Exception as exc:
+                internal_logger.warning("Failed to reopen the previous session's webcam: %s", exc)
+            raise
 
     def close(self) -> None:
         """Release the camera or the socket."""

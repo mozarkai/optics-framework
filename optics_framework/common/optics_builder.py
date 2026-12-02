@@ -1,3 +1,4 @@
+from contextlib import ExitStack, contextmanager
 from typing import List, Dict, Optional, Type, TypeVar, Any
 from pydantic import BaseModel
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -134,6 +135,17 @@ class OpticsBuilder:
         )
         self._instances["element_source"] = element_source
         return element_source
+
+    @contextmanager
+    def suspend_exclusive_sources(self):
+        """Release exclusive resources for a replacement and restore them on failure."""
+        built = self._instances.get("element_source")
+        with ExitStack() as stack:
+            for source in getattr(built, "instances", []):
+                suspend = getattr(source, "suspend_for_replacement", None)
+                if suspend is not None:
+                    stack.enter_context(suspend())
+            yield
 
     def close_element_sources(self) -> None:
         """Release what each element source built so far holds, such as a camera."""

@@ -169,9 +169,10 @@ class TestDeviceListing:
             manager.terminate_session(session_id)
 
 
+@pytest.mark.parametrize("camera_enabled", [False, True])
 @pytest.mark.parametrize("failure", [None, "startup", "profile"])
 def test_device_switch_starts_target_with_its_profile_before_closing_the_old_session(
-    tmp_path, monkeypatch, failure,
+    tmp_path, monkeypatch, failure, camera_enabled,
 ):
     appium_webdriver = pytest.importorskip("appium.webdriver")
     from selenium.common.exceptions import WebDriverException
@@ -203,10 +204,31 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
                 udid: stale-ios-id
                 existingSessionId: stale-session
     """), encoding="utf-8")
+    connected = set()
+    if camera_enabled:
+        from types import SimpleNamespace
+        from optics_framework.engines.elementsources import camera_screenshot
+
+        def open_webcam(*args):
+            assert not connected, "the old and replacement sessions opened the same webcam"
+            token = object()
+            connected.add(token)
+            return SimpleNamespace(release=lambda: connected.remove(token))
+
+        monkeypatch.setattr(camera_screenshot, "open_webcam", open_webcam)
+        monkeypatch.setattr(camera_screenshot.camera_lens, "uvc_lens", lambda: None)
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(config_path.read_text().replace(
+            "  - appium_find_element: {enabled: true}",
+            "  - appium_find_element: {enabled: true}\n"
+            "  - camera_screenshot: {enabled: true, capabilities: {camera_index: 0}}",
+        ))
+
     ctrl = LiveController(str(tmp_path))
     try:
         ctrl.keyword_map["launch_app"]()
         original = ctrl.session_id
+        assert len(connected) == int(camera_enabled)
         if failure:
             if failure == "startup":
                 server.answers["new_session"] = WebDriverException("synthetic startup failure")
@@ -221,6 +243,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
             assert ctrl.keyword_map["get_driver_session_id"]() == "session-1"
             assert list(ctrl.manager.sessions) == [original]
             assert server.commands("quit") == []
+            assert len(connected) == int(camera_enabled)
             return
 
         ctrl.switch_device("00008030-001A2D3E1234567A")
@@ -261,8 +284,10 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
         assert ctrl.active_target_label == "emulator-5554"
         assert server.commands("new_session")[-1][1]["appium:udid"] == "emulator-5554"
         assert ctrl.keyword_map["get_driver_session_id"]()
+        assert len(connected) == int(camera_enabled)
     finally:
         ctrl.teardown()
+        assert not connected
 
 
 class _FakeManager:
