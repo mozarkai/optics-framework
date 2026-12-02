@@ -223,7 +223,7 @@ def _config_from_yaml(path: str, folder_path: str) -> Optional[Config]:
     except OSError as exc:
         internal_logger.debug("Skipping unreadable YAML %s: %s", path, exc)
         return None
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, RecursionError) as exc:
         if is_named_config:
             raise OpticsError(Code.E0501, message=f"Failed to parse {path}: {exc}") from exc
         internal_logger.debug("Skipping malformed YAML %s: %s", path, exc)

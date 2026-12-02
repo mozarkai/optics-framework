@@ -191,9 +191,10 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
         return current_config
     except OpticsError as e:
         abort_with_panel([e.message, "", f"Fix it in {file_path}, then re-run."], e.code.value)
-    except Exception as e:
-        internal_logger.error(f"Failed to load config from {file_path}: {e}")
-        return current_config
+    except (yaml.YAMLError, RecursionError) as e:
+        abort_with_panel([f"Invalid YAML in {file_path}: {e}", "", f"Fix it in {file_path}, then re-run."], Code.E0501.value)
+    except OSError as e:
+        abort_with_panel([f"Cannot read {file_path}: {e}", "", f"Check permissions on {file_path}, then re-run."], Code.E0501.value)
 
 
 def _is_config_file(yaml_data: dict) -> bool:
@@ -301,7 +302,11 @@ def identify_file_content(file_path: str) -> Set[str]:
         return _identify_csv_content(read_csv_headers(file_path))
     try:
         return _identify_yaml_content(load_project_yaml(file_path) or {})
-    except Exception as e:
+    except OpticsError:
+        raise
+    except (yaml.YAMLError, RecursionError) as e:
+        raise OpticsError(Code.E0501, message=f"Invalid YAML in {file_path}: {e}") from e
+    except OSError as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()
 
