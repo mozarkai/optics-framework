@@ -164,14 +164,15 @@ def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
 
     async def stopped_run():
         signal.raise_signal(getattr(signal, stop))
-        await asyncio.sleep(5)
+        # Nothing sets this event: the run waits until its stop ends it.
+        await asyncio.Event().wait()
 
+    run = stopped_run()
     try:
         with pytest.raises((KeyboardInterrupt, SystemExit)):
-            execute_module.run_until_stopped(stopped_run())
+            execute_module.run_until_stopped(run)
         after = [signal.getsignal(each) for each in stops]
     finally:
         for each, earlier in before.items():
             signal.signal(each, earlier)
     assert after == [caller] * len(stops)
-
