@@ -173,3 +173,19 @@ def test_a_cloud_ocr_engine_is_not_read_speculatively(web):
 
     assert phone.taps == [PAY]
     assert web.reads == [pytest.approx(TIMEOUT_S, abs=0.1)]
+
+
+def test_a_lookup_that_scrolls_before_ocr_is_used_makes_ocr_read_again(web):
+    moved = (60, 30)
+
+    class ScrollingPageSource(PhoneSource):  # scrolls the text to a new place, then finds nothing
+        def locate(self, element, index=None):
+            self.phone.app = [Node("Pay", moved, ocr=True)]
+            return None
+
+    phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=FindOnlySource,
+                              extra_sources=[ScrollingPageSource], dom_from=TIMEOUT_S * 2)
+
+    action.press_element("Pay")
+
+    assert phone.taps == [moved]
