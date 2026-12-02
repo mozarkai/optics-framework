@@ -240,13 +240,15 @@ def _ocr_engines():
     return engines
 
 
+# On the HiDPI profile a device-pixel screenshot is twice the CSS size, so a press lands only while screenshots stay in CSS pixels.
+@pytest.mark.parametrize("device", [None, "Desktop Chrome HiDPI"], ids=["1x", "hidpi"])
 @pytest.mark.parametrize("engine, module", _ocr_engines())
-def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, engine, module):
+def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, engine, module, device):
     if os.environ.get("CI"):
         importlib.import_module(module)
     else:
         pytest.importorskip(module)
-    config = CONFIG + f"text_detection:\n  - {engine}:\n      enabled: true\n"
+    config = _browser_config("chromium", device) + f"text_detection:\n  - {engine}:\n      enabled: true\n"
     canvas = (FIXTURE / "canvas.html").as_uri()
     drawn = _project(tmp_path / "drawn", [
         f"Launch App,{canvas}",
