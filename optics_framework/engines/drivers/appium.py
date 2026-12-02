@@ -18,6 +18,7 @@ from appium.webdriver.appium_connection import AppiumConnection
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.client_config import AppiumClientConfig
 from selenium.common import WebDriverException
+from urllib3.exceptions import MaxRetryError
 from selenium.common.exceptions import (
     InvalidElementStateException,
     InvalidSelectorException,
@@ -273,11 +274,21 @@ def _on_tv(method: Callable[..., Any]) -> Callable[..., Any]:
 def _pinch_fingers(
     center_x: int, center_y: int, direction: str, scale: float, spread: int | None, width: int, height: int
 ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]]:
-    """Start and end pixels of the two fingers on the horizontal line through the centre, kept inside the window."""
+    """Start and end pixels of the two fingers on the horizontal line through the centre, kept inside the window.
+
+    Raises E0403 when the ratio cannot be kept with both gaps inside the window and the fingers MIN_FINGER_GAP_PX apart."""
     wide = min(int(spread if spread is not None else width * _PINCH_DEFAULT_SPREAD), width - 2)
     ratio = scale if direction == "in" else 1 / scale
-    narrow = max(round(wide * ratio), MIN_FINGER_GAP_PX)
-    wide = min(max(wide, math.ceil(narrow / ratio)), width - 2)
+    narrow = round(wide * ratio)
+    if narrow < MIN_FINGER_GAP_PX:
+        narrow = MIN_FINGER_GAP_PX
+        wide = math.ceil(narrow / ratio)
+    if max(wide, narrow) > width - 2:
+        raise OpticsError(
+            Code.E0403,
+            message=f"A pinch {direction} by {max(scale, 1 / scale):g} does not fit a window {width} px wide: "
+                    f"the fingers must stay {MIN_FINGER_GAP_PX} px apart. Use a smaller scale or a wider element.",
+        )
     half = (wide + 1) // 2
     x = min(max(center_x, half), width - 1 - half)
     y = min(max(center_y, 0), height - 1)
@@ -1267,12 +1278,17 @@ class Appium(DriverInterface):
     def _perform_gesture(self, actions: ActionBuilder, what: str) -> None:
         try:
             actions.perform()
+        except MaxRetryError as e:
+            if not is_webdriver_server_unreachable(e):
+                raise
+            raise OpticsError(Code.E0401, message=f"Failed to {what}", cause=e) from e  # nothing was sent: a retry is safe
         except WebDriverException as e:
             try:
                 actions.clear_actions()
             except WebDriverException as release_error:
                 internal_logger.warning(f"Could not release the pointer after a failed {what}: {release_error}")
-            raise OpticsError(Code.E0401, message=f"Failed to {what}", cause=e) from e
+            # The pointer sequence reached the device, so part of it may have run: a retry would repeat it.
+            raise OpticsError(Code.E0405, message=f"The {what} started but did not finish: {plain(e)}", cause=e) from e
 
     @supported_on(*POINTER)
     def long_press_coordinates(

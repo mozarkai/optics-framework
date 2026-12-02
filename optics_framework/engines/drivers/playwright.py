@@ -889,8 +889,8 @@ class Playwright(DriverInterface):
     async def _mouse_path(self, start, path, hold_ms, step_ms):
         mouse = self.page.mouse
         await mouse.move(*start)
-        await mouse.down()
         try:
+            await mouse.down()
             if hold_ms:
                 await self.page.wait_for_timeout(hold_ms)
             for point in path:
@@ -903,8 +903,8 @@ class Playwright(DriverInterface):
         # Playwright's touchscreen only taps, so a held or moving touch goes through CDP.
         session = await self.page.context.new_cdp_session(self.page)
         try:
-            await self._send_touch(session, "touchStart", start)
             try:
+                await self._send_touch(session, "touchStart", start)
                 if hold_ms:
                     await self.page.wait_for_timeout(hold_ms)
                 for point in path:

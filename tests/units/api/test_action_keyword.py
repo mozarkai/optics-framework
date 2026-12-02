@@ -57,6 +57,15 @@ class TestLongPressElement:
         assert (phone.gestures, phone.named) == ([("long_press", 63, 78, 1500)], ["held"])
 
 
+class TestSelfHealGestures:
+    def test_a_heal_step_can_pinch_an_element_and_the_catalog_offers_it(self, keywords):
+        phone, action = keywords(Node("Map", (60, 80)))
+        result = action._heal_execute("pinch_element Map out 3")
+        assert result.ok
+        assert phone.gestures[0][:5] == ("pinch", 60, 80, "out", 3.0)
+        assert "pinch_element" in {spec.name for spec in action._heal_catalog()}
+
+
 class TestDragFromElement:
     def test_the_drag_runs_from_one_centre_to_the_other_with_its_timing(self, keywords):
         phone, action = keywords(Node("Card", (20, 30)), Node("Slot", (70, 90)))

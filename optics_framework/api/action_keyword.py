@@ -296,7 +296,10 @@ The two gesture keywords name directions differently:
 content further down.
 
 Use `long_press_element` instead of `press_element` when a press opens nothing and a long press would \
-(a context menu, a drag handle, selection mode).""",
+(a context menu, a drag handle, selection mode).
+
+Use `pinch_element` to zoom: `direction` "out" spreads the fingers and zooms in, "in" brings them together \
+and zooms out; `scale` is how many times the finger distance changes (0.1-10, not 1, default 2).""",
 )
 
 
@@ -385,6 +388,7 @@ class ActionKeyword:
             "press_keycode": self.press_keycode,
             "press_by_percentage": self.press_by_percentage,
             "long_press_element": self.long_press_element,
+            "pinch_element": self.pinch_element,
         }
 
     def _record_successful_step(self, func_name: str, element: Any, args: tuple, value: str | None = None) -> None:

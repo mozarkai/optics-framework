@@ -87,10 +87,12 @@ def test_a_gesture_holds_then_moves_in_steps_at_page_points_and_records_its_even
 
 
 @pytest.mark.parametrize("touch, fail, release", [
+    (False, ("down", 1), [("down",), ("up",)]),
     (False, ("move", 2), [("up",)]),
+    (True, ("touchStart", 1), [("touchStart", (0.0, 0.0)), ("touchEnd",), ("detach",)]),
     (True, ("touchMove", 1), [("touchEnd",), ("detach",)]),
     (True, ("touchEnd", 1), [("touchEnd",), ("touchCancel",), ("detach",)]),
-], ids=["mouse move fails", "touch move fails", "touch end fails"])
+], ids=["mouse down fails", "mouse move fails", "touch start fails", "touch move fails", "touch end fails"])
 def test_the_pointer_is_released_when_the_gesture_fails(touch, fail, release):
     page = Page(fail=fail)
     driver = on_page(page, touch=touch)

@@ -1,6 +1,7 @@
 """Long press, drag and pinch send W3C pointer actions: touch on a phone, a mouse on a desktop, two fingers to pinch."""
 import pytest
 from selenium.common.exceptions import WebDriverException
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.appium import MIN_FINGER_GAP_PX
@@ -20,6 +21,12 @@ def perform(monkeypatch, caps, gesture, *args, **kwargs):
     """The W3C actions the gesture sent, by input source id, with the server that got them."""
     server = AppiumServer({"get_window_size": WINDOW})
     getattr(started_driver(monkeypatch, server, caps), gesture)(*args, **kwargs)
+    (_, payload), = server.commands("actions")
+    return {source["id"]: source for source in payload["actions"]}, server
+
+
+def perform_on(monkeypatch, server, gesture, *args):
+    getattr(started_driver(monkeypatch, server, ANDROID), gesture)(*args)
     (_, payload), = server.commands("actions")
     return {source["id"]: source for source in payload["actions"]}, server
 
@@ -125,14 +132,44 @@ def test_pinch_of_a_tiny_element_still_changes_the_finger_gap_by_the_scale(monke
     ("pinch_coordinates", (10, 20, "out", 2.0)),
 ])
 @pytest.mark.parametrize("caps", PHONES)
-def test_a_gesture_that_fails_midway_releases_the_pointers_and_raises_e0401(monkeypatch, caps, gesture, args):
+def test_a_gesture_that_fails_midway_releases_the_pointers_and_raises_e0405(monkeypatch, caps, gesture, args):
     server = AppiumServer({"get_window_size": WINDOW, "actions": WebDriverException("device lost")})
     driver = started_driver(monkeypatch, server, caps)
     perform = getattr(driver, gesture)
     with pytest.raises(OpticsError) as caught:
         perform(*args)
-    assert caught.value.code == Code.E0401
+    assert caught.value.code == Code.E0405  # the pointers may have moved: a retry would repeat the gesture
     assert [name for name, *_ in server.commands("actions", "clearActionState")] == ["actions", "clearActionState"]
+
+
+@pytest.mark.parametrize("gesture, args", [
+    ("long_press_coordinates", (10, 20)),
+    ("drag_coordinates", (10, 20, 30, 40)),
+    ("pinch_coordinates", (10, 20, "out", 2.0)),
+])
+def test_a_gesture_that_could_not_reach_the_server_raises_a_retryable_e0401(monkeypatch, gesture, args):
+    unreachable = MaxRetryError(None, "http://appium/session/1/actions", NewConnectionError(None, "refused"))
+    server = AppiumServer({"get_window_size": WINDOW, "actions": unreachable})
+    perform = getattr(started_driver(monkeypatch, server, ANDROID), gesture)
+    with pytest.raises(OpticsError) as caught:
+        perform(*args)
+    assert caught.value.code == Code.E0401
+
+
+@pytest.mark.parametrize("direction, scale", [("out", 10.0), ("in", 0.1)])
+def test_pinch_that_cannot_keep_its_ratio_in_the_window_is_refused_not_clamped(monkeypatch, direction, scale):
+    server = AppiumServer({"get_window_size": {"width": 320, "height": 640}})
+    driver = started_driver(monkeypatch, server, ANDROID)
+    with pytest.raises(OpticsError) as caught:
+        driver.pinch_coordinates(160, 300, direction, scale, 256)
+    assert caught.value.code == Code.E0403
+    assert not server.commands("actions")
+
+
+def test_pinch_that_fits_the_window_keeps_its_ratio_exactly(monkeypatch):
+    server = AppiumServer({"get_window_size": {"width": 320, "height": 640}})
+    sources, _ = perform_on(monkeypatch, server, "pinch_coordinates", 160, 300, "out", 5.0, 256)
+    assert finger_gap(sources, 1) / finger_gap(sources, 0) == pytest.approx(5.0, rel=0.02)
 
 
 @pytest.mark.parametrize("direction, scale", [("in", 0.5), ("out", 2.0)])

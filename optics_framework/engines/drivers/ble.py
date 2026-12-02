@@ -336,7 +336,7 @@ class BLEDriver(DriverInterface):
 
     def drag_coordinates(self, start_x: int, start_y: int, end_x: int, end_y: int, duration_ms: int = 800, hold_ms: int = 500, event_name: Optional[str] = None) -> None:
         self._begin_action(event_name)
-        self._drag(self._to_fractions(start_x, start_y), self._to_fractions(end_x, end_y), duration_ms)
+        self._drag(self._to_fractions(start_x, start_y), self._to_fractions(end_x, end_y), duration_ms, hold_ms, capped=False)
 
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: Optional[str] = None) -> None:
         dx, _ = _direction(direction)
@@ -705,11 +705,14 @@ class BLEDriver(DriverInterface):
             self._dongle.media("home")
             time.sleep(SEARCH_CLOSED_S)
 
-    def _drag(self, start: tuple[float, float], end: tuple[float, float], ms: int) -> None:
+    def _drag(self, start: tuple[float, float], end: tuple[float, float], ms: int, hold_ms: int = 0, capped: bool = True) -> None:
+        """``capped`` shortens a slow swipe to MIN_DRAG_SPEED; a drag that holds first keeps the time it was asked."""
         frame = self.capabilities.frame
         heights = math.hypot((end[0] - start[0]) * frame.width, (end[1] - start[1]) * frame.height) / frame.height
+        if capped:
+            ms = min(ms, round(1000 * heights / MIN_DRAG_SPEED))
         with _mapped():
-            self._dongle.swipe(start, end, max(1, min(ms, round(1000 * heights / MIN_DRAG_SPEED))))
+            self._dongle.swipe(start, end, max(1, ms), hold_ms)
             self._park()
 
     def _park(self) -> None:

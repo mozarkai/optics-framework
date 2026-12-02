@@ -130,12 +130,22 @@ def test_a_short_swipe_is_sent_fast_enough_to_drag(plugged):
     assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
 
 
-def test_a_long_drag_over_a_short_distance_is_capped_to_keep_its_speed(plugged):
+def test_a_long_swipe_over_a_short_distance_is_capped_to_keep_its_speed(plugged):
+    fake = plugged()
+    make_driver(fake, "ios").swipe_percentage(50, 60, "up", 20)
+    assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
+
+
+@pytest.mark.parametrize(
+    ("duration_ms", "hold_ms", "sent"),
+    [(5000, 500, ("5000", "500")), (800, 0, ("800",))],
+)
+def test_an_element_drag_holds_pressed_and_moves_for_the_time_it_was_asked(plugged, duration_ms, hold_ms, sent):
     fake = plugged()
     driver = make_driver(fake, "ios")
     frame = driver.capabilities.frame
-    driver.drag_coordinates(frame.width // 2, frame.height * 6 // 10, frame.width // 2, frame.height * 4 // 10, duration_ms=5000, hold_ms=500)
-    assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
+    driver.drag_coordinates(frame.width // 2, frame.height * 6 // 10, frame.width // 2, frame.height * 4 // 10, duration_ms=duration_ms, hold_ms=hold_ms)
+    assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", *sent), PARK]
 
 
 IOS_HOME = [("media", "home"), ("media", "home")]
