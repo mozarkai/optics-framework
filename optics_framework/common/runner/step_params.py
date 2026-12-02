@@ -261,5 +261,5 @@ def check_in_dry_run(method: Callable, bound: Optional[inspect.BoundArguments], 
 
 
 def _dry_run_placeholder(value: Any, elements: Any) -> bool:
-    """A dry run stores ``<name>`` for a name only the run defines (``store_as``, ``Evaluate``)."""
-    return isinstance(value, str) and value.startswith("<") and value.endswith(">") and (elements.get_element(value[1:-1]) or [None])[0] == value
+    """A dry run stores ``<name>`` for a name only the run defines (``store_as``, ``Evaluate``), so a value holding one is unknown."""
+    return isinstance(value, str) and any((elements.get_element(name) or [None])[0] == f"<{name}>" for name in re.findall(r"<([^<>]+)>", value))
