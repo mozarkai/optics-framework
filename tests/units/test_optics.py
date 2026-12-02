@@ -56,6 +56,20 @@ def test_api_token_and_otp_flow(mock_api_server, optics):
     assert optics.get_element_value("txnType")[0] == "GEN"
 
 
+def test_failed_api_assertion_preserves_session_values(mock_api_server, optics):
+    api = _load_api_yaml_pointed_at(mock_api_server)
+    expected = api["api"]["collections"]["mock"]["apis"]["token"]["expected_result"]
+    expected["jsonpath_assertions"].append({"path": "$.user.userId", "condition": '$ == "another-user"'})
+    optics.add_api(api)
+    optics.add_element("access_token", "previous-token")
+
+    with pytest.raises(AssertionError, match=r"JSONPath assertion failed"):
+        optics.invoke_api("mock.token")
+
+    assert optics.get_element_value("access_token") == ["previous-token"]
+    assert optics.get_element_value("userId") is None
+
+
 def test_date_evaluate_adds_day(optics):
     assert optics.date_evaluate('tomorrow', '2025-08-14', '+1 day') == '15 August'
 
