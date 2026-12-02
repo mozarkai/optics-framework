@@ -6,18 +6,19 @@ import pytest
 
 from optics_framework.helper.execute import run_project
 
-PASSWORD = "the-api-password"
+PASSWORD = "hunter\\_two-secret"
 API_KEY = "the-api-key-value"
 TOKEN = "the-access-token"
 JWT = "the-json-web-token"
 COOKIE = "the-session-cookie"
 REFUSED_COOKIE = "sid-from-another-domain"
-FORM_TOKEN = "the-form-encoded-token"
+FORM_TOKEN = "the-form+encoded-token"
+ENCODED_FORM_TOKEN = "the-form%2Bencoded-token"
 FIRST_FORM_TOKEN = "the-first-of-two-tokens"
 CLIENT_SECRET = "cs-written-in-the-file"
 BEARER = "the-bearer-in-the-file"
 NESTED = "the-nested\\refresh-value"
-SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED)
+SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED)
 
 _CONFIG = """\
 driver_sources:
@@ -29,6 +30,7 @@ elements_sources:
       enabled: false
       capabilities: {}
 file_log: true
+json_log: true
 log_level: DEBUG
 """
 
@@ -61,7 +63,7 @@ class _Backend(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.received.append((self.path, dict(self.headers), {}))
-        self._reply(f"access_token={FIRST_FORM_TOKEN}&access_token={FORM_TOKEN}&scope=repo", "Application/X-WWW-Form-Urlencoded")
+        self._reply(f"access_token={FIRST_FORM_TOKEN}&access_token={ENCODED_FORM_TOKEN}&scope=repo", "Application/X-WWW-Form-Urlencoded")
 
     def log_message(self, *args):
         pass
@@ -88,7 +90,7 @@ def _project(tmp_path, port: int) -> None:
             },
             "expected_result": {
                 "expected_status": 200,
-                "extract": {"access_token": "$.grant", "refresh_token": "$.renewal", "remember_token": "$.remember"},
+                "extract": {"result": "$", "access_token": "$.grant", "refresh_token": "$.renewal", "remember_token": "$.remember"},
             },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
