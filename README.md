@@ -288,6 +288,26 @@ optics completion   Install shell completion
 
 See the [CLI reference](https://optics-framework.org/docs/reference/cli?ref=readme) for every option.
 
+### Move an HTTP session
+
+An idle HTTP session with a single Appium driver can move while its backend
+session stays alive:
+
+1. Call `POST /v1/sessions/{id}/export` and keep the returned JSON.
+2. Call `POST /v1/sessions/{id}/migrate` on the source to detach it.
+3. Send the JSON to `POST /v1/sessions/import` on the destination. Continue using
+   the same Optics session ID on that server.
+
+Both servers must be able to reach the Appium endpoint. An expired or unreachable
+backend returns an error during attachment. Finish running keywords and close
+event and workspace streams before moving a session. Send subsequent requests
+only to the destination, since a request at the source can reattach a detached
+session still in its in-memory store.
+
+The JSON includes connection details and session data that may contain secrets.
+Transfer it securely. The combined base64 text for templates is limited to 10 MiB.
+The in-memory store (`OPTICS_SESSION_STORE=memory`, the default) is local to each worker.
+
 ## Contribute
 
 Bug reports and code are welcome. Larger tasks have the [`help wanted`](https://github.com/mozarkai/optics-framework/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) label. To report a bug or ask for a keyword, [open an issue](https://github.com/mozarkai/optics-framework/issues/new/choose).

@@ -69,6 +69,19 @@ class GenericFactory(Generic[T]):
         return None
 
     @classmethod
+    def implementation_for(cls, name: str, interface: Type[T], package: str) -> Type[T]:
+        if name not in cls._registry.module_paths:
+            cls._load_module(name, package)
+        try:
+            module_path = cls._registry.module_paths[name]
+        except KeyError as exc:
+            raise OpticsError(Code.E0601, message=f"Unknown module requested: '{name}' in package '{package}'") from exc
+        implementation = cls._locate_implementation(importlib.import_module(module_path), interface)
+        if not implementation:
+            raise OpticsError(Code.E0603, message=f"No implementation found in '{module_path}' for {interface.__name__}")
+        return implementation
+
+    @classmethod
     def create_instance_dynamic(
         cls,
         config_dict: dict,
@@ -81,20 +94,7 @@ class GenericFactory(Generic[T]):
             raise OpticsError(Code.E0503, message="Each item must be a dict of {name: config}")
         key = next(iter(config_dict.keys()))
         config = config_dict[key]
-        name = key
-
-        if name not in cls._registry.module_paths:
-            cls._load_module(name, package)
-
-        try:
-            module_path = cls._registry.module_paths[name]
-        except KeyError as exc:
-            raise OpticsError(Code.E0601, message=f"Unknown module requested: '{name}' in package '{package}'") from exc
-
-        module = importlib.import_module(module_path)
-        implementation = cls._locate_implementation(module, interface)
-        if not implementation:
-            raise OpticsError(Code.E0603, message=f"No implementation found in '{module_path}' for {interface.__name__}")
+        implementation = cls.implementation_for(key, interface, package)
 
         sig = inspect.signature(implementation.__init__)
         kwargs = {}
@@ -105,10 +105,8 @@ class GenericFactory(Generic[T]):
                 if k in sig.parameters:
                     kwargs[k] = v
         instance = implementation(**kwargs)
-        cls._registry.instances[name] = instance
-        internal_logger.debug(
-            f"Instantiated {implementation.__name__} from {module_path}"
-        )
+        cls._registry.instances[key] = instance
+        internal_logger.debug("Instantiated %s", implementation.__name__)
         return instance
 
     @classmethod

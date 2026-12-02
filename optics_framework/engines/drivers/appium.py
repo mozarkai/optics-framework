@@ -34,6 +34,7 @@ from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.models import DriverBinding
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -802,7 +803,43 @@ class Appium(DriverInterface):
         except Exception as e:
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
-    def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
+    supports_session_migration = True
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        session_id = self.get_session_id()
+        if not session_id:
+            return {}
+        live = self._session_capabilities()
+        device_id = live.get("appium:udid") or live.get("udid") or live.get("deviceUDID")
+        return {
+            "endpoint": self.appium_server_url,
+            "reattach_handle": session_id,
+            "capabilities": self.capabilities,
+            "device_id": str(device_id) if device_id else None,
+        }
+
+    def reattach(self, binding: DriverBinding, *, strict: bool) -> None:
+        self.attach_to_session(binding.reattach_handle or "", binding.endpoint, strict=strict)
+
+    def detach(self) -> None:
+        driver, self.driver = self.driver, None
+        self.ui_helper = None
+        if driver is not None:
+            self._close_client(driver)
+
+    @staticmethod
+    def _close_client(driver: WebDriver) -> None:
+        close = getattr(driver.command_executor, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception as exc:
+                internal_logger.warning("Could not close the Appium client: %s", exc)
+
+    def attach_to_session(
+        self, session_id: str, executor_url: Optional[str] = None,
+        event_name: Optional[str] = None, *, strict: bool = False,
+    ) -> WebDriver:
         """
         Attach this driver instance to an existing Appium session.
 
@@ -822,6 +859,8 @@ class Appium(DriverInterface):
         """
         if not session_id:
             raise OpticsError(Code.E0104, message="A non-empty session_id is required to attach.")
+        if strict and (not re.fullmatch(r"[A-Za-z0-9_-]+", session_id) or self.driver is not None):
+            raise OpticsError(Code.E0104, "Strict attachment requires a valid handle and a fresh Appium client")
 
         self._cleanup_existing_driver()
         executor = executor_url or self.appium_server_url
@@ -855,6 +894,7 @@ class Appium(DriverInterface):
                     }
                 return super().execute(command, params)
 
+        attached_driver = None
         try:
             options = self._get_options_for_attach()
             attached_driver = SessionAttachmentWebDriver(
@@ -864,15 +904,20 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
+            if strict:
+                attached_driver.get_window_size()
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver
+            self.appium_server_url = executor
             self.ui_helper = UIHelper(self)
             if event_name:
                 self.event_sdk.capture_event(event_name)
             internal_logger.info(f"Attached to existing Appium session with session_id: {session_id}")
             return attached_driver
         except Exception as e:
+            if attached_driver is not None:
+                self._close_client(attached_driver)
             internal_logger.debug(f"Failed to attach to existing Appium session {session_id}: {e}")
             self.driver = None
             raise OpticsError(

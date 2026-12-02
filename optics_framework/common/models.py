@@ -1,4 +1,5 @@
 from uuid import uuid4
+from uuid import UUID
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
@@ -308,6 +309,42 @@ class ApiData(BaseModel):
 
     def get_collection(self, collection_name: str) -> Optional[ApiCollection]:
         return self.collections.get(collection_name)
+
+
+class SessionStatus(str, Enum):
+    CREATING = "creating"
+    ACTIVE = "active"
+    DETACHED = "detached"
+    TERMINATED = "terminated"
+
+
+class DriverBinding(BaseModel):
+    driver_type: str
+    endpoint: str = ""
+    reattach_handle: str | None = None
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+    device_id: str | None = None
+    migratable: bool = False
+
+
+class SessionState(BaseModel):
+    """Portable session recipe and runtime ownership record."""
+
+    session_id: UUID
+    config: dict[str, Any]
+    apis: ApiData | None = None
+    modules: ModuleData | None = None
+    elements: ElementData | None = None
+    element_secrets: set[str] = Field(default_factory=set)
+    inline_templates: dict[str, str] = Field(default_factory=dict)
+    driver_binding: DriverBinding | None = None
+    status: SessionStatus = SessionStatus.CREATING
+    owner_instance_id: str | None = None
+    lease_expires_at: float | None = None
+    busy: bool = False
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: float
+    updated_at: float
 
 
 class TemplateData(BaseModel):

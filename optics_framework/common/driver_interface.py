@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.models import DriverBinding
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 
 
@@ -29,6 +30,20 @@ class DriverInterface(ABC):
     This interface enforces the implementation of essential methods
     for interacting with applications.
     """
+
+    supports_session_migration = False
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        """Return an endpoint and handle for the live backend, or an empty mapping."""
+        return {}
+
+    def reattach(self, binding: DriverBinding, *, strict: bool) -> None:
+        """Attach to the bound backend. Strict mode must raise on failure without launching."""
+        raise OpticsError(Code.E0102, "This driver does not support session migration")
+
+    def detach(self) -> None:
+        """Release the client. Drivers that opt into migration must preserve the backend."""
+        self.terminate()
 
     @abstractmethod
     def launch_app(

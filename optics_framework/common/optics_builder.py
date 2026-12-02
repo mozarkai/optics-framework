@@ -7,6 +7,7 @@ from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.models import DriverBinding
 from optics_framework.common.factories import (
     DeviceFactory,
     ElementSourceFactory,
@@ -33,13 +34,14 @@ class OpticsBuilder:
     A builder that sets configurations and instantiates drivers for Optics Framework API classes.
     """
 
-    def __init__(self, session) -> None:
+    def __init__(self, session, *, binding: DriverBinding | None = None) -> None:
         self.config: OpticsConfig = OpticsConfig()
         self._instances: Dict[str, Any] = {}
         self.session = session
         self.event_sdk = session.event_sdk
         self.session_config = session.config
         self.project_path = session.config.project_path
+        self._binding = binding
 
     def normalise_config(self, config: str | List[str | Dict[Any, Any]] | List[Dict[Any, Any]]) -> List[Dict[Any, Any]]:
         """
@@ -115,10 +117,26 @@ class OpticsBuilder:
         if not self.config.driver_config:
             raise OpticsError(Code.E0501, message="Driver configuration must be set")
         normalized_config = self.normalise_config(self.config.driver_config)
+        binding = self._binding
+        if binding is not None:
+            if len(normalized_config) != 1 or list(normalized_config[0]) != [binding.driver_type]:
+                raise OpticsError(Code.E0501, "Driver binding does not match the session configuration")
+            implementation = DeviceFactory.implementation_for(
+                binding.driver_type, DriverInterface, DeviceFactory.DEFAULT_PACKAGE,
+            )
+            if not implementation.supports_session_migration:
+                raise OpticsError(Code.E0501, "This driver does not support session migration")
+            normalized_config = [{binding.driver_type: {
+                **normalized_config[0][binding.driver_type],
+                "url": binding.endpoint,
+                "capabilities": binding.capabilities,
+            }}]
         driver: InstanceFallback[DriverInterface] = DeviceFactory.get_driver(
             normalized_config,
             event_sdk=self.event_sdk
         )
+        if binding is not None:
+            driver.instances[0].reattach(binding, strict=True)
         self._instances["driver"] = driver
         return driver
 
