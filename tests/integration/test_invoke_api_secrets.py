@@ -16,7 +16,7 @@ FORM_TOKEN = "the-form-encoded-token"
 FIRST_FORM_TOKEN = "the-first-of-two-tokens"
 CLIENT_SECRET = "cs-written-in-the-file"
 BEARER = "the-bearer-in-the-file"
-NESTED = "the-nested-refresh-value"
+NESTED = "the-nested\\refresh-value"
 SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED)
 
 _CONFIG = """\
@@ -84,7 +84,7 @@ def _project(tmp_path, port: int) -> None:
             "request": {
                 "method": "POST",
                 "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}"},
-                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET},
+                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer"},
             },
             "expected_result": {
                 "expected_status": 200,
@@ -114,7 +114,7 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
 
     (login_path, login_headers, login_body), (oauth_path, oauth_headers, _) = backend.received
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
-        "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET})
+        "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer"})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
     written = {
@@ -123,6 +123,8 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
         if path.is_file() and not path.name.startswith("api_details.")
     }
     assert {"internal_logs.log", "junit_output.xml"} <= written.keys()
-    assert {name: secret for name, text in written.items() for secret in SECRETS if secret in text} == {}
+    # A log line or an event may print a secret escaped, once or more, so each part between backslashes counts.
+    parts = {part for secret in SECRETS for part in secret.split("\\")}
+    assert {name: part for name, text in written.items() for part in parts if part in text} == {}
     stored = written["internal_logs.log"].replace("\\", "")
     assert '"grant": "****", "token_type": "Bearer", "remember": "true"' in stored
