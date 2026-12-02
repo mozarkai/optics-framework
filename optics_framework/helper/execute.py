@@ -970,6 +970,12 @@ class BaseRunner:
         self.config.execution_output_path = os.path.join(output, device)
         # A failure's screenshot is saved into it before any report creates it.
         os.makedirs(self.config.execution_output_path, exist_ok=True)
+        for field in ("json_path", "log_path"):
+            # Each device's process writes this file whole: a path that config.yaml sets would keep only the last device's.
+            if path := getattr(self.config, field):
+                own = Path(path).parent / device / Path(path).name
+                own.parent.mkdir(parents=True, exist_ok=True)
+                setattr(self.config, field, str(own))
         self.test_cases_data = {case: [DeviceStep(step, device) for step in steps] for case, steps in self.test_cases_data.items()}
 
     def _exit_wrong_devices(self) -> None:
