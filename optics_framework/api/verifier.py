@@ -31,7 +31,9 @@ def timeout_seconds(value: Any, name: str = "timeout") -> int:
     """``value`` as whole seconds; E0403 unless it is a whole number from 0 to ``MAX_TIMEOUT_SECONDS``."""
     try:
         seconds = int(value)
-    except (TypeError, ValueError):
+        if isinstance(value, float) and seconds != value:
+            seconds = None
+    except (TypeError, ValueError, OverflowError):
         seconds = None
     if seconds is None or not 0 <= seconds <= MAX_TIMEOUT_SECONDS:
         raise OpticsError(
