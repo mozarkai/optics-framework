@@ -1,9 +1,11 @@
+import math
+import re
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import fallback, utils
+from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -46,6 +48,10 @@ class Verifier:
         self.element_source: InstanceFallback = builder.get_element_source()
         self.image_detection: Optional[InstanceFallback] = builder.get_image_detection()
         self.text_detection: Optional[InstanceFallback] = builder.get_text_detection()
+        get_audio_source = getattr(builder, "get_audio_source", None)
+        get_audio_detection = getattr(builder, "get_audio_detection", None)
+        self.audio_source: Optional[InstanceFallback] = get_audio_source() if callable(get_audio_source) else None
+        self.audio_detection: Optional[InstanceFallback] = get_audio_detection() if callable(get_audio_detection) else None
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection,
             annotate_assertions=builder.session_config.save_captures,
@@ -583,3 +589,161 @@ class Verifier:
             "screenshot": base64_screenshot,
             "elements": elements
         }
+
+    def _require_audio_engines(self) -> Tuple[InstanceFallback, InstanceFallback]:
+        if not self.audio_source or not getattr(self.audio_source, "instances", None):
+            raise OpticsError(
+                Code.E0501,
+                message="No audio_sources configured. Enable an audio source (e.g. file, microphone, adb) in config.yaml.",
+            )
+        if not self.audio_detection or not getattr(self.audio_detection, "instances", None):
+            raise OpticsError(
+                Code.E0501,
+                message="No audio_detection engine configured. Enable an audio engine (e.g. faster_whisper, whisper, remote_stt) in config.yaml.",
+            )
+        return self.audio_source, self.audio_detection
+
+    @staticmethod
+    def _parse_audio_float(value: Any, name: str) -> float:
+        try:
+            parsed = float(value)
+        except (ValueError, TypeError) as exc:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Invalid {name} '{value}': must be a number.",
+                cause=exc,
+            ) from exc
+        if not math.isfinite(parsed):
+            raise OpticsError(Code.E0403, message=f"Invalid {name} '{value}': must be finite.")
+        return parsed
+
+    @staticmethod
+    def _audio_matches(
+        transcript: str,
+        expected: str,
+        match_type: str,
+        pattern: Optional[re.Pattern[str]] = None,
+    ) -> bool:
+        norm_actual = " ".join(transcript.split()).casefold()
+        norm_expected = " ".join(expected.split()).casefold()
+        if match_type == "contains":
+            return norm_expected in norm_actual
+        if match_type == "exact":
+            return norm_actual == norm_expected
+        if pattern is not None:
+            return pattern.search(transcript) is not None
+        try:
+            return re.search(expected, transcript, re.IGNORECASE) is not None
+        except re.error as exc:
+            raise OpticsError(Code.E0403, message=f"Invalid regex pattern: {exc}", cause=exc) from exc
+
+    def get_audio_transcript(
+        self,
+        duration: str = "5",
+        language: Optional[str] = None,
+        event_name: Optional[str] = None,
+    ) -> str:
+        """
+        Captures audio from the configured audio source and returns its local transcript.
+
+        :param duration: Duration in seconds to capture.
+        :param language: Optional ISO language hint (e.g. ``"en"``).
+        :param event_name: Optional event name to record on success.
+        :return: Transcribed text.
+        """
+        seconds = self._parse_audio_float(duration, "duration")
+        if seconds <= 0:
+            raise OpticsError(Code.E0403, message=f"Invalid duration '{duration}': must be greater than 0.")
+        audio_source, audio_detection = self._require_audio_engines()
+        clip = audio_source.capture(duration_s=seconds)
+        transcript = audio_detection.transcribe(clip, language=language)
+        keyword_outcome.looked(audio_detection.active_instance or audio_detection, True)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        return transcript.text
+
+    def assert_audio(
+        self,
+        expected: str,
+        timeout: str = "10",
+        duration: str = "3",
+        match_type: str = "contains",
+        language: Optional[str] = None,
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Listens to device audio until the transcribed speech matches ``expected``, failing on timeout.
+
+        On failure, saves the last captured WAV clip to ``execution_output/`` when captures are
+        enabled (unless ``expected`` is prefixed with ``@:``) so a reviewer can listen to what
+        the device actually played.
+
+        :param expected: Expected phrase (or regex when ``match_type="regex"``). Prefix with ``@:`` to mask in logs.
+        :param timeout: Total seconds to wait for a matching utterance.
+        :param duration: Length in seconds of each capture window.
+        :param match_type: ``"contains"`` (default), ``"exact"``, or ``"regex"``.
+        :param language: Optional ISO language hint (e.g. ``"en"``).
+        :param event_name: Optional event name to record when the assertion passes.
+        """
+        mode = str(match_type).strip().lower()
+        if mode not in ("contains", "exact", "regex"):
+            raise OpticsError(
+                Code.E0403,
+                message=f"Unknown match_type '{match_type}'. Expected: contains, exact, regex.",
+            )
+        total_timeout = max(0.0, self._parse_audio_float(timeout, "timeout"))
+        clip_duration = self._parse_audio_float(duration, "duration")
+        if clip_duration <= 0:
+            raise OpticsError(Code.E0403, message=f"Invalid duration '{duration}': must be greater than 0.")
+        raw_expected = str(expected).strip()
+        sensitive = raw_expected.startswith(SENSITIVE_PREFIX)
+        want = utils.strip_sensitive_prefix(raw_expected).strip()
+        if not want:
+            raise OpticsError(Code.E0403, message="Expected audio text must not be empty.")
+        compiled_pattern: Optional[re.Pattern[str]] = None
+        if mode == "regex":
+            try:
+                compiled_pattern = re.compile(want, re.IGNORECASE)
+            except re.error as exc:
+                raise OpticsError(
+                    Code.E0403,
+                    message="Invalid regex pattern." if sensitive else f"Invalid regex pattern: {exc}",
+                    cause=exc,
+                ) from exc
+        audio_source, audio_detection = self._require_audio_engines()
+        deadline = time.monotonic() + total_timeout
+        last_clip = None
+        last_transcript = ""
+
+        while True:
+            loop_start = time.monotonic()
+            remaining = deadline - loop_start
+            window = clip_duration if total_timeout <= 0 else min(clip_duration, max(0.1, remaining))
+            last_clip = audio_source.capture(duration_s=window)
+            transcript = audio_detection.transcribe(last_clip, language=language)
+            last_transcript = transcript.text
+            if self._audio_matches(last_transcript, want, mode, compiled_pattern):
+                keyword_outcome.looked(audio_detection.active_instance or audio_detection, True)
+                if event_name:
+                    self.event_sdk.capture_event(event_name)
+                return
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            elapsed = now - loop_start
+            if elapsed < window:
+                time.sleep(min(0.25, max(0.0, deadline - now)))
+
+        saved = (
+            utils.save_capture_audio(last_clip.data, f"{int(time.time() * 1000)}-audio_failure", self.capture_output_dir)
+            if last_clip is not None and not sensitive
+            else None
+        )
+        shown_actual, shown_want = ("****", "****") if sensitive else (last_transcript, want)
+        evidence = f" Audio saved to '{saved}'." if saved else ""
+        raise OpticsError(
+            Code.E0401,
+            message=mask_secrets(
+                f"Expected audio matching '{shown_want}' ({mode}), but heard '{shown_actual}'.{evidence}"
+            ),
+        )

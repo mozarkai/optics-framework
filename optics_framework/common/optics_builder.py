@@ -5,6 +5,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
+from optics_framework.common.audio_interface import AudioInterface, AudioSourceInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.factories import (
@@ -13,6 +14,8 @@ from optics_framework.common.factories import (
     ImageFactory,
     TextFactory,
     LLMFactory,
+    AudioSourceFactory,
+    AudioFactory,
 )
 
 T = TypeVar("T")  # Generic type for the build method
@@ -25,6 +28,8 @@ class OpticsConfig(BaseModel):
     element_source_config: Optional[str | List[str | Dict]] = None
     image_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
     text_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
+    audio_source_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
+    audio_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
     llm_config: Optional[str | List[str | Dict] | List[Dict[Any, Any]]] = None
 
 
@@ -110,6 +115,18 @@ class OpticsBuilder:
         self.config.llm_config = self.normalise_config(config)
         return self
 
+    def add_audio_source(
+        self, config: str | List[str | Dict]
+    ) -> "OpticsBuilder":
+        self.config.audio_source_config = self.normalise_config(config)
+        return self
+
+    def add_audio_detection(
+        self, config: str | List[str | Dict]
+    ) -> "OpticsBuilder":
+        self.config.audio_config = self.normalise_config(config)
+        return self
+
     # Instantiation methods
     def instantiate_driver(self) -> InstanceFallback[DriverInterface]:
         if not self.config.driver_config:
@@ -171,6 +188,34 @@ class OpticsBuilder:
         self._instances["llm"] = llm
         return llm
 
+    def instantiate_audio_source(self) -> Optional[InstanceFallback[AudioSourceInterface]]:
+        if not self.config.audio_source_config:
+            return None
+        normalized_config = self.normalise_config(self.config.audio_source_config)
+        audio_source: InstanceFallback[AudioSourceInterface] = AudioSourceFactory.get_driver(
+            normalized_config
+        )
+        self._instances["audio_source"] = audio_source
+        return audio_source
+
+    def instantiate_audio_detection(self) -> Optional[InstanceFallback[AudioInterface]]:
+        if not self.config.audio_config:
+            return None
+        normalized_config = self.normalise_config(self.config.audio_config)
+        audio_detection: InstanceFallback[AudioInterface] = AudioFactory.get_driver(
+            normalized_config
+        )
+        self._instances["audio_detection"] = audio_detection
+        return audio_detection
+
+    def close_audio_sources(self) -> None:
+        """Release any open audio capture devices or streams."""
+        built = self._instances.get("audio_source")
+        for source in getattr(built, "instances", []):
+            close = getattr(source, "close", None)
+            if close is not None:
+                close()
+
     # Retrieval methods
     def get_driver(self) -> InstanceFallback[DriverInterface]:
         if "driver" not in self._instances:
@@ -196,6 +241,16 @@ class OpticsBuilder:
         if "llm" not in self._instances:
             self.instantiate_llm()
         return self._instances.get("llm", None)
+
+    def get_audio_source(self) -> Optional[InstanceFallback[AudioSourceInterface]]:
+        if "audio_source" not in self._instances:
+            self.instantiate_audio_source()
+        return self._instances.get("audio_source", None)
+
+    def get_audio_detection(self) -> Optional[InstanceFallback[AudioInterface]]:
+        if "audio_detection" not in self._instances:
+            self.instantiate_audio_detection()
+        return self._instances.get("audio_detection", None)
 
     def build(self, cls: Type[T]) -> T:
         """

@@ -687,6 +687,20 @@ def save_capture_text(text: str, name: str, output_dir: Optional[str]) -> Option
     return filename
 
 
+def save_capture_audio(audio_bytes: bytes, name: str, output_dir: Optional[str]) -> Optional[str]:
+    """Write ``audio_bytes`` as ``<name>.wav`` in ``output_dir`` and return that file name; None when captures are off or the write fails."""
+    if not audio_bytes or output_dir is None:
+        return None
+    filename = f"{name}.wav"
+    try:
+        with open(os.path.join(output_dir, filename), "wb") as f:
+            f.write(audio_bytes)
+    except OSError as e:
+        internal_logger.debug(f"Could not write {filename}: {e}")
+        return None
+    return filename
+
+
 def annotate(screenshot, bboxes):
     # Iterate over each bounding box and annotate it on the image
     for bbox in bboxes:

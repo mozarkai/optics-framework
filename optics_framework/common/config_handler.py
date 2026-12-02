@@ -229,6 +229,8 @@ class Config(BaseModel):
     elements_sources: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     text_detection: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     image_detection: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
+    audio_sources: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
+    audio_detection: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     llm_models: List[Dict[str, DependencyConfig]] = Field(default_factory=list)
     file_log: bool = False
     json_log: bool = False
@@ -286,6 +288,18 @@ class Config(BaseModel):
             self.image_detection = [
                 {"templatematch": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"remote_oir": DependencyConfig(enabled=False, url=None, capabilities={})},
+            ]
+        if not self.audio_sources:
+            self.audio_sources = [
+                {"file": DependencyConfig(enabled=False, url=None, capabilities={})},
+                {"microphone": DependencyConfig(enabled=False, url=None, capabilities={})},
+                {"adb": DependencyConfig(enabled=False, url=None, capabilities={})},
+            ]
+        if not self.audio_detection:
+            self.audio_detection = [
+                {"faster_whisper": DependencyConfig(enabled=False, url=None, capabilities={})},
+                {"whisper": DependencyConfig(enabled=False, url=None, capabilities={})},
+                {"remote_stt": DependencyConfig(enabled=False, url=None, capabilities={})},
             ]
         if not self.llm_models:
             self.llm_models = [

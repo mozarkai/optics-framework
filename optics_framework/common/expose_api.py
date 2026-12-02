@@ -307,6 +307,9 @@ def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
         raise OpticsError(Code.E0501, f"ble: no plugged-in airhand dongle has the serial {serial}")
 
 
+_ALLOWED_WHISPER_MODELS = frozenset({"tiny", "tiny.en", "base", "base.en", "small", "small.en"})
+
+
 def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool = True) -> None:
     """Refuse caller values that would make the server read its own environment or files."""
     _refuse_env_references(name, url, capabilities)
@@ -334,6 +337,34 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
     if name == "playwright" and {"app", "args", "env"} & capabilities.keys():
         # The server would start a program of its own disk, with arguments and environment the caller picks.
         raise OpticsError(Code.E0501, f"{name}: an Electron app works only through a local stdio MCP server or a project's config.yaml")
+    if name in ("file", "microphone", "adb") and enabled:
+        raise OpticsError(Code.E0501, f"{name}: a remote session cannot read server audio files, host microphones, or attached ADB devices; use a stdio MCP server")
+    if ("path" in capabilities or "paths" in capabilities) and enabled:
+        raise OpticsError(Code.E0501, f"{name}: local audio file paths are read only from a project's config.yaml")
+    if "adb_path" in capabilities:
+        raise OpticsError(Code.E0501, f"{name}: adb_path is read only from a project's config.yaml")
+    if "api_key_env" in capabilities:
+        raise OpticsError(Code.E0501, f"{name}: api_key_env is read only from a project's config.yaml")
+    if name == "remote_stt" and enabled and "api_key" not in capabilities:
+        raise OpticsError(
+            Code.E0501,
+            f"{name}: a remote session must provide api_key explicitly (pass api_key='' if no auth is needed) and cannot read server OPTICS_STT_API_KEY",
+        )
+    if name in ("whisper", "faster_whisper") and "model_size" in capabilities:
+        model_size = capabilities.get("model_size")
+        if model_size is not None:
+            model_str = str(model_size)
+            if (
+                "/" in model_str
+                or "\\" in model_str
+                or ".." in model_str
+                or ".pt" in model_str
+                or model_str not in _ALLOWED_WHISPER_MODELS
+            ):
+                raise OpticsError(
+                    Code.E0501,
+                    f"{name}: model_size must be one of {sorted(_ALLOWED_WHISPER_MODELS)}",
+                )
     if "profile" in capabilities:
         # A host profile carries the server owner's sign-ins, so only a local stdio client may use one.
         raise OpticsError(Code.E0501, f"{name}: a browser profile works only through a local stdio MCP server")
@@ -379,6 +410,8 @@ class SessionConfig(BaseModel):
     elements_sources: List[str | Dict[str, Any]] = []
     text_detection: List[str | Dict[str, Any]] = []
     image_detection: List[str | Dict[str, Any]] = []
+    audio_sources: List[str | Dict[str, Any]] = []
+    audio_detection: List[str | Dict[str, Any]] = []
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
@@ -420,11 +453,15 @@ class SessionConfig(BaseModel):
         elements = [self._normalize_item(i) for i in (self.elements_sources or [])]
         text = [self._normalize_item(i) for i in (self.text_detection or [])]
         image = [self._normalize_item(i) for i in (self.image_detection or [])]
+        audio_sources = [self._normalize_item(i) for i in (self.audio_sources or [])]
+        audio_detection = [self._normalize_item(i) for i in (self.audio_detection or [])]
         return {
             KEY_DRIVER_SOURCES: driver,
             KEY_ELEMENTS_SOURCES: elements,
             KEY_TEXT_DETECTION: text,
             KEY_IMAGE_DETECTION: image,
+            "audio_sources": audio_sources,
+            "audio_detection": audio_detection,
         }
 
 
@@ -597,6 +634,12 @@ async def create_session(config: SessionConfig):
         elements_sources = normalized.get(KEY_ELEMENTS_SOURCES, [])
         text_detection = normalized.get(KEY_TEXT_DETECTION, [])
         image_detection = normalized.get(KEY_IMAGE_DETECTION, [])
+        audio_sources = normalized.get("audio_sources", [])
+        audio_detection = normalized.get("audio_detection", [])
+        if not server_reads_allowed:
+            for entry in audio_detection:
+                if "remote_stt" in entry:
+                    entry["remote_stt"].capabilities["allow_env_key"] = False
         ai_self_heal, llm_models = _resolve_self_heal_settings(config)
 
         if config.project_path and not server_reads_allowed:
@@ -607,6 +650,8 @@ async def create_session(config: SessionConfig):
             elements_sources=elements_sources,
             text_detection=text_detection,
             image_detection=image_detection,
+            audio_sources=audio_sources,
+            audio_detection=audio_detection,
             llm_models=llm_models,
             ai_self_heal=ai_self_heal,
             project_path=config.project_path,

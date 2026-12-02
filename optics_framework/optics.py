@@ -234,6 +234,8 @@ class Optics:
         image_detection: Optional[List[Dict[str, Dict[str, Any]]]] = None,
         text_detection: Optional[List[Dict[str, Dict[str, Any]]]] = None,
         execution_output_path_param: Optional[str] = None,
+        audio_sources: Optional[List[Dict[str, Dict[str, Any]]]] = None,
+        audio_detection: Optional[List[Dict[str, Dict[str, Any]]]] = None,
     ) -> None:
         """
         Configure the Optics Framework with required driver and element source settings.
@@ -245,6 +247,8 @@ class Optics:
             image_detection,
             text_detection,
             execution_output_path_param,
+            audio_sources=audio_sources,
+            audio_detection=audio_detection,
         )
         config_obj = config_from({k: v for k, v in config_data.items() if v is not None})
         self.config_handler = ConfigHandler(config_obj)
@@ -259,6 +263,8 @@ class Optics:
         image_detection: Optional[List[Dict[str, Dict[str, Any]]]],
         text_detection: Optional[List[Dict[str, Dict[str, Any]]]],
         execution_output_path_param: Optional[str],
+        audio_sources: Optional[List[Dict[str, Dict[str, Any]]]] = None,
+        audio_detection: Optional[List[Dict[str, Dict[str, Any]]]] = None,
     ) -> Dict[str, Any]:
         """Every key of ``config`` (a config.yaml as a dict, JSON or YAML), or the deprecated source parameters."""
         if config is not None:
@@ -282,6 +288,8 @@ class Optics:
                 "elements_sources": elements_sources,
                 "image_detection": image_detection,
                 "text_detection": text_detection,
+                "audio_sources": audio_sources,
+                "audio_detection": audio_detection,
                 "execution_output_path": execution_output_path_param,
             }
         raise ValueError(
@@ -1234,6 +1242,46 @@ class Optics:
             element=cast(str, element),
             expected=cast(str, expected),
             timeout=cast(str, timeout),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Get Audio Transcript")
+    @fallback_params
+    def get_audio_transcript(
+        self,
+        duration: fallback_str = "5",
+        language: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> str:
+        """Capture audio from the configured audio source and return its local transcript."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        return self.verifier.get_audio_transcript(
+            duration=cast(str, duration),
+            language=cast(Optional[str], language),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Assert Audio")
+    @fallback_params
+    def assert_audio(
+        self,
+        expected: fallback_str,
+        timeout: fallback_str = "10",
+        duration: fallback_str = "3",
+        match_type: fallback_str = "contains",
+        language: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Listen to device audio until the transcribed speech matches ``expected`` within ``timeout``."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        self.verifier.assert_audio(
+            expected=cast(str, expected),
+            timeout=cast(str, timeout),
+            duration=cast(str, duration),
+            match_type=cast(str, match_type),
+            language=cast(Optional[str], language),
             event_name=cast(Optional[str], event_name),
         )
 

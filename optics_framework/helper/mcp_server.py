@@ -1023,6 +1023,8 @@ def _screen_sources(
 
 def _session_config(
     driver: str, url: str, capabilities: dict[str, Any], elements_sources: list[str | dict[str, Any]] | None,
+    audio_sources: list[str | dict[str, Any]] | None = None,
+    audio_detection: list[str | dict[str, Any]] | None = None,
     **fields: Any,
 ) -> expose_api.SessionConfig:
     source = {driver: {"enabled": True, "url": url or None, "capabilities": dict(capabilities)}}
@@ -1032,7 +1034,11 @@ def _session_config(
         if fields.get(key) is None:
             fields[key] = default() if image_only else []
     return expose_api.SessionConfig(
-        driver_sources=[source if url or capabilities else driver], elements_sources=sources, **fields,
+        driver_sources=[source if url or capabilities else driver],
+        elements_sources=sources,
+        audio_sources=audio_sources or [],
+        audio_detection=audio_detection or [],
+        **fields,
     )
 
 
@@ -1196,6 +1202,12 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         ))] = None,
         text_detection: Annotated[list[str] | None, Field(description="OCR engines; omit for the default.")] = None,
         image_detection: Annotated[list[str] | None, Field(description="Image engines; omit for the default.")] = None,
+        audio_sources: Annotated[list[str | dict[str, dict[str, Any]]] | None, Field(description=(
+            "Audio capture sources (e.g. adb, microphone, file); omit for none."
+        ))] = None,
+        audio_detection: Annotated[list[str | dict[str, dict[str, Any]]] | None, Field(description=(
+            "STT engines (e.g. faster_whisper, whisper, remote_stt); omit for none."
+        ))] = None,
         project_path: Annotated[str, Field(description="Folder with image templates.")] = "",
         ai_self_heal: Annotated[bool | None, Field(description="Omit for the default.")] = None,
         llm_provider: Annotated[str, Field(description="Self-heal LLM engine.")] = "",
@@ -1205,7 +1217,8 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         capabilities = _session_caps(driver, app, capabilities)
         config = _session_config(
             driver, url, capabilities, elements_sources, text_detection=text_detection,
-            image_detection=image_detection, project_path=project_path or None, ai_self_heal=ai_self_heal,
+            image_detection=image_detection, audio_sources=audio_sources, audio_detection=audio_detection,
+            project_path=project_path or None, ai_self_heal=ai_self_heal,
             llm_provider=llm_provider or None, llm_model=llm_model or None, strict_element_match=strict_element_match,
         )
         return await _start(driver, app, config, _setup_lines(driver, capabilities))

@@ -154,6 +154,8 @@ class Session:
         enabled_element_configs = _get_enabled_config_list(self.config, "elements_sources")
         enabled_text_configs = _get_enabled_config_list(self.config, "text_detection")
         enabled_image_configs = _get_enabled_config_list(self.config, "image_detection")
+        enabled_audio_source_configs = _get_enabled_config_list(self.config, "audio_sources")
+        enabled_audio_configs = _get_enabled_config_list(self.config, "audio_detection")
         enabled_llm_configs = _get_enabled_config_list(self.config, "llm_models")
 
         self.event_sdk = EventSDK(self.config_handler)
@@ -164,6 +166,8 @@ class Session:
         self.optics.add_image_detection(
             enabled_image_configs, self.config.project_path or "", self._template_resolver
         )
+        self.optics.add_audio_source(enabled_audio_source_configs)
+        self.optics.add_audio_detection(enabled_audio_configs)
         self.optics.add_llm(enabled_llm_configs)
         _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
@@ -208,6 +212,10 @@ class SessionManager(SessionHandler):
                 session.optics.close_element_sources()
             except Exception as e:
                 internal_logger.warning("Failed to close the element sources: %s", e)
+            try:
+                session.optics.close_audio_sources()
+            except Exception as e:
+                internal_logger.warning("Failed to close the audio sources: %s", e)
             session.inline_templates.clear()
         _release(session_id, getattr(session, "_session_dir", None))
 
