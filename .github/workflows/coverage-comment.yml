@@ -19,7 +19,7 @@ jobs:
       actions: read
       pull-requests: write
     concurrency:
-      group: coverage-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: coverage-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_sha }}
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
@@ -32,11 +32,21 @@ jobs:
       # The PR number comes from GitHub, never from the artifact. A run for an
       # outdated commit matches no PR, so it cannot overwrite newer results.
       - name: Find the pull request for this run
+        env:
+          EVENT_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
         run: |
-          pr=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" \
-            --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO) | .number' | head -n1)
+          pr="$EVENT_PR"
           if [ -z "$pr" ]; then
-            echo "No open pull request has this commit as its head. Skipping."
+            pr=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f base=main -f head="$HEAD_OWNER:$HEAD_BRANCH" \
+              --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO) | .number' | head -n1)
+          fi
+          if [ -n "$pr" ]; then
+            ok=$(gh api "repos/$REPO/pulls/$pr" \
+              --jq '.state == "open" and .base.ref == "main" and .head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO')
+            if [ "$ok" != "true" ]; then pr=""; fi
+          fi
+          if [ -z "$pr" ]; then
+            echo "No open pull request into main has this commit as its head. Skipping."
           fi
           echo "PR=$pr" >> "$GITHUB_ENV"
 
@@ -49,6 +59,7 @@ jobs:
           else
             echo "No coverage artifact on this run."
           fi
+
       - name: Download the latest coverage from main
         if: env.PR != ''
         continue-on-error: true
