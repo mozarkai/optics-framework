@@ -1,4 +1,6 @@
 """TextInterface: the match an engine's detections give a locator, and one OCR read per frame."""
+import threading
+
 import numpy as np
 import pytest
 
@@ -82,8 +84,6 @@ class Held(TextInterface):
 
 
 def test_one_engine_reads_one_frame_at_a_time_while_another_engine_is_not_held_up():
-    import threading
-
     release = threading.Event()
     engine, other = Held(release), Replay(("Home", (0, 0, 80, 20)))
     first = threading.Thread(target=engine.detect_text, args=(frame(1),))

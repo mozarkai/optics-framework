@@ -8,7 +8,8 @@ hit's box. Movement elsewhere on the page (a spinner, a caret) does not matter.
 import time
 from concurrent import futures
 from contextvars import copy_context
-from typing import Any, Callable, NamedTuple, Optional
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -59,14 +60,14 @@ def region_unchanged(old: Any, new: Any, box: Box) -> bool:
 class OcrProbe:
     """A ``poll_wait`` waiter: reads the screen in the background and ends the lookup once a checked hit is in."""
 
-    def __init__(self, capture: Callable[[], Any], recognise: Callable[[Any], Optional[ScreenHit]]):
+    def __init__(self, capture: Callable[[], Any], recognise: Callable[[Any], ScreenHit | None]):
         self._capture, self._recognise = capture, recognise
         self._next_read_at = time.monotonic() + HEAD_START_S
         self._reads = 0
-        self._pending: Optional[futures.Future] = None
+        self._pending: futures.Future | None = None
         self._started_at = 0.0
         self._last_read_s = 0.0
-        self.hit: Optional[ScreenHit] = None
+        self.hit: ScreenHit | None = None
 
     def wait(self, pause: float, left: float) -> bool:
         try:
@@ -131,7 +132,7 @@ class OcrProbe:
             return None
 
     @staticmethod
-    def _outcome(future: futures.Future) -> Optional[ScreenHit]:
+    def _outcome(future: futures.Future) -> ScreenHit | None:
         try:
             return future.result()
         except Exception as e:  # noqa: BLE001 - a read that fails is a miss; the ladder's own OCR still runs
@@ -139,7 +140,7 @@ class OcrProbe:
             return None
 
 
-def _read_apart(recognise: Callable[[Any], Optional[ScreenHit]], frame: Any) -> Optional[ScreenHit]:
+def _read_apart(recognise: Callable[[Any], ScreenHit | None], frame: Any) -> ScreenHit | None:
     """The read on the worker. It can outlive its step, so what it logs belongs to no keyword's outcome."""
     with keyword_outcome.apart():
         return recognise(frame)
