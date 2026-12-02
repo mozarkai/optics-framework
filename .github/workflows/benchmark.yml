@@ -1,0 +1,57 @@
+name: Dry-run benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'optics_framework/**'
+      - 'scripts/benchmark_dry_run.py'
+      - '.github/workflows/benchmark.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dry-run-benchmark-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out base
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Check out head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - name: Check for a shared dependency environment
+        id: dependency-files
+        run: |
+          if cmp -s base/poetry.lock head/poetry.lock && cmp -s base/pyproject.toml head/pyproject.toml; then
+            echo "match=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Dry-run comparison skipped because dependency files differ between revisions." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: steps.dependency-files.outputs.match == 'true'
+        with:
+          python-version: '3.12'
+      - name: Install shared dependencies
+        if: steps.dependency-files.outputs.match == 'true'
+        working-directory: base
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ':all:'
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry install --only main --no-root
+      - name: Compare both revisions
+        if: steps.dependency-files.outputs.match == 'true'
+        working-directory: base
+        run: poetry run python ../head/scripts/benchmark_dry_run.py . ../head --summary "$GITHUB_STEP_SUMMARY"

@@ -133,16 +133,50 @@ def _compare(base: Path, head: Path, rounds: int) -> dict:
     }
 
 
+def _write_summary(path: Path, report: dict) -> None:
+    workload = report["workload"]
+    lines = [
+        "## Optics dry-run benchmark",
+        "",
+        f"{workload['cases']} test cases, {workload['keywords']} keywords, "
+        f"{report['rounds']} measured runs per revision after warm-up.",
+        f"Python {report['environment']['python']} on {report['environment']['platform']}.",
+        "",
+        "| Revision | Commit | Median | Range | Samples (s) |",
+        "| --- | --- | ---: | ---: | --- |",
+    ]
+    for label in ("base", "head"):
+        revision = report[label]
+        suffix = " (working tree changes)" if revision["source_dirty"] else ""
+        samples = ", ".join(f"{sample:.3f}" for sample in revision["samples_seconds"])
+        lines.append(
+            f"| {label} | `{revision['commit'][:12]}`{suffix} | {revision['median_seconds']:.3f} s "
+            f"| {revision['min_seconds']:.3f}–{revision['max_seconds']:.3f} s | {samples} |"
+        )
+    lines.extend([
+        "",
+        f"Median wall-time change (head vs. base): **{report['median_change_percent']:+.1f}%**.",
+        "",
+        "Times include CLI startup and JSONL output. Compare the ranges when interpreting a small change.",
+        "",
+    ])
+    with path.open("a", encoding="utf-8") as summary:
+        summary.write("\n".join(lines))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compare two trusted Optics checkouts on the same machine.")
     parser.add_argument("base", type=Path, help="Path to the baseline Git checkout")
     parser.add_argument("head", type=Path, help="Path to the candidate Git checkout")
     parser.add_argument("--rounds", type=int, default=5, help="Measured rounds per checkout (default: 5)")
+    parser.add_argument("--summary", type=Path, help="Append a Markdown report to this file")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be at least 1")
     try:
         report = _compare(args.base.resolve(), args.head.resolve(), args.rounds)
+        if args.summary:
+            _write_summary(args.summary, report)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Benchmark aborted: {error}")
     print(json.dumps(report, indent=2))
