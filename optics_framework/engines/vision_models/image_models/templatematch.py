@@ -160,12 +160,17 @@ def _pixels_match(frame: np.ndarray, template: np.ndarray, hit: _Hit) -> bool:
 
 
 def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
-    """The strongest hit, or the ``index``-th in reading order."""
+    """The strongest hit, or the ``index``-th distinct hit in reading order.
+
+    A negative ``index`` counts from the end (-1 is the last distinct hit);
+    it never wraps silently past the available hits.
+    """
     if not hits:
         return None
     if index is None:
         return max(hits, key=lambda h: h.score)
-    # hits[-1] would otherwise wrap silently to the last match.
+    if index < 0:
+        index = len(hits) + index
     if index < 0 or index >= len(hits):
         return _INDEX_MISS
     return sorted(hits, key=lambda h: (h.y, h.x))[index]
@@ -309,7 +314,10 @@ class TemplateMatchingHelper(ImageInterface):
                 hit = _Hit(x, y, tw, th, float(res[y, x]))
                 if _pixels_match(frame, template, hit):
                     hits.append(hit)
-            if index is not None and len(hits) > index:
+            # A negative index counts from the end, so every candidate must be
+            # scanned before it can be resolved. Stop early only for a
+            # non-negative index once enough verified hits exist.
+            if index is not None and index >= 0 and len(hits) > index:
                 break
         hit = _pick(hits, index)
         if not isinstance(hit, _Hit):

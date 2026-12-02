@@ -149,6 +149,70 @@ class TestPerfectMatch:
         assert found[1] == (expected_x + 4, expected_y + 4)
 
 
+class TestConstantExactIndex:
+    """Exact mode indexed selection (negative index scans every candidate)."""
+
+    def test_negative_index_selects_last_exact_copy(self, rng):
+        # 64 grayscale-identical but colour-different decoys precede one exact
+        # BGR copy; index=-1 counts from the end and must land on the copy,
+        # not fall through to SIFT. Each decoy shares its pixels' OpenCV gray
+        # with the template (so matchTemplate reports them) but differs in BGR
+        # (so pixel verification rejects them).
+        same_gray = {
+            (0, 0, 34): (0, 17, 0),   # both OpenCV-gray 10
+            (0, 17, 0): (0, 0, 34),
+            (0, 0, 68): (0, 17, 34),  # both OpenCV-gray 20
+            (0, 17, 34): (0, 0, 68),
+        }
+        colours = list(same_gray)
+        flat = np.array([colours[rng.integers(0, 4)] for _ in range(100)], dtype=np.uint8)
+        template = flat.reshape(10, 10, 3)
+        decoy = np.array([same_gray[tuple(c)] for c in flat], dtype=np.uint8).reshape(10, 10, 3)
+        frame = noise(rng, 200, 200, 3)
+        decoy_spots = [(y, x) for y in range(0, 80, 10) for x in range(0, 80, 10)]
+        frame_with(frame, decoy, decoy_spots)
+        copy_y, copy_x = 120, 130
+        frame_with(frame, template, [(copy_y, copy_x)])
+
+        found = make_helper()._match_template_fast(frame, template, 1.0, -1)
+
+        assert found is not None, "index=-1 fell through to SIFT instead of the exact copy"
+        assert found[1] == (copy_x + 5, copy_y + 5)
+
+    def test_isolated_exact_copy_index_zero_matches(self, rng):
+        template = noise(rng, 16, 24, 3)
+        frame = noise(rng, 120, 150, 3)
+        y, x = 40, 50
+        frame_with(frame, template, [(y, x)])
+
+        found = make_helper()._match_template_fast(frame, template, 1.0, 0)
+
+        assert found is not None
+        assert found[1] == (x + 12, y + 8)
+
+    def test_sixty_five_separated_copies_index_sixty_four_matches(self, rng):
+        template = noise(rng, 8, 8, 3)
+        frame = noise(rng, 200, 200, 3)
+        spots = [(y, x) for y in range(0, 180, 10) for x in range(0, 180, 10)]
+        frame_with(frame, template, spots)  # 18x18 = 324 copies
+
+        found = make_helper()._match_template_fast(frame, template, 1.0, 64)
+
+        assert found is not None
+        expected_y = (64 // 18) * 10
+        expected_x = (64 % 18) * 10
+        assert found[1] == (expected_x + 4, expected_y + 4)
+
+    def test_one_pixel_edit_is_not_a_perfect_match(self, rng):
+        template = noise(rng, 16, 24, 3)
+        frame = noise(rng, 120, 150, 3)
+        y, x = 40, 50
+        frame_with(frame, template, [(y, x)])
+        frame[y + 8, x + 12] ^= np.uint8(1)
+
+        assert make_helper()._match_template_fast(frame, template, 1.0, None) is None
+
+
 class TestElementExist:
     def test_offset_applied_to_fast_path_center(self, rng, helper):
         template = noise(rng, 16, 24, 3)
