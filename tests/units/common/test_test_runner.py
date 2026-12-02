@@ -12,6 +12,13 @@ RUNNING, PASS, FAIL, ERROR, NOT_RUN = (EventStatus.RUNNING, EventStatus.PASS, Ev
                                        EventStatus.NOT_RUN)
 SESSION = {"session_id": "s1"}
 TEST = {**SESSION, "kind": "test"}
+NOT_A_KEYWORD = {**SESSION, "hint": "Run 'optics list' to see the keywords."}
+NOT_A_MODULE = {**SESSION, "hint": "Put the keyword in a module, and name that module in the test case."}
+UNKNOWN_STEPS = [
+    pytest.param("Bogus Step", "'Bogus Step' is not a keyword or a module.", NOT_A_KEYWORD, id="neither"),
+    pytest.param("Close App", "'Close App' is a keyword, not a module. A test case step names a module.", NOT_A_MODULE,
+                 id="a keyword"),
+]
 NOT_FOUND = {**SESSION, "hint": "Make sure that the screen shows the element when this step starts, or correct its locator."}
 
 
@@ -87,6 +94,17 @@ class TestRunAll:
         assert press.tried == ["//v0"]
         assert events.records()[-3:] == failed("Press Element", status, "miss", code.value, {**SESSION, "hint": hint})
 
+    @pytest.mark.parametrize(("step", "message", "hint"), UNKNOWN_STEPS)
+    async def test_a_test_case_step_that_names_no_module(self, step, message, hint):
+        closed = []
+        runner, events = setup({"T": [step]}, {}, {"close_app": lambda: closed.append(True)})
+        await runner.run_all()
+        assert closed == []
+        assert events.records()[-2:] == [
+            record("module", step, FAIL, message, "E0402", hint),
+            record("test_case", "T", FAIL, message, "E0402", {**hint, **TEST}),
+        ]
+
     async def test_a_popup_that_stops_the_step(self):
         tried = []
 
@@ -127,4 +145,17 @@ class TestRunAll:
             record("test_case", "B", NOT_RUN, skipped, extra=TEST),
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
+        ]
+
+
+class TestDryRunAll:
+    @pytest.mark.parametrize(("step", "message", "hint"), UNKNOWN_STEPS)
+    async def test_a_test_case_step_that_names_no_module(self, step, message, hint):
+        runner, events = setup({"T": [step]}, {}, {"close_app": lambda: None})
+        await runner.dry_run_all()
+        assert events.records() == [
+            record("test_case", "T", RUNNING, extra=TEST),
+            record("module", step, RUNNING),
+            record("module", step, FAIL, message, "E0402", hint),
+            record("test_case", "T", FAIL, message, "E0402", {**hint, **TEST}),
         ]
