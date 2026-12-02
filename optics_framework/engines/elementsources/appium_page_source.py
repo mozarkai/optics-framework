@@ -8,6 +8,7 @@ from optics_framework.common.logging_config import internal_logger, execution_lo
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
+from optics_framework.common.thread_reads import PerThreadRead
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
@@ -19,8 +20,8 @@ class AppiumPageSource(ElementSourceInterface):
     """
 
     driver: Optional[Any]  # Can be Appium WebDriver or Appium wrapper
-    tree: Optional[Any]
-    root: Optional[Any]
+    tree = PerThreadRead()
+    root = PerThreadRead()
 
     def __init__(self, driver: Optional[Any] = None):
         """

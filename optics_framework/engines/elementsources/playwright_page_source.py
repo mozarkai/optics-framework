@@ -9,6 +9,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
+from optics_framework.common.thread_reads import PerThreadRead
 from optics_framework.common.xpath_index import XPathIndex
 
 
@@ -281,7 +282,8 @@ def _own_text(node: etree.Element) -> str:
 class WebDomInspector:
     """lxml-side half of the web element sources; :meth:`_inspect_nodes` is the only browser round trip."""
 
-    tree: Any = None
+    tree = PerThreadRead()
+    root = PerThreadRead()
 
     def _inspect_nodes(
         self, xpaths: List[Optional[str]], locate: List[Optional[str]]
