@@ -6434,4 +6434,4 @@ web = ["playwright", "selenium", "websockets"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "2c5d02f7b236fac79de282031e085a6d0c046792e19dd1b7952f9e0941227afd"
+content-hash = "4fb7e7077e0306043ac0be4040c29220ce6b6d95522038a539290469d00e65b3"

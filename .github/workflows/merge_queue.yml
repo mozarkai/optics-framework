@@ -1,0 +1,12 @@
+name: merge-queue
+
+on:
+  merge_group:
+
+jobs:
+  sonar:
+    name: SonarCloud Code Analysis
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo "SonarCloud gated this pull request before it entered the queue."
