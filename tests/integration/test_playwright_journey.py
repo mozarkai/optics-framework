@@ -197,6 +197,15 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+def test_is_element_waits_for_a_spinner_the_page_hides(tmp_path):
+    loading = (FIXTURE / "loading.html").as_uri()
+    gone = _project(tmp_path / "gone", [f"Launch App,{loading}", "Is Element,#spinner,invisible,5"])
+    still_shown = _project(tmp_path / "shown", [f"Launch App,{loading}", "Is Element,#spinner,invisible,5",
+                                                "Is Element,#spinner,visible,1"])
+    assert run_project(gone, use_printer=False) is True
+    assert run_project(still_shown, use_printer=False) is False
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

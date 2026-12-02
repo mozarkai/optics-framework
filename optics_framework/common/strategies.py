@@ -998,6 +998,13 @@ class StrategyManager:
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
         return self._assert(elements, element_type, timeout, rule, method_name="assert_elements_visible")
 
+    def can_tell_visible(self, elements: list, element_type: str) -> bool:
+        """True when a configured strategy can tell whether ``elements`` are shown, not only in the page source."""
+        parsed = [utils.parse_text_only_prefix(el) for el in elements]
+        effective = [element if text_only else utils.resolve_locator(element) for element, text_only in parsed]
+        strategies = self._assertion_strategies(element_type, "assert_elements_visible", any(flag for _, flag in parsed))
+        return any(not _is_unconfigured_ocr(s) and any(s.can_assert(e) for e in effective) for s in strategies)
+
     def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
         self.require_screen()

@@ -107,10 +107,48 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
 
+    def _shown(self, element: str, seconds: float) -> bool:
+        """Whether ``element`` is shown: in the page and rendered, so a web element under ``display: none`` is not.
+        Each locator is checked for visibility where a configured source can tell shown from present, and for
+        presence where none can (a page-source-only setup), so one locator's sources never decide another's check."""
+        checks = {method: groups for method, groups in self._checks_by_locator(element).items() if groups}
+        if len(checks) < 2:
+            return any(any(self._process_element_groups(groups, seconds, "any", method)[0])
+                       for method, groups in checks.items())
+        # Both checks look once a round under one deadline, so a locator waited on cannot use up another's time.
+        deadline = time.monotonic() + seconds
+        while not (found := self._look_once(checks))[0] and time.monotonic() < deadline:
+            time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
+        if not found[0] and found[1]:
+            raise found[1]
+        return found[0]
+
+    def _look_once(self, checks: dict[str, dict[str, list[str]]]) -> tuple[bool, OpticsError | None]:
+        """One look of each check: whether any locator is shown, and the first error when none is. A check that
+        cannot look (a camera that lost the screen) does not keep the other from finding its locator."""
+        error = None
+        for method, groups in checks.items():
+            try:
+                if any(self._process_element_groups(groups, 0, "any", method)[0]):
+                    return True, None
+            except OpticsError as e:
+                if e.code in _POPUP_ENDS:
+                    raise
+                error = error or e
+        return False, error
+
+    def _checks_by_locator(self, element: str) -> dict[str, dict[str, list[str]]]:
+        """``element``'s locators by type under the check each gets: visibility where a source can tell, else presence."""
+        checks: dict[str, dict[str, list[str]]] = {"assert_visibility": {}, "assert_presence": {}}
+        for kind, locators in self._group_elements_by_type(utils.split_locators(element)).items():
+            for locator in locators:
+                method = "assert_visibility" if self.strategy_manager.can_tell_visible([locator], kind) else "assert_presence"
+                checks[method].setdefault(kind, []).append(locator)
+        return checks
+
     def _present(self, element: str, seconds: float, begin: bool = True) -> bool:
         try:
-            return self._popup_step("is_element", element, lambda: self._assert_common(
-                element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
+            return self._popup_step("is_element", element, lambda: self._shown(element, seconds), begin=begin)
         except OpticsError as e:
             if e.code in _POPUP_ENDS:
                 raise

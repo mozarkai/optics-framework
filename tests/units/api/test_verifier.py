@@ -2,7 +2,7 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Node, Phone, phone_keywords
+from tests.units.fakes import Node, Phone, PhoneSource, phone_keywords
 
 SUBMIT = (10, 20)
 
@@ -91,6 +91,52 @@ class TestIsElement:
     def test_an_element_only_ocr_reads(self, verifier):
         expect_failure(lambda: verifier(Node("Submit", SUBMIT, ocr=True), ocr=True).is_element("Submit", "enabled", 0), Code.E0401,
               "Cannot check the enabled state of 'Submit': it was found only by OCR or image.")
+
+    def test_a_hidden_element_is_invisible(self, verifier):
+        check = verifier(Node("Loading", SUBMIT, hidden=True))
+        check.is_element("Loading", "invisible", 0)
+        expect_failure(lambda: check.is_element("Loading", "visible", 0), Code.E0401, "Element 'Loading' is not visible.")
+
+    def test_a_shown_element_is_visible(self, verifier):
+        check = verifier(Node("Loading", SUBMIT))
+        check.is_element("Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Loading", "invisible", 0), Code.E0401,
+                       "Element 'Loading' is visible but expected invisible.")
+
+    def test_each_locator_of_a_value_gets_the_check_its_sources_can_make(self, verifier, monkeypatch):
+        check = verifier(Node("Loading", SUBMIT, hidden=True), Node("Spinner", (30, 40), hidden=True))
+        # Only "Loading" has no source that tells shown from present, as native text under a web source.
+        monkeypatch.setattr(check.strategy_manager, "can_tell_visible", lambda locators, kind: locators != ["Loading"])
+        check.is_element("Missing|Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Missing|Spinner", "visible", 0), Code.E0401,
+                       "Element 'Missing|Spinner' is not visible.")
+        expect_failure(lambda: check.is_element("Spinner|Loading", "invisible", 0), Code.E0401,
+                       "Element 'Spinner|Loading' is visible but expected invisible.")
+
+    def test_a_value_of_both_kinds_finds_its_presence_locator_without_waiting_out_the_other(
+            self, verifier, monkeypatch, fake_time):
+        check = verifier(Node("Loading", SUBMIT))
+        monkeypatch.setattr(check.strategy_manager, "can_tell_visible", lambda locators, kind: locators != ["Loading"])
+        check.is_element("Missing|Loading", "visible", 5)
+        assert fake_time.now < 1
+
+    def test_a_visibility_check_that_cannot_look_leaves_the_presence_check_to_decide(self, verifier, monkeypatch):
+        check = verifier(Node("Loading", SUBMIT))
+        monkeypatch.setattr(check.strategy_manager, "can_tell_visible", lambda locators, kind: locators != ["Loading"])
+
+        def blind(*_args):
+            raise OpticsError(Code.E0305, message="The camera does not see the screen.")
+        monkeypatch.setattr(check.strategy_manager, "assert_visibility", blind)
+        check.is_element("Spinner|Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Spinner|Loading", "invisible", 0), Code.E0401,
+                       "Element 'Spinner|Loading' is visible but expected invisible.")
+
+    def test_a_source_that_cannot_tell_shown_from_present_reads_presence(self, verifier, monkeypatch):
+        monkeypatch.delattr(PhoneSource, "assert_elements_visible")
+        check = verifier(Node("Loading", SUBMIT, hidden=True))
+        check.is_element("Loading", "visible", 0)
+        expect_failure(lambda: check.is_element("Loading", "invisible", 0), Code.E0401,
+                       "Element 'Loading' is visible but expected invisible.")
 
 
 class TestAssertText:
