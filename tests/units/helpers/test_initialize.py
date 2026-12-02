@@ -39,9 +39,10 @@ class TestForce:
         work.mkdir()
         (work / "notes.txt").write_text("mine")
         monkeypatch.chdir(work)
+        args = _args(name, force=True)
 
         with pytest.raises(ValueError, match="current folder"):
-            create_project(_args(name, force=True))
+            create_project(args)
 
         assert (work / "notes.txt").read_text() == "mine"
 
