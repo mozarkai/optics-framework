@@ -127,6 +127,32 @@ class TestPromptContext:
     def _closest(self, *args, **kwargs):
         return self._prompt_with_rows(*args, **kwargs).split(ash.CLOSEST_ROWS_HEADER, 1)[1].strip().splitlines()
 
+    @pytest.mark.parametrize("locator", ["Email", "//*[@resource-id='com.app:id/email_field']"])
+    def test_filled_native_field_is_suggested_by_its_name(self, locator):
+        rows = [
+            {"label": "jane@example.com", "hint": "Email", "cls": "EditText", "act": ["input"]},
+            {"label": "Continue", "cls": "Button", "act": ["tap"]},
+        ]
+        closest = self._closest(locator, rows)
+        assert len(closest) == 1
+        assert 'field name: "Email"' in closest[0]
+
+    def test_exact_resource_id_keeps_priority_over_field_name(self):
+        rows = [
+            {"label": "jane@example.com", "hint": "Email", "cls": "EditText", "act": ["input"]},
+            {"label": "Email", "cls": "EditText", "act": ["input"], "rid": "com.app:id/email_field"},
+        ]
+        closest = self._closest("//*[@resource-id='com.app:id/email_field']", rows)
+        assert len(closest) == 2
+        assert "#email_field" in closest[0]
+        assert 'field name: "Email"' in closest[1]
+
+    def test_empty_native_field_still_matches_its_label(self):
+        rows = [{"label": "Email", "hint": "Email", "cls": "EditText", "act": ["input"]}]
+        closest = self._closest("Email", rows)
+        assert len(closest) == 1
+        assert '"Email"' in closest[0]
+
     def test_no_element_name_line_without_a_name(self):
         assert "TARGET ELEMENT NAME" not in self._prompt_with_rows("Login", [])
 
