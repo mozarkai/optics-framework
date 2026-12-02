@@ -685,6 +685,26 @@ def test_a_frame_match_below_the_page_fold_does_not_hide_the_next_one_on_screen(
     assert box["y"] < height
 
 
+def test_an_index_counts_the_matches_of_the_page_and_then_of_its_frames():
+    from optics_framework.engines.drivers import playwright_locator
+
+    with _driver_on("") as driver:
+        second = playwright_locator.find(driver, "Pay now", index=1)
+        title = driver.run(second.evaluate("el => el.ownerDocument.title")) if second else None
+        total = playwright_locator.count(driver, "Pay now")
+    assert title == "Checkout"
+    assert total == 2
+
+
+def test_a_hidden_iframe_holds_present_elements_that_never_count_as_visible():
+    from optics_framework.engines.drivers import playwright_locator
+
+    with _driver_on("?hidden") as driver:
+        assert playwright_locator.is_present(driver, "Card number")
+        assert playwright_locator.find(driver, "Card number") is None
+        assert playwright_locator.count(driver, "Pay now") == 1
+
+
 def test_both_page_sources_hold_each_frame_as_elements_whose_markup_never_reads_as_text():
     from lxml import etree
 
