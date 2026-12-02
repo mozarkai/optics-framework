@@ -307,6 +307,7 @@ When a change breaks a test, either the test found a regression (fix the code) o
 - **Truncated JUnit XML on long runs** → raise `OPTICS_EVENT_DRAIN_TIMEOUT_S` (default `2.0`) before debugging logic.
 - **Robot Framework is optional.** Don't hard-import `robot.api`; mirror the try/except in `optics.py`.
 - **Stubbed source methods hide strategies.** `LocatorStrategy._is_method_implemented` (`strategies.py:135`) excludes a source whose method only raises `NotImplementedError`, so a badly stubbed source silently drops out.
+- **A source's parsed read is per thread.** `AppiumPageSource` and `WebDomInspector` (Playwright, Selenium, `AppiumWeb`) keep `tree`/`root` in `PerThreadRead` (`common/thread_reads.py:6`) attributes, because `optics serve`'s workspace stream reads the page source on a worker thread without `keyword_lock`. Read the page and search it in the same call; a thread that has not read sees `None`, not another thread's screen.
 - **Two test trees.** `tests/units/` and `tests/integration/` run under one `pytest` (`testpaths = ["tests"]`). Markers: `white_box`, `black_box`, `hybrid`, `generate`.
 
 ## Commands
