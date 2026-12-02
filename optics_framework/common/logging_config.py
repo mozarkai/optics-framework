@@ -3,7 +3,10 @@ import queue
 import time
 import re
 import atexit
+import functools
+import json
 import threading
+import urllib.parse
 from collections.abc import Callable, Collection
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -201,7 +204,43 @@ def _add_unscoped_secret(value: str) -> None:
 
 def _reorder() -> None:
     global _process_order
-    _process_order = tuple(sorted({*_config_secrets, *_unscoped_secrets}, key=len, reverse=True))
+    _process_order = _ordered_forms({*_config_secrets, *_unscoped_secrets})
+
+
+_XML_SPECIAL = frozenset("&<>\"'")
+
+
+@functools.lru_cache(maxsize=1024)
+def _written_forms(secret: str) -> frozenset[str]:
+    """``secret`` as page sources, JSON bodies and reprs write it, so masking catches its escaped copies too.
+
+    A value with ``&``, ``<``, ``"``, a backslash or a space is not written raw in XML, HTML, JSON or a URL:
+    ``R&D-2026`` is ``R&amp;D-2026`` in an Android or browser page source, so a plain replace leaves it readable.
+    """
+    forms = {secret}
+    if not _XML_SPECIAL.isdisjoint(secret):
+        base = secret.replace("&", "&amp;").replace("<", "&lt;")
+        for gt in (">", "&gt;"):
+            for dq in ('"', "&quot;", "&#34;"):
+                for sq in ("'", "&apos;", "&#39;", "&#x27;"):
+                    forms.add(base.replace(">", gt).replace('"', dq).replace("'", sq))
+    forms.add(json.dumps(secret)[1:-1])
+    forms.add(json.dumps(secret, ensure_ascii=False)[1:-1])
+    forms.add(repr(secret)[1:-1])
+    forms.add(urllib.parse.quote(secret, safe=""))
+    forms.add(urllib.parse.quote_plus(secret, safe=""))
+    return frozenset(forms)
+
+
+@functools.lru_cache(maxsize=64)
+def _merged_forms(session: frozenset[str], process: tuple[str, ...]) -> tuple[str, ...]:
+    """The session's and the process's forms, longest first; cached, since both change far less often than logs are written."""
+    return tuple(sorted({*_ordered_forms(session), *process}, key=len, reverse=True))
+
+
+def _ordered_forms(secrets: Collection[str]) -> tuple[str, ...]:
+    """Every written form of ``secrets``, longest first, so an escaped form masks whole before its raw prefix."""
+    return tuple(sorted({form for secret in secrets for form in _written_forms(secret)}, key=len, reverse=True))
 
 
 def is_secret_value(text: str) -> bool:
@@ -211,7 +250,7 @@ def is_secret_value(text: str) -> bool:
 
 def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
-    ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
+    ordered = _merged_forms(frozenset(known), _process_order) if known else _process_order
     for secret in ordered:
         text = text.replace(secret, "****")
     text = _URL_PASSWORD.sub(r"\1****@", text)
