@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -42,7 +44,10 @@ def interpreter(monkeypatch, tmp_path):
                             lambda name: object() if pip else None)
         monkeypatch.setattr(environment.shutil, "which", lambda name: uv)
         monkeypatch.delenv("UV", raising=False)
-        for variable in environment._ACTIVE_MANAGER_VARS:
+        for variable in (
+            "POETRY_CACHE_DIR", "POETRY_VIRTUALENVS_PATH",
+            *environment._ACTIVE_MANAGER_VARS,
+        ):
             monkeypatch.delenv(variable, raising=False)
         for name, value in (environ or {}).items():
             monkeypatch.setenv(name, value)
@@ -59,6 +64,31 @@ def interpreter(monkeypatch, tmp_path):
     return _make
 
 
+_STDLIB_CFG = "home = /usr\nversion = 3.12.0\n"
+_VIRTUALENV_CFG = "virtualenv = 20.25.1\n"
+
+
+def _write_venv(path: Path, cfg: str) -> Path:
+    path.mkdir(parents=True)
+    (path / "pyvenv.cfg").write_text(cfg, encoding="utf-8")
+    return path
+
+
+def _project_venv(tmp_path: Path, cfg: str, *locks: str) -> Path:
+    project = tmp_path / "proj"
+    venv = _write_venv(project / ".venv", cfg)
+    for lock in locks:
+        (project / lock).write_text("", encoding="utf-8")
+    return venv
+
+
+def _pip_command(venv: Path) -> list[str]:
+    return [
+        f"{venv}/bin/python", "-m", "pip", "install",
+        "--disable-pip-version-check", SPEC,
+    ]
+
+
 class TestDetect:
 
 
@@ -68,6 +98,76 @@ class TestDetect:
         env = interpreter(base)
         assert env.kind is EnvKind.SYSTEM
         assert env.pep668_error is None
+
+    @pytest.mark.parametrize("cfg", [_STDLIB_CFG, _VIRTUALENV_CFG])
+    def test_poetry_lock_does_not_own_a_pip_venv(self, interpreter, tmp_path, cfg):
+        venv = _project_venv(tmp_path, cfg, "poetry.lock")
+        env = interpreter(venv, base=tmp_path / "base")
+        assert env.manager is None
+        assert env.kind is EnvKind.VENV
+        assert plan_install(env, [SPEC]).command == _pip_command(venv)
+
+    def test_poetry_active_owns_a_stdlib_venv_without_a_lockfile(
+        self, interpreter, tmp_path
+    ):
+        venv = _project_venv(tmp_path, _STDLIB_CFG)
+        env = interpreter(venv, base=tmp_path / "base", environ={"POETRY_ACTIVE": "1"})
+        plan = plan_install(env, [SPEC])
+        assert env.kind is EnvKind.PROJECT
+        assert env.manager == "poetry"
+        assert plan.command is None
+        assert "poetry add" in plan.manual
+
+    def test_a_venv_in_poetrys_virtualenv_directory_is_poetry(
+        self, interpreter, tmp_path
+    ):
+        virtualenvs = tmp_path / "virtualenvs"
+        venv = _write_venv(virtualenvs / "demo-abcdefgh-py3.12", _VIRTUALENV_CFG)
+        env = interpreter(
+            venv, base=tmp_path / "base",
+            environ={"POETRY_VIRTUALENVS_PATH": str(virtualenvs)},
+        )
+        plan = plan_install(env, [SPEC])
+        assert env.manager == "poetry"
+        assert plan.command is None
+        assert "poetry add" in plan.manual
+
+    def test_a_venv_in_poetrys_default_cache_is_poetry(
+        self, interpreter, tmp_path, monkeypatch
+    ):
+        home = tmp_path / "home"
+        if os.name == "nt":
+            local = home / "AppData" / "Local"
+            virtualenvs = local / "pypoetry" / "Cache" / "virtualenvs"
+            environ = {"LOCALAPPDATA": str(local)}
+        elif sys.platform == "darwin":
+            virtualenvs = home / "Library" / "Caches" / "pypoetry" / "virtualenvs"
+            monkeypatch.setattr(environment.Path, "home", classmethod(lambda cls: home))
+            environ = {}
+        else:
+            virtualenvs = home / ".cache" / "pypoetry" / "virtualenvs"
+            monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+            monkeypatch.setattr(environment.Path, "home", classmethod(lambda cls: home))
+            environ = {}
+        venv = _write_venv(virtualenvs / "demo-abcdefgh-py3.12", _VIRTUALENV_CFG)
+        env = interpreter(venv, base=tmp_path / "base", environ=environ)
+        assert env.manager == "poetry"
+        assert plan_install(env, [SPEC]).command is None
+
+    def test_poetry_cache_dir_claims_only_its_virtualenvs_child(
+        self, interpreter, tmp_path
+    ):
+        cache = tmp_path / "cache"
+        owned = _write_venv(cache / "virtualenvs" / "demo-py3.12", _VIRTUALENV_CFG)
+        stranger = _write_venv(cache / "stranger", _VIRTUALENV_CFG)
+        owned_env = interpreter(
+            owned, base=tmp_path / "base", environ={"POETRY_CACHE_DIR": str(cache)},
+        )
+        stranger_env = interpreter(
+            stranger, base=tmp_path / "base", environ={"POETRY_CACHE_DIR": str(cache)},
+        )
+        assert owned_env.manager == "poetry"
+        assert stranger_env.manager is None
 
 
 class TestPlanInstall:

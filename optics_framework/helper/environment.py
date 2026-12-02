@@ -25,9 +25,10 @@ _PEP668_FALLBACK = (
     "This interpreter is managed by your operating system or Python installer, "
     "so it refuses package installs.")
 
+# poetry.lock is intentionally absent: a pip venv beside it is common, and
+# Poetry ownership is decided by POETRY_ACTIVE or Poetry's virtualenvs directory.
 _LOCKFILES = {
     "uv.lock": "uv",
-    "poetry.lock": "poetry",
     "pdm.lock": "pdm",
     "Pipfile.lock": "pipenv",
 }
@@ -142,15 +143,61 @@ def _pep668_error(in_venv: bool) -> str | None:
     return error or _PEP668_FALLBACK
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    """True when both paths name the same place, whether or not it exists."""
+    try:
+        return left.expanduser().resolve() == right.expanduser().resolve()
+    except OSError:
+        return False
+
+
+def _default_poetry_cache_dir() -> Path:
+    """Poetry's cache directory, the one ``platformdirs`` gives ``pypoetry``.
+
+    ``virtualenvs.path`` is ``{cache-dir}/virtualenvs``. On Windows the cache
+    directory has platformdirs' extra ``Cache`` segment; ``POETRY_CACHE_DIR``
+    and ``POETRY_VIRTUALENVS_PATH`` replace this default and are handled by
+    the caller."""
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+        return base / "pypoetry" / "Cache"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "pypoetry"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".cache"
+    return base / "pypoetry"
+
+
+def _poetry_virtualenvs_dir() -> Path:
+    if explicit := os.environ.get("POETRY_VIRTUALENVS_PATH"):
+        return Path(explicit)
+    if cache := os.environ.get("POETRY_CACHE_DIR"):
+        return Path(cache) / "virtualenvs"
+    return _default_poetry_cache_dir() / "virtualenvs"
+
+
+def _in_poetry_virtualenvs(prefix: Path) -> bool:
+    """True when this venv's parent is Poetry's virtualenvs directory.
+
+    An in-project ``.venv`` is not claimed: Poetry leaves no marker there that
+    distinguishes it from a pip environment beside ``poetry.lock``."""
+    return _same_path(prefix.parent, _poetry_virtualenvs_dir())
+
+
 def _project_manager(prefix: Path) -> str | None:
     """Dependency manager that owns this venv, or None for a plain one.
 
-    A lockfile beside the venv covers the conventional ``<project>/.venv``
-    layout; the environment variables cover managers that park their venvs
-    outside the project tree, which is Poetry's default."""
+    Session variables cover managers that park venvs outside the project tree.
+    Poetry is also recognised when the interpreter lives in Poetry's virtualenvs
+    directory. A lockfile beside the venv covers the conventional
+    ``<project>/.venv`` layout for uv, PDM and Pipenv; ``poetry.lock`` alone is
+    not enough."""
     for variable, manager in _ACTIVE_MANAGER_VARS.items():
         if os.environ.get(variable):
             return manager
+    if _in_poetry_virtualenvs(prefix):
+        return "poetry"
     for lockfile, manager in _LOCKFILES.items():
         if (prefix.parent / lockfile).is_file():
             return manager
