@@ -1,10 +1,12 @@
 import shutil
 import os
 import tempfile
+import threading
+import time
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
@@ -13,6 +15,29 @@ from optics_framework.common.models import TestCaseNode, ElementData, ApiData, M
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+
+
+ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS"
+ENV_MAX_SESSIONS_PER_CALLER = "OPTICS_MAX_SESSIONS_PER_CALLER"
+ENV_SESSION_IDLE_TTL = "OPTICS_SESSION_IDLE_TTL"
+
+
+class SessionLimitError(Exception):
+    """A new session would pass a limit the team set; the route answers ``429``."""
+
+
+def env_limit(name: str) -> int:
+    """A non-negative whole number from the environment; 0 or unset means no limit, and a bad value is refused."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise ValueError(f"{name} must be a whole number of 0 or more, not {raw!r}")
+    return value
 
 
 def _to_dict_list(configs: list) -> list:
@@ -72,7 +97,8 @@ class SessionHandler(ABC):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner: Optional[str] = None) -> str:
         pass
 
     @abstractmethod
@@ -118,8 +144,12 @@ class Session:
                  elements: Optional[ElementData],
                  apis: Optional[ApiData],
                  templates: Optional[TemplateData] = None,
-                 error_definitions: Optional[ErrorDefinitions] = None):
+                 error_definitions: Optional[ErrorDefinitions] = None,
+                 owner: Optional[str] = None):
         self.session_id = session_id
+        self.owner = owner  # the caller that made it; None when the server asks for no token
+        self.last_active = time.monotonic()
+        self.streams = 0  # open SSE streams: a session someone is watching is not idle
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
@@ -177,6 +207,27 @@ class SessionManager(SessionHandler):
 
     def __init__(self):
         self.sessions: Dict[str, Session] = {}
+        # Sessions being built count against the limits, or two requests at once could both slip under them.
+        self._lock = threading.Lock()
+        self._pending: Dict[Optional[str], int] = {}
+
+    def _reserve(self, owner: Optional[str]) -> None:
+        """Count a session about to be built against the limits, or raise ``SessionLimitError``."""
+        per_caller, total = env_limit(ENV_MAX_SESSIONS_PER_CALLER), env_limit(ENV_MAX_SESSIONS)
+        with self._lock:
+            if total and len(self.sessions) + sum(self._pending.values()) >= total:
+                raise SessionLimitError(f"The server is at its limit of {total} sessions; end one or try again later.")
+            if per_caller and owner is not None:
+                held = sum(1 for s in self.sessions.values() if s.owner == owner) + self._pending.get(owner, 0)
+                if held >= per_caller:
+                    raise SessionLimitError(f"{owner} is at its limit of {per_caller} sessions; end one or try again later.")
+            self._pending[owner] = self._pending.get(owner, 0) + 1
+
+    def _unreserve(self, owner: Optional[str]) -> None:
+        # Caller holds self._lock.
+        self._pending[owner] -= 1
+        if not self._pending[owner]:
+            del self._pending[owner]
 
     def create_session(self, config: Config,
                        test_cases: Optional[TestCaseNode],
@@ -184,11 +235,38 @@ class SessionManager(SessionHandler):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
-        """Creates a new session with a unique ID."""
-        session_id = str(uuid.uuid4())
-        self.sessions[session_id] = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner: Optional[str] = None) -> str:
+        """Creates a new session with a unique ID, owned by ``owner`` when the server tells its callers apart."""
+        self._reserve(owner)
+        try:
+            session_id = str(uuid.uuid4())
+            session = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions, owner)
+        except BaseException:
+            with self._lock:
+                self._unreserve(owner)
+            raise
+        with self._lock:
+            self.sessions[session_id] = session
+            self._unreserve(owner)
         return session_id
+
+    def reap_idle(self, ttl: float) -> List[str]:
+        """Terminate the sessions idle for more than ``ttl`` seconds and return their ids.
+
+        A session running a keyword or being streamed is not idle, whatever its last request was.
+        """
+        now = time.monotonic()
+        stale = [
+            sid for sid, s in list(self.sessions.items())
+            if now - s.last_active > ttl and s.streams == 0 and not s.keyword_lock.locked()
+        ]
+        for sid in stale:
+            try:
+                self.terminate_session(sid)
+            except Exception as e:
+                internal_logger.warning("Failed to end idle session %s: %s", sid, e)
+        return stale
 
     def get_session(self, session_id: str) -> Optional[Session]:
         """Retrieves a session by ID, or None if not found."""

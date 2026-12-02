@@ -149,3 +149,142 @@ def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
     assert resp.status_code == 200
     assert resp.json()["variables"] == {}
+
+
+# --- a server a team can share: per-caller tokens, session ownership, limits ---
+
+TEAM = "alice:tok-alice,ci:tok-ci"
+
+
+def _auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def team(monkeypatch):
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, TEAM)
+
+
+@pytest.fixture
+def alices_session(team):
+    manager = expose_api.session_manager
+    session_id = manager.create_session(Config(), None, None, None, None, owner="alice")
+    yield manager.get_session(session_id)
+    manager.terminate_session(session_id)
+
+
+def test_api_callers_reads_both_variables(monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "solo")
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, " alice : a:b , ,ci:tok ")
+    assert http_guard.api_callers() == [("default", "solo"), ("alice", "a:b"), ("ci", "tok")]
+
+
+@pytest.mark.parametrize("value", ["alice", ":tok", "alice:", "a:t,a:u", "a:t,b:t"], ids=["no token", "no name", "empty token", "repeated name", "repeated token"])
+def test_a_malformed_token_list_is_refused_not_skipped(monkeypatch, value):
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, value)
+    with pytest.raises(OpticsError) as err:
+        http_guard.api_callers()
+    assert err.value.code == Code.E0501
+
+
+@pytest.mark.parametrize(("token", "status"), [("tok-alice", 200), ("tok-ci", 404), ("nope", 401), (None, 401)], ids=["owner", "another caller", "wrong token", "no token"])
+def test_a_session_belongs_to_the_caller_that_made_it(client, alices_session, token, status):
+    headers = _auth(token) if token else {}
+    assert client.get(f"/v1/sessions/{alices_session.session_id}/variables", headers=headers).status_code == status
+
+
+def test_another_caller_cannot_end_a_session_and_sees_the_same_404_as_for_a_missing_one(client, alices_session):
+    url = f"/v1/sessions/{alices_session.session_id}/stop"
+    foreign = client.delete(url, headers=_auth("tok-ci"))
+    missing = client.delete("/v1/sessions/no-such-session/stop", headers=_auth("tok-ci"))
+    assert (foreign.status_code, foreign.json()) == (missing.status_code, {"detail": expose_api.SESSION_NOT_FOUND})
+    assert expose_api.session_manager.get_session(alices_session.session_id) is alices_session
+
+
+def test_a_single_api_token_is_one_caller_named_default(monkeypatch, client):
+    monkeypatch.delenv(http_guard.ENV_API_TOKENS, raising=False)
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
+    manager = expose_api.session_manager
+    session_id = manager.create_session(Config(), None, None, None, None, owner=http_guard.DEFAULT_CALLER)
+    try:
+        assert client.get(f"/v1/sessions/{session_id}/variables", headers=_auth("s3cret")).status_code == 200
+    finally:
+        manager.terminate_session(session_id)
+
+
+def test_a_request_marks_its_session_as_in_use(client, alices_session):
+    alices_session.last_active = 0.0
+    client.get(f"/v1/sessions/{alices_session.session_id}/variables", headers=_auth("tok-alice"))
+    assert alices_session.last_active > 0.0
+
+
+@pytest.fixture
+def manager():
+    manager = expose_api.SessionManager()
+    yield manager
+    manager.terminate_all()
+
+
+def _new(manager, owner):
+    return manager.create_session(Config(), None, None, None, None, owner=owner)
+
+
+def test_a_caller_is_held_to_its_session_limit_and_others_are_not(monkeypatch, manager):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS_PER_CALLER", "2")
+    _new(manager, "alice")
+    _new(manager, "alice")
+    with pytest.raises(expose_api.SessionLimitError, match="alice"):
+        _new(manager, "alice")
+    _new(manager, "ci")
+    assert len(manager.sessions) == 3
+
+
+def test_the_server_is_held_to_its_total_limit(monkeypatch, manager):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS", "2")
+    _new(manager, "alice")
+    _new(manager, "ci")
+    with pytest.raises(expose_api.SessionLimitError):
+        _new(manager, "ci")
+
+
+def test_a_session_that_fails_to_open_gives_back_its_place(monkeypatch, manager):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS_PER_CALLER", "1")
+    with monkeypatch.context() as broken:
+        broken.setattr("optics_framework.common.session_manager.Session", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        with pytest.raises(RuntimeError):
+            _new(manager, "alice")
+    assert manager._pending == {}
+    _new(manager, "alice")
+
+
+def test_no_limit_is_set_by_default(manager):
+    for _ in range(3):
+        _new(manager, "alice")
+    assert len(manager.sessions) == 3
+
+
+def test_a_bad_limit_is_refused(monkeypatch):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS", "many")
+    with pytest.raises(ValueError, match="OPTICS_MAX_SESSIONS"):
+        expose_api.env_limit("OPTICS_MAX_SESSIONS")
+
+
+def test_the_start_route_answers_429_at_the_limit(monkeypatch, client, alices_session):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS_PER_CALLER", "1")
+    resp = client.post("/v1/sessions/start", json={}, headers=_auth("tok-alice"))
+    assert resp.status_code == 429
+    assert "alice" in resp.json()["detail"]
+    assert resp.headers["Retry-After"]
+
+
+def test_an_idle_session_is_ended_and_a_busy_one_is_not(manager):
+    idle, streamed, running, fresh = (manager.get_session(_new(manager, "alice")) for _ in range(4))
+    for s in (idle, streamed, running):
+        s.last_active = 0.0
+    streamed.streams = 1
+    asyncio.run(running.keyword_lock.acquire())
+
+    assert manager.reap_idle(ttl=60) == [idle.session_id]
+    assert set(manager.sessions) == {streamed.session_id, running.session_id, fresh.session_id}

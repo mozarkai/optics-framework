@@ -1,7 +1,8 @@
 import logging
 import uvicorn
 
-from optics_framework.common.http_guard import api_token, warn_if_exposed
+from optics_framework.common.http_guard import auth_enabled, warn_if_exposed
+from optics_framework.common.session_manager import ENV_MAX_SESSIONS, ENV_MAX_SESSIONS_PER_CALLER, ENV_SESSION_IDLE_TTL, env_limit
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.helper import updates
 
@@ -68,7 +69,10 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
     """
     # Apply Optics logging handlers to uvicorn so access/error logs match
     _apply_optics_logging_to_uvicorn()
-    if not api_token():
+    # Read the limits and the tokens now, so a typo stops the server here instead of failing its first requests.
+    for name in (ENV_MAX_SESSIONS, ENV_MAX_SESSIONS_PER_CALLER, ENV_SESSION_IDLE_TTL):
+        env_limit(name)
+    if not auth_enabled():
         warn_if_exposed("optics serve", host)
     updates.refresh_in_background("serve", then=internal_logger.warning)
 

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import uuid
 import inspect
 import asyncio
@@ -17,14 +18,16 @@ from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_manager import (
+    ENV_SESSION_IDLE_TTL, Session, SessionLimitError, SessionManager, env_limit,
+)
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards
+from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -43,12 +46,25 @@ from optics_framework.helper.version import VERSION
 session_manager = SessionManager()
 
 
+async def _end_idle_sessions(ttl: int) -> None:
+    """Free the devices of sessions nobody has used for ``ttl`` seconds, such as one a crashed CI job left behind."""
+    while True:
+        await asyncio.sleep(max(1.0, min(ttl / 2, 30.0)))
+        for session_id in await asyncio.to_thread(session_manager.reap_idle, ttl):
+            workspace_hashes.pop(session_id, None)
+            internal_logger.info("Ended session %s: idle for more than %ss", session_id, ttl)
+
+
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    ttl = env_limit(ENV_SESSION_IDLE_TTL)
+    reaper = asyncio.create_task(_end_idle_sessions(ttl)) if ttl else None
     try:
         yield
     finally:
+        if reaper:
+            reaper.cancel()
         await asyncio.to_thread(session_manager.terminate_all)
 
 
@@ -119,7 +135,7 @@ PARAM_FILTER_CONFIG = "filter_config"
 DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
-add_http_guards(app)
+add_http_guards(app, session_manager.get_session)
 
 
 class AppiumUpdateRequest(BaseModel):
@@ -581,6 +597,7 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     responses={
         400: {"description": "Invalid API data in session config"},
         404: {"description": "Session ended before the app launched"},
+        429: {"description": "The caller or the server is at its session limit"},
         500: {"description": "Session creation or app launch failed"},
     },
 )
@@ -629,6 +646,7 @@ async def create_session(config: SessionConfig):
             elements=elements,
             apis=apis,
             templates=templates,
+            owner=current_caller(),
         )
         launch: Optional[asyncio.Future] = None
         try:
@@ -656,6 +674,8 @@ async def create_session(config: SessionConfig):
         )
     except HTTPException:
         raise
+    except SessionLimitError as e:
+        raise HTTPException(status_code=429, detail=str(e), headers={"Retry-After": "5"}) from e
     except OpticsError as e:
         internal_logger.error(f"Failed to create session: {e}")
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
@@ -1288,7 +1308,7 @@ async def stream_events(session_id: str):
         internal_logger.error(f"Session not found for event streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     internal_logger.info(f"Starting event stream for session {session_id}")
-    return EventSourceResponse(event_generator(session))
+    return EventSourceResponse(_held(session, event_generator(session)))
 
 @app.get("/v1/sessions/{session_id}/workspace/stream", responses={404: {"description": SESSION_NOT_FOUND}})
 async def stream_workspace(
@@ -1310,7 +1330,7 @@ async def stream_workspace(
     interval_seconds = max(0.5, interval_ms / 1000.0)
 
     internal_logger.info(f"Starting workspace stream for session {session_id}, interval={interval_seconds}s, include_source={include_source}")
-    return EventSourceResponse(workspace_generator(session, interval_seconds, include_source, filter_config))
+    return EventSourceResponse(_held(session, workspace_generator(session, interval_seconds, include_source, filter_config)))
 
 @app.get("/v1/keywords", response_model=List[KeywordInfo])
 async def list_keywords():
@@ -1454,6 +1474,17 @@ async def workspace_generator(
             })}
             # Wait before retrying to avoid tight error loops
             await asyncio.sleep(interval_seconds)
+
+async def _held(session: Session, stream):
+    """Pass a stream through, keeping its session from counting as idle while someone is watching it."""
+    session.streams += 1
+    try:
+        async for item in stream:
+            yield item
+    finally:
+        session.streams -= 1
+        session.last_active = time.monotonic()
+
 
 async def event_generator(session: Session):
     """

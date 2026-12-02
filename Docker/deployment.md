@@ -41,6 +41,16 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
 
+To tell a team's callers apart, set `OPTICS_API_TOKENS` to comma-separated `name:token` pairs (for example `-e OPTICS_API_TOKENS=alice:$(openssl rand -hex 32),ci:$(openssl rand -hex 32)`). It works beside `OPTICS_API_TOKEN`, which stays a single caller named `default`. A malformed list stops the server at start-up instead of being skipped. Each session then belongs to the caller that started it: any other caller gets `404` for it on every `/v1/sessions/{id}/...` route, the same as for a session that does not exist.
+
+Optional limits, each off while unset or `0`:
+
+| Variable | Effect |
+|---|---|
+| `OPTICS_MAX_SESSIONS_PER_CALLER` | Most open sessions one caller may hold; one more gets `429` with `Retry-After`. Applies only when callers have tokens. |
+| `OPTICS_MAX_SESSIONS` | Most open sessions on the whole server; one more gets `429`. |
+| `OPTICS_SESSION_IDLE_TTL` | Seconds without a request after which a session is ended and its device freed. A session running a keyword or being streamed is never ended. |
+
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
 
