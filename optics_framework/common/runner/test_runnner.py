@@ -91,9 +91,7 @@ class Runner:
             execution_logger.error(reason)
 
     def _unknown_step_reason(self, name: str) -> str:
-        """Reason for a test case step that names no module."""
-        if "_".join(name.split()).lower() in self.keyword_map:
-            return f"'{name}' is a keyword, not a module: a test step runs a module, so put the keyword in one."
+        """Reason for a step that resolves to neither a module nor a keyword."""
         return f"'{name}' is not a keyword or a module.{suggest_keyword(name, self.keyword_map)}"
 
     def _hint_extra(self, status: EventStatus, reason: Optional[str]) -> dict[str, str]:
@@ -374,7 +372,15 @@ class TestRunner(Runner):
         raise ValueError(f"Module {module.name} not found in test_state")
 
     def _step_resolves(self, module_name: str) -> bool:
-        return self.modules is not None and self.modules.get_module_definition(module_name) is not None
+        definition = (
+            self.modules.get_module_definition(module_name)
+            if self.modules is not None
+            else None
+        )
+        if definition:
+            return True
+        func_name = "_".join(module_name.split()).lower()
+        return func_name in self.keyword_map
 
     def _update_status(
         self,

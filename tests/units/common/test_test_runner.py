@@ -13,11 +13,6 @@ RUNNING, PASS, FAIL, ERROR, NOT_RUN = (EventStatus.RUNNING, EventStatus.PASS, Ev
 SESSION = {"session_id": "s1"}
 TEST = {**SESSION, "kind": "test"}
 NOT_A_KEYWORD = {**SESSION, "hint": "Run 'optics list' to see the keywords."}
-UNRUNNABLE_STEPS = [
-    pytest.param("Bogus Step", "'Bogus Step' is not a keyword or a module.", id="an unknown name"),
-    pytest.param("Launch App", "'Launch App' is a keyword, not a module: a test step runs a module, so put the keyword in one.",
-                 id="a keyword"),
-]
 NOT_FOUND = {**SESSION, "hint": "Make sure that the screen shows the element when this step starts, or correct its locator."}
 
 
@@ -124,15 +119,12 @@ class TestRunAll:
             "Press Element", FAIL, "${missing} is not defined in the project's elements", "E0201",
             {**SESSION, "hint": "Add missing to an elements file, or correct the name."})
 
-    @pytest.mark.parametrize(("step", "message"), UNRUNNABLE_STEPS)
-    async def test_a_step_that_is_not_a_module(self, step, message):
-        launched = []
-        runner, events = setup({"T": [step]}, {}, {"launch_app": lambda: launched.append(True)})
+    async def test_a_step_that_is_not_a_keyword_or_a_module(self):
+        runner, events = setup({"T": ["Bogus Step"]}, {}, {"known": lambda: None})
         await runner.run_all()
-        assert launched == []
         assert events.records()[-2:] == [
-            record("module", step, FAIL, message, "E0402", NOT_A_KEYWORD),
-            record("test_case", "T", FAIL, message, "E0402", {**NOT_A_KEYWORD, **TEST}),
+            record("module", "Bogus Step", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", NOT_A_KEYWORD),
+            record("test_case", "T", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", {**NOT_A_KEYWORD, **TEST}),
         ]
 
     async def test_a_popup_that_stops_the_step(self):
@@ -190,13 +182,12 @@ class TestRunAll:
 
 
 class TestDryRunAll:
-    @pytest.mark.parametrize(("step", "message"), UNRUNNABLE_STEPS)
-    async def test_a_step_that_is_not_a_module(self, step, message):
-        runner, events = setup({"T": [step]}, {}, {"launch_app": lambda: None})
+    async def test_a_step_that_is_not_a_keyword_or_a_module(self):
+        runner, events = setup({"T": ["Bogus Step"]}, {}, {})
         await runner.dry_run_all()
         assert events.records() == [
             record("test_case", "T", RUNNING, extra=TEST),
-            record("module", step, RUNNING),
-            record("module", step, FAIL, message, "E0402", NOT_A_KEYWORD),
-            record("test_case", "T", FAIL, message, "E0402", {**NOT_A_KEYWORD, **TEST}),
+            record("module", "Bogus Step", RUNNING),
+            record("module", "Bogus Step", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", NOT_A_KEYWORD),
+            record("test_case", "T", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", {**NOT_A_KEYWORD, **TEST}),
         ]
