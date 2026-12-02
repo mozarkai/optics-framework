@@ -56,7 +56,7 @@ def allowed_hosts() -> list[str]:
 
 
 def _too_broad(pattern: str) -> bool:
-    # ponytail: two labels after the wildcard, so '*.co.uk' still passes; a public-suffix list if that matters
+    # Two labels after the wildcard, so '*.co.uk' still passes; that needs a public-suffix list.
     tail = _hostname(pattern).rsplit("*", 1)[-1] if "*" in pattern else "a.b"
     return len([label for label in tail.split(".") if label]) < 2
 
