@@ -42,7 +42,7 @@ class TestForce:
         args = _args(name, force=True)
 
         with pytest.raises(ValueError, match="current folder"):
-            create_project(args)
+            create_project(args, pick_template=False)
 
         assert (work / "notes.txt").read_text() == "mine"
 
