@@ -1,6 +1,7 @@
 import shutil
 import os
 import tempfile
+import time
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
@@ -72,7 +73,8 @@ class SessionHandler(ABC):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner: str = "") -> str:
         pass
 
     @abstractmethod
@@ -118,8 +120,12 @@ class Session:
                  elements: Optional[ElementData],
                  apis: Optional[ApiData],
                  templates: Optional[TemplateData] = None,
-                 error_definitions: Optional[ErrorDefinitions] = None):
+                 error_definitions: Optional[ErrorDefinitions] = None,
+                 owner: str = ""):
         self.session_id = session_id
+        self.owner: str = owner
+        self.created_at: float = time.monotonic()
+        self.last_used: float = self.created_at
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
@@ -184,10 +190,13 @@ class SessionManager(SessionHandler):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       owner: str = "") -> str:
         """Creates a new session with a unique ID."""
         session_id = str(uuid.uuid4())
-        self.sessions[session_id] = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+        self.sessions[session_id] = Session(
+            session_id, config, test_cases, modules, elements, apis, templates, error_definitions, owner=owner,
+        )
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
