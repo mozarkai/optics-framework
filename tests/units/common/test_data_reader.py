@@ -94,11 +94,6 @@ class TestYAMLDataReader:
             "fallback": ["//a", "//b"],
         }
 
-    def test_read_api_data_invalid_structure_raises(self, tmp_path):
-        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n    col1:\n      missing: required\n")
-        with pytest.raises(ValueError, match="Invalid API data structure"):
-            self.reader.read_api_data(path)
-
     def test_read_api_data_merges_into_existing(self, tmp_path):
         first = _write(
             tmp_path, "a.yaml",

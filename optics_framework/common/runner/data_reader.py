@@ -14,6 +14,7 @@ from optics_framework.common.models import (
     ApiDefinition,
     ExpectedResultDefinition,
     PopupRule,
+    parse_api_data,
     parse_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature
@@ -599,27 +600,21 @@ class YAMLDataReader(DataReader):
         :return: An ApiData object representing the merged API definitions.
         :rtype: ApiData
         """
-        data = self.read_file(file_path)
-        api_data_content = data.get("api", data)
-        try:
-            new_api_data = ApiData(**api_data_content)
+        new_api_data = parse_api_data(self.read_file(file_path), file_path)
+        internal_logger.debug(
+            f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
+        )
+        if existing_api_data:
             internal_logger.debug(
-                f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
+                f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
             )
-            if existing_api_data:
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
-                self._merge_global_defaults(existing_api_data, new_api_data)
-                self._merge_collections(existing_api_data, new_api_data)
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
-                return existing_api_data
-            return new_api_data
-        except Exception as e:
-            internal_logger.error(f"Error parsing API data from {file_path}: {e}")
-            raise ValueError(f"Invalid API data structure in {file_path}: {e}") from e
+            self._merge_global_defaults(existing_api_data, new_api_data)
+            self._merge_collections(existing_api_data, new_api_data)
+            internal_logger.debug(
+                f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
+            )
+            return existing_api_data
+        return new_api_data
 
     def _merge_global_defaults(
         self, existing_api_data: ApiData, new_api_data: ApiData

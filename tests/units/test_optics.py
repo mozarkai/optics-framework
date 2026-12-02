@@ -1,5 +1,6 @@
 """End-to-end smoke tests for the public ``Optics`` SDK facade."""
 import os
+import traceback
 
 import pytest
 import yaml
@@ -54,6 +55,27 @@ def test_api_token_and_otp_flow(mock_api_server, optics):
     optics.add_element("userId", optics.get_element_value("userId")[0])
     optics.invoke_api("mock.sendotp")
     assert optics.get_element_value("txnType")[0] == "GEN"
+
+
+@pytest.mark.parametrize("as_file", [False, True], ids=["dict", "file"])
+def test_add_api_refuses_a_field_the_format_does_not_have(optics, tmp_path, as_file):
+    api = _load_api_yaml_pointed_at("http://127.0.0.1:1")
+    token = api["api"]["collections"]["mock"]["apis"]["token"]
+    token["expected_result"]["expected_staus"] = token["expected_result"].pop("expected_status")
+    token["request"]["timeout"] = "s3cr3t-T0KEN"
+    if as_file:
+        path = tmp_path / "api.yaml"
+        path.write_text(yaml.safe_dump(api), encoding="utf-8")
+        api = str(path)
+    session = optics.session_manager.sessions[optics.session_id]
+    before = session.apis
+    with pytest.raises(OpticsError) as caught:
+        optics.add_api(api)
+    assert caught.value.code == Code.E0503
+    assert "api.collections.mock.apis.token.expected_result.expected_staus" in caught.value.message
+    assert "api.collections.mock.apis.token.request.timeout" in caught.value.message
+    assert "s3cr3t" not in "".join(traceback.format_exception(caught.value))
+    assert session.apis is before
 
 
 def test_date_evaluate_adds_day(optics):
