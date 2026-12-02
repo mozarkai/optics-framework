@@ -452,3 +452,47 @@ def merge_popup_rules(existing: List[PopupRule], new: List[PopupRule]) -> List[P
     replaced = {rule.name: rule for rule in new}
     kept = [replaced.pop(rule.name, rule) for rule in existing]
     return kept + list(replaced.values())
+
+
+class SessionStatus(str, Enum):
+    """Where a session's recipe sits. The live driver is not part of this."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DETACHED = "detached"
+    TERMINATED = "terminated"
+
+
+class DriverBinding(BaseModel):
+    """Which driver a session was opened with, and whether another process may resume it.
+
+    ``migratable`` stays false until that driver opts in. The recipe can still be stored.
+    """
+
+    driver_type: str = ""
+    endpoint: Optional[str] = None
+    reattach_handle: Optional[str] = None
+    capabilities: Dict[str, Any] = Field(default_factory=dict)
+    device_id: Optional[str] = None
+    migratable: bool = False
+
+
+class SessionState(BaseModel):
+    """The serializable recipe a new process can read. It does not hold the live driver."""
+
+    session_id: str
+    config: Dict[str, Any]
+    modules: Optional[ModuleData] = None
+    elements: Optional[ElementData] = None
+    apis: Optional[ApiData] = None
+    templates: Optional[TemplateData] = None
+    error_definitions: Optional[ErrorDefinitions] = None
+    inline_templates: Dict[str, str] = Field(default_factory=dict)
+    driver_binding: DriverBinding = Field(default_factory=DriverBinding)
+    status: SessionStatus = SessionStatus.CREATING
+    owner_instance_id: Optional[str] = None
+    lease_expires_at: Optional[float] = None
+    busy: bool = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: float
+    updated_at: float

@@ -1,18 +1,24 @@
 import shutil
 import os
 import tempfile
+import time
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.optics_builder import OpticsBuilder
-from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
+from optics_framework.common.models import (
+    ApiData, DriverBinding, ElementData, ErrorDefinitions, ModuleData, SessionState, SessionStatus,
+    TemplateData, TestCaseNode,
+)
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+
+_LEASE_TTL_S = 30.0
 
 
 def _to_dict_list(configs: list) -> list:
@@ -172,11 +178,91 @@ class Session:
         self.keyword_lock = asyncio.Lock()
 
 
-class SessionManager(SessionHandler):
-    """Manages sessions in memory for both local and hosted execution."""
+class SessionStore(ABC):
+    """Durable recipe for each session. Layer 1 ships only the in-memory store."""
 
-    def __init__(self):
+    @abstractmethod
+    def put_state(self, state: SessionState) -> None:
+        pass
+
+    @abstractmethod
+    def get_state(self, session_id: str) -> Optional[SessionState]:
+        pass
+
+    @abstractmethod
+    def delete_state(self, session_id: str) -> None:
+        pass
+
+    @abstractmethod
+    def list_states(self) -> list[SessionState]:
+        pass
+
+    @abstractmethod
+    def acquire_lease(self, session_id: str, instance_id: str, ttl: float) -> bool:
+        pass
+
+    @abstractmethod
+    def renew_lease(self, session_id: str, instance_id: str, ttl: float) -> bool:
+        pass
+
+    @abstractmethod
+    def release_lease(self, session_id: str, instance_id: str) -> None:
+        pass
+
+
+class InMemorySessionStore(SessionStore):
+    """Process-local recipes. A lease is always granted; a shared store can refuse one later."""
+
+    def __init__(self) -> None:
+        self._states: Dict[str, SessionState] = {}
+
+    def put_state(self, state: SessionState) -> None:
+        self._states[state.session_id] = state
+
+    def get_state(self, session_id: str) -> Optional[SessionState]:
+        return self._states.get(session_id)
+
+    def delete_state(self, session_id: str) -> None:
+        self._states.pop(session_id, None)
+
+    def list_states(self) -> list[SessionState]:
+        return list(self._states.values())
+
+    def acquire_lease(self, session_id: str, instance_id: str, ttl: float) -> bool:
+        state = self._states.get(session_id)
+        if state is None:
+            return False
+        now = time.time()
+        state.owner_instance_id = instance_id
+        state.lease_expires_at = now + ttl
+        state.updated_at = now
+        return True
+
+    def renew_lease(self, session_id: str, instance_id: str, ttl: float) -> bool:
+        state = self._states.get(session_id)
+        if state is None or (state.owner_instance_id not in (None, instance_id)):
+            return False
+        now = time.time()
+        state.owner_instance_id = instance_id
+        state.lease_expires_at = now + ttl
+        state.updated_at = now
+        return True
+
+    def release_lease(self, session_id: str, instance_id: str) -> None:
+        state = self._states.get(session_id)
+        if state is not None and state.owner_instance_id == instance_id:
+            state.owner_instance_id = None
+            state.lease_expires_at = None
+            state.updated_at = time.time()
+
+
+class SessionManager(SessionHandler):
+    """Live sessions in this process, plus the recipe other processes can read."""
+
+    def __init__(self, store: Optional[SessionStore] = None, instance_id: Optional[str] = None):
         self.sessions: Dict[str, Session] = {}
+        self.store = store if store is not None else InMemorySessionStore()
+        self.instance_id = instance_id or str(uuid.uuid4())
 
     def create_session(self, config: Config,
                        test_cases: Optional[TestCaseNode],
@@ -187,12 +273,37 @@ class SessionManager(SessionHandler):
                        error_definitions: Optional[ErrorDefinitions] = None) -> str:
         """Creates a new session with a unique ID."""
         session_id = str(uuid.uuid4())
-        self.sessions[session_id] = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
+        self.sessions[session_id] = _open_recorded(
+            self, session_id, config, test_cases, modules, elements, apis, templates, error_definitions,
+        )
         return session_id
 
     def get_session(self, session_id: str) -> Optional[Session]:
-        """Retrieves a session by ID, or None if not found."""
+        """The live session in this process, or None. Does not rebuild one."""
         return self.sessions.get(session_id)
+
+    def get_or_rehydrate(self, session_id: str) -> Optional[Session]:
+        """The live session, or a rebuilt one when the recipe has no driver to resume.
+
+        A driver that has not opted into migration stays on the process that opened it.
+        Rebuilding that recipe here would launch a second device session.
+        """
+        live = self.sessions.get(session_id)
+        if live is not None:
+            return live
+        state = self.store.get_state(session_id)
+        if state is None or state.status == SessionStatus.TERMINATED:
+            return None
+        if state.driver_binding.driver_type and not state.driver_binding.migratable:
+            return None
+        if not self.store.acquire_lease(session_id, self.instance_id, _LEASE_TTL_S):
+            return None
+        session = _session_from_state(session_id, state)
+        self.sessions[session_id] = session
+        state.status = SessionStatus.ACTIVE
+        state.updated_at = time.time()
+        self.store.put_state(state)
+        return session
 
     def terminate_session(self, session_id: str) -> None:
         """Terminates a session and cleans up resources."""
@@ -209,6 +320,8 @@ class SessionManager(SessionHandler):
             except Exception as e:
                 internal_logger.warning("Failed to close the element sources: %s", e)
             session.inline_templates.clear()
+        self.store.release_lease(session_id, self.instance_id)
+        self.store.delete_state(session_id)
         _release(session_id, getattr(session, "_session_dir", None))
 
     def terminate_all(self) -> None:
@@ -218,3 +331,86 @@ class SessionManager(SessionHandler):
                 self.terminate_session(session_id)
             except Exception as e:
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+
+
+def _copied(value: Any) -> Any:
+    if value is None:
+        return None
+    return type(value).model_validate(value.model_dump(mode="json"))
+
+
+def _driver_binding_from_config(config: Config) -> DriverBinding:
+    """The first enabled driver in the recipe. It is not migratable until that driver says so."""
+    for item in config.driver_sources:
+        for name, details in item.items():
+            if not getattr(details, "enabled", False):
+                continue
+            capabilities = dict(getattr(details, "capabilities", None) or {})
+            device = capabilities.get("udid") or capabilities.get("appium:udid")
+            return DriverBinding(
+                driver_type=name,
+                endpoint=getattr(details, "url", None),
+                capabilities=capabilities,
+                device_id=str(device) if device else None,
+            )
+    return DriverBinding()
+
+
+def _open_recorded(
+    manager: SessionManager,
+    session_id: str,
+    config: Config,
+    test_cases: Optional[TestCaseNode],
+    modules: Optional[ModuleData],
+    elements: Optional[ElementData],
+    apis: Optional[ApiData],
+    templates: Optional[TemplateData],
+    error_definitions: Optional[ErrorDefinitions],
+) -> Session:
+    now = time.time()
+    state = SessionState.model_construct(
+        session_id=session_id,
+        config=config.model_dump(mode="json"),
+        modules=modules,
+        elements=elements,
+        apis=apis,
+        templates=templates,
+        error_definitions=error_definitions,
+        inline_templates={},
+        driver_binding=_driver_binding_from_config(config),
+        status=SessionStatus.CREATING,
+        owner_instance_id=None,
+        lease_expires_at=None,
+        busy=False,
+        metadata={},
+        created_at=now,
+        updated_at=now,
+    )
+    manager.store.put_state(state)
+    try:
+        session = Session(
+            session_id, config, test_cases, modules, elements, apis, templates, error_definitions,
+        )
+    except BaseException:
+        manager.store.delete_state(session_id)
+        raise
+    # store_as writes into the session's element store after this returns.
+    state.elements = session.elements
+    manager.store.acquire_lease(session_id, manager.instance_id, _LEASE_TTL_S)
+    state.status = SessionStatus.ACTIVE
+    state.updated_at = time.time()
+    manager.store.put_state(state)
+    return session
+
+
+def _session_from_state(session_id: str, state: SessionState) -> Session:
+    return Session(
+        session_id,
+        Config.model_validate(state.config),
+        None,
+        _copied(state.modules),
+        _copied(state.elements),
+        _copied(state.apis),
+        _copied(state.templates),
+        _copied(state.error_definitions),
+    )

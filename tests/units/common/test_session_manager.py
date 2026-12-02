@@ -4,7 +4,8 @@ import pytest
 
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.session_manager import SessionManager
+from optics_framework.common.models import DriverBinding, ElementData, SessionState
+from optics_framework.common.session_manager import InMemorySessionStore, SessionManager
 
 
 def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch):
@@ -17,7 +18,38 @@ def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch
         manager.create_session(config, None, None, None, None)
     assert caught.value.code == Code.E0601
     assert list((tmp_path / "temp").iterdir()) == []
+    assert manager.store.list_states() == []
 
     session_id = manager.create_session(Config(execution_output_path=output), None, None, None, None)
     manager.terminate_session(session_id)
     assert sorted(path.name for path in (tmp_path / "output").glob("junit_output*.xml")) == ["junit_output.xml"]
+    assert manager.store.get_state(session_id) is None
+
+
+def test_another_manager_rebuilds_a_driverless_recipe_and_leaves_a_driver_where_it_is(tmp_path):
+    store = InMemorySessionStore()
+    origin = SessionManager(store)
+    elements = ElementData()
+    elements.add_element("login", "id:login")
+    config = Config(execution_output_path=str(tmp_path / "output"))
+    session_id = origin.create_session(config, None, None, elements, None)
+    origin.get_session(session_id).elements.store("balance", "42")
+    recipe = SessionState.model_validate(store.get_state(session_id).model_dump(mode="json"))
+    sticky = recipe.model_copy(deep=True)
+    sticky.driver_binding = DriverBinding(driver_type="appium", endpoint="http://127.0.0.1:4723")
+    origin.terminate_session(session_id)
+
+    store.put_state(recipe)
+    moved = SessionManager(store)
+    session = moved.get_or_rehydrate(session_id)
+    assert session is not None
+    assert (session.session_id, session.elements.get_first("login"), session.elements.get_first("balance"), session.driver) == (
+        session_id, "id:login", "42", None,
+    )
+    assert moved.get_session(session_id) is session
+    moved.terminate_session(session_id)
+
+    store.put_state(sticky)
+    assert SessionManager(store).get_or_rehydrate(session_id) is None
+    assert store.get_state(session_id).driver_binding.driver_type == "appium"
+    store.delete_state(session_id)

@@ -525,7 +525,7 @@ def _slot_secrets(sid: str, slot: _Slot) -> set[str]:
     """The secret values a session holds: its elements' and those its agent typed into secret fields."""
     recorder = slot.session.recorder
     typed = {value for name in recorder.secrets for value in recorder.elements.get(name, ())}
-    elements = getattr(expose_api.session_manager.get_session(sid), "elements", None)
+    elements = getattr(expose_api.session_manager.get_or_rehydrate(sid), "elements", None)
     return typed | (set(elements.secrets) if isinstance(elements, ElementData) else set())
 
 
@@ -700,7 +700,7 @@ async def _run(sid: str, keyword: str, params: dict[str, Value]) -> tuple[Any, s
 
 async def _new_slot(sid: str) -> _Slot:
     """The agent session over the optics session ``sid``; the coordinate gate is the run_keyword enum."""
-    session = expose_api.session_manager.get_session(sid)
+    session = expose_api.session_manager.get_or_rehydrate(sid)
     observer = await asyncio.to_thread(session.optics.build, ActionKeyword)
     catalog = keyword_catalog(_keyword_functions(), coordinates=True)
     drivers = session.driver.instances
@@ -1084,7 +1084,7 @@ async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup:
 
 async def _first_look(sid: str, head: list[str]) -> Any:
     """The new session's first screen read; a session that cannot list rows still starts and says what it lacks."""
-    optics = expose_api.session_manager.get_session(sid).optics
+    optics = expose_api.session_manager.get_or_rehydrate(sid).optics
     sources = optics.get_element_source().instances
     if not sources:
         return _reply([*head, "No screen source: position and key keywords run; observe and check need a camera."])
