@@ -972,13 +972,18 @@ class StrategyManager:
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
-        for strategy in self._locate_strategies(text_only):
+        strategies = self._locate_strategies(text_only)
+        for strategy_index, strategy in enumerate(strategies):
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 locate_result = self._try_strategy_locate(
                     strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
                 )
             except Exception as error:
+                if self._has_visual_capture_fallback(strategies, strategy_index, strategy, error):
+                    raise_if_session_dead(error)
+                    last_error = error
+                    continue
                 last_error, blind = self._remember_locate_error(
                     strategy, error, text_only, last_error, blind
                 )
@@ -989,6 +994,18 @@ class StrategyManager:
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    @staticmethod
+    def _has_visual_capture_fallback(
+        strategies: list[LocatorStrategy], index: int, strategy: LocatorStrategy, error: Exception
+    ) -> bool:
+        """Allow another configured visual source to try after a recoverable screenshot-capture failure."""
+        return (
+            isinstance(strategy, VisualGroundingStrategy)
+            and isinstance(error, OpticsError)
+            and error.code == Code.E0303
+            and any(isinstance(candidate, VisualGroundingStrategy) for candidate in strategies[index + 1:])
+        )
 
     @staticmethod
     def _remember_locate_error(
