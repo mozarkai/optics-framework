@@ -124,7 +124,11 @@ def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData
     signature = readable_signature(method)
     raw_names = {p.name for i, p in enumerate(signature.parameters.values()) if i in raw} if signature else set()
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
-    return args, {key: value if key in raw_names else resolve(value) for key, value in named.items()}
+    kwargs = {
+        key: value if key in raw_names else utils.unescape_var(method, resolve(value))
+        for key, value in named.items()
+    }
+    return args, kwargs
 
 
 def resolve_scalar_param(session: Any, param: str) -> str:

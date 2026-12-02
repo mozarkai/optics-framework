@@ -136,9 +136,18 @@ def substitute_inline(method: Any, params: list, elements: ElementStore) -> list
     return [substitute(p) if i in targets and whole_var_name(p) is None else p for i, p in enumerate(params)]
 
 
+def unescape_var(method: Any, value: Any, *, is_raw: bool = False) -> Any:
+    """Unescape ``$${name}`` to ``${name}`` unless ``method`` handles its own vars or the param is raw."""
+    if is_raw or getattr(method, "_substitutes_own_vars", False):
+        return value
+    return value.replace("$${", "${") if isinstance(value, str) else value
+
+
 def unescape_vars(method: Any, params: list) -> list:
-    targets = _inline_targets(method, params)
-    return [p.replace("$${", "${") if i in targets else p for i, p in enumerate(params)]
+    if getattr(method, "_substitutes_own_vars", False):
+        return list(params)
+    raw = raw_param_indices(method)
+    return [unescape_var(method, p, is_raw=i in raw) for i, p in enumerate(params)]
 
 
 def split_store_as(params: list) -> tuple[list, str | None]:
