@@ -295,7 +295,10 @@ class ActionKeyword:
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
+            self.element_source,
+            self.text_detection,
+            self.image_detection,
+            locate_mode=getattr(builder.session_config, "locate_mode", "ordered"),
         )
         session_config = builder.session_config
         self._config = session_config

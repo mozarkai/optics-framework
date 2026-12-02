@@ -1,8 +1,10 @@
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 import inspect
+import queue
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
@@ -796,6 +798,7 @@ class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
         annotate_assertions: bool = True,
+        locate_mode: str = "ordered",
     ):
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
@@ -803,6 +806,7 @@ class StrategyManager:
         self.element_source = element_source
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
+        self.locate_mode = locate_mode
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
         self.screenshot_factory = ScreenshotFactory()
         self.pagesource_factory = PagesourceFactory()
@@ -949,10 +953,29 @@ class StrategyManager:
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
 
+        strategies = self._locate_strategies(text_only)
+        if self.locate_mode == "race":
+            lanes = self._race_lanes(strategies, element_type)
+            if lanes is not None:
+                yield from self._locate_race(
+                    lanes, element, effective_element, element_type, text_only,
+                    use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+                )
+                return
+
+        yield from self._locate_ordered(
+            strategies, element, effective_element, element_type, text_only,
+            use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index,
+        )
+
+    def _locate_ordered(
+        self, strategies: list, element: str, effective_element: str, element_type: str,
+        text_only: bool, use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
+    ) -> Generator[LocateResult, None, None]:
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
-        for strategy in self._locate_strategies(text_only):
+        for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 locate_result = self._try_strategy_locate(
@@ -971,6 +994,132 @@ class StrategyManager:
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    def _race_lanes(self, strategies: list, element_type: str) -> list[list[tuple[int, Any]]] | None:
+        """Group able strategies into concurrent lanes, or return None to fall back to ordered mode."""
+        able = [
+            (idx, s) for idx, s in enumerate(strategies)
+            if s.supports(element_type, s.element_source)
+        ]
+        if len(able) <= 1:
+            return None
+        if any(getattr(s.element_source, "LOOKUP_MOVES_SCREEN", False) for _, s in able):
+            return None
+
+        lanes: list[list[tuple[int, Any]]] = []
+        native_lanes: dict[int, list[tuple[int, Any]]] = {}
+        for idx, strategy in able:
+            if _is_vision(strategy):
+                lanes.append([(idx, strategy)])
+            else:
+                driver_key = id(getattr(strategy.element_source, "driver", strategy.element_source))
+                if driver_key not in native_lanes:
+                    native_lanes[driver_key] = []
+                    lanes.append(native_lanes[driver_key])
+                native_lanes[driver_key].append((idx, strategy))
+
+        return lanes if len(lanes) > 1 else None
+
+    def _locate_race(
+        self, lanes: list[list[tuple[int, Any]]], element: str, effective_element: str,
+        element_type: str, text_only: bool, use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
+    ) -> Generator[LocateResult, None, None]:
+        out_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def _run_lane(lane: list[tuple[int, Any]]) -> None:
+            try:
+                for prio, strategy in lane:
+                    execution_logger.debug(
+                        f"Trying strategy (race): {type(strategy).__name__} for element: {effective_element}"
+                    )
+                    try:
+                        res = self._try_strategy_locate(
+                            strategy, effective_element, element_type, use_aoi,
+                            aoi_x, aoi_y, aoi_width, aoi_height, index,
+                        )
+                    except Exception as exc:
+                        out_q.put(("error", (prio, strategy, exc)))
+                        try:
+                            raise_if_session_dead(exc)
+                        except OpticsError:
+                            return
+                        continue
+                    if res is not None:
+                        out_q.put(("result", (prio, strategy, res)))
+            finally:
+                out_q.put(("done", None))
+
+        executor = ThreadPoolExecutor(max_workers=len(lanes))
+        try:
+            for lane in lanes:
+                ctx = copy_context()
+                executor.submit(ctx.run, _run_lane, lane)
+
+            remaining_lanes = len(lanes)
+            winner_prio: int | None = None
+            pending_results: dict[int, tuple[Any, LocateResult]] = {}
+            errors_by_prio: dict[int, tuple[Any, Exception]] = {}
+
+            # Phase 1: yield the first winning result as soon as it arrives.
+            while remaining_lanes > 0 and winner_prio is None:
+                kind, payload = out_q.get()
+                if kind == "done":
+                    remaining_lanes -= 1
+                elif kind == "error":
+                    prio, strategy, exc = payload
+                    raise_if_session_dead(exc)
+                    errors_by_prio[prio] = (strategy, exc)
+                elif kind == "result":
+                    prio, strategy, res = payload
+                    winner_prio = prio
+                    yield res
+
+            if winner_prio is None:
+                last_error: Exception | None = None
+                blind: Exception | None = None
+                for prio in sorted(errors_by_prio):
+                    strategy, exc = errors_by_prio[prio]
+                    if text_only or not _is_unconfigured_ocr(strategy):
+                        last_error = exc
+                    blind = exc if _is_blind(exc) else blind
+                hint = self._ocr_not_tried_hint(element_type, text_only)
+                raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+            # Phase 2: caller's act on the winner failed; drain remaining lanes and yield in priority order.
+            while remaining_lanes > 0:
+                kind, payload = out_q.get()
+                if kind == "done":
+                    remaining_lanes -= 1
+                elif kind == "error":
+                    prio, strategy, exc = payload
+                    raise_if_session_dead(exc)
+                    errors_by_prio[prio] = (strategy, exc)
+                elif kind == "result":
+                    prio, strategy, res = payload
+                    if prio != winner_prio:
+                        pending_results[prio] = (strategy, res)
+
+            for prio in sorted(pending_results):
+                strategy, res = pending_results[prio]
+                if _is_vision(strategy):
+                    # Re-read a fresh frame in case the failed act changed the screen.
+                    held = _held_frames.get()
+                    if held is not None:
+                        held.pop(id(strategy.element_source), None)
+                    try:
+                        fresh = self._try_strategy_locate(
+                            strategy, effective_element, element_type, use_aoi,
+                            aoi_x, aoi_y, aoi_width, aoi_height, index,
+                        )
+                    except Exception as exc:
+                        raise_if_session_dead(exc)
+                        continue
+                    if fresh is not None:
+                        yield fresh
+                else:
+                    yield res
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""

@@ -55,6 +55,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     REQUIRED_DRIVER_TYPE = "appium"
     SUPPLEMENTS_SCREEN_ELEMENTS = True
+    LOOKUP_MOVES_SCREEN = True
 
     def __init__(self, driver: Any = None):
         self.driver = driver
