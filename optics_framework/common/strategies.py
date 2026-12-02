@@ -1434,7 +1434,7 @@ def _still_shown(ocr: "TextDetectionStrategy", hit: ScreenHit) -> bool:
     """Whether a new capture still shows ``hit``'s box as it was read."""
     try:
         frame = ocr.element_source.capture()
-    except Exception as e:
-        raise_if_session_dead(e)
+    # A failed capture is no verdict on the session: the ladder's own read that follows gives that.
+    except Exception:  # noqa: BLE001
         return False
     return region_unchanged(hit.frame, frame, hit.box)

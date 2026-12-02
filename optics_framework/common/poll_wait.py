@@ -34,3 +34,22 @@ def give_up(interval: float, deadline: float) -> bool:
         time.sleep(interval)
         return False
     return waiter(min(interval, left), left)
+
+
+class Looks:
+    """The pauses of one web lookup. When a screen read ends the wait early, the page gets one more look, so a page
+    element that appeared while OCR was reading still wins over the read."""
+
+    def __init__(self, interval: float, deadline: float):
+        self._interval, self._deadline, self._last = interval, deadline, False
+
+    def over(self) -> bool:
+        """After a look that missed: True when the lookup should return nothing."""
+        if self._last:
+            return True
+        if not give_up(self._interval, self._deadline):
+            return False
+        if time.monotonic() >= self._deadline:
+            return True
+        self._last = True
+        return False
