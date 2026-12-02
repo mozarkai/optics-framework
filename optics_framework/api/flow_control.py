@@ -1173,15 +1173,22 @@ class FlowControl:
 
     # A value the server chooses must be this long to be masked everywhere, so "Bearer" or "true" under a secret-looking key stays readable.
     LEARNED_SECRET_MIN_LENGTH = 8
+    AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
 
     @staticmethod
     def _secret_texts(value: Any, secret: bool = False) -> set[str]:
-        """Each text in ``value`` under a secret-looking name, or under a parent with one. A number stays out: masking ``3600`` everywhere would hide too much."""
+        """Each text in ``value`` under a secret-looking name, or under a parent with one. A number stays out: masking ``3600`` everywhere would hide too much.
+
+        For ``Bearer <token>`` and the like, the credential counts on its own too, since a response may hand it back alone.
+        """
         if isinstance(value, dict):
             return {text for key, item in value.items() for text in FlowControl._secret_texts(item, secret or is_secret_name(str(key)))}
         if isinstance(value, list):
             return {text for item in value for text in FlowControl._secret_texts(item, secret)}
-        return {value} if secret and isinstance(value, str) else set()
+        if not (secret and isinstance(value, str)):
+            return set()
+        scheme, _, credential = value.partition(" ")
+        return {value, credential.strip()} if scheme.lower() in FlowControl.AUTH_SCHEMES and credential.strip() else {value}
 
     @staticmethod
     def _sent_secrets(headers: dict, body: Any) -> set[str]:
@@ -1196,8 +1203,11 @@ class FlowControl:
         drops a cookie it refuses (a ``Domain`` that does not match) while its header still reaches the logs.
         """
         body = self._response_body(response)
-        if isinstance(body, str) and "x-www-form-urlencoded" in response.headers.get("Content-Type", ""):
-            body = dict(parse_qsl(body))
+        if isinstance(body, str) and "x-www-form-urlencoded" in response.headers.get("Content-Type", "").lower():
+            fields: dict[str, list[str]] = {}
+            for name, value in parse_qsl(body):
+                fields.setdefault(name, []).append(value)
+            body = fields
         cookies = set()
         for answer in (*getattr(response, "history", ()), response):
             raw = getattr(getattr(answer, "raw", None), "headers", None)
@@ -1342,8 +1352,9 @@ class FlowControl:
             # A token is logged as it is stored; hold those lines until it is a known secret.
             with holding_logs_for_secret(element_name):
                 self._extract_and_store_single_value(response_data, element_name, path)
-                for value in elements.get_element(element_name) or ():
-                    register_secret(elements.secrets, element_name, value)
+                # The server chose the value, so the rules for what a response holds apply, to each text in it.
+                learned = self._secret_texts(elements.get_element(element_name) or [], is_secret_name(element_name))
+                self._remember_secrets(learned, self.LEARNED_SECRET_MIN_LENGTH)
 
     def _extract_and_store_single_value(self, response_data, element_name: str, path: str):
         """Extracts a single value and stores it in session elements."""

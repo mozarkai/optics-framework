@@ -13,8 +13,11 @@ JWT = "the-json-web-token"
 COOKIE = "the-session-cookie"
 REFUSED_COOKIE = "sid-from-another-domain"
 FORM_TOKEN = "the-form-encoded-token"
+FIRST_FORM_TOKEN = "the-first-of-two-tokens"
 CLIENT_SECRET = "cs-written-in-the-file"
-SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, FORM_TOKEN, CLIENT_SECRET)
+BEARER = "the-bearer-in-the-file"
+NESTED = "the-nested-refresh-value"
+SECRETS = (PASSWORD, API_KEY, TOKEN, JWT, COOKIE, REFUSED_COOKIE, FORM_TOKEN, FIRST_FORM_TOKEN, CLIENT_SECRET, BEARER, NESTED)
 
 _CONFIG = """\
 driver_sources:
@@ -50,12 +53,15 @@ class _Backend(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.received.append((self.path, dict(self.headers), body))
-        answer = {"grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"jwt": JWT}, "user": {"id": 7}}
+        answer = {
+            "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"jwt": JWT}, "user": {"id": 7},
+            "seen": BEARER, "renewal": {"value": NESTED},
+        }
         self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com"))
 
     def do_GET(self):
         self.server.received.append((self.path, dict(self.headers), {}))
-        self._reply(f"access_token={FORM_TOKEN}&scope=repo", "application/x-www-form-urlencoded")
+        self._reply(f"access_token={FIRST_FORM_TOKEN}&access_token={FORM_TOKEN}&scope=repo", "Application/X-WWW-Form-Urlencoded")
 
     def log_message(self, *args):
         pass
@@ -75,8 +81,15 @@ def _project(tmp_path, port: int) -> None:
         "login": {
             "name": "Sign in",
             "endpoint": "/login",
-            "request": {"method": "POST", "headers": {"X-Api-Key": API_KEY}, "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET}},
-            "expected_result": {"expected_status": 200, "extract": {"access_token": "$.grant"}},
+            "request": {
+                "method": "POST",
+                "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}"},
+                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET},
+            },
+            "expected_result": {
+                "expected_status": 200,
+                "extract": {"access_token": "$.grant", "refresh_token": "$.renewal", "remember_token": "$.remember"},
+            },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
     }
@@ -100,7 +113,8 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert run_project(str(tmp_path), use_printer=False) is True
 
     (login_path, login_headers, login_body), (oauth_path, oauth_headers, _) = backend.received
-    assert (login_path, login_headers["X-Api-Key"], login_body) == ("/login", API_KEY, {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET})
+    assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
+        "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
     written = {
