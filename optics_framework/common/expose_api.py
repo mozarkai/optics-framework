@@ -37,6 +37,7 @@ from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64,
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
+from optics_framework.helper.builder_api import builder_workspace, create_builder_router
 from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
@@ -120,6 +121,7 @@ DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
 add_http_guards(app)
+app.include_router(create_builder_router(session_manager.get_session, lambda: server_reads_allowed))
 
 
 class AppiumUpdateRequest(BaseModel):
@@ -1533,5 +1535,6 @@ async def delete_session(session_id: str):
         internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
     session_manager.terminate_session(session_id)
     workspace_hashes.pop(session_id, None)
+    builder_workspace.drop(session_id)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
