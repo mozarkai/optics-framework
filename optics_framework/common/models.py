@@ -348,20 +348,16 @@ class ErrorDefinitions(BaseModel):
 class PopupDetect(BaseModel):
     """What a popup looks like. Every key given must match the screen."""
     text_contains: List[str] = Field(default_factory=list)
-    buttons: List[str] = Field(default_factory=list)
-    app_id: Optional[str] = None
     resource_id: Optional[str] = None
     xpath: Optional[str] = None
 
     @model_validator(mode="after")
     def _needs_a_key(self) -> "PopupDetect":
         self.text_contains = [t.strip() for t in self.text_contains if t.strip()]
-        self.buttons = [t.strip() for t in self.buttons if t.strip()]
-        self.app_id = (self.app_id or "").strip() or None
         self.resource_id = (self.resource_id or "").strip() or None
         self.xpath = (self.xpath or "").strip() or None
-        if not (self.text_contains or self.buttons or self.resource_id or self.xpath):
-            raise ValueError("detect needs text_contains, buttons, resource_id or xpath")
+        if not (self.text_contains or self.resource_id or self.xpath):
+            raise ValueError("detect needs text_contains, resource_id or xpath")
         if self.xpath:
             try:
                 etree.XPath(self.xpath)

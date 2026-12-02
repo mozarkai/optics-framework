@@ -386,8 +386,6 @@ class TextDetectionStrategy(LocatorStrategy):
                 "text": text.strip(), "bounds": {"x1": int(x1), "y1": int(y1), "x2": int(x2), "y2": int(y2)}, "act": ["tap"],
                 "extra": {"class": OCR_TEXT_CLASS}, "ocr": True, "ocr_index": index,
             })
-        if results and not rows:
-            raise OpticsError(Code.E0202, message="OCR returned no usable screen text")
         return rows
 
     def _strict(self) -> bool:

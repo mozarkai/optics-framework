@@ -36,7 +36,10 @@ def _whole_label(rows: list[tuple], label: str, match: TextMatch) -> bool:
 class OCRPopupScreen(BlankScreen):
     """One OCR read. None is unreadable; an empty list is a successful read with no text."""
 
-    def __init__(self, rows: list[dict] | None, width: int, height: int):
+    def __init__(self, rows: list[dict] | None, width: int, height: int, *, platform: str | None = None,
+                 strict_element_match: bool = False):
+        self.platform = platform
+        self._strict_element_match = strict_element_match
         self.readable = rows is not None
         self.raw = json.dumps(rows, ensure_ascii=False) if rows is not None else ""
         self.missed = ""
@@ -57,7 +60,7 @@ class OCRPopupScreen(BlankScreen):
         if not self.readable:
             return None
         for key, value in detect.model_dump().items():
-            if value and key not in ("text_contains", "buttons"):
+            if value and key != "text_contains":
                 self.missed = key
                 return None
         found = []
@@ -66,18 +69,13 @@ class OCRPopupScreen(BlankScreen):
                 self.missed = "text_contains"
                 return None
             found.append("text_contains")
-        if detect.buttons:
-            if not all(find_text(self._detections, button, strict=True) for button in detect.buttons):
-                self.missed = "buttons"
-                return None
-            found.append("buttons")
         return found or None
 
     def point_of(self, target: str) -> tuple[int, int] | None:
         text, text_only = utils.parse_text_only_prefix(target)
         if not text_only and utils.determine_element_type(text) != "Text":
             return None
-        matches = find_text(self._detections, utils.without_prefix(text, "text="), strict=True)
+        matches = find_text(self._detections, utils.without_prefix(text, "text="), strict=self._strict_element_match)
         return matches[0].center if matches else None
 
     def _banner(self) -> list[tuple]:

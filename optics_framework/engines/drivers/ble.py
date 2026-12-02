@@ -531,7 +531,8 @@ class BLEDriver(DriverInterface):
         if self._read_screen is None:
             return BlankScreen()
         frame = self.capabilities.frame
-        return OCRPopupScreen(self._read(), frame.width, frame.height)
+        return OCRPopupScreen(self._read(), frame.width, frame.height, platform=self.capabilities.platform,
+                              strict_element_match=self.event_sdk.config_handler.config.strict_element_match)
 
     def _open_app(self, app_name: str | None, event_name: str | None) -> None:
         name = (app_name or "").strip()

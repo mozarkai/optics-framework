@@ -14,7 +14,7 @@ from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import PopupGuard, PopupIO, PopupRun, Verdict
-from optics_framework.common.strategies import one_capture_per_source
+from optics_framework.common.strategies import StrategyManager, TextDetectionStrategy, one_capture_per_source
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.engines.drivers import ble
 from tests.units.fakes import FakeTime, PhoneCamera, given
@@ -56,8 +56,8 @@ def rig(monkeypatch):
     dongle = Mock(identity="test dongle")
     monkeypatch.setattr(ble.airhand, "Dongle", lambda *a, **kw: dongle)
 
-    def build(*scenes, rules=()):
-        config = Config(save_captures=False, popup_rules=list(rules))
+    def build(*scenes, rules=(), strict_element_match=False):
+        config = Config(save_captures=False, popup_rules=list(rules), strict_element_match=strict_element_match)
         events = EventSDK(ConfigHandler(config))
         driver = ble.BLEDriver({"capabilities": {"platform": "android", "brightness": None,
                                                 "frame": {"width": 500, "height": 1000}}}, event_sdk=events)
@@ -73,11 +73,8 @@ def rig(monkeypatch):
 
 @pytest.mark.parametrize(("detect", "matched"), [
     ({"text_contains": ["not here", "NEW MESSAGE"]}, ["text_contains"]),
-    ({"buttons": ["Dismiss"]}, ["buttons"]),
-    ({"text_contains": ["New message"], "buttons": ["Dismiss"]}, ["text_contains", "buttons"]),
-    ({"text_contains": ["New message"], "buttons": ["Accept"]}, None),
-    ({"buttons": ["Dismiss", "Accept"]}, None),
-    ({"text_contains": ["New message"], "app_id": "com.example.app"}, None),
+    ({"text_contains": ["not here"]}, None),
+    ({"text_contains": ["New message"], "resource_id": "dismiss"}, None),
     ({"resource_id": "dismiss"}, None),
     ({"xpath": "//button"}, None),
 ])
@@ -138,7 +135,7 @@ def test_only_a_separated_top_banner_is_an_unknown_popup(rig, rows, unknown):
     ([BANNER, BODY], Verdict.HANDLED, 3),
     ([ValueError("OCR unavailable"), BODY], Verdict.HANDLED, 3),
     ([ValueError("OCR unavailable")], Verdict.STOP, 2),
-    ([[text("Dismiss", 300, 100, confidence=0.05)]], Verdict.STOP, 2),
+    ([[text("Dismiss", 300, 100, confidence=0.05)]], Verdict.HANDLED, 2),
     ([[text("Dismiss", 480, 100)]], Verdict.STOP, 2),
     ([[]], Verdict.HANDLED, 2),
 ])
@@ -184,3 +181,27 @@ def test_losing_the_camera_screen_is_not_a_confirmed_dismissal(rig):
     with pytest.raises(OpticsError) as lost:
         popup.before_step()
     assert lost.value.code == Code.E0305
+
+
+def test_ble_popup_events_include_configured_platform(rig):
+    popup, run = guard(rig(BANNER, BODY), DISMISS)
+    assert popup.before_step().verdict == Verdict.HANDLED
+    assert run.events[-1]["platform"] == "android"
+
+
+@pytest.mark.parametrize(("strict", "point"), [(False, (375, 110)), (True, None)])
+def test_ble_popup_targets_follow_strict_setting(rig, strict, point):
+    device = rig([text("Dismissx", 300, 100)], strict_element_match=strict)
+    assert device.driver.popup_screen(None).point_of("Dismiss") == point
+
+
+@pytest.mark.parametrize("rows", [[text("icon", 100, 100, confidence=0.05)], ValueError("OCR failed")])
+def test_screen_rows_filter_noise_but_propagate_real_ocr_errors(rig, rows):
+    device = rig(rows)
+    screen = StrategyManager(device.builder.get_element_source(), device.builder.get_text_detection(), None)
+    if isinstance(rows, ValueError):
+        ocr = TextDetectionStrategy(device.camera, device.builder.get_text_detection(), screen)
+        with pytest.raises(ValueError, match="OCR failed"):
+            ocr.screen_elements()
+    else:
+        assert screen.get_interactive_elements() == []

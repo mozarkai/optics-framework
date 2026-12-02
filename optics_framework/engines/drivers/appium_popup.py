@@ -156,30 +156,10 @@ class AppiumScreen:
                 or any(" ".join((node.get(a) or "").split()).casefold() == wanted for a in MOBILE_TEXT_ATTRS)
             )
 
-    def _match_app_and_buttons(self, detect: PopupDetect) -> Optional[List[str]]:
-        found: List[str] = []
-        if detect.app_id:
-            if detect.app_id != self.app_id:
-                self.missed = "app_id"
-                return None
-            found.append("app_id")
-        if detect.buttons:
-            labels = {text.casefold() for text in self._texts(
-                n for n in self.nodes if n.tag.endswith("Button")
-                and not any(n.get(attr) == "false" for attr in ("visible", "displayed"))
-            )}
-            if not all(" ".join(button.split()).casefold() in labels for button in detect.buttons):
-                self.missed = "buttons"
-                return None
-            found.append("buttons")
-        return found
-
     def matches(self, detect: PopupDetect) -> Optional[List[str]]:
         """The detect keys that matched when every one given did, else None; ``missed`` names the key that did not."""
+        found: List[str] = []
         self.missed = ""
-        found = self._match_app_and_buttons(detect)
-        if found is None:
-            return None
         if detect.text_contains:
             lowered = self.text.lower()
             if not any(t.lower() in lowered for t in detect.text_contains):

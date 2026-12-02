@@ -139,11 +139,6 @@ class TestMatches:
         pytest.param({"text_contains": ["RATE us"]}, ["text_contains"], "", id="text in other case"),
         pytest.param({"text_contains": ["nothing", "rate"]}, ["text_contains"], "", id="one of several texts"),
         pytest.param({"text_contains": ["nothing"]}, None, "text_contains", id="text not on the screen"),
-        pytest.param({"buttons": ["Maybe Later", "Rate Now"]}, ["buttons"], "", id="every button"),
-        pytest.param({"buttons": ["Maybe Later", "Missing"]}, None, "buttons", id="one missing button"),
-        pytest.param({"buttons": ["Rate Us"]}, None, "buttons", id="a title is not a button"),
-        pytest.param({"text_contains": ["Rate Us"], "app_id": "in.app"}, ["app_id", "text_contains"], "", id="the right app"),
-        pytest.param({"text_contains": ["Rate Us"], "app_id": "another.app"}, None, "app_id", id="another app"),
         pytest.param({"resource_id": "android:id/alertTitle"}, ["resource_id"], "", id="a resource-id"),
         pytest.param({"resource_id": "in.app:id/other"}, None, "resource_id", id="a resource-id not on the screen"),
         pytest.param({"xpath": "//android.widget.Button[@text='Rate Now']"}, ["xpath"], "", id="an XPath"),
@@ -156,15 +151,6 @@ class TestMatches:
         screen = AppiumScreen(RATE_US)
         assert screen.matches(PopupDetect(**detect)) == matched
         assert screen.missed == missed
-
-    @pytest.mark.parametrize(("attribute", "shown"), [("visible", False), ("displayed", False), ("enabled", True)])
-    @pytest.mark.parametrize("tag", [BUTTON, "XCUIElementTypeButton"])
-    def test_buttons_require_visibility_but_can_be_disabled(self, tag, attribute, shown):
-        button = node(tag, label="Dismiss", **{attribute: "false"})
-        source = android(button) if tag == BUTTON else f"<AppiumAUT>{button}</AppiumAUT>"
-        screen = AppiumScreen(source)
-        assert screen.matches(PopupDetect(buttons=["Dismiss"])) == (["buttons"] if shown else None)
-        assert screen.missed == ("" if shown else "buttons")
 
     def test_matches_an_xpath_on_no_page_source(self):
         screen = AppiumScreen(None)
