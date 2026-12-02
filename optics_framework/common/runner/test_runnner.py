@@ -679,7 +679,7 @@ class TestRunner(Runner):
             return
         try:
             with open(os.path.join(output_dir, "failed_steps_elements.json"), "w", encoding="utf-8") as f:
-                f.write("[\n" + ",\n".join(self._failed_steps_elements) + "\n]\n")
+                f.write(mask_secrets("[\n" + ",\n".join(self._failed_steps_elements) + "\n]\n"))
         except OSError as e:
             internal_logger.warning("failed_steps_elements.json not written: %s", e)
 
