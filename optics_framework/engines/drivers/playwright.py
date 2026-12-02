@@ -676,6 +676,30 @@ class Playwright(DriverInterface):
             timeout_s=self._call_budget_s(timeout_s * (int(repeat) + 1)),
         )
 
+    def long_press_element(self, element: str, duration: int = 1000, event_name=None):
+        duration = int(duration)
+        timeout_s = self.element_timeout_s()
+        self.run(
+            self._long_press_element_async(element, duration / 1000, timeout_s, event_name),
+            timeout_s=self._call_budget_s(timeout_s + duration / 1000),
+        )
+
+    async def _long_press_element_async(self, element, duration_s, timeout_s, event_name):
+        locator = self._as_locator(element)
+        # hover waits for the target to be visible, stable and uncovered, then puts the pointer on it.
+        await locator.hover(timeout=timeout_s * 1000)
+        await self._hold(duration_s)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _hold(self, duration_s):
+        """Keep the pointer down for ``duration_s``; the release is sent even when the wait is cancelled."""
+        await self.page.mouse.down()
+        try:
+            await asyncio.sleep(duration_s)
+        finally:
+            await self.page.mouse.up()
+
     def select_option(self, element: Any, option: str, event_name: Optional[str] = None) -> bool:
         return self.run(
             self._select_option_async(element, option, event_name),
@@ -815,6 +839,19 @@ class Playwright(DriverInterface):
 
     def press_coordinates(self, x: int, y: int, event_name=None):
         self.run(self._press_at(x, y))
+
+    def long_press_coordinates(self, x: int, y: int, duration: int = 1000, event_name=None):
+        duration = int(duration)
+        self.run(
+            self._long_press_at(x, y, duration / 1000, event_name),
+            timeout_s=self._call_budget_s(duration / 1000),
+        )
+
+    async def _long_press_at(self, x, y, duration_s, event_name):
+        await self.page.mouse.move(x, y)
+        await self._hold(duration_s)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     def press_percentage_coordinates(self, px, py, repeat=1, event_name=None):
         self.run(self._press_percentage_async(px, py, repeat))

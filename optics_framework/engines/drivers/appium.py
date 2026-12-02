@@ -1914,6 +1914,49 @@ class Appium(DriverInterface):
             internal_logger.debug("Clicked on element: %s at %s", element, timestamp)
 
     @supported_on(*POINTER)
+    def long_press_element(self, element: Any, duration: int, event_name: Optional[str] = None) -> None:
+        target = self._press_target(element)
+        if not self._is_desktop():
+            rect = target.rect
+            self.long_press_coordinates(
+                int(rect["x"] + rect["width"] / 2), int(rect["y"] + rect["height"] / 2),
+                duration, event_name=event_name,
+            )
+            return
+        driver = self._require_driver()
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            ActionChains(driver).click_and_hold(target).pause(duration / 1000).release().perform()
+        except WebDriverException as e:
+            raise OpticsError(Code.E0401, message=f"Failed to long press the element for {duration} ms", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug("Long pressed element: %s for %s ms", element, duration)
+
+    @supported_on(*POINTER)
+    def long_press_coordinates(self, coor_x: int, coor_y: int, duration: int, event_name: Optional[str] = None) -> None:
+        driver = self._require_driver()
+        x, y = int(coor_x), int(coor_y)
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            if self._is_desktop():
+                actions = ActionChains(driver)
+                actions.w3c_actions = ActionBuilder(driver, mouse=PointerInput(interaction.POINTER_MOUSE, "mouse"))
+                pointer = actions.w3c_actions.pointer_action
+                pointer.move_to_location(x, y)
+                pointer.pointer_down()
+                pointer.pause(duration / 1000)
+                pointer.pointer_up()
+                actions.perform()
+            else:
+                driver.tap([(x, y)], int(duration))
+        except WebDriverException as e:
+            raise OpticsError(Code.E0401, message=f"Failed to long press at ({x}, {y}) for {duration} ms", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        internal_logger.debug("Long pressed at (%s, %s) for %s ms", x, y, duration)
+
+    @supported_on(*POINTER)
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
         """
         Press an element by absolute coordinates.

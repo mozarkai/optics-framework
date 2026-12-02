@@ -3,6 +3,10 @@ from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowEx
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.actions import interaction
+from selenium.webdriver.common.actions.pointer_input import PointerInput
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
@@ -313,6 +317,39 @@ class SeleniumDriver(DriverInterface):
             internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to click at coordinates: {e}")
+            raise
+
+    def long_press_element(self, element, duration: int = 1000, event_name: str | None = None) -> None:
+        """Press and hold a WebElement with the mouse."""
+        try:
+            timestamp = self.event_sdk.get_current_time_for_events()
+            ActionChains(self.driver).click_and_hold(element).pause(int(duration) / 1000).release().perform()
+            if event_name:
+                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+            internal_logger.debug(f"Long pressed element for {duration} ms with event: {event_name}")
+        except Exception as e:
+            internal_logger.error(f"Failed to long press element: {e}")
+            raise
+
+    def long_press_coordinates(self, coor_x: int, coor_y: int, duration: int = 1000, event_name: str | None = None) -> None:
+        """Press and hold the mouse at a point in the viewport."""
+        try:
+            timestamp = self.event_sdk.get_current_time_for_events()
+            actions = ActionChains(self.driver)
+            actions.w3c_actions = ActionBuilder(
+                self.driver, mouse=PointerInput(interaction.POINTER_MOUSE, "mouse")
+            )
+            pointer = actions.w3c_actions.pointer_action
+            pointer.move_to_location(int(coor_x), int(coor_y))
+            pointer.pointer_down()
+            pointer.pause(int(duration) / 1000)
+            pointer.pointer_up()
+            actions.perform()
+            if event_name:
+                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+            internal_logger.debug(f"Long pressed at ({coor_x}, {coor_y}) for {duration} ms with event: {event_name}")
+        except Exception as e:
+            internal_logger.error(f"Failed to long press at coordinates: {e}")
             raise
 
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int = 1, event_name: str | None = None) -> None:
