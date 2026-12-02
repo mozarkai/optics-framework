@@ -82,10 +82,27 @@ class TestEvaluate:
 
 
 class TestReadData:
-    def test_json_single_object(self, tmp_path, flow_control):
-        (tmp_path / "s.json").write_text(json.dumps({"serialId": "123", "foo": "bar"}))
+    @pytest.mark.parametrize("source", ["o.json", "ENV:OBJECT"])
+    @pytest.mark.parametrize(
+        "data, query, expected",
+        [
+            ({"user": "asha", "pin": "0042"}, "select=user", ["asha"]),
+            ({"user": "asha", "roles": ["admin", "qa"]}, "select=user", ["asha"]),
+            ({"user": "asha", "roles": []}, "select=user", ["asha"]),
+            ({"user": "asha", "roles": ["admin"]}, "user == 'asha';select=roles", ["['admin']"]),
+            ({"total": 1, "rows": [{"user": "asha"}]}, "select=user", ["asha"]),
+            ({"tags": ["smoke"], "rows": [{"user": "asha"}]}, "select=user", ["asha"]),
+            ({"rows": [None, {"user": "asha"}]}, "user == 'asha';select=user", ["asha"]),
+            ({"rows": []}, "", []),
+        ],
+    )
+    def test_json_object_is_one_row_unless_it_holds_a_list_of_objects(
+        self, tmp_path, flow_control, monkeypatch, source, data, query, expected
+    ):
+        (tmp_path / "o.json").write_text(json.dumps(data))
+        monkeypatch.setenv("OBJECT", json.dumps(data))
         flow_control.session.config_handler.config.project_path = str(tmp_path)
-        assert flow_control.read_data("e", "s.json", "select=serialId") == ["123"]
+        assert flow_control.read_data("e", source, query) == expected
 
     def test_2d_list(self, flow_control):
         data = [["col1", "col2"], ["a", "b"], ["c", "d"]]

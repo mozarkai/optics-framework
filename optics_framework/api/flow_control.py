@@ -540,6 +540,7 @@ class FlowControl:
         :param file_path: Data source. One of: (1) path to a ``.csv`` or ``.json`` file; (2) string
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
             (3) a 2D list with first row as headers (Python API only).
+            A JSON object is one row, unless a field holds a list of objects: the first such list is the table.
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
             (pandas-style). Any ``${varname}`` in the query is resolved from `session.elements` before
             evaluation. Default ``""``.
@@ -630,16 +631,15 @@ class FlowControl:
             return pd.DataFrame(), str(env_data)
 
     def _normalize_json_data(self, json_data):
-        """Normalizes JSON data to ensure it's in list format for DataFrame creation."""
+        """The rows of JSON data: an object is one row, unless a field holds a list of objects, which is then the table."""
         if not isinstance(json_data, dict):
             return json_data
-
-        # Look for the first list value in the dictionary
-        for v in json_data.values():
-            if isinstance(v, list):
-                return v
-
-        # If no list found, convert dict to single-item list
+        for value in json_data.values():
+            if isinstance(value, list) and any(isinstance(item, dict) for item in value):
+                return value
+        # An empty list does not say what it would hold: with no other data beside it, it is a table without rows.
+        if all(value == [] for value in json_data.values()):
+            return []
         return [json_data]
 
     def _try_csv_parsing(self, env_data):
@@ -694,14 +694,7 @@ class FlowControl:
         with open(file_path, 'r', encoding='utf-8') as f:
             json_data = json.load(f, parse_int=str, parse_float=str)
         internal_logger.debug(f"[READ_DATA] Loaded JSON file: {file_path}")
-        if isinstance(json_data, dict):
-            for v in json_data.values():
-                if isinstance(v, list):
-                    json_data = v
-                    break
-            if isinstance(json_data, dict):
-                json_data = [json_data]
-        return pd.json_normalize(json_data)
+        return pd.json_normalize(self._normalize_json_data(json_data))
 
     def _ensure_df_string(self, df):
         if df is not None and not df.empty:
