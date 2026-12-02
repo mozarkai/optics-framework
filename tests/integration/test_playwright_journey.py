@@ -140,7 +140,10 @@ def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, browser, ocr_eng
     if ocr_engine == "rapidocr":
         pytest.importorskip("rapidocr")
     elif ocr_engine == "apple_vision":
-        pytest.importorskip("Vision")
+        if os.environ.get("CI"):
+            import Vision  # noqa: F401
+        else:
+            pytest.importorskip("Vision")
     canvas = (FIXTURE / "canvas_ocr.html").as_uri()
     config = _browser_config(browser) + f"\ntext_detection:\n  - {ocr_engine}:\n      enabled: true\n"
     project = _project(tmp_path, [
