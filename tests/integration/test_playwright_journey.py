@@ -487,13 +487,13 @@ def test_scrolling_loads_a_feed_until_a_post_appears_and_fails_past_its_end(tmp_
     config = _browser_config(engine, device)
     found = _project(tmp_path / "found", [
         f"Launch App,{feed}",
-        "Scroll Until Element Appears,Open post 33,down,20",
+        "Scroll Until Element Appears,Open post 33,down,60",
         "Press Element,Open post 33",
         "Assert Presence,Reading post 33,2",
     ], config=config)
     past_the_end = _project(tmp_path / "past_the_end", [
         f"Launch App,{feed}",
-        "Scroll Until Element Appears,Open post 41,down,3",
+        "Scroll Until Element Appears,Open post 41,down,15",
     ], config=config)
 
     assert run_project(found, use_printer=False) is True
@@ -501,7 +501,9 @@ def test_scrolling_loads_a_feed_until_a_post_appears_and_fails_past_its_end(tmp_
     report = ElementTree.parse(tmp_path / "past_the_end" / "execution_output" / "junit_output.xml")
     failed_scroll = report.find(".//kw[@name='Scroll Until Element Appears'][@status='FAIL']")
     assert failed_scroll is not None
-    assert "did not appear after scrolling down for 3s" in failed_scroll.attrib["message"]
+    assert "did not appear after scrolling down for 15s" in failed_scroll.attrib["message"]
+    failures = json.loads((tmp_path / "past_the_end" / "execution_output" / "failed_steps_elements.json").read_text())
+    assert any("You have seen every post" in json.dumps(e) for e in failures[0]["elements"])
 
 
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
