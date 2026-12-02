@@ -1,5 +1,6 @@
 """optics execute --on: one suite on several devices at once, each a real Chrome, read through the one report it writes."""
 import csv
+import json
 import os
 import pathlib
 import queue
@@ -131,6 +132,18 @@ def test_split_runs_each_test_case_once_with_its_own_setup_and_teardown_and_a_su
     assert (result.returncode, sorted(took["PH1"] + took["PH2"])) == (0, tests)
     assert ran == {device: _wrapped(took[device]) for device in ("PH1", "PH2")}
     assert {device: _own_report(folder, device) for device in ("PH1", "PH2")} == ran
+
+
+def test_each_device_keeps_its_own_event_log_and_log_file_where_config_yaml_names_one(tmp_path, cli, chrome):
+    logs = "json_log: true\njson_path: ./logs/events.json\nfile_log: true\nlog_path: ./logs/run.log\n"
+    folder = _project(tmp_path, logs + _devices("PH1", "PH2"), [("Store Is Open", "Pause")])
+    (folder / "logs").mkdir()
+    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "none")
+    devices = {device: {(event.get("extra") or {}).get("device") for event in json.loads((folder / "logs" / device / "events.json").read_text())}
+               for device in ("PH1", "PH2")}
+    files = sorted(path.relative_to(folder / "logs").as_posix() for path in (folder / "logs").glob("*/*"))
+    assert (result.returncode, devices, files) == (0, {"PH1": {"PH1", None}, "PH2": {"PH2", None}},
+                                                   ["PH1/events.json", "PH1/run.log", "PH2/events.json", "PH2/run.log"])
 
 
 @pytest.mark.parametrize(("arguments", "config", "problem", "code"), [
