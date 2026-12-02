@@ -378,7 +378,7 @@ class ConfigHandler:
         except (OSError, ValueError) as error:
             raise OpticsError(
                 Code.E0501,
-                message=f"Cannot create execution_output_path {config.execution_output_path}: {error}",
+                message=f"Cannot create execution_output_path {config.execution_output_path}",
             ) from error
 
         self.config: Config = config
