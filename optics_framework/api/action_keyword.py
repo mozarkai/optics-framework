@@ -72,10 +72,11 @@ def _locate_element(
     aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float,
     index: int,
     is_aoi_used: bool,
+    race: bool = True,
 ):
     if is_aoi_used:
-        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index)
-    return strategy_manager.locate(element, index=index)
+        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index, race=race)
+    return strategy_manager.locate(element, index=index, race=race)
 
 
 def _save_annotated_for_result(
@@ -294,10 +295,11 @@ class ActionKeyword:
         self.verifier = Verifier(builder)
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
-        self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
-        )
         session_config = builder.session_config
+        self.strategy_manager = StrategyManager(
+            self.element_source, self.text_detection, self.image_detection,
+            locate_mode=session_config.locate_mode,
+        )
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._own_popup_run = PopupRun()
@@ -515,6 +517,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        race: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -528,6 +531,7 @@ class ActionKeyword:
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
         ``value`` is the text the keyword types: self-heal may choose where it goes, but never sees it.
         A covered point is skipped like a failed action; a keyword that only reads it sets ``allow_covered``.
+        A keyword that needs the native element, not a point, sets ``race`` off, so a vision find cannot come first.
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
@@ -542,20 +546,24 @@ class ActionKeyword:
 
         def attempt() -> Any:
             with one_capture_per_source():
-                results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
+                area = (aoi_x, aoi_y, aoi_width, aoi_height)
+                results, screenshot_np = self._look(element, func_name, area, lookup_index, is_aoi_used, race)
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
 
         return self._popup_step(func_name, element, attempt)
 
-    def _look(self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool) -> Tuple[Any, Any]:
+    def _look(
+        self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
+        race: bool = True,
+    ) -> Tuple[Any, Any]:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or time runs out."""
         deadline = time.monotonic() + LOCATE_WAIT_S
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
-            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
+            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, race)
             try:
                 return itertools.chain([next(results)], results), screenshot_np
             except OpticsError as miss:
@@ -969,7 +977,7 @@ class ActionKeyword:
         # A probe, not the action: no self-heal, and a failed lookup or selection leaves the dropdown to be opened.
         # Only the first result is asked, since a later strategy is OCR or an image match and gives no element.
         try:
-            result = next(iter(self.strategy_manager.locate(element, index=0)), None)
+            result = next(iter(self.strategy_manager.locate(element, index=0, race=False)), None)
         except OpticsError:
             return False
         return result is not None and self._act_on(result, choose, element, "select_dropdown_option", False)[0] is True
@@ -1456,7 +1464,7 @@ class ActionKeyword:
 
         return self._locate_and_act(
             element, "get_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True,
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True, race=False,
         )
 
     def sleep(self, duration: str) -> None:

@@ -49,6 +49,7 @@ class Verifier:
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection,
             annotate_assertions=builder.session_config.save_captures,
+            locate_mode=builder.session_config.locate_mode,
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
@@ -138,7 +139,7 @@ class Verifier:
 
     def _check_state(self, element: str, state: str) -> None:
         try:
-            result = next(iter(self.strategy_manager.locate(element)), None)
+            result = next(iter(self.strategy_manager.locate(element, race=False)), None)
         except OpticsError as e:
             result, missed = None, e
         else:
@@ -214,7 +215,7 @@ class Verifier:
         try:
             # Wait through the assertion loop, which keeps to the timeout; a locate waits as long as the driver does.
             self.strategy_manager.assert_presence([element], utils.determine_element_type(element), timeout=timeout)
-            result = next(iter(self.strategy_manager.locate(element)), None)
+            result = next(iter(self.strategy_manager.locate(element, race=False)), None)
         except OpticsError as e:
             if not is_element_not_found(e.code):
                 raise

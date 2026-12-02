@@ -1,8 +1,12 @@
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
+from functools import partial
 import inspect
+import queue
+import threading
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
@@ -571,6 +575,142 @@ def _value_and_frame(result: Any) -> tuple[Any, Any]:
     return result, None
 
 
+LOCATE_MODES = ("ordered", "race")
+
+
+class _Look(NamedTuple):
+    """One strategy's lookup: what it found, or the error it raised; neither when it found nothing."""
+    strategy: "LocatorStrategy"
+    result: Optional["LocateResult"] = None
+    error: Optional[Exception] = None
+
+
+def _moves_screen(source: Any) -> bool:
+    # ``is True``: a mocked or duck-typed source answers any attribute with something truthy.
+    return getattr(source, "LOOKUP_MOVES_SCREEN", False) is True
+
+
+def _lane_key(strategy: "LocatorStrategy") -> int:
+    """Lookups that reach one driver share a lane, so they never run at once; each read of a held frame has its own."""
+    if _is_vision(strategy):
+        return id(strategy)
+    source = strategy.element_source
+    return id(getattr(source, "driver", None) or source)
+
+
+_leases: dict[int, threading.RLock] = {}
+_leases_guard = threading.Lock()
+
+
+def _lease(strategy: "LocatorStrategy") -> Any:
+    """Held around each native call on a driver, by every lookup and check, so a lookup that lost a race and still
+    runs makes the next call on that driver wait for it; a vision read needs no driver and takes none."""
+    if _is_vision(strategy):
+        return nullcontext()
+    with _leases_guard:
+        return _leases.setdefault(_lane_key(strategy), threading.RLock())
+
+
+def _race_lanes(able: list) -> list[list] | None:
+    """``able`` split into lanes that can look at the same time, in priority order; None when there is nothing to race."""
+    if any(not _is_vision(s) and _moves_screen(s.element_source) for s in able):
+        return None
+    lanes: dict[int, list] = {}
+    for strategy in able:
+        lanes.setdefault(_lane_key(strategy), []).append(strategy)
+    return list(lanes.values()) if len(lanes) > 1 else None
+
+
+def _held_for(lane: list, frames: dict[int, Any]) -> dict[int, Any] | None:
+    """The frames a vision lane reads: the ones taken before the race, so no native lookup changes them."""
+    if not _is_vision(lane[0]):
+        return None
+    key = id(lane[0].element_source)
+    return {key: frames[key]} if key in frames else {}
+
+
+def _frames_before(order: list) -> dict[int, Any]:
+    """Each vision source's frame, taken once before the race; a source that cannot give one is left to its lane."""
+    frames: dict[int, Any] = {}
+    for strategy in order:
+        source = strategy.element_source
+        if _is_vision(strategy) and id(source) not in frames:
+            try:
+                frames[id(source)] = screen_of(source)
+            except Exception as e:  # noqa: BLE001 - the lane captures again and reports it as its miss
+                raise_if_session_dead(e)
+                internal_logger.debug(f"No frame from {type(source).__name__} before the race")
+    return frames
+
+
+class _Race:
+    """The first lookup that finds the element, then, when asked for more, every other lookup in priority order.
+
+    Each lane runs in its own thread. After the first act, each lookup waits only for itself, never for a lower one.
+    A vision strategy is read again on a new frame when it found the element or ranks below the first find, as the act
+    may have changed the screen. A dead session stops the race at once.
+    """
+
+    def __init__(self, order: list, lanes: list[list], look: Callable[["LocatorStrategy"], _Look]):
+        self.order, self.lanes, self.look = order, lanes, look
+        self.frames = _frames_before(order)
+        self.looks: queue.SimpleQueue = queue.SimpleQueue()
+        self.stop = threading.Event()
+        self.done: dict[int, _Look] = {}
+
+    def __iter__(self) -> Iterator[_Look]:
+        executor = ThreadPoolExecutor(max_workers=len(self.lanes), thread_name_prefix="optics-locate")
+        try:
+            for lane in self.lanes:
+                executor.submit(copy_context().run, self._run, lane)
+            winner = self._first_find()
+            if winner is None:
+                yield from (self.done[id(strategy)] for strategy in self.order)
+                return
+            yield winner
+            yield from self._after(winner)
+        finally:
+            self.stop.set()
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def _run(self, lane: list) -> None:
+        held = _held_for(lane, self.frames)
+        if held is not None:
+            _held_frames.set(held)
+        for strategy in lane:
+            if self.stop.is_set():
+                return
+            self.looks.put(self.look(strategy))
+
+    def _take(self) -> _Look:
+        """The next lookup to finish; a dead session raises at once."""
+        found = self.looks.get()
+        self.done[id(found.strategy)] = found
+        if found.error is not None:
+            raise_if_session_dead(found.error)
+        return found
+
+    def _first_find(self) -> _Look | None:
+        while len(self.done) < len(self.order):
+            found = self._take()
+            if found.result is not None:
+                return found
+        return None
+
+    def _after(self, winner: _Look) -> Iterator[_Look]:
+        """After the first act fails: every other lookup in priority order, each waited for only when its turn comes."""
+        below = False
+        for strategy in self.order:
+            if strategy is winner.strategy:
+                below = True
+                continue
+            while id(strategy) not in self.done:
+                self._take()
+            found = self.done[id(strategy)]
+            fresh = _is_vision(strategy) and (below or found.result is not None)
+            yield self.look(strategy) if fresh else found
+
+
 def _same_screen(frame: np.ndarray, previous: np.ndarray | None) -> bool:
     return (
         previous is not None
@@ -796,6 +936,7 @@ class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
         annotate_assertions: bool = True,
+        locate_mode: str = "ordered",
     ):
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
@@ -803,6 +944,9 @@ class StrategyManager:
         self.element_source = element_source
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
+        if locate_mode not in LOCATE_MODES:
+            raise OpticsError(Code.E0501, message=f"locate_mode must be one of {', '.join(LOCATE_MODES)}, not '{locate_mode}'")
+        self.locate_mode = locate_mode
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
         self.screenshot_factory = ScreenshotFactory()
         self.pagesource_factory = PagesourceFactory()
@@ -940,7 +1084,11 @@ class StrategyManager:
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 
-    def locate(self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0) -> Generator[LocateResult, None, None]:
+    def locate(
+        self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0, race: bool = True
+    ) -> Generator[LocateResult, None, None]:
+        """Each result for ``element`` in strategy order; in race mode the fastest find first. A caller that needs
+        the native element, not just a point to tap, passes ``race=False``."""
         self.require_screen()
         effective_element, text_only = utils.parse_text_only_prefix(element)
         if not text_only:
@@ -949,28 +1097,50 @@ class StrategyManager:
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
 
+        look = partial(
+            self._look, element=effective_element, element_type=element_type, use_aoi=use_aoi,
+            aoi=(aoi_x, aoi_y, aoi_width, aoi_height), index=index,
+        )
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
-        for strategy in self._locate_strategies(text_only):
-            execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
-            try:
-                locate_result = self._try_strategy_locate(
-                    strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
-                )
-            except Exception as e:
-                raise_if_session_dead(e)
+        strategies = self._locate_strategies(text_only)
+        for found in self._looks(strategies, effective_element, element_type, look, race):
+            if found.error is not None:
+                raise_if_session_dead(found.error)
                 # A missing OCR engine explains nothing when a native lookup also ran.
-                if text_only or not _is_unconfigured_ocr(strategy):
-                    last_error = e
-                blind = e if _is_blind(e) else blind
+                if text_only or not _is_unconfigured_ocr(found.strategy):
+                    last_error = found.error
+                blind = found.error if _is_blind(found.error) else blind
                 continue
-            if locate_result:
+            if found.result:
                 yielded = True
-                yield locate_result
+                yield found.result
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    def _look(
+        self, strategy: LocatorStrategy, element: str, element_type: str, use_aoi: bool, aoi: tuple, index: int
+    ) -> _Look:
+        """One strategy's lookup, with the error it raised kept, not raised."""
+        execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {element}")
+        try:
+            with _lease(strategy):
+                return _Look(strategy, self._try_strategy_locate(strategy, element, element_type, use_aoi, *aoi, index))
+        except Exception as e:  # noqa: BLE001 - the caller decides what a failed lookup means
+            return _Look(strategy, error=e)
+
+    def _looks(
+        self, strategies: list, element: str, element_type: str, look: Callable[[LocatorStrategy], _Look], race: bool
+    ) -> Iterator[_Look]:
+        """Each strategy's lookup: one after another, or, in race mode, the fastest first."""
+        if race and self.locate_mode == "race":
+            able = [s for s in strategies if s.supports(element_type, s.element_source) and s.can_assert(element)]
+            lanes = _race_lanes(able)
+            if lanes is not None:
+                return iter(_Race(able, lanes, look))
+        return (look(strategy) for strategy in strategies)
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
@@ -1124,7 +1294,8 @@ class StrategyManager:
         self, strategy: LocatorStrategy, pending: list[str], frame: np.ndarray | None, state: _AssertState
     ) -> tuple[bool, str, np.ndarray | None] | None:
         try:
-            hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
+            with _lease(strategy):
+                hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))

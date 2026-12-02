@@ -361,9 +361,9 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, locate_mode="ordered"):
     """The keywords of a session on ``phone``, built by build_keywords as every entry point builds them."""
-    config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
+    config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None, locate_mode=locate_mode)
     session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera), modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     return build_keywords(session)

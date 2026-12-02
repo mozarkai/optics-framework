@@ -55,6 +55,8 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     REQUIRED_DRIVER_TYPE = "appium"
     SUPPLEMENTS_SCREEN_ELEMENTS = True
+    # locate scrolls the match into view, so a frame read while it runs may no longer show the screen.
+    LOOKUP_MOVES_SCREEN = True
 
     def __init__(self, driver: Any = None):
         self.driver = driver
