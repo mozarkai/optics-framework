@@ -951,7 +951,6 @@ class LiveTUI:
                 f"Device switching is available for Appium sessions only — this session "
                 f"uses {self.controller.driver_type}."
             )
-            self._clear_commands("device switch unavailable")
             return
         if arg:
             self._switch_device(arg)
@@ -959,7 +958,6 @@ class LiveTUI:
         devices = self.controller.list_devices()  # list of (udid, platform)
         if not devices:
             self._info("No connected devices found (adb / idevice_id).")
-            self._clear_commands("no device available")
             return
         active = self.controller.active_target()
         items: List[Tuple[str, str]] = []
@@ -1067,20 +1065,22 @@ class LiveTUI:
 
     # -- Run ----------------------------------------------------------------------
 
-    def _auto_init_device(self, serial: str, app) -> bool:
+    def _auto_init_device(self, serial: str, app) -> None:
         """Switch to a freshly connected device and launch the app (best effort)."""
         if self._busy or self._exit_when_idle or self._stopping or self._queue_pause:
-            return False
+            self._info(f"New device detected: {serial} — run /device to switch when ready")
+            app.invalidate()
+            return
         self._info(f"New device connected: {serial} — initializing…")
         app.invalidate()
         self._switch_device(serial, launch=True)
         app.invalidate()
-        return True
 
     def _handle_connected_devices(self, devices: List[str], app) -> None:
         self._known_devices = [serial for serial in self._known_devices if serial in devices]
         for serial in devices:
-            if serial not in self._known_devices and self._auto_init_device(serial, app):
+            if serial not in self._known_devices:
+                self._auto_init_device(serial, app)
                 self._known_devices.append(serial)
 
     def _start_device_monitor(self) -> None:

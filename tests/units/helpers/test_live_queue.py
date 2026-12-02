@@ -328,34 +328,37 @@ def test_hotplug_switch_reserves_the_device_until_it_finishes(monkeypatch, cance
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("still_connected", [True, False])
-def test_hotplug_retries_deferred_devices_after_user_commands(monkeypatch, still_connected):
+@pytest.mark.parametrize("initializing", [False, True])
+def test_hotplug_while_busy_notifies_without_switching_later(monkeypatch, initializing):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
-        tui._handle_connected_devices(["second", "third"], app)
+        if initializing:
+            tui._handle_connected_devices(["second", "third"], app)
+        else:
+            submit(tui, "first action")
         await asyncio.wait_for(ctrl.started.wait(), 5)
         try:
             submit(tui, "press_element Login")
-            tui._handle_connected_devices(["second", "third"], app)
-            assert ctrl.calls == [("device: second", "first")]
+            tui._handle_connected_devices(["second", "third"] if initializing else ["third"], app)
         finally:
             ctrl.release.set()
         await app.finish()
-        expected = [
-            ("device: second", "first"), ("launch_app", "second"),
-            ("press_element Login", "second"),
-        ]
+        expected = (
+            [("device: second", "first"), ("launch_app", "second"), ("press_element Login", "second")]
+            if initializing else [("first action", "first"), ("press_element Login", "first")]
+        )
         assert ctrl.calls == expected
-        devices = ["second", "third"] if still_connected else ["second"]
-        tui._handle_connected_devices(devices, app)
-        await app.finish()
-        if still_connected:
-            expected += [("device: third", "second"), ("launch_app", "third")]
-        assert ctrl.calls == expected
-        tui._handle_connected_devices(devices, app)
+        notice = "New device detected: third — run /device to switch when ready"
+        assert messages(tui).count(notice) == 1
+        tui._handle_connected_devices(["second", "third"] if initializing else ["third"], app)
         await app.finish()
         assert ctrl.calls == expected
+        assert messages(tui).count(notice) == 1
+        submit(tui, "/device third")
+        await app.finish()
+        assert ctrl.calls == expected + [("device: third", "second" if initializing else "first")]
     asyncio.run(journey())
+
 
 
 def test_full_queue_reports_rejection_without_losing_accepted_commands(monkeypatch):
@@ -401,12 +404,10 @@ def test_background_cancellation_clears_queue_without_starting_another_operation
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("choice", ["select", "escape", "ctrl-c", "unavailable"])
+@pytest.mark.parametrize("choice", ["select", "escape", "ctrl-c"])
 def test_device_picker_holds_following_commands_until_selection(monkeypatch, choice):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
-        if choice == "unavailable":
-            ctrl.list_devices = lambda: []
         submit(tui, "first action")
         await asyncio.wait_for(ctrl.started.wait(), 5)
         submit(tui, "/device")
@@ -431,6 +432,31 @@ def test_device_picker_holds_following_commands_until_selection(monkeypatch, cho
         else:
             assert ctrl.calls == [("first action", "first")]
         assert " queued" not in "".join(text for _, text in tui._render_status())
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_unavailable_device_picker_preserves_following_commands(monkeypatch, unsupported):
+    async def journey():
+        ctrl, tui, app = session(monkeypatch)
+        if unsupported:
+            ctrl.supports_device_switching = lambda: False
+            ctrl.driver_type = "playwright"
+        else:
+            ctrl.list_devices = lambda: []
+        submit(tui, "first action")
+        await asyncio.wait_for(ctrl.started.wait(), 5)
+        try:
+            submit(tui, "/device")
+            submit(tui, "press_element Submit")
+        finally:
+            ctrl.release.set()
+        await app.finish()
+        assert ctrl.calls == [("first action", "first"), ("press_element Submit", "first")]
+        expected_message = "Device switching is available for Appium sessions only" if unsupported else "No connected devices found"
+        assert expected_message in messages(tui)
+        assert "Cleared" not in messages(tui)
+        assert not tui.overlay_active
     asyncio.run(journey())
 
 
