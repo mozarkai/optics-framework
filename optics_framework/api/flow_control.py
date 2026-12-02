@@ -1187,8 +1187,11 @@ class FlowControl:
             return {text for item in value for text in FlowControl._secret_texts(item, secret)}
         if not (secret and isinstance(value, str)):
             return set()
-        scheme, _, credential = value.partition(" ")
-        return {value, credential.strip()} if scheme.lower() in FlowControl.AUTH_SCHEMES and credential.strip() else {value}
+        scheme, _, credential = value.strip().partition(" ")
+        if scheme.lower() in FlowControl.AUTH_SCHEMES:
+            # A scheme alone ("token_type": "Bearer") is a word, not a secret.
+            return {value, credential.strip()} if credential.strip() else set()
+        return {value}
 
     @staticmethod
     def _sent_secrets(headers: dict, body: Any) -> set[str]:
@@ -1216,9 +1219,15 @@ class FlowControl:
         return {*self._secret_texts(dict(response.headers)), *self._secret_texts(body), *cookies}
 
     def _remember_secrets(self, values: set[str], min_length: int) -> None:
-        """Mask each of ``values`` at least ``min_length`` long in every later log and report of this session."""
+        """Mask each of ``values`` at least ``min_length`` long in every later log and report of this session.
+
+        Masking replaces text as written, and a log line or an event writes a value escaped, as Python or
+        JSON prints it, when it holds a backslash, a quote or a character outside ASCII; so both forms count.
+        """
         elements = self._get_or_create_session_elements()
-        elements.secrets.update(value for value in values if len(value) >= min_length)
+        for value in values:
+            if len(value) >= min_length:
+                elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1]})
         use_secrets(elements.secrets)
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
