@@ -106,3 +106,48 @@ def test_selenium_recovers_when_active_tab_closes():
     driver.require_webdriver()
 
     assert fake_wd.current_window_handle == "tab-1"
+
+
+def test_selenium_recovers_when_new_popup_closes_before_switch():
+    home_btn = object()
+    tabs: dict[str, tuple[str, dict[str, object]]] = {"tab-1": ("Home", {"#home": home_btn})}
+    driver, fake_wd = _selenium_driver(tabs)
+    tabs["tab-2"] = ("Popup", {})
+
+    original_window = fake_wd.switch_to.window
+
+    def _window_with_closing_popup(handle: str) -> None:
+        if handle == "tab-2":
+            tabs.pop("tab-2", None)
+        original_window(handle)
+
+    fake_wd.switch_to.window = _window_with_closing_popup
+
+    assert selenium_locator.find(driver, "css=#home") is home_btn
+    assert fake_wd.current_window_handle == "tab-1"
+    assert driver._known_handles == ["tab-1"]
+
+
+def test_selenium_recovers_when_fallback_tab_closes_before_switch():
+    tabs: dict[str, tuple[str, dict[str, object]]] = {
+        "tab-1": ("Home", {}),
+        "tab-2": ("Second", {}),
+        "tab-3": ("Active", {}),
+    }
+    driver, fake_wd = _selenium_driver(tabs)
+    fake_wd.switch_to.window("tab-3")
+    del tabs["tab-3"]
+
+    original_window = fake_wd.switch_to.window
+
+    def _window_with_closing_fallback(handle: str) -> None:
+        if handle == "tab-2":
+            tabs.pop("tab-2", None)
+        original_window(handle)
+
+    fake_wd.switch_to.window = _window_with_closing_fallback
+
+    driver.require_webdriver()
+
+    assert fake_wd.current_window_handle == "tab-1"
+    assert driver._known_handles == ["tab-1"]

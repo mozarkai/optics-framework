@@ -133,18 +133,25 @@ class SeleniumDriver(DriverInterface):
 
     def _follow_windows(self, driver: webdriver.Remote) -> None:
         """Keep the active handle on a newly opened tab, or on a remaining tab when the active one closes."""
-        handles = list(driver.window_handles)
-        if not handles:
-            self._known_handles = []
-            return
-        new_handles = [handle for handle in handles if handle not in self._known_handles]
-        if new_handles:
-            driver.switch_to.window(new_handles[-1])
+        for _ in range(3):
+            handles = list(driver.window_handles)
+            if not handles:
+                self._known_handles = []
+                return
+            new_handles = [handle for handle in handles if handle not in self._known_handles]
+            if new_handles:
+                target = new_handles[-1]
+            elif self._current_handle_on(driver) not in handles:
+                target = handles[-1]
+            else:
+                self._known_handles = handles
+                return
+            try:
+                driver.switch_to.window(target)
+            except NoSuchWindowException:
+                continue
             self._known_handles = handles
             return
-        if self._current_handle_on(driver) not in handles:
-            driver.switch_to.window(handles[-1])
-        self._known_handles = handles
 
     def terminate(self, event_name: str | None = None) -> None:
         """End the current Selenium session."""
