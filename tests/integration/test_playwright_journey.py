@@ -655,6 +655,17 @@ def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, sit
     assert "HeadlessChrome" in received[-1]["user-agent"]
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_one_scroll_moves_the_page_one_screen(tmp_path, engine):
+    # Rows are 100 px tall in an 800 px window, so Row 10 is on the second screen only.
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'screen_rows.html').as_uri()}",
+        "Scroll,down",
+        "Assert Visibility,Row 10,2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
