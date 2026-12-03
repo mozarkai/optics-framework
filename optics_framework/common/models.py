@@ -2,7 +2,7 @@ from uuid import uuid4
 from enum import Enum
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
 
@@ -263,11 +263,103 @@ class RequestDefinition(BaseModel):
     timeout: Optional[int] = None
 
 
+# A schema error names a place (a JSON path or a $ref) and a reason that quotes a value. Each is as long as the
+# text it comes from, the server's response or the project's schema, so each is cut to keep a report readable.
+MAX_SCHEMA_PLACE_CHARS = 100
+MAX_SCHEMA_REASON_CHARS = 200
+
+
+def clip_middle(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters at its middle, keeping both ends: the explanation of a failure is at its end."""
+    if len(text) <= limit:
+        return text
+    head = (limit - 1) * 2 // 3
+    return text[:head] + "…" + text[len(text) - (limit - 1 - head):]
+
+
+def json_schema_validator(schema: Dict[str, Any]) -> Any:
+    """A validator for ``schema``, of the draft its ``$schema`` names, else of Draft 2020-12.
+
+    Its registry holds only the drafts' own meta-schemas, so a ``$ref`` is never downloaded.
+    """
+    # Imported here so that only a project with a json_schema pays for loading jsonschema.
+    from jsonschema.validators import Draft202012Validator, validator_for
+    from referencing import Registry
+    return validator_for(schema, default=Draft202012Validator)(schema, registry=Registry())
+
+
+def _refuse_a_bad_ref(resource: Any, resolver: Any, specification: Any, validator_class: Any, seen: set[int]) -> None:
+    """Refuse a ``$ref`` or ``$dynamicRef`` that is not in the schema or is no schema, in ``resource``, below it,
+    or in a schema one of them points at. ``seen`` holds the schemas already walked, so a recursive schema ends.
+    """
+    if not isinstance(resource.contents, dict) or id(resource.contents) in seen:
+        return
+    seen.add(id(resource.contents))
+    for keyword in ("$ref", "$dynamicRef"):
+        ref = resource.contents.get(keyword)
+        if isinstance(ref, str):
+            # A $ref can reach a schema that no keyword holds, such as one under "x-hidden", so it is walked too.
+            target = _refuse_a_ref(ref, resolver, validator_class)
+            target_specification = specification.detect(target.contents)
+            _refuse_a_bad_ref(target_specification.create_resource(target.contents), target.resolver,
+                              target_specification, validator_class, seen)
+    for subresource in resource.subresources():
+        _refuse_a_bad_ref(subresource, resolver.in_subresource(subresource), specification.detect(subresource.contents),
+                          validator_class, seen)
+
+
+def _refuse_a_ref(ref: str, resolver: Any, validator_class: Any) -> Any:
+    """What ``ref`` points at; refused when ``resolver`` cannot find it, or when it is not a valid schema."""
+    from jsonschema.exceptions import SchemaError
+    from jsonschema.validators import validator_for
+    from referencing.exceptions import Unresolvable
+    shown = clip_middle(ref, MAX_SCHEMA_PLACE_CHARS)
+    try:
+        resolved = resolver.lookup(ref)
+    except Unresolvable:
+        raise ValueError(
+            f"$ref {shown} is not in the schema. Optics does not download schemas: put the definition under $defs."
+        ) from None
+    # A pointer can reach any value of the schema, such as the "object" of a "type", and only an object or a
+    # boolean is a schema; a target with its own $schema is checked against its own draft.
+    target = resolved.contents
+    target_class = validator_for(target, default=validator_class) if isinstance(target, dict) else validator_class
+    try:
+        target_class.check_schema(target)
+    except SchemaError as e:
+        raise ValueError(
+            f"$ref {shown} does not point at a valid schema: {clip_middle(e.message, MAX_SCHEMA_REASON_CHARS)}"
+        ) from e
+    return resolved
+
+
 class ExpectedResultDefinition(BaseModel):
     expected_status: Optional[int] = None
     json_schema: Optional[Dict[str, Any]] = None
     jsonpath_assertions: Optional[List[Dict[str, Any]]] = None
     extract: Optional[Dict[str, str]] = None
+
+    @field_validator("json_schema")
+    @classmethod
+    def _refuse_an_invalid_schema(cls, schema: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if schema is None:
+            return None
+        from jsonschema.exceptions import SchemaError
+        from jsonschema_specifications import REGISTRY
+        from referencing.jsonschema import DRAFT202012
+        validator = json_schema_validator(schema)
+        try:
+            validator.check_schema(schema)
+        except SchemaError as e:
+            where = clip_middle(e.json_path, MAX_SCHEMA_PLACE_CHARS)
+            raise ValueError(
+                f"not a valid JSON Schema at {where}: {clip_middle(e.message, MAX_SCHEMA_REASON_CHARS)}"
+            ) from e
+        # A $ref is followed only when the response reaches it, so one under an absent property would never fail.
+        specification = DRAFT202012.detect(schema)
+        root = specification.create_resource(schema)
+        _refuse_a_bad_ref(root, REGISTRY.resolver_with_root(root), specification, type(validator), set())
+        return schema
 
 
 class ApiDefinition(BaseModel):

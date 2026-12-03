@@ -16,7 +16,9 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiData, ElementData
+from optics_framework.common.models import (
+    MAX_SCHEMA_PLACE_CHARS, MAX_SCHEMA_REASON_CHARS, ApiData, ElementData, clip_middle, json_schema_validator,
+)
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
@@ -1255,6 +1257,8 @@ class FlowControl:
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
         response_data = self._parse_response_json(response)
+        if api_def.expected_result.json_schema is not None:
+            self._check_json_schema(api_def.name, response_data, api_def.expected_result.json_schema)
         if response_data is None:
             return
 
@@ -1267,6 +1271,16 @@ class FlowControl:
             self._evaluate_jsonpath_assertions(
                 response_data, api_def.expected_result.jsonpath_assertions
             )
+
+    def _check_json_schema(self, api_name: str, data: Any, schema: dict[str, Any]) -> None:
+        """Fail on the error of ``data`` that best explains why it breaks ``schema``."""
+        from jsonschema.exceptions import best_match
+        error = best_match(json_schema_validator(schema).iter_errors(data))
+        if error is None:
+            return
+        where = clip_middle(error.json_path, MAX_SCHEMA_PLACE_CHARS)
+        reason = clip_middle(error.message, MAX_SCHEMA_REASON_CHARS)
+        raise AssertionError(f"API '{api_name}' response does not match json_schema at {where}: {reason}")
 
     def _parse_response_json(self, response: requests.Response):
         """Parses response as JSON, returns None if parsing fails."""

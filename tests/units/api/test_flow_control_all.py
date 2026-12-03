@@ -141,12 +141,12 @@ class TestReadData:
         assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
-def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
+def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, json_schema=None, resp):
     api_def = ApiDefinition(
         name="bar",
         endpoint="/foo",
         request=RequestDefinition(method="GET"),
-        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath),
+        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath, json_schema=json_schema),
     )
     collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
     flow_control.session.apis.collections["testcol"] = collection
@@ -160,6 +160,44 @@ class TestInvokeApi:
              resp=fake_response(json_data={"data": {"value": "42"}}))
         with pytest.raises(AssertionError):
             flow_control.invoke_api("testcol.bar")
+
+    @pytest.mark.parametrize("body, failure, stored", [
+        ({"user": {"userId": 7}}, None, [7]),
+        ({"user": {"userId": "7"}}, "at $.user.userId: '7' is not of type 'integer'", None),
+        ({"user": {}}, "at $.user: 'userId' is a required property", None),
+        (None, "at $: None is not of type 'object'", None),
+    ])
+    def test_a_response_that_breaks_json_schema_fails_before_extract(
+        self, flow_control, monkeypatch, fake_response, body, failure, stored,
+    ):
+        response = fake_response(json_data=body)
+        response.json = lambda: body  # the fake reads json_data=None as a body that is not JSON; here it is JSON null
+        _api(flow_control, monkeypatch, fake_response,
+             extract={"uid": "user.userId"},
+             json_schema={"type": "object", "required": ["user"], "properties": {"user": {"$ref": "#/$defs/User"}},
+                          "$defs": {"User": {"type": "object", "required": ["userId"],
+                                             "properties": {"userId": {"type": "integer"}}}}},
+             resp=response)
+        try:
+            flow_control.invoke_api("testcol.bar")
+            raised = None
+        except AssertionError as e:
+            raised = str(e).removeprefix("API 'bar' response does not match json_schema ")
+        assert (raised, flow_control.session.elements.get_element("uid")) == (failure, stored)
+
+    @pytest.mark.parametrize("json_schema, body, long_text, explanation", [
+        ({"properties": {"note": {"maxLength": 10}}}, {"note": "x" * 5000}, "x" * 5000, "is too long"),
+        ({"additionalProperties": {"type": "integer"}}, {"k" * 5000: "7"}, "k" * 5000, "'7' is not of type 'integer'"),
+    ])
+    def test_a_schema_failure_keeps_its_reason_but_not_a_long_value_or_key(
+        self, flow_control, monkeypatch, fake_response, json_schema, body, long_text, explanation,
+    ):
+        _api(flow_control, monkeypatch, fake_response, json_schema=json_schema, resp=fake_response(json_data=body))
+        with pytest.raises(AssertionError) as caught:
+            flow_control.invoke_api("testcol.bar")
+        message = str(caught.value)
+        assert (message.startswith("API 'bar' response does not match json_schema at $."),
+                long_text in message, message.endswith(explanation)) == (True, False, True)
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
         _api(flow_control, monkeypatch, fake_response,
