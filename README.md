@@ -266,21 +266,29 @@ optics serve --workers 3 --session-store /var/lib/optics/sessions.db
 For a move between hosts, each host keeps its own store. Both must reach the same driver endpoint and trust the same operator-provisioned `OPTICS_SESSION_TRANSFER_KEY`. Use a random secret for that key and set `OPTICS_API_TOKEN` for bearer authentication. The example uses Bash, `jq`, HTTPS server URLs in `SOURCE` and `TARGET`, the same API token on both hosts, and the Optics session ID in `SID`.
 
 ```bash
-umask 077
-transfer_dir=$(mktemp -d) || exit 1
-printf 'Authorization: Bearer %s\n' "$OPTICS_API_TOKEN" > "$transfer_dir/auth"
-auth=(-H "@$transfer_dir/auth")
-destination=$(curl -fsS "${auth[@]}" "$TARGET/v1/sessions/store" | jq -er .store_id)
-curl -fsS "${auth[@]}" -X POST "$SOURCE/v1/sessions/$SID/export" > "$transfer_dir/snapshot.json"
-jq --arg destination "$destination" '{destination: $destination, digest}' "$transfer_dir/snapshot.json" |
-  curl -fsS "${auth[@]}" --json @- "$SOURCE/v1/sessions/$SID/migrate" > "$transfer_dir/release.json"
-jq -s '{snapshot: .[0].snapshot, release: .[1]}' "$transfer_dir/snapshot.json" "$transfer_dir/release.json" |
-  curl -fsS "${auth[@]}" --json @- "$TARGET/v1/sessions/import"
+(
+  set -euo pipefail
+  umask 077
+  transfer_dir=$(mktemp -d)
+  printf 'Handoff files: %s\n' "$transfer_dir" >&2
+  printf 'Authorization: Bearer %s\n' "$OPTICS_API_TOKEN" > "$transfer_dir/auth"
+  auth=(-H "@$transfer_dir/auth")
+  destination=$(curl -fsS "${auth[@]}" "$TARGET/v1/sessions/store" | jq -er '.store_id | strings | select(length > 0)')
+  curl -fsS "${auth[@]}" -X POST "$SOURCE/v1/sessions/$SID/export" > "$transfer_dir/snapshot.json"
+  jq -es --arg sid "$SID" --arg destination "$destination" '
+    select(length == 1) | .[0] | select(.snapshot.session_id == $sid)
+    | select(.digest | strings | test("^[0-9a-f]{64}$")) | {destination: $destination, digest}
+  ' "$transfer_dir/snapshot.json" > "$transfer_dir/move.json"
+  test -s "$transfer_dir/move.json"
+  curl -fsS "${auth[@]}" --json "@$transfer_dir/move.json" "$SOURCE/v1/sessions/$SID/migrate" > "$transfer_dir/release.json"
+  jq -s '{snapshot: .[0].snapshot, release: .[1]}' "$transfer_dir/snapshot.json" "$transfer_dir/release.json" |
+    curl -fsS "${auth[@]}" --json @- "$TARGET/v1/sessions/import"
+)
 ```
 
-Close streams and wait for active operations before exporting. If the session changes before release, `migrate` returns HTTP 409 and the source still owns it. After release, direct requests for the session to the destination. Both release and import can be retried with the same inputs after a dropped response. Keep the private directory for retries. After a successful import, delete its auth header, snapshot and release. The snapshot can contain credentials and its 10 MiB limit includes base64-encoded templates. Each session retains its newest 1,024 undelivered execution events until consumed or the session ends. A subscriber on any worker can receive them while a command runs.
+Close streams and wait for active operations before exporting. If the session changes before release, `migrate` returns HTTP 409 and the source still owns it. After release, direct requests for the session to the destination. Both release and import can be retried with the same inputs after a dropped response. Keep the private directory for retries. After a successful import, delete the temporary directory and its contents. The snapshot can contain credentials and its 10 MiB limit includes base64-encoded templates. Each session retains its newest 1,024 undelivered execution events and protects events while a subscriber is sending them. An idle export includes the newest 1,024 pending events. A subscriber on any worker can receive them while a command runs. The server acknowledges an event after sending it. A disconnection between send and acknowledgement can cause redelivery.
 
-A bodyless `POST /v1/sessions/{id}/migrate` drops the local client within one store. The next request on that store attaches to the same backend. Drivers with process-local state and sessions with several drivers stay on their original worker. The backend's idle timeout still applies. Recovery resumes from the last checkpoint, and an interrupted device command can require reconciliation. Use `DELETE /v1/sessions/{id}/stop` to end a live session.
+A bodyless `POST /v1/sessions/{id}/migrate` drops the local client within one store. The next request on that store attaches to the same backend. Drivers with process-local state and sessions with several drivers stay on their original worker. The backend's idle timeout still applies. Recovery resumes from the last checkpoint, and an interrupted device command can require reconciliation. Use `DELETE /v1/sessions/{id}/stop` to end a live session. If the backend is unreachable, retry after it recovers.
 
 ## Keywords
 
