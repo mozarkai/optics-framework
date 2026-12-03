@@ -361,7 +361,7 @@ class Verifier:
 
         for elem_type, elem_group in grouped_elements.items():
             hit = rule == "any" and any(result_parts)
-            if not elem_group or (hit and not _listed_before(elem_group, found, order)):
+            if _passed_over(elem_group, hit, found, order):
                 continue
             try:
                 status = self._look_for_group(
@@ -622,6 +622,9 @@ class Verifier:
         }
 
 
-def _listed_before(group: list, found: Optional[list], order: list) -> bool:
-    """Whether ``group`` lists a locator before every one in ``found``; False when the caller collects none."""
-    return found is not None and min(map(order.index, group)) < min(map(order.index, found))
+def _passed_over(group: list, hit: bool, found: Optional[list], order: list) -> bool:
+    """Whether ``group`` gets no look: it is empty, or an ``any`` look already passed and it lists no locator
+    before every one in ``found`` (always, when the caller collects none)."""
+    if not group:
+        return True
+    return hit and (found is None or min(map(order.index, group)) >= min(map(order.index, found)))
