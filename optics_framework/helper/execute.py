@@ -20,7 +20,6 @@ from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
     is_elements_header,
-    merge_dicts,
     read_popup_rules,
 )
 from optics_framework.common.session_manager import SessionManager
@@ -783,12 +782,24 @@ class BaseRunner:
 
     def _load_test_cases(self, test_case_files):
         self.test_cases_data: Dict[str, Any] = {}
+        defined_in: Dict[str, str] = {}
         for file_path in test_case_files:
             reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
-            test_cases = reader.read_test_cases(file_path)
-            self.test_cases_data = merge_dicts(
-                self.test_cases_data, test_cases, "test_cases"
-            )
+            for name, steps in reader.read_test_cases(file_path).items():
+                if name in defined_in:
+                    self._exit_duplicate_test_case(name, defined_in[name], file_path)
+                defined_in[name] = file_path
+                self.test_cases_data[name] = steps
+
+    def _exit_duplicate_test_case(self, name: str, first: str, second: str) -> NoReturn:
+        """One of the two would silently not run, and which one depends on the order the files are read in."""
+        first, second = sorted(os.path.relpath(path, self.folder_path) for path in (first, second))
+        error = OpticsError(Code.E0503, message=(
+            f"Test case '{name}' is defined in {first} and {second}.\n"
+            "Rename one, or move its steps into the other."
+        ))
+        internal_logger.error(error.message)
+        abort_with_panel(error.message.splitlines(), error.code.value)
 
     def _load_modules(self, module_files):
         self.modules_data: ModuleData = load_modules(module_files)

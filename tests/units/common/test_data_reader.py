@@ -6,7 +6,6 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
-    merge_dicts,
     parse_module_step,
     read_popup_rules,
 )
@@ -113,11 +112,6 @@ class TestYAMLDataReader:
         existing = self.reader.read_api_data(first)
         merged = self.reader.read_api_data(second, existing_api_data=existing)
         assert set(merged.collections) == {"c1", "c2"}
-
-
-class TestMergeDicts:
-    def test_second_source_wins_on_duplicate(self):
-        assert merge_dicts({"a": 1}, {"a": 2}, "modules") == {"a": 2}
 
 
 class TestReadPopupRules:
