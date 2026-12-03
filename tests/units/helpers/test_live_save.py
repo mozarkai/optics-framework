@@ -81,3 +81,39 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+@pytest.mark.parametrize("original", [
+    "test_case,test_step,test_step_2,notes\nLogin,Open App,Sign In,keep me\n",
+    "Test_Step,Test_Case\r\nOpen App,Login\r\n",
+    "test_case,test_step\nLogin,Open App,Sign In",
+], ids=["extra_columns", "reordered_crlf", "cells_past_header_no_final_newline"])
+def test_save_appends_a_test_case_and_keeps_every_existing_cell(tmp_path, original):
+    test_cases = tmp_path / "test_cases" / "test_cases.csv"
+    test_cases.parent.mkdir()
+    test_cases.write_bytes(original.encode())
+    c = _Controller(str(tmp_path))
+    c.recorded = [("launch_app", [])]
+
+    c.save("Checkout", "Pay")
+
+    written = test_cases.read_bytes().decode()
+    assert written.startswith(original)
+    added = list(csv.DictReader(written.splitlines()))[-1]
+    assert {key.lower(): value for key, value in added.items() if value} == {"test_case": "Checkout", "test_step": "Pay"}
+
+
+def test_save_refuses_a_test_cases_file_without_its_columns_and_writes_nothing(tmp_path):
+    test_cases = tmp_path / "test_cases" / "test_cases.csv"
+    test_cases.parent.mkdir()
+    test_cases.write_text("name,steps\nLogin,Open App\n")
+    c = _Controller(str(tmp_path))
+    c.recorded = [("launch_app", [])]
+
+    with pytest.raises(OpticsError) as exc:
+        c.save("Checkout", "Pay")
+
+    assert exc.value.code == Code.E0503
+    assert test_cases.read_text() == "name,steps\nLogin,Open App\n"
+    assert not (tmp_path / "modules" / "modules.csv").exists()
+    assert c.recorded, "a refused save keeps the recording"
