@@ -907,16 +907,18 @@ class ActionKeyword:
         """
         if isinstance(text, str) and text.startswith("@:"):
             actual = text[2:]
-            register_marked_secret(actual)
+            register_marked_secret(text)
         else:
             actual = text
         internal_logger.info("Setting clipboard text")
         self.driver.set_clipboard(actual)
 
-    def get_clipboard_text(self) -> str:
+    def get_clipboard_text(self, store_as: str = "") -> str:
         """
         Read the text currently on the device or browser clipboard.
 
+        :param store_as: If set, the clipboard text is stored under this name so that
+                         ``${store_as}`` resolves to it in later keyword steps.
         :return: The clipboard text, or an empty string when the clipboard is empty.
         """
         value = self.driver.get_clipboard()

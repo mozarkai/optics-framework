@@ -1050,7 +1050,7 @@ class Optics:
         """
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-        value = self.action_keyword.get_clipboard_text()
+        value = self.action_keyword.get_clipboard_text(store_as=cast(str, store_as))
         if store_as:
             self.add_element(cast(str, store_as), value)
         return value

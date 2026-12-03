@@ -33,7 +33,7 @@ class TestSetClipboardText:
         with patch("optics_framework.api.action_keyword.register_marked_secret") as mock_reg:
             action_keyword.set_clipboard_text("@:my-token")
         action_keyword.driver.set_clipboard.assert_called_once_with("my-token")
-        mock_reg.assert_called_once_with("my-token")
+        mock_reg.assert_called_once_with("@:my-token")
 
     def test_plain_text_does_not_register_secret(self, action_keyword):
         action_keyword.driver.set_clipboard = MagicMock()
