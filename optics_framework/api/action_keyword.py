@@ -898,6 +898,30 @@ class ActionKeyword:
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
         self.driver.press_coordinates(x, y, event_name=event_name)
 
+    def set_clipboard_text(self, text: str) -> None:
+        """
+        Write text to the device or browser clipboard.
+
+        :param text: The text to place on the clipboard. Prefix with ``@:`` to treat the
+                     value as a secret — it is registered as redacted in logs and recordings.
+        """
+        if isinstance(text, str) and text.startswith("@:"):
+            actual = text[2:]
+            register_marked_secret(actual)
+        else:
+            actual = text
+        internal_logger.info("Setting clipboard text")
+        self.driver.set_clipboard(actual)
+
+    def get_clipboard_text(self) -> str:
+        """
+        Read the text currently on the device or browser clipboard.
+
+        :return: The clipboard text, or an empty string when the clipboard is empty.
+        """
+        value = self.driver.get_clipboard()
+        internal_logger.info("Got clipboard text (%d chars)", len(value))
+        return value
 
     def detect_and_press(self, element: str, timeout: str = "30", event_name: Optional[str] = None) -> None:
         """

@@ -1032,6 +1032,26 @@ class Playwright(DriverInterface):
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
 
+    def set_clipboard(self, text: str) -> None:
+        """Write ``text`` to the browser clipboard via the Clipboard API."""
+        self.run(self._set_clipboard_async(text))
+
+    async def _set_clipboard_async(self, text: str) -> None:
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        await self.page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        await self.page.evaluate("text => navigator.clipboard.writeText(text)", text)
+
+    def get_clipboard(self) -> str:
+        """Read the current text from the browser clipboard via the Clipboard API."""
+        return self.run(self._get_clipboard_async())
+
+    async def _get_clipboard_async(self) -> str:
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        await self.page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        return await self.page.evaluate("() => navigator.clipboard.readText()")
+
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
 

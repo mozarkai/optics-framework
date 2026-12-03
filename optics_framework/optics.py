@@ -1015,6 +1015,46 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.action_keyword.get_text(cast(str, element))
 
+    @keyword("Set Clipboard Text")
+    @fallback_params
+    def set_clipboard_text(self, text: fallback_str) -> None:
+        """
+        Write text to the device or browser clipboard.
+
+        :param text: The text to place on the clipboard. Prefix with ``@:`` to mark it as a
+                     secret so logs and recordings redact it.
+
+        .. code-block:: yaml
+
+            Set Clipboard Text, @:WELCOME-10
+        """
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.set_clipboard_text(text=cast(str, text))
+
+    @keyword("Get Clipboard Text")
+    @fallback_params
+    def get_clipboard_text(self, store_as: fallback_str = "") -> Optional[str]:
+        """
+        Read the text from the device or browser clipboard.
+
+        :param store_as: If set, the clipboard text is stored under this name so that
+                         ``${store_as}`` resolves to it in later keyword steps.
+        :return: The clipboard text, or an empty string when the clipboard is empty.
+
+        .. code-block:: yaml
+
+            Press Element,       Copy code
+            Get Clipboard Text,  store_as=copied
+            Assert Equality,     ${copied},  SAVE20
+        """
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        value = self.action_keyword.get_clipboard_text()
+        if store_as:
+            self.add_element(cast(str, store_as), value)
+        return value
+
     @keyword("Select Dropdown Option")
     @fallback_params
     def select_dropdown_option(

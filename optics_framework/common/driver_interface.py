@@ -360,6 +360,14 @@ class DriverInterface(ABC):
     def answer_alert(self, button: str) -> None:
         self._unsupported("answer_alert")
 
+    def set_clipboard(self, text: str) -> None:
+        """Write ``text`` to the device or browser clipboard."""
+        self._unsupported("set_clipboard")
+
+    def get_clipboard(self) -> str:
+        """Read the current text from the device or browser clipboard."""
+        self._unsupported("get_clipboard")
+
     def select_option(self, element: Any, option: str, event_name: Optional[str] = None) -> bool:
         """Choose ``option`` in a native list, or raise if selection fails. Return False for other controls."""
         return False

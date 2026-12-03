@@ -657,6 +657,22 @@ class Appium(DriverInterface):
         """Press ``button`` (by its label) on the system alert on screen, such as a permission prompt."""
         self._require_driver().execute_script("mobile: alert", {"action": "accept", "buttonLabel": button})
 
+    def set_clipboard(self, text: str) -> None:
+        """Write ``text`` to the clipboard via the Appium mobile: setClipboard command."""
+        import base64
+        driver = self._require_driver()
+        encoded = base64.b64encode(text.encode()).decode()
+        driver.execute_script("mobile: setClipboard", {"content": encoded, "contentType": "plaintext"})
+
+    def get_clipboard(self) -> str:
+        """Read the clipboard text via the Appium mobile: getClipboard command."""
+        import base64
+        driver = self._require_driver()
+        result = driver.execute_script("mobile: getClipboard", {"contentType": "plaintext"})
+        if not result:
+            return ""
+        return base64.b64decode(result).decode()
+
     def get_session_id(self) -> Optional[str]:
         """Return the current Appium session id, if a session is active."""
         try:
