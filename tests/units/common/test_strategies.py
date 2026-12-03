@@ -29,6 +29,13 @@ class TestLocate:
         screen = phone_screen(phone, sources=[built["NoSourceFile"](phone, PhoneDriver(phone))])
         assert [r.value.text for r in screen.locate("Submit")] == ["Submit"]
 
+    @pytest.mark.parametrize("element", ["Submit", "submit.png"])
+    def test_a_miss_records_no_time_for_a_vision_strategy_with_no_engine(self, element):
+        results = phone_screen(Phone([])).locate(element)
+        with keyword_outcome.capture() as outcome, pytest.raises(OpticsError):
+            list(results)
+        assert not {"OCR", "Image"} & set(outcome.lookup_s)
+
 
 class TestAssertVisibility:
     def test_a_text_only_element_is_read_by_ocr(self, fake_time):

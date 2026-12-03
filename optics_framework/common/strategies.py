@@ -454,6 +454,13 @@ def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
     return isinstance(strategy, TextDetectionStrategy) and strategy.text_detection is None
 
 
+def _timed(strategy: LocatorStrategy, started: float) -> None:
+    """Count the time ``strategy`` spent looking, unless it has no engine and so did not look at all."""
+    if _is_unconfigured_ocr(strategy) or (isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None):
+        return
+    keyword_outcome.timed(strategy, time.monotonic() - started)
+
+
 class ImageDetectionStrategy(LocatorStrategy):
     """Strategy for locating image elements using image detection."""
 
@@ -946,7 +953,7 @@ class StrategyManager:
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
             raise
         finally:
-            keyword_outcome.timed(strategy, time.monotonic() - started)
+            _timed(strategy, started)
 
     @property
     def sees_screen(self) -> bool:
@@ -1166,7 +1173,7 @@ class StrategyManager:
             state.strategies.remove(strategy)
             return None
         finally:
-            keyword_outcome.timed(strategy, time.monotonic() - started)
+            _timed(strategy, started)
         timestamp = state.frame_ts if frame is not None else utils.get_timestamp()
         hit_elements = [element for element, hit in zip(pending, hits) if hit]
         for element in hit_elements:
