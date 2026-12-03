@@ -29,7 +29,7 @@ class ExecutionParams(BaseModel):
     session_id: str = Field(default_factory=lambda: str(uuid4()))
     mode: str
     keyword: Optional[str] = None
-    params: List[str] = Field(default_factory=list)
+    params: List[Optional[str]] = Field(default_factory=list)
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO

@@ -2295,3 +2295,36 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    _IOS_BIOMETRIC = {"face": "faceId", "fingerprint": "touchId"}
+    # The emulator holds fingers 1-10. The docs tell users to enroll finger 1 only, so finger 10 is never recognized.
+    ENROLLED_FINGER, UNENROLLED_FINGER = 1, 10
+    # Android: "fingerprint is only available for emulators"; XCUITest: "Sending biometric match can only be performed on Simulator".
+    _SIMULATOR_ONLY = re.compile(r"\bonly\b.*\b(emulator|simulator)s?\b", re.IGNORECASE)
+
+    @supported_on(IOS)
+    def enroll_biometric(self, enrolled: bool) -> None:
+        self._simulated_biometric("mobile: enrollBiometric", {"isEnabled": enrolled})
+
+    @supported_on(*MOBILE)
+    def answer_biometric(self, match: bool, kind: Optional[str] = None) -> None:
+        if self._active_platform() == IOS:
+            self._simulated_biometric("mobile: sendBiometricMatch", {"type": self._IOS_BIOMETRIC[kind or "face"], "match": match})
+            return
+        if kind not in (None, "fingerprint"):
+            raise OpticsError(Code.E0105, message=f"An Android emulator simulates fingerprints only, not '{kind}'.")
+        finger = self.ENROLLED_FINGER if match else self.UNENROLLED_FINGER
+        self._simulated_biometric("mobile: fingerprint", {"fingerprintId": finger})
+
+    def _simulated_biometric(self, command: str, args: dict) -> None:
+        driver = self._require_driver()
+        try:
+            driver.execute_script(command, args)
+        except Exception as e:  # noqa: BLE001 - a stopped server raises urllib3's MaxRetryError rather than a WebDriverException
+            raise_if_session_dead(e)
+            if self._SIMULATOR_ONLY.search(str(e)):
+                raise OpticsError(
+                    Code.E0105, message="Biometrics can be answered only on an Android emulator or an iOS simulator.",
+                    cause=e, hint="A real device's sensor cannot be driven; test this flow on an emulator or simulator.",
+                ) from e
+            raise OpticsError(Code.E0401, message=f"'{command}' failed", cause=e) from e

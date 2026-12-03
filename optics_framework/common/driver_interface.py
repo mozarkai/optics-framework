@@ -383,3 +383,11 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    def enroll_biometric(self, enrolled: bool) -> None:
+        """Enroll the simulated face or fingerprint, or remove it, so the app sees biometrics as set up or not."""
+        self._unsupported("enroll_biometric")
+
+    def answer_biometric(self, match: bool, kind: Optional[str] = None) -> None:
+        """Answer the biometric prompt on screen with a matching or a non-matching ``kind``, ``face`` or ``fingerprint``; None is the device's own."""
+        self._unsupported("answer_biometric")

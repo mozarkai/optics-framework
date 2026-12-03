@@ -671,6 +671,20 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.app_management.close_window(title=cast(Optional[str], title), event_name=cast(Optional[str], event_name))
 
+    @keyword("Enroll Biometrics")
+    def enroll_biometrics(self, enrolled: str = "true", event_name: Optional[str] = None) -> None:
+        """Enroll the simulated face or fingerprint of an iOS simulator, or remove it with ``enrolled=false``."""
+        if not self.app_management:
+            raise ValueError(INVALID_SETUP)
+        self.app_management.enroll_biometrics(enrolled=enrolled, event_name=event_name)
+
+    @keyword("Answer Biometric Prompt")
+    def answer_biometric_prompt(self, result: str = "match", kind: Optional[str] = None, event_name: Optional[str] = None) -> None:
+        """Pass (``match``) or fail (``no_match``) the face or fingerprint prompt on an emulator or simulator."""
+        if not self.app_management:
+            raise ValueError(INVALID_SETUP)
+        self.app_management.answer_biometric_prompt(result=result, kind=kind, event_name=event_name)
+
     ### ActionKeyword Methods ###
     @keyword("Press Element")
     @fallback_params
