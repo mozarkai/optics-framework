@@ -180,7 +180,8 @@ def test_a_live_step_counts_the_lookups_of_a_fallback_that_failed():
             raise OpticsError(Code.E0201, message="not found")
 
     ctrl = _controller({"press_element": press})
-    result = ctrl._attempt_combos(press, [["stale", "fresh"]], "press_element", "press_element", [], 0.0)
+    ctrl.session = SimpleNamespace(elements=ElementData(elements={"btn": ["stale", "fresh"]}))
+    result = ctrl.run_keyword("press_element ${btn}")
 
     assert result.status is ActionStatus.PASS
     assert result.lookup_s == {"Text": 6.0}

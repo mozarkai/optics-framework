@@ -16,8 +16,8 @@ from optics_framework.common.runner.printers import TestCaseResult as _TestCaseR
 
 class TestFailuresPanel:
     @staticmethod
-    def _rendered(monkeypatch, test_state):
-        console = Console(record=True, width=200, file=io.StringIO())
+    def _rendered(monkeypatch, test_state, width=200):
+        console = Console(record=True, width=width, file=io.StringIO())
         monkeypatch.setattr(printers, "get_console", lambda: console)
         printer = TreeResultPrinter(TerminalWidthProvider())
         printer.start_live()
@@ -69,3 +69,14 @@ class TestLookupTimes:
         out = self._tree(monkeypatch, {})
         assert "Press Element (btn)" in out
         assert "s]" not in out
+
+    def test_a_long_step_name_is_cut_before_its_lookups(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "80")
+        keyword = KeywordResult(
+            id="k1", name="Press Element", resolved_name="Press Element (" + "x" * 80 + ")", elapsed="0.10s",
+            status="PASS", reason="", lookup_s={"Text": 0.4123},
+        )
+        module = ModuleResult(name="Login", elapsed="0.10s", status="PASS", keywords=[keyword])
+        case = _TestCaseResult(id="t0", name="TC", elapsed="0.10s", status="PASS", modules=[module])
+        out = TestFailuresPanel._rendered(monkeypatch, {"TC": case}, width=80)
+        assert "...  [Text 0.412s]" in out

@@ -180,7 +180,7 @@ class TreeResultPrinter(IResultPrinter):
         self.task_id = self.progress.add_task(
             "Running tests", total=max(1, total_test_cases))
 
-    def create_label(self, display_name: str, elapsed: str, status: str, level: int) -> Text:
+    def create_label(self, display_name: str, elapsed: str, status: str, level: int, suffix: str = "") -> Text:
         terminal_width = self.terminal_width_provider.get_terminal_width()
         ELAPSED_WIDTH, STATUS_WIDTH = 10, 10
         SEPARATOR = " | "
@@ -188,8 +188,11 @@ class TreeResultPrinter(IResultPrinter):
         indentation_width = level * 4
         name_width = terminal_width - indentation_width - FIXED_FIELDS_WIDTH - 2
 
-        name_part = display_name[:max(name_width - 3, 0)] + "..." if len(
-            display_name) > name_width else display_name.ljust(name_width)
+        # The suffix (lookup times) is kept whole; the name gives up room for it.
+        if len(display_name) + len(suffix) > name_width:
+            name_part = display_name[:max(name_width - 3 - len(suffix), 0)] + "..." + suffix
+        else:
+            name_part = (display_name + suffix).ljust(name_width)
         elapsed_part = "..." + \
             elapsed[-7:] if len(elapsed) > ELAPSED_WIDTH else elapsed.rjust(ELAPSED_WIDTH)
         status_part = status.center(STATUS_WIDTH)
@@ -241,7 +244,7 @@ class TreeResultPrinter(IResultPrinter):
                 for keyword in module.keywords:
                     lookups = f"  [{lookup_text(keyword.lookup_s)}]" if keyword.lookup_s else ""
                     module_node.add(self.create_label(
-                        keyword.resolved_name + lookups, keyword.elapsed, keyword.status, 2))
+                        keyword.resolved_name, keyword.elapsed, keyword.status, 2, lookups))
 
         completed = sum(1 for tc in self.test_state.values()
                         if tc.status in ["PASS", "FAIL", "SKIPPED"])

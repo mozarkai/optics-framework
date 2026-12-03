@@ -529,6 +529,8 @@ class TestRunner(Runner):
                 "Executing keyword: %s (id: %s)", keyword_node.name, keyword_node.id
             )
             start_time = time.time()
+            # A retry reuses this result; the last attempt's lookups are not this one's.
+            keyword_result.lookup_s = {}
 
             keyword_node.state = State.RUNNING
             await self._send_event(
