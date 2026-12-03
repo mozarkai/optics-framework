@@ -3,10 +3,11 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.flow_control import raw_params
-from optics_framework.common import test_context
+from optics_framework.common import keyword_outcome, test_context
 from optics_framework.common.agent_core import Focus
-from optics_framework.common.error import Code
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.common.strategies import TextDetectionStrategy, TextElementStrategy
 from optics_framework.helper import live_tui
 from optics_framework.helper.live import ActionStatus, LiveController
 
@@ -76,6 +77,22 @@ def test_an_undefined_live_element_fails_as_e0901():
     assert result.status is ActionStatus.FAIL
     assert result.error.code is Code.E0901
 
+
+def test_a_live_step_shows_the_time_each_strategy_looked_including_a_locator_that_missed():
+    def press_element(element):
+        keyword_outcome.timed(TextElementStrategy.__new__(TextElementStrategy), 2.0)
+        if element == "//old-login":
+            raise OpticsError(Code.E0201, "not found")
+        keyword_outcome.timed(TextDetectionStrategy.__new__(TextDetectionStrategy), 0.5)
+
+    ctrl = _controller({"press_element": press_element})
+    ctrl.session = SimpleNamespace(elements=ElementData(elements={"login_button": ["//old-login", "//login"]}))
+
+    result = ctrl.run_keyword("press_element ${login_button}")
+
+    assert result.status is ActionStatus.PASS
+    shown = "".join(text for _, text in live_tui.LiveTUI._render_entry(result))
+    assert "looked Text 4.0s, OCR 0.5s" in shown
 
 def test_type_error_surfaces_as_friendly_signature_hint():
     ctrl = _controller({"launch_app": _launch_stub})

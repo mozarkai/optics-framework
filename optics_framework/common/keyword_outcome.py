@@ -94,3 +94,10 @@ def capture() -> Iterator[Outcome]:
         yield outcome
     finally:
         _outcome.reset(token)
+
+def describe_lookups(lookup_s: dict[str, float]) -> str:
+    """The time each strategy spent looking, slowest first, as one line: ``looked Text 3.2s, OCR 0.4s``."""
+    if not lookup_s:
+        return ""
+    ranked = sorted(lookup_s.items(), key=lambda item: item[1], reverse=True)
+    return "looked " + ", ".join(f"{strategy} {seconds:.1f}s" for strategy, seconds in ranked)

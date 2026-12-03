@@ -6,6 +6,7 @@ from enum import Enum
 from typing import TextIO
 
 from optics_framework.common.events import EntityType, Event, EventStatus, EventSubscriber
+from optics_framework.common.keyword_outcome import describe_lookups
 
 EVENT_STREAM_SUBSCRIBER_ID = "event_stream_printer"
 
@@ -97,8 +98,10 @@ class EventStreamPrinter(EventSubscriber):
         line = f'{clock} {status:<{_STATUS_WIDTH}} {indent}{_LABELS[event.entity_type]} "{subject}"'
         if event.entity_type == EntityType.POPUP:
             line += f" {popup.get('verdict')}"
-        if event.elapsed is not None and event.status is not EventStatus.RUNNING:
-            line += f" ({event.elapsed:.1f}s)"
+        if event.status is not EventStatus.RUNNING:
+            timing = [f"{event.elapsed:.1f}s"] if event.elapsed is not None else []
+            timing += filter(None, [describe_lookups(json.loads(event.extra.get("lookup_times") or "{}"))])
+            line += f" ({'; '.join(timing)})" if timing else ""
         if healed and event.extra.get("heal_summary"):
             return line + ": " + event.extra["heal_summary"]
         if event.status in _PROBLEMS:

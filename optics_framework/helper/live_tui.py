@@ -39,6 +39,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
+from optics_framework.common.keyword_outcome import describe_lookups
 from optics_framework.helper.live import (
     LiveController, ActionResult, NLStep, NLSummary,
     ActionStatus, NLRunStatus, NLStepKind, SaveConflictError,
@@ -325,6 +326,8 @@ class LiveTUI:
         detail = f"{detail_lead}{result.elapsed:.2f}s"
         if result.status == ActionStatus.PASS and result.strategy:
             detail += f"  [{result.strategy}]"
+        if result.lookup_s:
+            detail += f"  {describe_lookups(result.lookup_s)}"
         out.append((_META, detail))
         if result.message:
             msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: "class:warn"}.get(result.status, _META)
@@ -779,6 +782,7 @@ class LiveTUI:
                 pending.params = result.params
                 pending.elapsed = result.elapsed
                 pending.strategy = result.strategy
+                pending.lookup_s = result.lookup_s
                 pending.message = result.message
             except Exception as exc:  # noqa: BLE001 - never crash the UI
                 pending.status = ActionStatus.FAIL

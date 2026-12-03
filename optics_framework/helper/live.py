@@ -133,6 +133,7 @@ class ActionResult:
     status: ActionStatus = ActionStatus.PASS
     elapsed: float = 0.0
     strategy: Optional[str] = None
+    lookup_s: Dict[str, float] = field(default_factory=dict)
     message: Optional[str] = None
     error: BaseException | None = None
     value: Any = None
@@ -636,11 +637,20 @@ class LiveController:
             "check `optics list` or Tab-complete for the signature."
         )
 
-    def _run_single_combo(self, method: Callable[..., Any], combo: Tuple[str, ...]) -> tuple[Any, str | None]:
-        """Run one combination; returns its value and strategy, raising E0401 for an error logged without a raise."""
+    def _run_single_combo(
+        self, method: Callable[..., Any], lookup_s: Dict[str, float], combo: Tuple[str, ...],
+    ) -> tuple[Any, str | None]:
+        """Run one combination; returns its value and strategy, raising E0401 for an error logged without a raise.
+
+        Adds the time each strategy spent looking to ``lookup_s``, whether the combination passes or not.
+        """
         with keyword_outcome.capture() as outcome:
-            positional, keywords = step_arguments(method, combo, self._session_elements(), _undefined_element)
-            value = method(*positional, **keywords)
+            try:
+                positional, keywords = step_arguments(method, combo, self._session_elements(), _undefined_element)
+                value = method(*positional, **keywords)
+            finally:
+                for strategy, seconds in outcome.lookup_s.items():
+                    lookup_s[strategy] = lookup_s.get(strategy, 0.0) + seconds
         if outcome.silent is not None:
             raise OpticsError(Code.E0401, message=outcome.silent)
         return value, outcome.strategy
@@ -651,8 +661,11 @@ class LiveController:
     ) -> ActionResult:
         """Try the fallback combinations in order; return the first success."""
         self.ensure_elements_loaded()
+        lookup_s: Dict[str, float] = {}
         try:
-            value, strategy = fallback.run(param_candidates, partial(self._run_single_combo, method), f"'{func_name}'")
+            value, strategy = fallback.run(
+                param_candidates, partial(self._run_single_combo, method, lookup_s), f"'{func_name}'",
+            )
         # Surfaced to the user, never crashes the controller.
         except Exception as exc:  # noqa: BLE001
             return ActionResult(
@@ -661,6 +674,7 @@ class LiveController:
                 params=params,
                 status=ActionStatus.FAIL,
                 elapsed=time.time() - start,
+                lookup_s=lookup_s,
                 message=self._failure_message(func_name, exc),
                 error=exc,
             )
@@ -671,6 +685,7 @@ class LiveController:
             status=ActionStatus.PASS,
             elapsed=time.time() - start,
             strategy=strategy,
+            lookup_s=lookup_s,
             value=value,
         )
 

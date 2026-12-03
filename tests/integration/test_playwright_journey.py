@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -190,7 +191,11 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
 def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path, cli, runner):
     project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
 
-    assert cli("execute", project, "--runner", runner, "--output", "none").returncode == 1
+    run = cli("execute", project, "--runner", runner, "--output", "plain")
+    assert run.returncode == 1
+    # A CI log shows the same times on each step's line, so a slow locator is visible without the XML.
+    press = next(line for line in run.stdout.splitlines() if " PASS " in line and 'keyword "Press Element"' in line)
+    assert re.search(r"looked Text \d+\.\ds", press)
     report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
     found, asserted, missing = [kw for kw in report.iter("kw") if kw.get("name") in ("Press Element", "Assert Presence")]
     for kw in (found, asserted, missing):
