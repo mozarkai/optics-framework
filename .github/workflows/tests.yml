@@ -51,8 +51,34 @@ jobs:
         run: |
           IFS=, read -ra engines <<< "$OPTICS_TEST_PLAYWRIGHT_ENGINES"
           poetry run playwright install --with-deps "${engines[@]}"
+      - name: Prepare Selenium browsers
+        if: runner.os == 'Linux'
+        run: |
+          poetry run python - <<'PY'
+          from selenium.webdriver.common.selenium_manager import SeleniumManager
+
+          for browser in ("chrome", "firefox"):
+              paths = SeleniumManager().binary_paths(["--browser", browser, "--avoid-stats"])
+              if not all(paths.get(key) for key in ("browser_path", "driver_path")):
+                  raise RuntimeError(f"Could not prepare {browser}: {paths}")
+              print(f"{browser}: {paths}")
+          PY
       - name: Run tests
-        run: poetry run pytest -c pytest.toml --no-cov -q
+        env:
+          # Keep filenames intact in CLI diagnostics with long runner temp paths.
+          COLUMNS: '160'
+          OPTICS_TEST_SELENIUM_BROWSERS: ${{ runner.os == 'Linux' && 'chrome,firefox' || '' }}
+        run: poetry run pytest -c pytest.toml --no-cov -q --basetemp="${{ runner.temp }}/optics-tests" --junitxml="${{ runner.temp }}/pytest-results.xml"
+      - name: Upload test failure evidence
+        if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: test-failure-evidence-${{ runner.os }}
+          path: |
+            ${{ runner.temp }}/pytest-results.xml
+            ${{ runner.temp }}/optics-tests/selenium-*.log
+            ${{ runner.temp }}/optics-tests/**/execution_output/
+          if-no-files-found: ignore
 
   wheel:
     runs-on: ubuntu-latest
