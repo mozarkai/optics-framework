@@ -660,9 +660,22 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
                 await _end(sid, lost=True)
             return _failure_reply(fail)
 
+    try:
+        return await _within_ceiling(slot, locked)
+    except Fail as fail:
+        return _failure_reply(fail)
+
+
+async def _within_ceiling(slot: _Slot, locked: Callable[[], Awaitable[Any]]) -> Any:
+    """Run ``locked`` under the call ceiling; past it, raise a timeout and keep the session busy until the call ends."""
+
     def settle(_: asyncio.Future) -> None:
         slot.running -= 1
         slot.busy = slot.busy and slot.running > 0
+
+    def unheard(done: asyncio.Future) -> None:
+        if not done.cancelled() and done.exception() is not None:
+            internal_logger.debug("A call its caller stopped waiting for failed later: %s", done.exception())
 
     slot.running += 1
     timeout = _call_timeout_s()
@@ -670,11 +683,18 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
     _CALL.set(call)
     task = asyncio.ensure_future(locked())
     task.add_done_callback(settle)
+    # The call keeps the lock until it ends. Once its caller is gone, by the ceiling or a cancel, a later failure only
+    # reaches the log, in the call's context, so the secrets it registered are masked.
     try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout)
-    except TimeoutError:
-        slot.busy = not task.done()
-        return _failure_reply(Fail("timeout", f"Did not finish in {timeout:g} s.{call.progress()}"))
+        finished, _ = await asyncio.wait({task}, timeout=timeout)
+    except asyncio.CancelledError:
+        task.add_done_callback(unheard, context=task.get_context())
+        raise
+    if not finished:
+        task.add_done_callback(unheard, context=task.get_context())
+        slot.busy = True
+        raise Fail("timeout", f"Did not finish in {timeout:g} s.{call.progress()}")
+    return task.result()
 
 
 async def _driver_read(session: Session, read: Callable[..., Any], *args: Any) -> Any:
@@ -979,8 +999,33 @@ def _steps(session: AgentSession) -> dict[str, Any]:
     return {"steps": steps, "modules_csv": modules_csv, "elements_csv": elements_csv, "notes": session.recorder.notes}
 
 
+async def _run_keyword_tool(slug: str, sid: str, slot: _Slot, params: dict[str, Any]) -> Any:
+    """One full-toolset keyword call under the session lock; a lost driver ends the session, as in ``_guarded``."""
+    async with slot.lock:
+        try:
+            params = slot.session.expand_refs(slug, params)
+            slot.last_used = time.monotonic()
+            request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=params)
+            try:
+                response = await expose_api.execute_keyword(sid, request)
+            finally:
+                if not is_read_only(slug):
+                    slot.session.refs.latest = None
+        except Fail as exc:
+            raise ToolError(str(exc)) from exc
+        except HTTPException as exc:
+            if as_fail(exc).kind == "session_lost":
+                await _end(sid, lost=True)
+            raise _tool_error(exc) from exc
+        return _result(response)
+
+
 def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[..., Any]:
-    """A str-typed wrapper that dispatches ``slug`` through execute_keyword; element refs expand."""
+    """A str-typed wrapper that dispatches ``slug`` through execute_keyword; element refs expand.
+
+    It shares the core tools' call handling (a busy session, the call ceiling, a lost driver ending the session) and
+    raises each failure as a ``ToolError``, as the full toolset always has.
+    """
 
     async def wrapper(**kwargs: Any) -> Any:
         session_id = kwargs.pop("session_id")
@@ -988,22 +1033,13 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         slot = _owned(session_id)
         if slot is None:
             raise ToolError(str(_unknown_session(session_id)))
-        request_params = _stringify_params(kwargs)
+        if slot.busy:
+            raise ToolError(str(Fail("busy", f"Session {session_id} is busy.")))
+        call = partial(_run_keyword_tool, slug, session_id, slot, _stringify_params(kwargs))
         try:
-            async with slot.lock:
-                request_params = slot.session.expand_refs(slug, request_params)
-                slot.last_used = time.monotonic()
-                request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
-                try:
-                    response = await expose_api.execute_keyword(session_id, request)
-                finally:
-                    if not is_read_only(slug):
-                        slot.session.refs.latest = None
-        except Fail as exc:
-            raise ToolError(str(exc)) from exc
-        except HTTPException as exc:
-            raise _tool_error(exc) from exc
-        return _result(response)
+            return await _within_ceiling(slot, call)
+        except Fail as fail:
+            raise ToolError(str(fail)) from None
 
     keyword_only, empty = inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.empty
     synth = [inspect.Parameter("session_id", keyword_only, annotation=str)] + [
