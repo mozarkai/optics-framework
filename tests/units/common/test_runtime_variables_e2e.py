@@ -140,6 +140,22 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
+@pytest.mark.parametrize("values, expr, stored", [
+    ({"first": "Ava", "last": "Lee"}, '${first} + " " + ${last}', "Ava Lee"),
+    ({"name": "O'Brien"}, '"Hi " + ${name}', "Hi O'Brien"),
+    ({"code": "2+3"}, "${code}", "2+3"),
+    ({"a": "2", "b": "3"}, "${a} + ${b}", "5"),
+    ({"ok": "False"}, "not ${ok}", "True"),
+    ({"name": "Ava"}, '"Hello ${name}"', "Hello Ava"),
+], ids=["text-joined", "quote-in-value", "expression-looking-text", "numbers-add", "stored-boolean", "inside-quotes"])
+def test_evaluate_reads_a_value_as_data_not_as_code(run, device, values, expr, stored):
+    results = run({"M": [("Evaluate", "${r}", expr), ("Press Element", "${r}")]}, {"TC": ["M"]},
+                  elements={**ELEMENTS, **values})
+
+    assert results["TC"].status == "PASS"
+    assert device.calls[-1] == ("press_element", stored)
+
+
 def test_an_unknown_name_in_an_evaluate_expression_gets_evaluates_own_error(run):
     results = run({"M": [("Evaluate", "${r}", "${never_stored} + 1")]}, {"TC": ["M"]})
 
