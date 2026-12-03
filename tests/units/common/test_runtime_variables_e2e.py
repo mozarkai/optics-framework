@@ -210,14 +210,19 @@ def test_a_dry_run_counts_names_that_an_api_extracts(run, tmp_path):
         "api:\n  collections:\n    auth:\n      name: Auth\n      base_url: http://127.0.0.1:9\n"
         "      apis:\n        login:\n          name: Login\n          endpoint: /login\n"
         "          request:\n            method: POST\n"
-        "          expected_result:\n            extract:\n              session_token: $.token\n",
+        "          expected_result:\n            extract:\n              session_token: $.token\n"
+        "        refresh:\n          name: Refresh\n          endpoint: /refresh\n"
+        "          request:\n            method: POST\n"
+        "          expected_result:\n            extract:\n              refresh_token: $.token\n",
         encoding="utf-8",
     )
     results = run({"M": [("Invoke API", "auth.login"), ("Press Element", "//row[@token='${session_token}']")],
+                   # A name only this step extracts, so no earlier step's placeholder can make it pass.
+                   "Named": [("Invoke API", "api_identifier=auth.refresh"), ("Press Element", "//row[@t='${refresh_token}']")],
                    "Typo": [("Invoke API", "auth.login"), ("Press Element", "//row[@token='${sesion_token}']")]},
-                  {"TC": ["M"], "TC2": ["Typo"]}, dry=True)
+                  {"TC": ["M"], "TC1": ["Named"], "TC2": ["Typo"]}, dry=True)
 
-    assert results["TC"].status == "PASS"
+    assert (results["TC"].status, results["TC1"].status) == ("PASS", "PASS")
     assert "'${sesion_token}'" in _reasons(results, "TC2")[0]
 
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path):

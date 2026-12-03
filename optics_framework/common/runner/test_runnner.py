@@ -1033,21 +1033,18 @@ class TestRunner(Runner):
             defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
             self.elements.remove_element(defined)
             self.elements.add_element(defined, f"<{defined}>")
-        if method is not None and method == self.keyword_map.get("invoke_api") and resolved_params:
-            for name in self.apis.extracted_names(str(resolved_params[0])):
-                self.elements.store(name, f"<{name}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
-        self._check_params(keyword_node.name, method, written)
-
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
-        positional, keywords = step_arguments(method, params, self.elements)
-        bind_params(name, method, positional, keywords)
+        positional, keywords = step_arguments(method, written, self.elements)
+        bind_params(keyword_node.name, method, positional, keywords)
+        if method == self.keyword_map.get("invoke_api"):
+            api = keywords.get("api_identifier", positional[0] if positional else "")
+            for name in self.apis.extracted_names(str(api)):
+                self.elements.store(name, f"<{name}>")
 
     async def _dry_run_module(
         self,
