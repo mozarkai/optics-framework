@@ -1346,11 +1346,18 @@ class FlowControl:
             internal_logger.debug("No expected_result defined in API definition.")
             return
 
-        expected_status = api_def.expected_result.expected_status
+        expected = api_def.expected_result
+        expected_status = expected.expected_status
         if expected_status is not None and response.status_code != expected_status:
             raise AssertionError(
                 f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}."
             )
+
+        if not expected.extract and not expected.jsonpath_assertions and not expected.json_schema:
+            # A status-only expectation never reads the body, so it passes
+            # whether or not the response carries JSON.
+            internal_logger.debug("No extract, JSONPath assertion or schema to check; status check only.")
+            return
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
