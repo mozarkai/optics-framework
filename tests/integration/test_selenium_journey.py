@@ -1,11 +1,15 @@
 """Web journeys through a chromedriver WebDriver server against the local fixture site."""
 
+import contextlib
+import functools
 import json
 import pathlib
 import socket
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET  # nosec B405
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -218,3 +222,190 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+FRAMES = (FIXTURE / "frames.html").as_uri()
+
+
+def test_a_suite_acts_inside_nested_iframes(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{FRAMES}",
+        'Enter Text,css=input[aria-label="Card number"],4242',
+        # The top document wins a text both it and a frame hold; frame= picks the frame's.
+        "Press Element,Pay now",
+        "Assert Presence,Top pay pressed,2",
+        "Press Element,frame=#checkout >> Pay now",
+        "Assert Presence,Paid with 4242,2",
+        "Press Element,Accept terms",
+        "Assert Presence,Terms accepted,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_typing_follows_focus_into_the_iframe_that_holds_it(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{FRAMES}",
+        'Press Element,css=input[aria-label="Card number"]',
+        # A page-level step in between sends the driver back to the top document.
+        "Assert Presence,Order summary",
+        "Enter Text Using Keyboard,4242",
+        "Press Element,frame=#checkout >> Pay now",
+        "Assert Presence,Paid with 4242,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+@contextlib.contextmanager
+def _driver_on(server_url, page, ready="Accept terms"):
+    """A browser on frames.html once ``ready`` has loaded in its frames, closed afterwards even if it never loads."""
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers import selenium_locator
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    driver = SeleniumDriver({"url": server_url, "capabilities": CAPABILITIES}, event_sdk=EventSDK(ConfigHandler(Config())))
+    try:
+        driver.launch_app(f"{FRAMES}{page}")
+        assert selenium_locator.find(driver, ready, timeout_s=10) is not None
+        yield driver
+    finally:
+        driver.terminate()
+
+
+@pytest.mark.parametrize(("page", "shown", "hidden"), [
+    ("?below", "Pay now", "Accept terms"),
+    ("?clipped", "Card number", "Accept terms"),
+], ids=["iframe_below_the_fold", "iframe_clipped_by_its_container"])
+def test_an_element_its_iframe_does_not_show_is_present_but_not_on_screen(server_url, page, shown, hidden):
+    from optics_framework.engines.drivers import selenium_locator
+    from optics_framework.engines.elementsources.selenium_page_source import SeleniumPageSource
+
+    with _driver_on(server_url, page) as driver:
+        assert selenium_locator.check(driver, [hidden, shown], visible=True) == [False, True]
+        assert selenium_locator.check(driver, [hidden]) == [True]
+        rows = {}
+        for row in SeleniumPageSource(driver=driver).get_interactive_elements(None):
+            rows.setdefault(row["text"], row)  # the top document's comes first
+    assert rows[hidden].get("offscreen") is True
+    assert not rows[shown].get("offscreen")
+
+
+def test_an_on_screen_frame_match_below_the_page_fold_does_not_hide_the_next_one(server_url):
+    from optics_framework.engines.drivers import selenium_locator
+
+    with _driver_on(server_url, "?tall&checkout=frame_twice.html", ready="Help") as driver:
+        match = selenium_locator.find(driver, "Help", visible=True)
+        box = selenium_locator.bbox(match)
+        height = driver.require_webdriver().execute_script("return innerHeight")
+    assert box is not None
+    assert box[0][1] < height
+
+
+def test_an_index_counts_the_matches_of_the_page_and_then_of_its_frames(server_url):
+    from optics_framework.engines.drivers import selenium_locator
+
+    with _driver_on(server_url, "") as driver:
+        second = selenium_locator.find(driver, "Pay now", index=1)
+        title = driver.require_webdriver().execute_script("return arguments[0].ownerDocument.title", second)
+        total = selenium_locator.count(driver, "Pay now")
+    assert title == "Checkout"
+    assert total == 2
+
+
+def test_a_hidden_iframe_holds_present_elements_that_never_count_as_on_screen(server_url):
+    from optics_framework.engines.drivers import selenium_locator
+
+    with _driver_on(server_url, "?hidden") as driver:
+        assert selenium_locator.find(driver, "Card number") is not None
+        assert selenium_locator.find(driver, "Card number", visible=True) is None
+        assert selenium_locator.find(driver, "frame=#checkout >> Card number") is not None
+        assert selenium_locator.find(driver, "frame=#checkout >> Card number", visible=True) is None
+
+
+def test_a_page_level_action_after_a_framed_match_runs_in_the_top_document(server_url):
+    from optics_framework.engines.drivers import selenium_locator
+
+    with _driver_on(server_url, "") as driver:
+        assert selenium_locator.find(driver, "Accept terms") is not None
+        assert driver.execute_script("return document.title") == "Frames"
+        assert driver.frame_path == ()
+
+
+def test_both_page_sources_hold_each_frame_as_elements_whose_markup_never_reads_as_text(server_url):
+    from lxml import etree
+
+    from optics_framework.common.error_detection import extract_visible_text
+    from optics_framework.engines.drivers import selenium_locator
+    from optics_framework.engines.elementsources.selenium_find_element import SeleniumFindElement
+    from optics_framework.engines.elementsources.selenium_page_source import SeleniumPageSource
+
+    with _driver_on(server_url, "") as driver:
+        match = selenium_locator.find(driver, "Accept terms")
+        sources = [source(driver=driver).get_page_source()[0] for source in (SeleniumFindElement, SeleniumPageSource)]
+        # Reading the page leaves the driver in the frame of the last match, so it can still act on it.
+        match.click()
+        assert selenium_locator.find(driver, "Terms accepted") is not None
+    nested = "//iframe[@id='checkout']/following-sibling::optics-frame[1]//iframe/following-sibling::optics-frame[1]//button"
+    for html in sources:
+        assert [button.text for button in etree.HTML(html).xpath(nested)] == ["Accept terms"]
+        text = extract_visible_text(html)
+        assert "Accept terms" in text
+        assert not [leak for leak in ("<", "onclick", "getElementById") if leak in text]
+
+
+@pytest.mark.parametrize("page", ["", "?scale"], ids=["plain_iframe", "scaled_bordered_iframe"])
+def test_a_frame_row_has_the_bounds_its_element_has_on_the_page(server_url, page):
+    from optics_framework.engines.drivers import selenium_locator
+    from optics_framework.engines.elementsources.selenium_page_source import SeleniumPageSource
+
+    with _driver_on(server_url, page) as driver:
+        rows = SeleniumPageSource(driver=driver).get_interactive_elements(None)
+        row = next(r for r in rows if r["text"] == "Accept terms")
+        checkout = next(r for r in rows if r["text"] == "Checkout" and not r.get("loc", "").startswith("frame="))
+        (x1, y1), (x2, y2) = selenium_locator.bbox(selenium_locator.find(driver, "Accept terms"))
+    got = tuple(row["bounds"][k] for k in ("x1", "y1", "x2", "y2"))
+    # The row's bounds come from the page source's script; the located element's from its rect: both on the page.
+    assert got == pytest.approx((x1, y1, x2, y2), abs=1)
+    outer = checkout["bounds"]
+    assert outer["x1"] <= x1 < x2 <= outer["x2"]
+    assert outer["y1"] <= y1 < y2 <= outer["y2"]
+
+
+@pytest.fixture
+def cross_origin_frames():
+    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chrome runs it out of process."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(SimpleHTTPRequestHandler, directory=FIXTURE))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    yield f"http://127.0.0.1:{port}/frames.html?checkout=http://localhost:{port}/frame_checkout.html"
+    server.shutdown()
+
+
+async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(server_url, cross_origin_frames, monkeypatch):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.common import expose_api
+    from optics_framework.helper.mcp_server import build_server
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    monkeypatch.setenv("OPTICS_MCP_TOOLSET", "full")
+    async with fastmcp.Client(build_server()) as client:
+        started = await client.call_tool(
+            "start_session",
+            {"driver": "selenium", "url": server_url, "capabilities": {**CAPABILITIES, "browserURL": cross_origin_frames}},
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Accept terms"})
+            resource = await client.read_resource(f"optics://session/{session_id}/elements")
+            rows = {(el["label"], el.get("loc", "").startswith("frame=")): el for el in json.loads(resource[0].text)}
+            frame_pay, terms = rows[("Pay now", True)], rows[("Accept terms", True)]
+
+            # The nested iframe's title holds " >> ", so its frame step must keep the quoted selector whole.
+            assert terms["loc"].startswith('frame=css=#checkout >> frame=css=iframe[title="Terms >> conditions"] >> ')
+            await client.call_tool("press_element", {"session_id": session_id, "element": frame_pay["loc"]})
+            await client.call_tool("press_element", {"session_id": session_id, "element": terms["loc"]})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Paid with"})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Terms accepted"})
+            source = await client.read_resource(f"optics://session/{session_id}/source")
+            assert "Terms accepted" in source[0].text
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})

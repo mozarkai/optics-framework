@@ -12,6 +12,7 @@ from optics_framework.common.session_liveness import is_webdriver_server_unreach
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.engines.drivers import selenium_locator
 
 
 class SeleniumDriver(DriverInterface):
@@ -46,6 +47,8 @@ class SeleniumDriver(DriverInterface):
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
+        # The iframe elements down to the frame of the last match, which the WebDriver is switched into.
+        self.frame_path: tuple[Any, ...] = ()
         self.initialized = True
 
     def start_session(
@@ -127,6 +130,16 @@ class SeleniumDriver(DriverInterface):
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         return self.driver
+
+    def _focused(self) -> Any:
+        """The element that has focus, followed into the iframe that holds it, with the driver switched there."""
+        selenium_locator.to_top(self)
+        driver = self.require_webdriver()
+        element = driver.switch_to.active_element
+        while element is not None and element.tag_name.lower() in ("iframe", "frame"):
+            driver.switch_to.frame(element)
+            element = driver.switch_to.active_element
+        return element
 
     def terminate(self, event_name: str | None = None) -> None:
         """End the current Selenium session."""
@@ -310,6 +323,7 @@ class SeleniumDriver(DriverInterface):
             if (element) element.click();
             """
             timestamp = self.event_sdk.get_current_time_for_events()
+            selenium_locator.to_top(self)
             self.driver.execute_script(script)
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
@@ -336,7 +350,7 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(
                 "Selenium session not started. Call start_session() first.")
 
-        active_element = self.driver.switch_to.active_element
+        active_element = self._focused()
         if active_element:
             if text == "KEYS.ENTER":
                 timestamp = self.event_sdk.get_current_time_for_events()
@@ -382,7 +396,7 @@ class SeleniumDriver(DriverInterface):
         }
 
         try:
-            active_element = self.driver.switch_to.active_element
+            active_element = self._focused()
             timestamp = self.event_sdk.get_current_time_for_events()
             if isinstance(text, SpecialKey):
                 active_element.send_keys(key_map[text])
@@ -397,7 +411,7 @@ class SeleniumDriver(DriverInterface):
     def clear_text(self, event_name: str | None = None) -> None:
         """Clear the active element (if possible)."""
         try:
-            active_element = self.driver.switch_to.active_element
+            active_element = self._focused()
             if event_name:
                 self.event_sdk.capture_event(event_name)
             active_element.clear()
@@ -431,6 +445,7 @@ class SeleniumDriver(DriverInterface):
         try:
             if event_name:
                 self.event_sdk.capture_event(event_name)
+            selenium_locator.to_top(self)
             if direction == "down":
                 self.driver.execute_script("window.scrollBy(0, window.innerHeight);")
             elif direction == "up":
@@ -456,6 +471,7 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         if event_name:
             self.event_sdk.capture_event(event_name)
+        selenium_locator.to_top(self)
         self.driver.back()
 
     def get_text_element(self, element) -> str:
@@ -488,6 +504,7 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
         try:
+            selenium_locator.to_top(self)
             result = self.driver.execute_script(script, *args)
             internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
             internal_logger.debug(f"Script execution result: {result}")

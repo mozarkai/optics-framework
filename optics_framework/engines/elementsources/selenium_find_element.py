@@ -3,6 +3,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common import utils
 from optics_framework.engines.drivers import selenium_locator
+from optics_framework.engines.elementsources import selenium_page_source
 
 NOT_INITIALISED_MSG = "Selenium driver is not initialized for SeleniumFindElement."
 
@@ -42,7 +43,7 @@ class SeleniumFindElement(ElementSourceInterface):
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)
-        page_source = self.driver.require_webdriver().page_source
+        page_source = selenium_page_source.page_source_with_frames(self.driver)[0]
         timestamp = utils.get_timestamp()
         return str(page_source), str(timestamp)
 
@@ -64,13 +65,13 @@ class SeleniumFindElement(ElementSourceInterface):
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
         """Return bounding boxes for each element using WebElement location and size."""
-        return utils.bboxes_from_webelements(lambda element: selenium_locator.find(self.driver, element), elements)
+        return selenium_locator.bboxes(lambda element: selenium_locator.find(self.driver, element), elements)
 
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Return bounding box for an already-located WebElement."""
-        return utils.bbox_from_webelement_like(element)
+        """Return the bounding box of an already-located WebElement on the page."""
+        return selenium_locator.bbox(element)
 
     def assert_elements(self, elements: list, timeout: int = 10, rule: str = "any") -> None:
         selenium_locator.wait_for(self.driver, elements, timeout, rule)

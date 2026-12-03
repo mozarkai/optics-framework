@@ -254,7 +254,7 @@ SUGGEST_LOCATORS_JS = r"""
 """
 
 # The locator of the iframe element it is run on, worked out in that same call so it can only name that iframe.
-_IFRAME_LOCATOR_JS = """el => {
+IFRAME_LOCATOR_JS = """el => {
     const steps = [];
     for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
         let i = 1;
@@ -288,7 +288,7 @@ def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
     return read
 
 
-def _on_page(view: Any, rect: Dict[str, Any]) -> Dict[str, Any]:
+def rect_on_page(view: Any, rect: Dict[str, Any]) -> Dict[str, Any]:
     """A ``BOUNDS_JS`` rect from a frame moved onto the page, off screen unless its shown part meets where the frame
     shows. Placed before ``_rect_to_bounds`` rounds it, so a scaled frame's bounds stay within a pixel."""
     left, top, right, bottom = view.on_page(rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
@@ -1213,7 +1213,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         from optics_framework.engines.drivers import playwright_locator
         if shown.parent not in prefixes:
             return None
-        locator = self.driver.run(playwright_locator.on_iframe(shown.frame, _IFRAME_LOCATOR_JS))
+        locator = self.driver.run(playwright_locator.on_iframe(shown.frame, IFRAME_LOCATOR_JS))
         if locator is None:
             return None
         return f"{prefixes[shown.parent]}{playwright_locator.FRAME_PREFIX}{locator}{playwright_locator.FRAME_SEPARATOR}"
@@ -1228,7 +1228,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         document = self._shown.frame if self._shown else self._require_page()
         rects = self._resolve_bounds_batch(document, xpaths)
         if rects is not None and self._shown is not None:
-            rects = [_on_page(self._shown.view, rect) if rect else rect for rect in rects]
+            rects = [rect_on_page(self._shown.view, rect) if rect else rect for rect in rects]
         if rects is None or not any(locate):
             return rects, [None] * len(xpaths)
         return rects, self._suggest_locators(document, locate)
