@@ -218,3 +218,15 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("typing", ["Enter Text Direct", "Enter Text Using Keyboard"])
+def test_a_cleared_field_keeps_the_focus_for_the_typing_that_follows(tmp_path, server_url, typing):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'rename.html').as_uri()}",
+        "Clear Element Text,css=#name",
+        f"{typing},Final",
+        "Get Text,css=#name,store_as=value",
+        "Assert Equality,${value},Final",
+    ])
+    assert run_project(project, use_printer=False) is True
