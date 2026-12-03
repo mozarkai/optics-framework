@@ -8,6 +8,7 @@
   <p id="answer"></p>
   <label>Attachment <input id="attachment" type="file" multiple onchange="document.getElementById('files').textContent = 'Attached: ' + [...this.files].map(f => f.name).join(', ')"></label>
   <button onclick="document.getElementById('attachment').click()">Choose photo</button>
+  <label>Change avatar <input id="avatar" type="file" style="display: none" onchange="document.getElementById('files').textContent = 'Avatar: ' + this.files[0].name"></label>
   <p id="files"></p>
   <button onclick="exportDraft()">Export</button>
   <script>
