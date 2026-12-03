@@ -407,6 +407,10 @@ class DriverInterface(ABC):
         """Locate an element using a driver-native platform locator string."""
         raise NotImplementedError
 
+    def supports_platform_visibility(self) -> bool:
+        """Whether ``check_platform_elements(..., visible=True)`` checks actual visibility."""
+        return type(self).check_platform_elements is not DriverInterface.check_platform_elements
+
     def check_platform_elements(
         self, elements: list[str], visible: bool = False
     ) -> list[bool]:

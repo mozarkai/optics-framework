@@ -793,11 +793,6 @@ class _DriverPlatformSource(ElementSourceInterface):
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         return self.driver.check_platform_elements(elements, visible=visible)
 
-    def assert_elements_visible(
-        self, elements: list, timeout: int = 3, rule: str = "any"
-    ) -> tuple[bool, str]:
-        raise NotImplementedError
-
 
 class StrategyFactory:
     """Factory for creating locator strategies with priority ordering."""
@@ -1255,6 +1250,8 @@ class StrategyManager:
         if not strategy.supports(element_type, strategy.element_source):
             return False
         if method_name == "assert_elements_visible" and isinstance(strategy, _DirectLocateStrategy):
+            if isinstance(strategy.element_source, _DriverPlatformSource):
+                return bool(strategy.element_source.driver.supports_platform_visibility())
             return LocatorStrategy._is_method_implemented(strategy.element_source, "assert_elements_visible")
         return True
 

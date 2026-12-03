@@ -91,6 +91,20 @@ def test_an_index_past_the_last_match_is_not_found(monkeypatch):
             id="android uiautomator",
         ),
         pytest.param(
+            ANDROID,
+            "predicate=label == 'Continue' AND visible == 1",
+            AppiumBy.IOS_PREDICATE,
+            "label == 'Continue' AND visible == 1",
+            id="android predicate",
+        ),
+        pytest.param(
+            ANDROID,
+            "classchain=**/XCUIElementTypeButton[`label == 'Continue'`]",
+            AppiumBy.IOS_CLASS_CHAIN,
+            "**/XCUIElementTypeButton[`label == 'Continue'`]",
+            id="android classchain",
+        ),
+        pytest.param(
             IOS,
             "predicate=label == 'Continue' AND visible == 1",
             AppiumBy.IOS_PREDICATE,
@@ -144,16 +158,9 @@ def test_platform_native_locator_supports_index(monkeypatch):
     }
 
 
-@pytest.mark.parametrize(
-    ("caps", "foreign_locator"),
-    [
-        pytest.param(ANDROID, "predicate=label == 'OK'", id="ios predicate on android"),
-        pytest.param(ANDROID, "classchain=**/XCUIElementTypeButton", id="ios classchain on android"),
-        pytest.param(IOS, 'uiautomator=new UiSelector().text("OK")', id="android uiautomator on ios"),
-    ],
-)
-def test_wrong_platform_locator_is_rejected(monkeypatch, caps, foreign_locator):
-    source, server = native_source_on(monkeypatch, caps, button("OK"))
+def test_wrong_platform_locator_is_rejected(monkeypatch):
+    foreign_locator = 'uiautomator=new UiSelector().text("OK")'
+    source, server = native_source_on(monkeypatch, IOS, button("OK"))
     manager = StrategyManager(element_source=source, text_detection=None, image_detection=None)
 
     assert source.can_locate(foreign_locator) is False
@@ -161,6 +168,16 @@ def test_wrong_platform_locator_is_rejected(monkeypatch, caps, foreign_locator):
     with pytest.raises(OpticsError) as caught:
         next(matches)
     assert caught.value.code == Code.E0201
+
+    with pytest.raises(OpticsError) as locate_caught:
+        source.locate(foreign_locator)
+    assert locate_caught.value.code == Code.E0201
+    assert "uiautomator=" in str(locate_caught.value)
+
+    with pytest.raises(OpticsError) as count_caught:
+        source.count(foreign_locator)
+    assert count_caught.value.code == Code.E0201
+    assert "uiautomator=" in str(count_caught.value)
     assert server.queries == []
 
 

@@ -362,3 +362,40 @@ def test_check_platform_elements_reraises_dead_session_error():
     with pytest.raises(OpticsError) as caught:
         driver.check_platform_elements(["deadcheck=submit"])
     assert caught.value.code == Code.E0106
+
+
+def test_driver_platform_source_visibility_assertion_checks_actual_capability():
+    class _VisiblePlatformDriver(_CustomNativeDriver):
+        LOCATOR_PREFIXES = ("vischeck=",)
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.visibility_calls: list[tuple[list[str], bool]] = []
+
+        def check_platform_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
+            self.visibility_calls.append((list(elements), visible))
+            return [True for _ in elements]
+
+    driver = _VisiblePlatformDriver()
+    verifier = _make_verifier(driver, _ScreenshotOnlySource(driver))
+
+    assert verifier.assert_visibility("vischeck=submit", timeout_str="1", fail=False) is True
+    assert driver.visibility_calls == [(["vischeck=submit"], True)]
+
+
+def test_driver_without_visibility_override_still_rejects_visibility_assertion():
+    driver = _CustomNativeDriver()
+    verifier = _make_verifier(driver, _ScreenshotOnlySource(driver))
+
+    with pytest.raises(OpticsError) as caught:
+        verifier.assert_visibility("customid=submit_btn", timeout_str="1", fail=True)
+    assert caught.value.code == Code.E0201
+
+
+def test_source_without_visibility_support_still_rejects_visibility_assertion():
+    source = _CustomElementSource()
+    manager = StrategyManager(element_source=source, text_detection=None, image_detection=None)
+
+    with pytest.raises(OpticsError) as caught:
+        manager.assert_visibility(["widgetid=banner"], "Platform", timeout=1)
+    assert caught.value.code == Code.E0201

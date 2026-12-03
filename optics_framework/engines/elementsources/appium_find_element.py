@@ -15,8 +15,8 @@ from optics_framework.engines.drivers.appium import largest_part
 
 _PLATFORM_LOOKUPS: dict[str, tuple[str, frozenset[str] | None]] = {
     "uiautomator=": (AppiumBy.ANDROID_UIAUTOMATOR, frozenset({"android"})),
-    "predicate=": (AppiumBy.IOS_PREDICATE, frozenset({"ios"})),
-    "classchain=": (AppiumBy.IOS_CLASS_CHAIN, frozenset({"ios"})),
+    "predicate=": (AppiumBy.IOS_PREDICATE, frozenset({"android", "ios"})),
+    "classchain=": (AppiumBy.IOS_CLASS_CHAIN, frozenset({"android", "ios"})),
     "accessibility_id=": (AppiumBy.ACCESSIBILITY_ID, None),
 }
 APPIUM_LOCATOR_PREFIXES: tuple[str, ...] = tuple(_PLATFORM_LOOKUPS.keys())
@@ -100,14 +100,28 @@ class AppiumFindElement(ElementSourceInterface):
             'Appium Find Element does not support getting interactive elements. Please use AppiumPageSource for this functionality.'
         )
 
+    def _platform_name(self) -> Optional[str]:
+        if self.driver is None:
+            return None
+        platform_fn = getattr(self.driver, "native_ui_platform", None)
+        return platform_fn() if callable(platform_fn) else None
+
     def _platform_supports(self, allowed: frozenset[str] | None) -> bool:
         if allowed is None:
             return True
-        if self.driver is None:
-            return False
-        platform_fn = getattr(self.driver, "native_ui_platform", None)
-        platform = platform_fn() if callable(platform_fn) else None
-        return platform in allowed
+        return self._platform_name() in allowed
+
+    @staticmethod
+    def _owns_platform_prefix(element: str) -> bool:
+        parsed = utils.split_platform_prefix(element)
+        return parsed is not None and parsed[0] in _PLATFORM_LOOKUPS
+
+    def _unsupported_platform_error(self, prefix: str) -> OpticsError:
+        platform = self._platform_name() or "unknown"
+        return OpticsError(
+            Code.E0201,
+            message=f"Platform lookup '{prefix}' is not supported on this {platform} session.",
+        )
 
     def can_locate(self, element: str) -> bool:
         element_type = utils.determine_element_type(element)
@@ -131,10 +145,12 @@ class AppiumFindElement(ElementSourceInterface):
             if parsed is None or parsed[0] not in _PLATFORM_LOOKUPS:
                 raise OpticsError(Code.E0201, message=f"Unsupported platform locator: {element}")
             prefix, value = parsed
+            by, allowed = _PLATFORM_LOOKUPS[prefix]
+            if not self._platform_supports(allowed):
+                raise self._unsupported_platform_error(prefix)
             value = value.strip()
             if not value:
                 raise OpticsError(Code.E0205, message=f"Empty selector after platform prefix '{prefix}'.")
-            by, _ = _PLATFORM_LOOKUPS[prefix]
             return by, value
         if element_type == "CSS":
             return AppiumBy.CSS_SELECTOR, utils.without_prefix(element, "css=")
@@ -163,7 +179,7 @@ class AppiumFindElement(ElementSourceInterface):
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
         elif (
-            (element_type == utils.PLATFORM_ELEMENT_TYPE and self.can_locate(element))
+            (element_type == utils.PLATFORM_ELEMENT_TYPE and self._owns_platform_prefix(element))
             or element_type in ('Text', 'Class')
             or (element_type == 'CSS' and self._web_ui())
         ):
@@ -193,7 +209,9 @@ class AppiumFindElement(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             query = (AppiumBy.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))
-        elif self.can_locate(element):
+        elif self.can_locate(element) or (
+            element_type == utils.PLATFORM_ELEMENT_TYPE and self._owns_platform_prefix(element)
+        ):
             query = self._query(element, element_type)
         else:
             return None
