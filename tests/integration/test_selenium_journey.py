@@ -107,7 +107,7 @@ def test_native_dropdown_selects_an_option_by_the_label_it_shows(tmp_path, serve
     form.write_text(
         # The first option's text is "Extra large", but it shows "Other": only the label the dropdown shows counts.
         '<select id="size"><option value="O" label="Other">Extra large</option><option value="M">Medium</option>'
-        '<option value="XL" label="Extra large">XL</option></select>'
+        '<option value="XL" label="Extra large">XL</option><option value="S" disabled>Sold out</option></select>'
         '<p id="chosen"></p>'
         "<script>size.onchange = () => chosen.textContent = 'Picked ' + size.value</script>",
         encoding="utf-8",
@@ -118,14 +118,16 @@ def test_native_dropdown_selects_an_option_by_the_label_it_shows(tmp_path, serve
         "Assert Presence,Picked XL,2",
         "Select Dropdown Option,css=#size,Medium",
         "Assert Presence,Picked M,2",
-        "Select Dropdown Option,css=#size,Small",
+        "Select Dropdown Option,css=#size,Sold out",
     ])
 
     assert run_project(project, use_printer=False) is False
     report = ET.parse(tmp_path / "project" / "execution_output" / "junit_output.xml")  # nosec B314
     selects = report.findall(".//kw[@name='Select Dropdown Option']")
     assert [kw.get("status") for kw in selects] == ["PASS", "PASS", "FAIL"]
+    # A disabled option fails as one the dropdown does not have, as Playwright fails, not as an unexpected error.
     assert selects[2].get("code") == "E0201"
+    assert "disabled" in selects[2].get("message")
     assert [kw.get("status") for kw in report.findall(".//kw[@name='Assert Presence']")] == ["PASS", "PASS"]
 
 

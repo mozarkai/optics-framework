@@ -355,7 +355,10 @@ class SeleniumDriver(DriverInterface):
         )
         if index < 0:
             raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown")
-        Select(element).select_by_index(index)
+        try:
+            Select(element).select_by_index(index)
+        except NotImplementedError as exc:  # Selenium's refusal of a disabled option or dropdown
+            raise OpticsError(Code.E0201, f"Could not select option {option!r}: it is disabled") from exc
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
