@@ -622,7 +622,7 @@ def _max_sessions_per_caller() -> Optional[int]:
 
 def _caller_session(session_id: str) -> Optional[Session]:
     """The session, unless another caller started it: to a caller, another caller's session does not exist."""
-    session = session_manager.get_session(session_id)
+    session = _get_session_with_logging(session_id)
     if session is None or (_REST_REQUEST.get() and _session_owners.get(session_id) != current_caller()):
         return None
     return session
