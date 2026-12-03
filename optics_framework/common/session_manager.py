@@ -13,6 +13,7 @@ from optics_framework.common.models import TestCaseNode, ElementData, ApiData, M
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.test_context import request_templates
 
 
 def _to_dict_list(configs: list) -> list:
@@ -86,8 +87,8 @@ class SessionHandler(ABC):
 
 class SessionTemplateResolver:
     """
-    Resolves template names to filesystem paths using request overrides,
-    session uploads, and project templates. Used by image detection so that
+    Resolves template names to filesystem paths using the current request's
+    templates, session uploads, and project templates. Used by image detection so that
     execute requests can supply template images inline or via upload.
     """
 
@@ -95,9 +96,8 @@ class SessionTemplateResolver:
         self._session = session
 
     def get_template_path(self, name: str) -> Optional[str]:
-        """Return path for a template name; checks request overrides, then inline, then project."""
-        overrides = getattr(self._session, "request_template_overrides", None) or {}
-        path = overrides.get(name)
+        """Return path for a template name; checks the current request's templates, then inline, then project."""
+        path = (request_templates.get() or {}).get(name)
         if path is not None:
             return path
         inline = getattr(self._session, "inline_templates", None) or {}
@@ -146,7 +146,6 @@ class Session:
         self.apis = apis
         self.templates = templates
         self.error_definitions = error_definitions
-        self.request_template_overrides: Dict[str, str] = {}
         self.inline_templates: Dict[str, str] = {}
         self._template_resolver = SessionTemplateResolver(self)
 

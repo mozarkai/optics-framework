@@ -7,6 +7,8 @@ current_test_case: ContextVar[str] = ContextVar("current_test_case", default=Non
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 # The runner's own record of the run's popups; without a runner (a library or live session) a keyword layer keeps its own.
 popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
+# The template images one API request sent, by name; per request, so concurrent requests on a session never clear each other's.
+request_templates: ContextVar[dict[str, str] | None] = ContextVar("request_templates", default=None)
 
 
 @contextmanager
