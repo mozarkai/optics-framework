@@ -325,11 +325,13 @@ def determine_element_type(element):
         return "Text"
     if el.startswith(ID_PREFIX):
         return "XPath"
-    if el.endswith(IMAGE_EXTENSIONS):
-        return "Image"
     if el.startswith("css="):
         return "CSS"
-    if el.startswith(XPATH_PREFIX) or element.startswith(("/", "//", "(")):
+    if el.startswith(XPATH_PREFIX):
+        return "XPath"
+    if el.endswith(IMAGE_EXTENSIONS):
+        return "Image"
+    if element.startswith(("/", "//", "(")):
         return "XPath"
     if el.startswith(("android.", "xcui")):
         return "Class"

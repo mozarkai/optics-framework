@@ -22,6 +22,11 @@ class TestLocate:
         assert [(type(r.strategy).__name__, r.value) for r in screen.locate(image)] == [
             ("ImageDetectionStrategy", (50, 60))]
 
+    @pytest.mark.parametrize("locator", ["css=button.tif", "CSS=.icon.png"])
+    def test_a_css_locator_ending_in_an_image_extension_is_asked_of_the_source(self, locator):
+        screen = phone_screen(Phone([Node(locator, (50, 60))]), images=True)
+        assert [type(r.strategy).__name__ for r in screen.locate(locator)] == ["TextElementStrategy"]
+
     def test_a_source_whose_code_cannot_be_read_is_still_asked(self):
         built = {}
         exec("class NoSourceFile(PhoneSource):\n    def locate(self, element, index=None):\n"
