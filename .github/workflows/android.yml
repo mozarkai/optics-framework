@@ -1,0 +1,110 @@
+name: android
+
+# Run from the Actions tab when a change needs it, not on every pull request.
+on:
+  workflow_dispatch:
+
+jobs:
+  # The journeys in tests/integration/test_appium_app_to_browser.py on an Android
+  # emulator. They skip without one, so the pytest matrix in tests.yml never runs them.
+  journeys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      OPTICS_E2E_EMULATOR: emulator-5554
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install Poetry
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+      - name: Install dependencies
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ':all:'
+        run: poetry install --with test --extras appium
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Install Appium
+        run: |
+          npm install --global --ignore-scripts appium@3.9.1
+          appium driver install uiautomator2@8.7.3
+      # Appium writes to a file: a background process that holds the step's output
+      # open keeps the step from ending. Web locators need the chromedriver that
+      # matches the emulator's Chrome, which Appium downloads.
+      - name: Start Appium
+        run: |
+          mkdir -p "$RUNNER_TEMP/android"
+          appium --address 127.0.0.1 --port 4723 --log-timestamp --log-no-colors \
+            --allow-insecure uiautomator2:chromedriver_autodownload \
+            > "$RUNNER_TEMP/android/appium.log" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/android/appium.pid"
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:4723/status > /dev/null && exit 0; sleep 1; done
+          echo "Appium did not start" >&2
+          exit 1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # This image has the Messages and Chrome whose first-run screens the journeys press
+      # through (Chrome 134 and older name the button that skips sign-in differently).
+      # The Google Play image updates Play services soon after boot, and Android kills
+      # Messages with it. On the default 2 cores, Messages lags the journey's steps.
+      - name: Run the journeys
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: '37.0'
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          emulator-boot-timeout: 300
+          script: bash .github/scripts/android-journeys.sh
+      # A journey skips without a device and pytest counts a skip as a pass, so the job
+      # checks that each journey it exists to run did run, and passed.
+      - name: Check every journey ran
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+
+          expected = {
+              "test_app_script_continues_into_chrome_and_back",
+              "test_pressing_a_hidden_web_element_fails",
+              "test_screen_elements_list_the_whole_page_with_locators",
+              "test_full_screen_elements_keep_the_webview_to_scroll",
+          }
+          report = os.path.join(os.environ["RUNNER_TEMP"], "android", "junit.xml")
+          if not os.path.exists(report):
+              raise SystemExit(f"No report at {report}: the journeys did not run.")
+          outcome = {
+              case.get("name"): next((child.tag for child in case if child.tag in ("failure", "error", "skipped")), "passed")
+              for case in ET.parse(report).iter("testcase")
+          }
+          passed = {name for name, result in outcome.items() if result == "passed"}
+          lines = [f"{len(passed & expected)} of {len(expected)} journeys passed."]
+          lines += [f"- {name}: {outcome.get(name, 'did not run')}" for name in sorted(expected - passed)]
+          lines += [f"- {name}: not one of the journeys this job checks" for name in sorted(set(outcome) - expected)]
+          print("\n".join(lines))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n" + "\n".join(lines) + "\n")
+          if set(outcome) != expected or passed != expected:
+              raise SystemExit("Every journey must run and pass.")
+      - name: Stop Appium
+        if: always()
+        run: kill "$(cat "$RUNNER_TEMP/android/appium.pid")" 2> /dev/null || true
+      - if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: android-journeys
+          path: ${{ runner.temp }}/android/
+          if-no-files-found: ignore
