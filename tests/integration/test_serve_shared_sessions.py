@@ -25,9 +25,22 @@ pytestmark = pytest.mark.black_box
 
 OPTICS = shutil.which("optics", path=str(Path(sys.executable).parent))
 LEASE_S = 2
-# On Windows SIGTERM kills outright; uvicorn shuts down cleanly on Ctrl+Break, which reaches only a process group of its own.
-GRACEFUL = signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGTERM
-OWN_GROUP = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+# A Windows console script can launch another process. Keep the whole server in its
+# own console and request shutdown from inside it, without signalling pytest's console.
+WINDOWS_SERVE = """
+import os, signal, sys, threading
+from optics_framework.helper.cli import main
+
+def stop_on_input():
+    if sys.stdin.buffer.read(1):
+        if "--workers" in sys.argv:
+            os.kill(0, signal.CTRL_BREAK_EVENT)
+        else:
+            signal.raise_signal(signal.SIGTERM)
+
+threading.Thread(target=stop_on_input, daemon=True).start()
+main()
+"""
 
 
 @pytest.fixture(scope="module")
@@ -52,10 +65,12 @@ class Server:
         env.pop("OPTICS_SESSION_TRANSFER_KEY", None)
         env.update(credentials)
         self.access_log = store.parent / f"serve-{self.port}.log"
+        command = [sys.executable, "-c", WINDOWS_SERVE] if sys.platform == "win32" else [OPTICS]
         with self.access_log.open("w") as log:
             self.process = subprocess.Popen(
-                [OPTICS, "serve", "--port", str(self.port), "--session-store", str(store), *extra],
-                env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=OWN_GROUP,
+                [*command, "serve", "--port", str(self.port), "--session-store", str(store), *extra],
+                env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.PIPE if sys.platform == "win32" else None,
+                creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0,
             )
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60)
         if "OPTICS_API_TOKEN" in credentials:
@@ -94,11 +109,21 @@ class Server:
 
     def stop(self) -> None:
         """Stop as an orchestrator stops a server: ask it to shut down, then wait until it has."""
-        self.process.send_signal(GRACEFUL)
-        self.process.wait(timeout=30)
+        if self.process.stdin is not None:
+            self.process.communicate(input=b"q", timeout=30)
+        else:
+            self.process.send_signal(signal.SIGTERM)
+            self.process.wait(timeout=30)
 
     def kill(self) -> None:
-        self.process.kill()
+        if self.process.poll() is not None:
+            return
+        if sys.platform == "win32":
+            # Terminate the interpreter too when the virtual environment uses an exe launcher.
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.process.pid)], check=True, timeout=30)
+            self.process.stdin.close()
+        else:
+            self.process.kill()
         self.process.wait(timeout=30)
 
 
