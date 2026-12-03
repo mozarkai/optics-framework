@@ -46,12 +46,16 @@ class AppManagement:
             # raise ValueError(f"Driver '{builder.driver_config}' could not be initialized.")
             return
         text_detection = builder.get_text_detection()
-        screen = StrategyManager(builder.get_element_source(), text_detection, builder.get_image_detection(), annotate_assertions=False)
-        def read():
-            with changing_screen():
-                return screen.get_interactive_elements()
-
+        sources = builder.get_element_source()
+        image_detection = builder.get_image_detection()
         for driver in self.driver.instances:
+            owned = InstanceFallback([source for source in sources.instances if getattr(source, "driver", None) is driver])
+            screen = StrategyManager(owned, text_detection, image_detection, annotate_assertions=False)
+
+            def read(screen=screen):
+                with changing_screen():
+                    return screen.get_interactive_elements()
+
             driver.attach_screen(read if screen.sees_screen and text_detection is not None else None)
 
     def initialise_setup(self) -> None:

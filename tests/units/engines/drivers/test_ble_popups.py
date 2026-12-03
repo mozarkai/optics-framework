@@ -238,3 +238,16 @@ def test_rejected_popup_bounds_explain_an_unreadable_screen(rig, caplog, monkeyp
     assert f"({x}, 500, {x + width}, 520)" in caplog.text
     assert "500x1000" in caplog.text
     assert "Private body" not in caplog.text
+
+
+def test_ble_popup_reader_ignores_another_drivers_camera(rig):
+    foreign = rig(BODY, BANNER)
+    foreign.camera.reads = 1
+    device = rig(BODY, BANNER)
+    device.builder._instances["element_source"] = InstanceFallback([foreign.camera, device.camera])
+    AppManagement(device.builder)
+    popup, _ = guard(device, DISMISS)
+    assert popup.before_step().verdict == Verdict.NONE
+    device.dongle.tap.assert_not_called()
+    assert foreign.camera.reads == 1
+    assert device.camera.reads == 1
