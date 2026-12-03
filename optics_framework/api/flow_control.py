@@ -1194,12 +1194,13 @@ class FlowControl:
         if isinstance(value, list):
             return {text for item in value for text in FlowControl._secret_texts(item, secret)}
         text = FlowControl._scalar_text(value)
-        if not secret or text is None or FlowControl.PLAIN_WORDS.fullmatch(text.strip()):
+        if not secret or text is None:
             return set()
         scheme, _, credential = text.strip().partition(" ")
+        # After a scheme, a value is a credential however it reads, all letters included.
         if scheme.lower() in FlowControl.AUTH_SCHEMES:
             return {text, credential.strip()} if credential.strip() else set()
-        return {text}
+        return set() if FlowControl.PLAIN_WORDS.fullmatch(text.strip()) else {text}
 
     @staticmethod
     def _named_texts(value: Any) -> set[str]:
