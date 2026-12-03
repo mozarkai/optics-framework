@@ -87,13 +87,17 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     return node.value if isinstance(node, yaml.SequenceNode) else []
 
 
-def resolve_config_file(data: dict, base_dir: str) -> dict:
-    """Expand environment references and resolve ``./`` paths against ``base_dir`` in a parsed config file.
-
-    ``element_sources`` is read as ``elements_sources``; when both are set, ``elements_sources`` wins."""
+def canonical_keys(data: Mapping[str, Any]) -> dict[str, Any]:
+    """``data`` with ``element_sources`` read as ``elements_sources``; when both are set, ``elements_sources`` wins."""
+    data = dict(data)
     if "element_sources" in data:
-        data = dict(data)
         data.setdefault("elements_sources", data.pop("element_sources"))
+    return data
+
+
+def resolve_config_file(data: dict, base_dir: str) -> dict:
+    """Expand environment references and resolve ``./`` paths against ``base_dir`` in a parsed config file."""
+    data = canonical_keys(data)
     resolver = _Resolver(base_dir)
     resolved = {key: _resolve_field(resolver, key, value) for key, value in data.items()}
     _register_secret_values(resolved)
@@ -310,7 +314,8 @@ class Config(BaseModel):
 
 
 def config_from(data: Mapping[str, Any]) -> Config:
-    """``Config(**data)``; a value that is not valid raises E0501 naming its field and the value."""
+    """``Config(**data)`` after ``canonical_keys``; a value that is not valid raises E0501 naming its field and the value."""
+    data = canonical_keys(data)
     try:
         return Config(**data)
     except ValidationError as e:
