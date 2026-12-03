@@ -130,3 +130,21 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
     summary, call_log = str(error.value).splitlines()
     assert summary == "Waiting for the target button to reappear (Last observed state: The element is disabled.)"
     assert call_log == "Locator call log"
+
+
+def test_zoomed_webkit_reports_moving_when_initial_scroll_times_out_on_stability():
+    driver = Playwright({"capabilities": {"browser": "webkit"}})
+    driver._touch = True
+    driver.page = Page()
+    driver.page.evaluate = AsyncMock(return_value=0.5)
+
+    class Locator:
+        async def scroll_into_view_if_needed(self, *, timeout):
+            raise pw_driver.PlaywrightTimeoutError("Locator.scroll_into_view_if_needed: Timeout 5000ms exceeded.\nelement is not stable")
+
+    locator = Locator()
+    with pytest.raises(pw_driver.PlaywrightTimeoutError) as error:
+        driver.press_element(locator)
+    summary, call_log = str(error.value).splitlines()
+    assert summary == "Locator.scroll_into_view_if_needed: Timeout 5000ms exceeded. (Last observed state: The element is still moving.)"
+    assert call_log == "element is not stable"
