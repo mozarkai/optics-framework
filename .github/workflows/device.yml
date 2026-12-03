@@ -6,8 +6,9 @@ name: device
 # workflow so it never edits `tests.yml`, where the open device PRs work.
 #
 # Booting a device costs minutes, so this runs nightly, on demand, and on main.
-# It also runs on a pull request that changes this workflow or a device journey,
-# so the jobs are validated before they land.
+# It also runs on a pull request that changes this workflow, a device journey, or
+# the Appium code and fixtures those journeys exercise, so a change is validated
+# on a device before it lands.
 on:
   workflow_dispatch:
   schedule:
@@ -17,9 +18,13 @@ on:
   pull_request:
     paths:
       - .github/workflows/device.yml
-      - tests/integration/test_appium_app_to_browser.py
-      - tests/integration/test_appium_ios_app_to_browser.py
+      - tests/integration/test_appium_*.py
       - tests/integration/test_usb_screenshot_emulator.py
+      - tests/integration/mobile_web_fixture/**
+      - tests/integration/mobile_web_ios_app/**
+      - optics_framework/engines/drivers/appium*.py
+      - optics_framework/engines/elementsources/appium_*.py
+      - optics_framework/engines/elementsources/usb_screenshot.py
 
 concurrency:
   group: device-${{ github.ref }}
@@ -210,8 +215,8 @@ jobs:
           exit 1
       - name: Prebuild WebDriverAgent
         run: |
-          # A cold runner builds WDA during its first session, which can outlast
-          # the client's 300s session timeout. Build it once here so no session does.
+          # A cold runner builds WDA during its first session. Build it once here so
+          # no session pays the build; the client still allows ten minutes for a start.
           appium driver run xcuitest build-wda -- --name "$OPTICS_E2E_SIMULATOR_NAME"
       - name: Run the iOS journey
         run: |
