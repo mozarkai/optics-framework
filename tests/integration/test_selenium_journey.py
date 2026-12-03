@@ -80,7 +80,7 @@ def server_url():
         server.wait()
 
 
-def _project(tmp_path, server_url, steps):
+def _project(tmp_path, server_url, steps, config=CONFIG):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{STORE_URL}",
@@ -88,7 +88,7 @@ def _project(tmp_path, server_url, steps):
         "Close Store,Close And Terminate App",
     ]
     files = {
-        "config.yaml": CONFIG.format(url=server_url),
+        "config.yaml": config.format(url=server_url),
         "test_cases/test_cases.csv": TEST_CASES,
         "modules/modules.csv": "\n".join(modules) + "\n",
         "test_data/elements.csv": ELEMENTS,
@@ -142,6 +142,34 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
     failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+
+
+def test_pressing_a_disabled_button_fails_and_presses_nothing(tmp_path, server_url):
+    config = CONFIG.replace("browserName: chrome", "browserName: chrome\n        element_timeout_ms: 1500")
+    page = tmp_path / "late.html"
+    page.write_text(
+        '<button id="late" disabled onclick="out.textContent = \'Pressed\'">Late</button><p id="out">Waiting</p>'
+        "<script>setTimeout(() => late.disabled = false, 500)</script>",
+        encoding="utf-8",
+    )
+    disabled = _project(tmp_path / "disabled", server_url, [
+        f"Launch Other App,{(FIXTURE / 'orders.html').as_uri()}",
+        "Press Element,Reorder",
+    ], config=config)
+    # A button the page enables after it loads is pressed once it is, as Playwright waits for it.
+    enabled_later = _project(tmp_path / "later", server_url, [
+        f"Launch Other App,{page.as_uri()}",
+        "Press Element,css=#late",
+        "Assert Presence,Pressed,2",
+    ], config=config)
+
+    assert run_project(disabled, use_printer=False) is False
+    failed = ET.parse(tmp_path / "disabled" / "execution_output" / "junit_output.xml").find(  # nosec B314
+        ".//kw[@name='Press Element']"
+    )
+    assert failed.get("status") == "FAIL"
+    assert "disabled" in failed.get("message")
+    assert run_project(enabled_later, use_printer=False) is True
 
 
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
