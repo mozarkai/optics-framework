@@ -131,6 +131,21 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     assert run_project(project, use_printer=False) is True
 
 
+def _strict_config(engine, strict):
+    return _browser_config(engine) + f"strict_element_match: {str(strict).lower()}\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine):
+    exact = _project(tmp_path / "exact", ["Assert Presence,text=Sign in,2"], config=_strict_config(engine, True))
+    near = _project(tmp_path / "near", ["Assert Presence,text=Sign,2"], config=_strict_config(engine, True))
+    loose = _project(tmp_path / "loose", ["Assert Presence,text=Sign,2"], config=_strict_config(engine, False))
+
+    assert run_project(exact, use_printer=False) is True
+    assert run_project(near, use_printer=False) is False
+    assert run_project(loose, use_printer=False) is True
+
+
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
@@ -233,10 +248,10 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
             await client.call_tool("terminate_session", {"session_id": session_id})
 
 
-async def _core_session(client, page):
+async def _core_session(client, page, **capabilities):
     started = await client.call_tool(
         "start_session",
-        {"driver": "playwright", "app": (FIXTURE / page).as_uri(), "capabilities": {"headless": True}},
+        {"driver": "playwright", "app": (FIXTURE / page).as_uri(), "capabilities": {"headless": True, **capabilities}},
     )
     return started.content[0].text.split()[1]
 
@@ -358,19 +373,29 @@ async def test_mcp_rows_show_what_a_field_holds_but_never_a_password():
     assert '= "Small"' in seen.content[0].text
 
 
-async def test_mcp_selects_an_option_of_a_native_list():
+async def test_mcp_selects_only_options_of_the_native_list():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
     async with fastmcp.Client(build_server("core")) as client:
-        session_id = await _core_session(client, "state.html")
+        session_id = await _core_session(client, "state.html", element_timeout_ms=700)
         try:
             chosen = await client.call_tool(
                 "run_keyword", {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Large"}},
             )
+            missing = await client.call_tool(
+                "run_keyword",
+                {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Size guide"}},
+                raise_on_error=False,
+            )
+            seen = await client.call_tool("observe", {})
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
     assert '= "Large"' in chosen.content[0].text
+    assert missing.is_error
+    assert "E0201" in missing.content[0].text
+    assert '= "Large"' in seen.content[0].text
+    assert 'button "Size guide"' in seen.content[0].text
 
 
 async def test_mcp_a_large_change_lists_the_controls_first_and_counts_the_rest():
@@ -593,17 +618,20 @@ async def test_an_id_rung_finds_an_id_that_holds_quotes():
     assert texts == [["Go"], ["Go"]], (css, xpath)
 
 
-def test_a_journey_moves_between_windows(tmp_path):
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_moves_between_windows(tmp_path, engine):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'tools.html').as_uri()}",
         "Press Element,Open help",
+        "Switch Window,Tools",
+        "Assert Presence,Open help",
         "Switch Window,help",
         "Assert Presence,Ask a question",
         "Close Window",
         "Assert Presence,Open help",
         "Get Window Titles,store_as=titles",
         'Assert Equality,${titles},"[""Tools""]"',
-    ])
+    ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 
 
