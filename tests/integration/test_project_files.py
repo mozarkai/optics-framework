@@ -220,3 +220,66 @@ def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, step
     assert result.returncode != 0
     assert {failure.get("code") for failure in failures} == {code}
     assert any(message in failure.get("message", "") for failure in failures)
+
+
+TWO_MODULES = (
+    "module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\nPress Eight,Press Element,${Eight}\n"
+)
+TWO_ELEMENTS = "Element_Name,Element_ID\nSeven,//button[@id='Seven']\nEight,//button[@id='Eight']\n"
+
+
+@pytest.mark.parametrize("files", [
+    pytest.param({"test_cases.csv": "test_case,test_step,test_step_2\nAdd,Press Seven,Press Eight\n"},
+                 id="test_step_2_column"),
+    pytest.param({"test_cases.csv": "test_case,test_step,Test Step 2\nAdd,Press Seven,Press Eight\n"},
+                 id="test_step_2_written_with_spaces"),
+    pytest.param({"modules.csv": "module_name,module_step\nPress Seven,Press Element,${Seven}\n"
+                                 "Press Eight,Press Element,${Eight}\n"}, id="params_past_the_header"),
+    pytest.param({"modules.csv": TWO_MODULES.replace("param_1", "param1")}, id="param1_column"),
+    pytest.param({"modules.csv": TWO_MODULES.replace("param_1", "Param 1")}, id="param_1_written_with_a_space"),
+    pytest.param({"modules.csv": TWO_MODULES.replace("param_1", "Param-1")}, id="param_1_written_with_a_hyphen"),
+    pytest.param({"test_cases.csv": "test_case,test_step,,\nAdd,Press Seven,Press Eight,\n"},
+                 id="a_step_under_a_padded_header"),
+    pytest.param({"modules.csv": "module_name,module_step,,\nPress Seven,Press Element,${Seven},\n"
+                                 "Press Eight,Press Element,${Eight},\n"}, id="a_param_under_a_padded_header"),
+    pytest.param({"elements.csv": TWO_ELEMENTS.replace("Element_Name,Element_ID", "Element Name,Element ID")},
+                 id="element_id_written_with_a_space"),
+])
+def test_every_cell_of_a_project_file_is_read(project, dry_run, files):
+    (project / "test_cases.csv").write_text("test_case,test_step\nAdd,Press Seven\nAdd,Press Eight\n")
+    (project / "modules.csv").write_text(TWO_MODULES)
+    (project / "elements.csv").write_text(TWO_ELEMENTS)
+    for name, content in files.items():
+        (project / name).write_text(content)
+
+    result = dry_run(project)
+
+    assert result.returncode == 0, result.stderr
+    assert "Press Eight" in (project / "execution_output" / "junit_output.xml").read_text()
+
+
+@pytest.mark.parametrize(("name", "content", "problem"), [
+    pytest.param("test_cases.csv", "test_case,test_step\nAdd,Press Seven\n,Press Eight\n",
+                 'row 3 has steps but no test_case (first step: "Press Eight")', id="blank_test_case"),
+    pytest.param("modules.csv", "module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\n,Press Element,${Eight}\n",
+                 'row 3 has a step but no module_name (step: "Press Element")', id="blank_module_name"),
+    pytest.param("modules.csv", "module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\nPress Seven,,${Eight}\n",
+                 "row 3 has params but no module_step", id="blank_module_step"),
+    pytest.param("elements.csv", TWO_ELEMENTS.replace("\nEight,", "\n,"),
+                 "row 3 holds a locator but no Element_Name", id="blank_element_name"),
+    pytest.param("modules.csv", "module_name,module_step,Param-1,param_1\nPress Seven,Press Element,${Seven},\n",
+                 'has two columns named "Param-1" and "param_1"', id="two_headers_that_name_one_column"),
+])
+def test_a_row_missing_its_name_or_step_stops_the_run(project, dry_run, monkeypatch, name, content, problem):
+    monkeypatch.setenv("COLUMNS", "400")
+    (project / "elements.csv").write_text(TWO_ELEMENTS)
+    (project / name).write_text(content)
+
+    result = dry_run(project)
+
+    assert result.returncode != 0
+    assert "E0503" in result.stderr
+    assert f"{name} {problem}" in result.stderr
+    assert "${Eight}" not in result.stderr, "a param's value is not repeated"
+    assert "@id='Eight'" not in result.stderr, "a locator is not repeated"
+    assert not (project / "execution_output" / "junit_output.xml").exists()

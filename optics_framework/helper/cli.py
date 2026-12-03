@@ -27,6 +27,7 @@ try:
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper import updates
     from optics_framework.common.logging_config import mask_secrets
+    from optics_framework.common.error import OpticsError
 except ImportError as exc:
     _abort_on_import_error(exc)
 
@@ -803,6 +804,8 @@ def _run(args: argparse.Namespace) -> None:
         _abort_on_import_error(e, during_dispatch=True)
     except MissingExtraError as e:
         abort_with_panel(str(e).splitlines())
+    except OpticsError as e:
+        abort_with_panel(e.summary.splitlines(), e.code.value)
     except Exception as e:
         print(mask_secrets(f"Unexpected error ({type(e).__name__}): {e}"), file=sys.stderr)
         print(

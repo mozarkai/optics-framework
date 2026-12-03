@@ -62,6 +62,7 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     DataReader,
     csv_rows,
+    named_locators,
     test_steps,
 )
 from optics_framework.common.runner.step_params import step_arguments, step_candidates
@@ -954,7 +955,7 @@ class LiveController:
         if not os.path.isfile(path):
             return []
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            return csv_rows(fh)
+            return csv_rows(fh, path)
 
     def _existing_names(self, path: str, column: str) -> set[str]:
         """Distinct stripped values of ``column`` already present in a CSV."""
@@ -1050,14 +1051,7 @@ class LiveController:
         Column matching is case-insensitive too, so files headed
         ``Element_Name`` (the samples) and ``element_name`` both work.
         """
-        names: set[str] = set()
-        for row in self._read_rows(path):
-            for key, value in row.items():
-                if key is not None and key.strip().lower() == "element_name":
-                    name = (value or "").strip()
-                    if name:
-                        names.add(name.lower())
-        return names
+        return {name.lower() for name in named_locators(self._read_rows(path))}
 
     def _append_new_elements(self, path: str, only: Optional[set[str]] = None) -> None:
         """Append session element rows missing from ``path`` (never duplicates).
