@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout</title></head>
+<body style="margin: 0; background: white">
+  <canvas id="screen" width="600" height="320"></canvas>
+  <p id="paid"></p>
+  <script>
+    const canvas = document.getElementById("screen");
+    const draw = canvas.getContext("2d");
+    const button = { x: 40, y: 160, width: 260, height: 80 };
+    draw.fillStyle = "black";
+    draw.font = "bold 40px sans-serif";
+    draw.fillText("Order 1042", 40, 80);
+    draw.strokeRect(button.x, button.y, button.width, button.height);
+    draw.fillText("Pay now", button.x + 50, button.y + 54);
+    canvas.addEventListener("click", (event) => {
+      const box = canvas.getBoundingClientRect();
+      const x = event.clientX - box.left, y = event.clientY - box.top;
+      if (x >= button.x && x <= button.x + button.width && y >= button.y && y <= button.y + button.height) {
+        document.getElementById("paid").textContent = "Paid";
+      }
+    });
+  </script>
+</body>
+</html>
