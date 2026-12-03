@@ -46,6 +46,11 @@ class PollingSource(PhoneSource):
         return frame
 
 
+class FaintPollingSource(PollingSource):
+    def capture(self):
+        return 215 + super().capture() // 8
+
+
 @pytest.fixture
 def web(tmp_path, fake_time, monkeypatch):
     monkeypatch.setattr(poll_wait, "time", fake_time)
@@ -191,16 +196,19 @@ def test_a_cloud_ocr_engine_is_not_read_speculatively(web):
     assert web.reads == [pytest.approx(TIMEOUT_S, abs=0.1)]
 
 
-def test_a_lookup_that_scrolls_before_ocr_is_used_makes_ocr_read_again(web):
+@pytest.mark.parametrize("replace_label", [False, True], ids=["scroll", "faint-label-change"])
+def test_a_screen_change_before_ocr_is_used_makes_ocr_read_again(web, replace_label):
     moved = (60, 30)
 
-    class ScrollingPageSource(PhoneSource):  # scrolls the text to a new place, then finds nothing
+    class ChangingPageSource(FaintPollingSource if replace_label else PhoneSource):
         def locate(self, element, index=None):
             self.phone.app = [Node("Pay", moved, ocr=True)]
+            if replace_label:
+                self.phone.app.append(Node("Buy", PAY, ocr=True))
             return None
 
     phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=FindOnlySource,
-                              extra_sources=[ScrollingPageSource], dom_from=TIMEOUT_S * 2)
+                              extra_sources=[ChangingPageSource], dom_from=TIMEOUT_S * 2)
 
     action.press_element("Pay")
 
@@ -275,9 +283,12 @@ def test_an_error_logged_by_worker_ocr_does_not_fail_the_step(web, monkeypatch):
     assert outcome.errors == []
 
 
-def test_a_text_that_moves_while_ocr_reads_is_pressed_at_its_new_position(web, monkeypatch):
+@pytest.mark.parametrize("replace_label", [False, True], ids=["moved", "faint-label-change"])
+def test_the_lookup_recovers_when_the_screen_changes_during_ocr(web, monkeypatch, replace_label):
     moved = (60, 30)
-    phone, action = web.build(Node("Pay", PAY, ocr=True))
+    dom_pos = (20, 20)
+    phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=FaintPollingSource if replace_label else None,
+                              dom_from=1.75)
     detect = PhoneOCR.detect_text
     shifted = []
 
@@ -286,10 +297,12 @@ def test_a_text_that_moves_while_ocr_reads_is_pressed_at_its_new_position(web, m
         if not shifted:
             shifted.append(True)
             phone.app = [Node("Pay", moved, ocr=True)]
+            if replace_label:
+                phone.app.extend([Node("Buy", PAY, ocr=True), Node("Pay", dom_pos)])
         return result
 
     monkeypatch.setattr(PhoneOCR, "detect_text", moving_read)
 
     action.press_element("Pay")
 
-    assert phone.taps == [moved]
+    assert phone.taps == [dom_pos if replace_label else moved]
