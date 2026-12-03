@@ -113,6 +113,12 @@ _ONE_PAGE_ON_SCREEN = frozenset({_SAFARI_VIEW_SERVICE, "com.apple.mobilesafari"}
 _PAGE_SHOWN_JS = "return document.visibilityState === 'visible' && innerWidth > 0 && innerHeight > 0;"
 _KEYBOARD_TIMEOUT_S = 2.0
 _POLL_S = 0.1
+# Safari keeps a page field's focus inside its web process, where XCUITest's active element does not see it.
+_FOCUSED_FIELD_JS = (
+    "const a = document.activeElement;"
+    "return !!a && a.matches('input:not([type=button]):not([type=submit]), textarea, select, "
+    "[contenteditable]:not([contenteditable=false])');"
+)
 _PROBE_TIMEOUT_S = 2.0
 _WEB_VIEW_CLASS = {"android": "android.webkit.WebView", "ios": "XCUIElementTypeWebView"}
 
@@ -121,13 +127,12 @@ def _holds(rect: dict[str, Any], x: float, y: float) -> bool:
     return rect["x"] <= x < rect["x"] + rect["width"] and rect["y"] <= y < rect["y"] + rect["height"]
 
 
-def _web_view_under(native: dict[str, Any], web_views: list[dict[str, Any]]) -> dict[str, Any]:
-    """The web view that holds the probe's centre, so a page cannot place a tap outside its own view."""
+def _web_view_under(
+    native: dict[str, Any], web_views: list[dict[str, Any]],
+) -> Optional[dict[str, Any]]:
+    """The web view that holds the probe's centre, or ``None`` when none of the reported views does."""
     centre_x, centre_y = native["x"] + native["width"] / 2, native["y"] + native["height"] / 2
-    web_view = next((view for view in web_views if _holds(view, centre_x, centre_y)), None)
-    if web_view is None:
-        raise OpticsError(Code.E0201, message="Cannot place the web element: no web view on the screen shows the page.")
-    return web_view
+    return next((view for view in web_views if _holds(view, centre_x, centre_y)), None)
 
 
 @dataclass(frozen=True)
@@ -323,7 +328,9 @@ class Appium(DriverInterface):
     CONFIG_URL = "url"
     CONFIG_CAPABILITIES = "capabilities"
     DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
-    CONNECTION_TIMEOUT = 300
+    # The first iOS session builds and installs WebDriverAgent on a cold device, which has taken over five
+    # minutes; a finished session still answers at once, so only a slow start waits longer for this.
+    CONNECTION_TIMEOUT = 600
     VERSION_NAME_PREFIX = "versionName="
     KEY_PLATFORMNAME = "platformname"
     CAP_UDID = "udid"
@@ -1642,15 +1649,36 @@ class Appium(DriverInterface):
                 raise OpticsError(Code.E0401, message=f"Special key '{text.value}' is not supported on iOS")
         else:
             keys = utils.strip_sensitive_prefix(str(text))
-        try:
-            focused = driver.switch_to.active_element
-        except WebDriverException as e:
-            raise OpticsError(
-                Code.E0401, message="No element has keyboard focus on iOS; tap the field before entering text", cause=e
-            ) from e
+        deadline = time.monotonic() + _KEYBOARD_TIMEOUT_S
+        while True:
+            try:
+                focused = driver.switch_to.active_element
+                break
+            except WebDriverException as e:
+                # A tap raises the keyboard a moment after it lands, so focus can follow it by a beat.
+                if time.monotonic() >= deadline:
+                    if self._type_in_focused_web_page(driver, keys):
+                        return
+                    raise OpticsError(
+                        Code.E0401, message="No element has keyboard focus on iOS; tap the field before entering text",
+                        cause=e,
+                    ) from e
+                time.sleep(_POLL_S)
         focused.send_keys(keys)
         if not isinstance(text, SpecialKey):
             self._wait_for_keyboard(driver)
+
+    def _type_in_focused_web_page(self, driver: WebDriver, keys: str) -> bool:
+        """Type into the field the front page has focused when the native active element is out of reach."""
+        try:
+            with self.web_context() as web:
+                if not web.execute_script(_FOCUSED_FIELD_JS):
+                    return False
+                web.switch_to.active_element.send_keys(keys)
+                return True
+        except (WebDriverException, OpticsError) as e:
+            internal_logger.debug(f"Could not read keyboard focus from the web page: {e}")
+            return False
 
     @staticmethod
     def _wait_for_keyboard(driver: WebDriver) -> None:
@@ -2183,12 +2211,21 @@ class Appium(DriverInterface):
         query = (AppiumBy.ACCESSIBILITY_ID, label) if platform == "ios" else (
             AppiumBy.ANDROID_UIAUTOMATOR, f'new UiSelector().description("{label}");new UiSelector().text("{label}")'
         )
+        deadline = time.monotonic() + _PROBE_TIMEOUT_S
         try:
-            driver.switch_to.context(self.NATIVE_CONTEXT)
-            try:
-                rects, web_views = self._native_probe(driver, query, platform)
-            finally:
-                driver.switch_to.context(context)
+            while True:
+                driver.switch_to.context(self.NATIVE_CONTEXT)
+                try:
+                    rects, web_views = self._native_probe(driver, query, platform)
+                finally:
+                    driver.switch_to.context(context)
+                # XCUITest can report a web view at its pre-animation place, or with
+                # no size, while the page it hosts is already in the tree; the next
+                # snapshot has both, so retry instead of failing the lookup.
+                placed = len(rects) == 1 and width and height and _web_view_under(rects[0], web_views)
+                if placed or time.monotonic() >= deadline:
+                    break
+                time.sleep(_POLL_S)
         finally:
             driver.execute_script(_PROBE_REMOVE_JS, label)
         if len(rects) != 1 or not width or not height:
@@ -2197,7 +2234,10 @@ class Appium(DriverInterface):
                 message="Cannot place the web element: the page is not in the screen's accessibility tree.",
             )
         native = rects[0]
-        web_view = _web_view_under(native, web_views)
+        # Safari can report a page across several WebView elements, or with a rect that does not
+        # cover it. The probe covers exactly the page the user sees, so when no WebView holds it
+        # it becomes the bound a tap may not leave, and the page still cannot tap native controls.
+        web_view = _web_view_under(native, web_views) or native
         factor_x, factor_y = native["width"] / width, native["height"] / height
         return _PageTransform(
             native["x"] - left * factor_x, native["y"] - top * factor_y, factor_x, factor_y, web_view

@@ -48,6 +48,10 @@ _TEXT_REACH_AND_STATE_JS = (
 )
 _SETTLE_TIMEOUT_S = 2.0
 _SETTLE_INTERVAL_S = 0.15
+# XCUITest's web atoms time out after 5 s with this message while Safari/WKWebView is busy (a keyboard
+# animation, a page still loading); the next attempt usually answers, so one busy moment is not a miss.
+_ATOM_BUSY = "did not respond to the requested command"
+_ATOM_ATTEMPTS = 3
 
 
 class AppiumWeb(ElementSourceInterface, WebDomInspector):
@@ -101,7 +105,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             return None
         query = self._dom_query(element)
         with self.driver.web_context([query]) as driver:
-            matches = driver.find_elements(*query)
+            matches = self._atom(driver.find_elements, *query)
             position = index or 0
             if not matches:
                 raise ElementNotFound(element)
@@ -111,7 +115,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
                     message=f"'{element}' matched {len(matches)} web element(s); index {position} is out of range.",
                 )
             target = matches[position]
-            if not target.is_displayed():
+            if not self._atom(target.is_displayed):
                 raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
             if self.driver.native_ui_platform() == "ios":
                 self._await_keyboard(driver, target)
@@ -123,6 +127,18 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2,
             text=text, covered=not reachable, enabled=enabled, checked=checked,
         )
+
+    @staticmethod
+    def _atom(call: Any, *args: Any) -> Any:
+        """Run one web atom, retrying while Safari/WKWebView is busy (its atoms time out after 5 s)."""
+        for _ in range(_ATOM_ATTEMPTS - 1):
+            try:
+                return call(*args)
+            except WebDriverException as e:
+                if _ATOM_BUSY not in str(e):
+                    raise
+                time.sleep(_SETTLE_INTERVAL_S)
+        return call(*args)
 
     @staticmethod
     def _await_keyboard(driver: Any, target: Any) -> None:

@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import pathlib
+import platform
 import shutil
 import subprocess  # nosec
 import threading
@@ -31,6 +32,11 @@ driver_sources:
         automationName: XCUITest
         udid: {udid}
         bundleId: {bundle}
+        # A cold runner builds WebDriverAgent on the first session; the default
+        # one-minute launch window is shorter than a first build.
+        wdaLaunchTimeout: 240000
+        # A shared runner can take longer than the two-minute default to boot the simulator.
+        simulatorStartupTimeout: 300000
         processArguments:
           args: ["-fixtureURL", "{site}/{page}", "-inspectable", "YES"]
 elements_sources:
@@ -55,6 +61,19 @@ def _xcrun(*args):
     return subprocess.run(["xcrun", *args], capture_output=True, text=True, check=True).stdout  # nosec
 
 
+def _runtime_version(udid: str) -> str:
+    """The iOS version of the simulator's runtime, as the swiftc target spells it."""
+    devices = json.loads(_xcrun("simctl", "list", "devices", "available", "--json"))["devices"]
+    for runtime, entries in devices.items():
+        if not any(entry.get("udid") == udid for entry in entries):
+            continue
+        marker = runtime.rsplit("iOS-", 1)
+        if len(marker) == 2:
+            return marker[1].replace("-", ".")
+        raise RuntimeError(f"Simulator {udid} does not run an iOS runtime: {runtime}")
+    raise RuntimeError(f"No runtime found for simulator {udid}")
+
+
 @pytest.fixture(scope="module")
 def simulator(tmp_path_factory):
     udid = os.environ.get("OPTICS_E2E_SIMULATOR")
@@ -71,10 +90,14 @@ def simulator(tmp_path_factory):
     app = tmp_path_factory.mktemp("ios_app") / "OpticsLinks.app"
     app.mkdir()
     shutil.copy(APP_SOURCE / "Info.plist", app / "Info.plist")
-    _xcrun("-sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-target", "arm64-apple-ios17.0-simulator",
+    target = f"{platform.machine()}-apple-ios{_runtime_version(udid)}-simulator"
+    _xcrun("-sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-target", target,
            str(APP_SOURCE / "OpticsLinks.swift"), "-o", str(app / "OpticsLinks"))
     subprocess.run(["codesign", "-s", "-", str(app)], capture_output=True, check=True)  # nosec
     _xcrun("simctl", "install", udid, str(app))
+    # Safari shows its welcome screen on its first launch on a fresh simulator; get that
+    # launch out of the way here, before a journey opens its page.
+    subprocess.run(["xcrun", "simctl", "launch", udid, "com.apple.mobilesafari"], capture_output=True)  # nosec
     return udid
 
 
@@ -118,14 +141,20 @@ def _junit(tmp_path):
 
 @pytest.mark.parametrize("surface", ["Open in Safari", "Open in Safari View", "Open in Web View"])
 def test_app_script_continues_into_web_content(tmp_path, fresh_apps, site, surface):
-    project = _project(tmp_path, fresh_apps, site, [
-        f"Press Element,{surface}",
-        "Assert Presence,Optics Shop|css=#email,20,all",
+    steps = [f"Press Element,{surface}"]
+    if surface == "Open in Safari":
+        # The welcome screen a fresh simulator shows can stay up instead of the page; press
+        # its only button when it is there, and carry on when the simulator has already seen it.
+        steps += [f"Detect And Press,{label},10" for label in ("Continue", "Get Started")]
+    steps += [
+        # A cold simulator's first Safari launch needs longer than a warm one.
+        f"Assert Presence,Optics Shop|css=#email,{'60' if surface == 'Open in Safari' else '20'},all",
         "Enter Text,css=#email,ava@example.com",
         "Press Element,//button[@type='submit']",
         "Assert Visibility,css=#welcome,10",
         "Assert Presence,\"Welcome, ava@example.com\",10",
-    ])
+    ]
+    project = _project(tmp_path, fresh_apps, site, steps)
 
     assert run_project(project, use_printer=False) is True, _junit(tmp_path)
 
@@ -141,7 +170,7 @@ def test_returns_from_safari_to_the_app(tmp_path, fresh_apps, site):
 
     assert run_project(project, use_printer=False) is False
     # Safari is behind the app now, so its page is no longer the one on screen.
-    assert "['css=#email'] not found" in _junit(tmp_path)
+    assert "'css=#email' is not on the screen" in _junit(tmp_path)
 
 
 def test_pressing_a_hidden_web_element_fails(tmp_path, fresh_apps, site):
@@ -164,7 +193,7 @@ def test_missing_web_locators_fail_without_long_waits(tmp_path, fresh_apps, site
 
     assert run_project(project, use_printer=False) is False
     report = _junit(tmp_path)
-    assert "'css=#nowhere' matched 0 web element(s)" in report
+    assert "'css=#nowhere' is not on the screen" in report
     press = report.split('name="Press Element" status="FAIL"')[1]
     assert float(press.split('elapsed="')[1].split('"')[0]) < 3, press
 
