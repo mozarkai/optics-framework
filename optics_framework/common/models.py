@@ -309,6 +309,14 @@ class ApiData(BaseModel):
     def get_collection(self, collection_name: str) -> Optional[ApiCollection]:
         return self.collections.get(collection_name)
 
+    def extracted_names(self, api_identifier: str) -> List[str]:
+        """The names ``Invoke API`` stores for ``collection.api_name``: its ``expected_result.extract`` keys."""
+        collection_name, _, api_name = api_identifier.partition(".")
+        collection = self.collections.get(collection_name)
+        api = collection.get_api(api_name) if collection else None
+        extract = api.expected_result.extract if api and api.expected_result else None
+        return list(extract or {})
+
 
 class TemplateData(BaseModel):
     """Structure for template image mappings."""

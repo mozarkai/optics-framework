@@ -1033,6 +1033,9 @@ class TestRunner(Runner):
             defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
             self.elements.remove_element(defined)
             self.elements.add_element(defined, f"<{defined}>")
+        if method is not None and method == self.keyword_map.get("invoke_api") and resolved_params:
+            for name in self.apis.extracted_names(str(resolved_params[0])):
+                self.elements.store(name, f"<{name}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name

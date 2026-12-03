@@ -205,6 +205,21 @@ def test_a_dry_run_counts_names_that_evaluate_and_read_data_define(run, tmp_path
     assert results["TC"].status == "PASS"
 
 
+def test_a_dry_run_counts_names_that_an_api_extracts(run, tmp_path):
+    (tmp_path / "apis.yaml").write_text(
+        "api:\n  collections:\n    auth:\n      name: Auth\n      base_url: http://127.0.0.1:9\n"
+        "      apis:\n        login:\n          name: Login\n          endpoint: /login\n"
+        "          request:\n            method: POST\n"
+        "          expected_result:\n            extract:\n              session_token: $.token\n",
+        encoding="utf-8",
+    )
+    results = run({"M": [("Invoke API", "auth.login"), ("Press Element", "//row[@token='${session_token}']")],
+                   "Typo": [("Invoke API", "auth.login"), ("Press Element", "//row[@token='${sesion_token}']")]},
+                  {"TC": ["M"], "TC2": ["Typo"]}, dry=True)
+
+    assert results["TC"].status == "PASS"
+    assert "'${sesion_token}'" in _reasons(results, "TC2")[0]
+
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path):
     device.heals["#title"] = {
         "summary": "AI self-heal recovered 'press_element' after 2 steps",
