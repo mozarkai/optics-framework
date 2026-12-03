@@ -1320,7 +1320,6 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
                 internal_logger.debug(f"Clicked on element: {element} at {timestamp}")
         except Exception as e:
-            raise_if_session_dead(e)
             internal_logger.debug(e)
 
     @supported_on(*POINTER)
