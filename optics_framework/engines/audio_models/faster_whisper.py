@@ -55,14 +55,14 @@ class FasterWhisperAudio(AudioInterface):
             segments: List[AudioSegment] = []
             parts: List[str] = []
             for seg in segments_iter:
-                text = (getattr(seg, "text", "") or "").strip()
-                if text:
-                    parts.append(text)
+                raw_text = getattr(seg, "text", None) or ""
+                if raw_text:
+                    parts.append(raw_text)
                 segments.append(
                     AudioSegment(
-                        text=text,
-                        start_s=float(getattr(seg, "start", 0.0)),
-                        end_s=float(getattr(seg, "end", 0.0)),
+                        text=raw_text.strip(),
+                        start_s=float(getattr(seg, "start", None) or 0.0),
+                        end_s=float(getattr(seg, "end", None) or 0.0),
                         confidence=1.0,
                     )
                 )
@@ -73,7 +73,7 @@ class FasterWhisperAudio(AudioInterface):
                 cause=exc,
             ) from exc
         return AudioTranscript(
-            text=" ".join(parts).strip(),
+            text="".join(parts).strip(),
             segments=segments,
             language=getattr(info, "language", lang),
         )

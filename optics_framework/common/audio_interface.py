@@ -14,8 +14,7 @@ def missing_audio_extra_error(
         Code.E0601,
         message=(
             f"The '{engine}' audio engine requires the optional dependency '{package}'. "
-            f"Install it with: pip install 'optics-framework[{engine}]' "
-            f"(or: poetry install --extras {engine}).{detail}"
+            f"Install it with: pip install {package}.{detail}"
         ),
     )
 

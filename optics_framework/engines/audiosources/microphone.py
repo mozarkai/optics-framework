@@ -91,7 +91,8 @@ class MicrophoneAudioSource(AudioSourceInterface):
 
     def close(self) -> None:
         if sd is not None:
-            try:
-                sd.stop()
-            except Exception:
-                pass
+            with _CAPTURE_LOCK:
+                try:
+                    sd.stop()
+                except Exception:
+                    pass

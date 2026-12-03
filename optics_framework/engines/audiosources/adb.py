@@ -86,6 +86,16 @@ class AdbAudioSource(AudioSourceInterface):
                 message=f"ADB audio capture returned no audio data (exit {proc.returncode}): {stderr or 'no stderr'}",
             )
         if proc.stdout[:4] == b"RIFF" and proc.stdout[8:12] == b"WAVE":
+            try:
+                with wave.open(io.BytesIO(proc.stdout), "rb") as wf:
+                    if wf.getnframes() <= 0:
+                        raise OpticsError(Code.E0601, message="ADB audio capture returned an empty WAV stream.")
+            except wave.Error as exc:
+                raise OpticsError(
+                    Code.E0601,
+                    message="ADB audio capture returned an invalid WAV stream.",
+                    cause=exc,
+                ) from exc
             wav_bytes = proc.stdout
         else:
             wav_bytes = _raw_pcm_to_wav(proc.stdout, self.sample_rate, self.channels)

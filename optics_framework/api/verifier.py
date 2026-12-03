@@ -708,7 +708,7 @@ class Verifier:
                 raise OpticsError(
                     Code.E0403,
                     message="Invalid regex pattern." if sensitive else f"Invalid regex pattern: {exc}",
-                    cause=exc,
+                    cause=None if sensitive else exc,
                 ) from exc
         audio_source, audio_detection = self._require_audio_engines()
         deadline = time.monotonic() + total_timeout
@@ -718,6 +718,8 @@ class Verifier:
         while True:
             loop_start = time.monotonic()
             remaining = deadline - loop_start
+            if total_timeout > 0 and remaining <= 0 and last_clip is not None:
+                break
             window = clip_duration if total_timeout <= 0 else min(clip_duration, max(0.1, remaining))
             last_clip = audio_source.capture(duration_s=window)
             transcript = audio_detection.transcribe(last_clip, language=language)

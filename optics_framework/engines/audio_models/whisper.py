@@ -48,8 +48,8 @@ class WhisperAudio(AudioInterface):
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                tmp.write(raw)
                 tmp_path = tmp.name
+                tmp.write(raw)
             kwargs: dict[str, Any] = {}
             if lang:
                 kwargs["language"] = lang

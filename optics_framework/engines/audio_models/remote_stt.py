@@ -21,7 +21,7 @@ def _redact_url(url: str) -> str:
         host = parts.netloc.rsplit("@", 1)[-1]
         return urlunsplit((parts.scheme, host, parts.path, "", ""))
     except ValueError:
-        return url.split("?", 1)[0].split("#", 1)[0]
+        return "<invalid-url>".split("?", 1)[0].split("#", 1)[0]
 
 
 class RemoteSTTAudio(AudioInterface):
@@ -62,13 +62,15 @@ class RemoteSTTAudio(AudioInterface):
             data["language"] = lang
         files = {"file": ("audio.wav", io.BytesIO(raw), "audio/wav")}
         try:
-            resp = requests.post(
-                self.url,
-                headers=headers,
-                data=data,
-                files=files,
-                timeout=self.timeout_s,
-            )
+            with requests.Session() as sess:
+                sess.trust_env = False
+                resp = sess.post(
+                    self.url,
+                    headers=headers,
+                    data=data,
+                    files=files,
+                    timeout=self.timeout_s,
+                )
             resp.raise_for_status()
             payload = resp.json()
             if not isinstance(payload, dict):
