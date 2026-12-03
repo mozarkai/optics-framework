@@ -11,13 +11,19 @@ intentional, visible act, it just no longer has to be typed out by hand.
 """
 import argparse
 import os
+import re
+import sys
 import types
 from dataclasses import dataclass
+from pathlib import Path
 
+import yaml
 from rich.console import Console
 from rich.prompt import Confirm, Prompt
 
-from optics_framework.engines.vision_models.ocr_models import installed_local_engines
+from optics_framework.common import safe_fs
+from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.engines.vision_models import ocr_models
 from optics_framework.helper import (doctor, execute, initialize, onboarding,
                                      project_config)
 from optics_framework.helper.setup import install_extras, resolve_engines
@@ -276,6 +282,14 @@ def _confirm_template_conflict(
     return template
 
 
+def _default_sample(domain: str, platform: str | None) -> str | None:
+    """Default sample for ``platform``/``domain`` when it is runnable on this host."""
+    sample = _PLATFORM_SAMPLE.get(platform or domain)
+    if sample == "mac_local" and sys.platform != "darwin":
+        return None
+    return sample
+
+
 def _resolve_template_choice(
     domain: str,
     platform: str | None,
@@ -285,7 +299,7 @@ def _resolve_template_choice(
     if options.template is not None:
         return validated_template
     if options.yes:
-        sample = _PLATFORM_SAMPLE.get(platform or domain)
+        sample = _default_sample(domain, platform)
         return sample if sample and sample in initialize.available_templates() else None
     return _confirm_template_conflict(_choose_start(domain, platform=platform), domain, platform)
 
@@ -403,7 +417,7 @@ def _choose_start(domain: str, *, platform: str | None = None) -> str | None:
 
     Offering the domain's own sample as a yes/no keeps the common path to one
     keystroke; the full list is shown only to whoever declines it."""
-    sample = _PLATFORM_SAMPLE.get(platform or domain)
+    sample = _default_sample(domain, platform)
     if sample and sample in initialize.available_templates():
         onboarding.blank_line()
         if Confirm.ask(f"Start from the '{sample}' example, so you have a test "
@@ -454,6 +468,64 @@ def _should_keep_template_config(
         "with your own answers?", default=overwrite_default)
 
 
+def _enabled_text_engines(config: dict) -> list[str]:
+    entries = config.get("text_detection")
+    if not isinstance(entries, list):
+        return []
+    return [
+        name
+        for entry in entries
+        if isinstance(entry, dict)
+        for name, cfg in entry.items()
+        if isinstance(cfg, dict) and cfg.get("enabled") is True
+    ]
+
+
+def _engine_runs_here(engine_name: str) -> bool:
+    requests, invalid = resolve_engines([engine_name])
+    if invalid or not requests:
+        return True
+    return all(req.engine.runs_here() for req in requests)
+
+
+def _ensure_kept_config_ocr(config_path: str, *, yes: bool) -> None:
+    """Ensure any enabled OCR engine in a kept template config works on this OS."""
+    try:
+        config = load_project_yaml(config_path)
+    except (OSError, yaml.YAMLError):
+        return
+    if not isinstance(config, dict):
+        return
+    enabled = _enabled_text_engines(config)
+    if not enabled:
+        return
+
+    installed = set(ocr_models.installed_local_engines())
+    text = Path(config_path).read_text(encoding="utf-8")
+    updated_text = text
+    engines_to_ensure: list[str] = []
+    for name in enabled:
+        if _engine_runs_here(name):
+            engines_to_ensure.append(name)
+            continue
+        replacement = ocr_models.preferred_local_engine()
+        updated_text = re.sub(
+            rf"^(\s*-\s*){re.escape(name)}(\s*:)",
+            rf"\1{replacement}\2",
+            updated_text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        engines_to_ensure.append(replacement)
+
+    if updated_text != text:
+        safe_fs.write_text(config_path, updated_text)
+
+    for engine in dict.fromkeys(engines_to_ensure):
+        if engine not in installed:
+            _offer_engine_install(engine, yes=yes)
+
+
 def _build_config(
     project_path: str,
     template: str | None,
@@ -474,6 +546,7 @@ def _build_config(
     config_path = os.path.join(project_path, "config.yaml")
     if _should_keep_template_config(template, config_path, domain, platform=platform, yes=yes):
         _console.print(f"Keeping the template's config at {config_path}.")
+        _ensure_kept_config_ocr(config_path, yes=yes)
         return
     answers = (
         project_config.default_project_config(domain=domain, platform=platform)
@@ -483,5 +556,5 @@ def _build_config(
     text = project_config.render_project_config(answers)
     written = project_config.write_project_config(project_path, text)
     _console.print(f"Wrote [bold]{written}[/bold]")
-    if answers.get("ocr") and answers["ocr_engine"] not in installed_local_engines():
+    if answers.get("ocr") and answers["ocr_engine"] not in ocr_models.installed_local_engines():
         _offer_engine_install(answers["ocr_engine"], yes=yes)

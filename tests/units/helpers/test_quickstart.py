@@ -1,23 +1,29 @@
 from __future__ import annotations
 
 import io
+import sys
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
+from optics_framework.engines.vision_models import ocr_models
 from optics_framework.helper import cli, doctor, execute, quickstart
 from tests.conftest import set_home
 
 
-def _enabled_drivers(config: dict) -> list[str]:
+def _enabled_sources(config: dict, section: str) -> list[str]:
     return [
         name
-        for entry in config.get("driver_sources") or []
+        for entry in config.get(section) or []
         if isinstance(entry, dict)
         for name, cfg in entry.items()
         if isinstance(cfg, dict) and cfg.get("enabled") is True
     ]
+
+
+def _enabled_drivers(config: dict) -> list[str]:
+    return _enabled_sources(config, "driver_sources")
 
 
 def _run_cli(monkeypatch, argv: list[str], *, stdin_text: str = "") -> None:
@@ -168,6 +174,85 @@ class TestQuickstartNonInteractive:
         appium = next(item["appium"] for item in config["driver_sources"] if "appium" in item)
         assert appium["capabilities"]["automationName"] == "XCUITest"
         assert "bundleId" in appium["capabilities"]
+
+    @pytest.mark.parametrize(
+        ("host_platform", "expected_platform_name", "expected_app"),
+        [
+            ("darwin", "Mac", "com.apple.TextEdit"),
+            ("win32", "Windows", "notepad.exe"),
+            ("linux", "Linux", "gedit"),
+        ],
+    )
+    def test_desktop_defaults_match_host_os_when_no_template_requested(
+        self, tmp_path, monkeypatch, stub_side_effects,
+        host_platform, expected_platform_name, expected_app,
+    ):
+        monkeypatch.setattr(sys, "platform", host_platform)
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "desktop", "--name", f"desk-{host_platform}", "--path", str(tmp_path)],
+        )
+
+        config = yaml.safe_load((tmp_path / f"desk-{host_platform}" / "config.yaml").read_text(encoding="utf-8"))
+        appium = next(item["appium"] for item in config["driver_sources"] if "appium" in item)
+        assert appium["capabilities"]["platformName"] == expected_platform_name
+        assert appium["capabilities"]["app"] == expected_app
+
+    def test_explicit_desktop_template_keeps_shipped_config_on_any_os(
+        self, tmp_path, monkeypatch, stub_side_effects,
+    ):
+        monkeypatch.setattr(sys, "platform", "linux")
+        _run_cli(
+            monkeypatch,
+            [
+                "quickstart", "--yes", "--platform", "desktop", "--template", "windows_cloud",
+                "--name", "win-cloud", "--path", str(tmp_path),
+            ],
+        )
+
+        config = yaml.safe_load((tmp_path / "win-cloud" / "config.yaml").read_text(encoding="utf-8"))
+        appium = next(item["appium"] for item in config["driver_sources"] if "appium" in item)
+        assert appium["capabilities"]["platformName"] == "Windows"
+        assert appium["capabilities"]["app"] == "calc.exe"
+
+    @pytest.mark.parametrize(
+        ("host_platform", "expected_ocr", "expected_extra"),
+        [
+            ("linux", "rapidocr", "rapidocr"),
+            ("win32", "rapidocr", "rapidocr"),
+            ("darwin", "apple_vision", "apple-vision"),
+        ],
+    )
+    def test_bluetooth_keeps_sample_settings_and_installs_supported_ocr(
+        self, tmp_path, monkeypatch, stub_side_effects,
+        host_platform, expected_ocr, expected_extra,
+    ):
+        monkeypatch.setattr(sys, "platform", host_platform)
+        monkeypatch.setattr(ocr_models, "installed_local_engines", list)
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "bluetooth", "--name", f"ble-{host_platform}", "--path", str(tmp_path)],
+        )
+
+        config = yaml.safe_load((tmp_path / f"ble-{host_platform}" / "config.yaml").read_text(encoding="utf-8"))
+        assert _enabled_drivers(config) == ["ble"]
+        assert _enabled_sources(config, "elements_sources") == ["camera_screenshot"]
+        assert _enabled_sources(config, "text_detection") == [expected_ocr]
+        assert stub_side_effects.calls["install"] == [["ble"], [expected_extra]]
+
+    def test_bluetooth_skips_ocr_install_when_supported_engine_is_already_installed(
+        self, tmp_path, monkeypatch, stub_side_effects,
+    ):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(ocr_models, "installed_local_engines", lambda: ["rapidocr"])
+        _run_cli(
+            monkeypatch,
+            ["quickstart", "--yes", "--platform", "bluetooth", "--name", "ble-ready", "--path", str(tmp_path)],
+        )
+
+        config = yaml.safe_load((tmp_path / "ble-ready" / "config.yaml").read_text(encoding="utf-8"))
+        assert _enabled_sources(config, "text_detection") == ["rapidocr"]
+        assert stub_side_effects.calls["install"] == [["ble"]]
 
     def test_runs_first_test_automatically_when_doctor_reports_ready(self, tmp_path, monkeypatch, stub_side_effects):
         stub_side_effects.ready["value"] = True
