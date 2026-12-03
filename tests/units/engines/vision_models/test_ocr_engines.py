@@ -166,6 +166,11 @@ def _line(left, top, right, bottom, text, confidence=1.0):
             {(0, 640): [_line(200, 260, 330, 275, "Setings", 0.5)]},
             "Settings", ["Settings"], id="a more confident whole-frame reading wins",
         ),
+        pytest.param(
+            [_line(200, 900, 430, 915, "Settings saved")],
+            {(0, 640): [_line(200, 260, 400, 275, "Settings")]},
+            "Settings saved", ["Settings saved"], id="whole line replaces a tile reading that missed a word",
+        ),
     ],
 )
 def test_apple_vision_merges_tile_and_whole_frame_readings(monkeypatch, whole, tiles, lookup, read):

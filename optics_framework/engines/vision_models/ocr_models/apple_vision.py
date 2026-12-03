@@ -22,6 +22,7 @@ OVERLAP_ALONG_LINES, OVERLAP_ACROSS_LINES = 640, 160
 EDGE_PX = 3
 SAME_LINE_COVER = 0.6
 UNCOVERED_LINE_COVER = 0.3
+MORE_LETTERS = 3
 
 
 def _box(observation, width: int, height: int) -> list[tuple[int, int]]:
@@ -78,18 +79,25 @@ def _covered_width(boxes: list) -> int:
     return covered
 
 
+def _letters(text: str) -> int:
+    """Characters in ``text`` without spaces; a low-resolution read splits words, so words can't be counted."""
+    return len("".join(text.split()))
+
+
 def _with_whole_frame_line(kept: list, line: tuple) -> list:
     """``kept`` tile lines with one whole-frame line merged in.
 
-    A line no tile line covers is added. One clearly wider than what the tile lines it covers span together
-    has found pieces of it (a cut word left a piece short of the tile edge), so it replaces them. Otherwise both read the same
-    line, and the whole-frame reading replaces the tile's only when Vision is more confident in it.
+    A line no tile line covers is added. One that tile lines cover only in part replaces them: it is clearly
+    wider than they span together (a cut word left a piece short of the tile edge), or it reads clearly more
+    letters (a word they missed). Otherwise both read the same line, and the whole-frame reading replaces the
+    tile's only when Vision is more confident in it.
     """
-    box, _, confidence = line
+    box, text, confidence = line
     covered = [other for other in kept if _cover(box, other[0]) >= UNCOVERED_LINE_COVER]
     if covered:
         wider = box[2] - box[0] > _covered_width([other[0] for other in covered]) + 2 * (box[3] - box[1])
-        if not wider and confidence <= max(other[2] for other in covered):
+        longer = _letters(text) >= sum(_letters(other[1]) for other in covered) + MORE_LETTERS
+        if not wider and not longer and confidence <= max(other[2] for other in covered):
             return kept
     return [other for other in kept if all(other is not piece for piece in covered)] + [line]
 
