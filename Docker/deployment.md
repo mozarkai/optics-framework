@@ -46,10 +46,14 @@ To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(
 Set `UVICORN_WORKERS` (or `optics serve --workers N`) to run several worker processes. They share their sessions through a folder: `$OPTICS_HOME/sessions` unless `OPTICS_SESSION_STORE` names another. Any worker then serves a session another one started, and a session is still there after the server restarts, when its driver can be reached from another process:
 
 - **Appium**: yes. The Appium server holds the session; a worker attaches to it by its id.
-- **Playwright on a remote browser** (`url`, `protocol: cdp`, `context: existing`): yes. The browser keeps its tabs.
+- **Playwright on a remote browser** (`url`, `protocol: cdp`, `context: existing`): yes. The browser keeps its tabs. With `protocol: playwright` the session stays with its worker.
 - **A browser Optics launches itself, Selenium, BLE**: no. The session stays with the worker that started it, and another worker answers `409` and says so. Run one worker for these.
 
-Steps of one session run one at a time across workers. `GET /v1/sessions/{id}/events` streams the events of the worker it reaches only. The folder holds each session's configuration, so it is readable by its owner alone; to share sessions across hosts, mount the same folder on each.
+A Playwright session moves with the tab it is on and the way it answers dialogs; with no tab open, another worker still finds the browser's context. While a download waits to be collected, the session stays with the worker that received it: another worker answers `409` until `Wait For Download` has run there (or ten minutes have passed).
+
+Steps of one session run one at a time across workers: a step that finds the session busy waits `OPTICS_SESSION_LEASE_WAIT_S` seconds (60 by default; `0` answers `409` at once), and ending a session waits its turn the same way. A worker that dies mid-step frees its session within a minute. `GET /v1/sessions/{id}/events` streams the session's events whichever worker runs its steps, and `OPTICS_MAX_SESSIONS_PER_CALLER` counts a caller's sessions on all workers.
+
+The folder holds each session's configuration, which can name credentials. Optics creates it readable by its owner alone and writes each file that way, but a folder that already exists, or a mounted one, keeps the permissions it has: keep it private to the server's user (`chmod 700`). The server refuses to start on a folder other users can write to. To share sessions across hosts, mount the same folder on each; its file locks must work across those hosts.
 
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:

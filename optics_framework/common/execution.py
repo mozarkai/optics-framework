@@ -361,7 +361,8 @@ class ExecutionEngine:
             await event_manager.publish_event(
                 _execution_event(params.session_id, EventStatus.ERROR, EXECUTION_FAILED, e)
             )
-            if isinstance(e, OpticsError):
+            # SessionOwnedElsewhere as it is: the HTTP server answers it with 409, not as a failed run.
+            if isinstance(e, (OpticsError, SessionOwnedElsewhere)):
                 raise
             raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
 
@@ -385,7 +386,11 @@ class ExecutionEngine:
 
     async def execute(self, params: ExecutionParams) -> Any:
         event_manager = get_event_manager(params.session_id)
-        session = self.session_manager.get_session(params.session_id)
+        if getattr(self.session_manager, "store", None) is not None:
+            # A session store is read from disk: not on the event loop.
+            session = await asyncio.to_thread(self.session_manager.get_session, params.session_id)
+        else:
+            session = self.session_manager.get_session(params.session_id)
         await self._validate_execution_params(session, params, event_manager)
         if session is None:
             raise RuntimeError("session must not be None after _validate_execution_params")
@@ -417,7 +422,7 @@ class ExecutionEngine:
                     _execution_event(params.session_id, EventStatus.FAIL, EXECUTION_FAILED, e)
                 )
                 internal_logger.error("Execution error in session %s: %s", params.session_id, e)
-                if isinstance(e, OpticsError):
+                if isinstance(e, (OpticsError, SessionOwnedElsewhere)):
                     raise
                 raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
             finally:

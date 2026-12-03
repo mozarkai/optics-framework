@@ -63,6 +63,17 @@ class DriverInterface(ABC):
         """Let go of the session and leave it running where it can be; otherwise end it."""
         self.terminate()
 
+    def hold_turn(self, held: bool) -> None:
+        """Told when this instance starts and ends a step of a session other instances share.
+
+        A driver that answers events of the session by itself (a browser dialog) leaves them to
+        the instance that runs the step.
+        """
+
+    def holds_local_state(self) -> bool:
+        """Whether the driver keeps something only this instance has, such as a download not collected yet."""
+        return False
+
     @abstractmethod
     def launch_other_app(self, app_name: str, event_name: str | None) -> None:
         """

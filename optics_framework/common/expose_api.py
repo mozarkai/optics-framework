@@ -12,7 +12,7 @@ import asyncio
 import warnings
 import hashlib
 import threading
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body, Request
@@ -20,8 +20,8 @@ from fastapi.responses import JSONResponse
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
-from optics_framework.common.session_store import SessionOwnedElsewhere, store_from_env
+from optics_framework.common.session_manager import SessionManager, Session, lease_wait_s
+from optics_framework.common.session_store import SessionEnded, SessionOwnedElsewhere, store_from_env
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
@@ -54,6 +54,8 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
     # OPTICS_SESSION_STORE names a folder that several workers share; unset, sessions stay in this process.
     session_manager.store = store_from_env()
     _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
+    if session_manager.store is not None:
+        lease_wait_s()  # and so does a bad wait, which only a store makes a step do
     try:
         yield
     finally:
@@ -66,21 +68,31 @@ app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_session
 
 @app.exception_handler(SessionOwnedElsewhere)
 async def _owned_elsewhere(_request: Request, error: SessionOwnedElsewhere) -> JSONResponse:
+    if isinstance(error, SessionEnded):
+        return JSONResponse(status_code=404, content={"detail": SESSION_NOT_FOUND})
     return JSONResponse(status_code=409, content={"detail": str(error)})
 
 
-async def _change(session: Session, change: Callable[[], None]) -> None:
-    """Change the session's data; with a session store, while this worker holds the session."""
+async def _change(session: Session, change: Callable[[], Any]) -> Any:
+    """Change the session and answer what ``change`` does; with a session store, while this worker holds the session."""
     turn = getattr(session, "turn", nullcontext)
     if turn is nullcontext:
-        change()
-        return
+        return change()
 
-    def held() -> None:
+    def held() -> Any:
         with turn():
-            change()
+            return change()
 
-    await asyncio.to_thread(held)
+    return await asyncio.to_thread(held)
+
+
+async def _emit(session: Session, event: Dict[str, Any]) -> None:
+    """Queue an execution event for the session's event stream, which any worker may be serving."""
+    store = session_manager.store
+    if store is None:
+        await session.event_queue.put(event)
+    else:
+        await asyncio.to_thread(store.add_event, session.session_id, event)
 
 
 # Store last workspace hash per session for change detection
@@ -603,6 +615,8 @@ ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS_PER_CALLER"
 # OPTICS_API_TOKENS names callers, so without named callers every request owns every session, as before.
 _session_owners: Dict[str, Optional[str]] = {}
 _starting: Dict[Optional[str], int] = {}
+# With a session store: the places the store holds for this worker's starts in flight, per caller.
+_reservations: Dict[Optional[str], List[str]] = {}
 _owners_lock = threading.Lock()
 # Owners and the limit apply to requests to this app only. optics mcp calls the same functions in process, or behind
 # the token guard of its own HTTP app, and keeps its own sessions: one MCP client's idle sweep ends another's session.
@@ -651,25 +665,45 @@ async def _caller_session(session_id: str) -> Optional[Session]:
     To a caller, another caller's session does not exist. Raises SessionOwnedElsewhere (409) for a
     session whose driver cannot move to this worker.
     """
+    if _REST_REQUEST.get() and session_manager.store is not None:
+        # Asked of the stored state first: another caller's session is not rebuilt here, and is not
+        # found (404) even when its driver could not move here (409).
+        known, owner = await asyncio.to_thread(session_manager.stored_caller, session_id)
+        if known and (owner if owner is not None else _session_owners.get(session_id)) != current_caller():
+            return None
     session = await asyncio.to_thread(session_manager.get_session, session_id)
     if session is None or (_REST_REQUEST.get() and _owner_of(session_id, session) != current_caller()):
         return None
     return session
 
 
+def _refusal(caller: Optional[str], running: int, limit: int) -> str:
+    who = f"Caller '{caller}'" if caller else "This server"
+    return (f"{who} already runs {running} of the {limit} sessions {ENV_MAX_SESSIONS} allows; "
+            "stop one with DELETE /v1/sessions/{session_id}/stop first")
+
+
 def _reserve_session(caller: Optional[str]) -> Optional[str]:
-    """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why."""
+    """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why.
+
+    With a session store the count is the store's, so the limit holds across the workers that share it.
+    """
     if not _REST_REQUEST.get():
         return None
     limit = _max_sessions_per_caller()
+    store = session_manager.store
     with _owners_lock:
         for ended in [sid for sid in _session_owners if not session_manager.session_exists(sid)]:
             del _session_owners[ended]
-        running = sum(1 for owner in _session_owners.values() if owner == caller) + _starting.get(caller, 0)
-        if limit is not None and running >= limit:
-            who = f"Caller '{caller}'" if caller else "This server"
-            return (f"{who} already runs {running} of the {limit} sessions {ENV_MAX_SESSIONS} allows; "
-                    "stop one with DELETE /v1/sessions/{session_id}/stop first")
+        if store is not None:
+            reservation, running = store.admit(caller, limit)
+            if reservation is None:
+                return _refusal(caller, running, limit or 0)
+            _reservations.setdefault(caller, []).append(reservation)
+        else:
+            running = sum(1 for owner in _session_owners.values() if owner == caller) + _starting.get(caller, 0)
+            if limit is not None and running >= limit:
+                return _refusal(caller, running, limit)
         _starting[caller] = _starting.get(caller, 0) + 1
     return None
 
@@ -682,15 +716,12 @@ def _settle_session(caller: Optional[str], session_id: Optional[str]) -> None:
         _starting[caller] -= 1
         if session_id:
             _session_owners[session_id] = caller
-            _store_caller(session_id, caller)
-
-
-def _store_caller(session_id: str, caller: Optional[str]) -> None:
-    """Persist the owning caller in the session's shared state, so any worker enforces ownership (#351 + #314)."""
-    session = session_manager.sessions.get(session_id)
-    if session is not None:
-        session.caller = caller
-        session_manager.save_session(session)
+        held = _reservations.get(caller)
+        reservation = held.pop() if held else None
+    store = session_manager.store
+    if reservation is not None and store is not None:
+        # The session's stored state, which names its caller, counts from here on.
+        store.settle(reservation)
 
 
 async def _abandon_start(creating: asyncio.Future, caller: Optional[str]) -> None:
@@ -774,6 +805,8 @@ async def create_session(config: SessionConfig):
             elements=elements,
             apis=apis,
             templates=templates,
+            # In the session's first stored state, so no worker ever sees it without its owner.
+            caller=caller if _REST_REQUEST.get() else None,
         ))
         try:
             session_id = await asyncio.shield(creating)
@@ -1073,7 +1106,7 @@ async def _handle_execution_failure(
     e: Exception, session: Session, execution_id: str, keyword: str
 ) -> None:
     """Put FAIL event and raise HTTPException. Never returns."""
-    await session.event_queue.put(ExecutionEvent(
+    await _emit(session, ExecutionEvent(
         execution_id=execution_id,
         status=STATUS_FAIL,
         message=f"{keyword}: {plain(e)}"
@@ -1116,7 +1149,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
     try:
-        await session.event_queue.put(ExecutionEvent(
+        await _emit(session, ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_RUNNING,
             message=f"Starting keyword: {request.keyword}"
@@ -1136,7 +1169,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             engine, session_id, request.keyword, request.params, method
         )
 
-        await session.event_queue.put(ExecutionEvent(
+        await _emit(session, ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
             message=f"Keyword {request.keyword} executed successfully"
@@ -1186,9 +1219,25 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         safe_stem = _safe_template_filename(body.name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
+    # A file of its own: the template's current file stays as it is until this worker holds the session,
+    # so an upload that is refused changes nothing a running step reads.
+    path = os.path.join(base_dir, f"{safe_stem}-{uuid.uuid4().hex[:8]}{TEMPLATE_EXT_PNG}")
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
-    await _change(session, lambda: session.inline_templates.__setitem__(body.name, path))
+
+    def publish() -> Optional[str]:
+        replaced = session.inline_templates.get(body.name)
+        session.inline_templates[body.name] = path
+        return replaced
+
+    try:
+        replaced = await _change(session, publish)
+    except BaseException:
+        with suppress(OSError):
+            os.remove(path)
+        raise
+    if replaced and replaced != path and os.path.dirname(replaced) == base_dir:
+        with suppress(OSError):
+            os.remove(replaced)
     return {"name": body.name, "status": STATUS_OK}
 
 
@@ -1268,7 +1317,7 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     await _change(session, lambda: setattr(session.config, "popup_rules", rules))
-    return {"popup_rules": len(session.config.popup_rules)}
+    return {"popup_rules": len(rules)}
 
 
 @app.put(
@@ -1287,14 +1336,24 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     session = await _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    driver = session.driver.active_instance if session.driver else None
-    update = getattr(driver, "update_appium_settings", None)
-    if update is None:
-        raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
+    def change() -> bool:
+        # As a step of the session: the driver is the one the session has now, and no keyword of
+        # another worker is running on the device while its settings change.
+        driver = session.driver.active_instance if session.driver else None
+        update = getattr(driver, "update_appium_settings", None)
+        if update is None:
+            return False
+        update(body.settings)
+        return True
+
     try:
-        await asyncio.to_thread(update, body.settings)
+        changed = await _change(session, change)
+    except SessionOwnedElsewhere:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
+    if not changed:
+        raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
     return {"settings": sorted(body.settings)}
 
 
@@ -1524,12 +1583,21 @@ async def _gather_workspace_data(
     session: Session,
     include_source: bool = False,
     filter_config: Optional[List[str]] = None
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """
     Gather workspace data (screenshot, elements, optionally source) from a session.
-    Returns a dict with screenshot, elements, and optionally source.
+    Returns a dict with screenshot, elements, and optionally source; None while another worker runs a step.
     """
+    turn = None
     try:
+        # As a step of the session, so a look never changes the driver (its Appium context) under a
+        # keyword another request runs; when one is running, this look is skipped.
+        turn = getattr(session, "turn", nullcontext)(0.0)
+        try:
+            await asyncio.to_thread(turn.__enter__)
+        except SessionOwnedElsewhere:
+            turn = None
+            return None
         verifier = session.optics.build(Verifier)
 
         # Capture one frame and derive both the returned image and the element bounds
@@ -1557,6 +1625,10 @@ async def _gather_workspace_data(
     except Exception as e:
         internal_logger.error(f"Error gathering workspace data: {e}")
         return _empty_workspace_data(include_source)
+    finally:
+        if turn is not None:
+            with suppress(SessionOwnedElsewhere):
+                await asyncio.to_thread(turn.__exit__, None, None, None)
 
 def _compute_workspace_hash(workspace_data: Dict[str, Any]) -> str:
     """
@@ -1573,6 +1645,17 @@ def _compute_workspace_hash(workspace_data: Dict[str, Any]) -> str:
 
     hash_str = json.dumps(hash_data, sort_keys=True)
     return hashlib.sha256(hash_str.encode()).hexdigest()
+
+def _workspace_changed(session_id: str, workspace_data: Optional[Dict[str, Any]]) -> bool:
+    """Whether this look differs from the last one sent; a look that was skipped (None) changes nothing."""
+    if workspace_data is None:
+        return False
+    current_hash = _compute_workspace_hash(workspace_data)
+    if workspace_hashes.get(session_id) == current_hash:
+        return False
+    workspace_hashes[session_id] = current_hash
+    return True
+
 
 async def workspace_generator(
     session: Session,
@@ -1597,13 +1680,8 @@ async def workspace_generator(
             # Gather workspace data
             workspace_data = await _gather_workspace_data(session, include_source, filter_config)
 
-            # Compute hash for change detection
-            current_hash = _compute_workspace_hash(workspace_data)
-            last_hash = workspace_hashes.get(session.session_id)
-
             # Only emit if data changed
-            if last_hash is None or current_hash != last_hash:
-                workspace_hashes[session.session_id] = current_hash
+            if _workspace_changed(session.session_id, workspace_data):
                 internal_logger.debug(f"Workspace data changed for session {session.session_id}, emitting update")
                 yield {KEY_DATA: json.dumps(workspace_data)}
                 last_heartbeat = asyncio.get_event_loop().time()
@@ -1633,16 +1711,38 @@ async def workspace_generator(
             # Wait before retrying to avoid tight error loops
             await asyncio.sleep(interval_seconds)
 
+EVENT_POLL_S = 0.25
+
+
+async def _next_event(session: Session, waiting: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The session's next execution event; with a session store, whichever worker ran the step that made it."""
+    store = session_manager.store
+    if store is None:
+        return await session.event_queue.get()
+
+    def take() -> None:
+        # Into the caller's list in the same thread: events taken from the store are kept even when
+        # the wait for them is cancelled for a heartbeat.
+        waiting.extend(store.take_events(session.session_id))
+
+    while not waiting:
+        await asyncio.to_thread(take)
+        if not waiting:
+            await asyncio.sleep(EVENT_POLL_S)
+    return waiting.pop(0)
+
+
 async def event_generator(session: Session):
     """
     Generator for streaming execution events and heartbeats for a session.
     Yields events as SSE data.
     """
     HEARTBEAT_INTERVAL = 15  # seconds
+    waiting: List[Dict[str, Any]] = []
     while True:
         try:
             try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
+                event = await asyncio.wait_for(_next_event(session, waiting), timeout=HEARTBEAT_INTERVAL)
                 internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
                 yield {KEY_DATA: json.dumps(event)}
             except asyncio.TimeoutError:

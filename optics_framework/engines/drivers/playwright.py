@@ -165,6 +165,10 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        # False while another server instance may be running a step of this session (see hold_turn):
+        # dialogs then wait for the instance that runs the step.
+        self._answers_dialogs = True
+        self._waiting_dialogs: list[Dialog] = []
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -317,6 +321,13 @@ class Playwright(DriverInterface):
         self._downloads.append(download)
 
     async def _on_dialog(self, dialog: Dialog):
+        if not self._answers_dialogs:
+            # Every instance connected to the browser hears of the dialog; the one running the step answers it.
+            self._waiting_dialogs.append(dialog)
+            return
+        await self._answer_dialog(dialog)
+
+    async def _answer_dialog(self, dialog: Dialog):
         accept, text = self._dialog_answer
         # Dismissing "leave the page?" would keep a page open that a step closes.
         accept = accept or dialog.type == "beforeunload"
@@ -1110,14 +1121,19 @@ class Playwright(DriverInterface):
             await cdp.detach()
 
     def get_reattach_params(self) -> dict:
-        """The tab in front, by the id the browser gives it."""
-        if self.page is None or self.page.is_closed():
+        """The tab in front, by the id the browser gives it, and how the session answers dialogs."""
+        if self._context is None:
             return {}
-        try:
-            return {"target_id": self.run(self._target_id(self.page))}
-        except Exception as e:
-            internal_logger.debug("[Playwright] Could not read the tab's id: %s", e)
-            return {}
+        target_id = None
+        if self.page is not None and not self.page.is_closed():
+            try:
+                target_id = self.run(self._target_id(self.page))
+            except Exception as e:
+                # Nothing rather than half: the session's stored state keeps what was last read.
+                internal_logger.debug("[Playwright] Could not read the tab's id: %s", e)
+                return {}
+        # Without a tab, another instance still finds the browser's context and the tabs it has.
+        return {"target_id": target_id, "dialog": list(self._dialog_answer), "dialog_message": self._dialog_message}
 
     def reattach(self, params: dict) -> None:
         self.run(self._reattach_async(params), timeout_s=self._launch_budget_s())
@@ -1130,12 +1146,53 @@ class Playwright(DriverInterface):
             except BaseException:
                 await self._cleanup_resources()
                 raise
+        if "dialog" in params:
+            accept, text = params["dialog"]
+            self._dialog_answer = (bool(accept), text)
+        if "dialog_message" in params:
+            self._dialog_message = params["dialog_message"]
         target_id = params.get("target_id")
-        for page in self._context.pages if target_id else []:
-            if page is not self.page and await self._target_id(page) == target_id:
-                self.page = page
-                await page.bring_to_front()
-                return
+        if not target_id:
+            return
+        page = await self._tab(target_id)
+        if page is None:
+            # Carrying on in another tab would run the next step on the wrong page.
+            raise OpticsError(Code.E0106, message="The tab the session was on is no longer open in the browser")
+        if page is not self.page:
+            self.page = page
+            await page.bring_to_front()
+
+    async def _tab(self, target_id: str) -> Optional[Page]:
+        """The open tab the browser knows by ``target_id``: the one in front if it is that one."""
+        for page in [self.page, *(p for p in self._context.pages if p is not self.page)]:
+            if page is None or page.is_closed():
+                continue
+            try:
+                if await self._target_id(page) == target_id:
+                    return page
+            except PlaywrightError:
+                if not page.is_closed():
+                    raise  # a lost connection, not a tab that closed while it was asked
+        return None
+
+    def hold_turn(self, held: bool) -> None:
+        if not self.supports_session_migration:
+            return
+        self._answers_dialogs = held
+        waiting, self._waiting_dialogs = self._waiting_dialogs, []
+        if held and waiting:
+            try:
+                self.run(self._answer_waiting(waiting))
+            except Exception as e:
+                internal_logger.debug("[Playwright] Could not answer the dialogs that waited: %s", e)
+
+    async def _answer_waiting(self, dialogs: list) -> None:
+        for dialog in dialogs:
+            await self._answer_dialog(dialog)
+
+    def holds_local_state(self) -> bool:
+        # A download is a file this connection receives: no other instance can collect it.
+        return bool(self._downloads)
 
     def detach(self) -> None:
         """Close this connection; the remote browser keeps its tabs."""

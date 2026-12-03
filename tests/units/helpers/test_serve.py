@@ -36,3 +36,11 @@ def test_a_store_the_caller_named_is_kept(started, monkeypatch, tmp_path):
     serve.run_uvicorn_server(workers=3)
 
     assert os.environ[STORE_ENV] == str(tmp_path / "mine")
+
+
+def test_a_blank_store_name_is_no_store_so_several_workers_still_share_one(started, monkeypatch, tmp_path):
+    monkeypatch.setenv(STORE_ENV, "   ")
+
+    serve.run_uvicorn_server(workers=2)
+
+    assert os.environ[STORE_ENV] == str(tmp_path / "sessions")

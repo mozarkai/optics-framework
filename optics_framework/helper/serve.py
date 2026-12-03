@@ -63,7 +63,8 @@ def _apply_optics_logging_to_uvicorn() -> None:
 
 def share_sessions_between(workers: int) -> None:
     """Give several workers one session store: each is its own process and would know only its own sessions (#351)."""
-    if workers > 1 and not os.environ.get(STORE_ENV):
+    # Blank is unset, as store_from_env reads it: else several workers would each keep their own sessions.
+    if workers > 1 and not os.environ.get(STORE_ENV, "").strip():
         os.environ[STORE_ENV] = os.path.join(optics_home(), "sessions")
         internal_logger.info("%d workers share their sessions in %s", workers, os.environ[STORE_ENV])
 

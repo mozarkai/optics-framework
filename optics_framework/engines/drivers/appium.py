@@ -25,6 +25,7 @@ from selenium.common.exceptions import (
     TimeoutException,
 )
 from appium.webdriver.mobilecommand import MobileCommand
+from selenium.webdriver.remote.command import Command
 from appium.options.android.uiautomator2.base import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
@@ -671,13 +672,19 @@ class Appium(DriverInterface):
     # The Appium server holds the session, so any instance that knows its id can drive it.
     supports_session_migration = True
 
+    def _session_server_url(self) -> Optional[str]:
+        """The Appium server the running session is on: the one it was attached through, else the configured one."""
+        return getattr(self.driver, "optics_executor_url", None) or self.appium_server_url
+
     def get_reattach_params(self) -> Dict[str, Any]:
         session_id = self.get_session_id()
-        return {"session_id": session_id, "executor_url": self.appium_server_url} if session_id else {}
+        return {"session_id": session_id, "executor_url": self._session_server_url()} if session_id else {}
 
     def reattach(self, params: Dict[str, Any]) -> None:
         session_id = params.get("session_id")
-        if session_id and self.get_session_id() == session_id:
+        server_url = params.get("executor_url") or self.appium_server_url
+        # Two servers can give two sessions the same id: it is this session only on the same server.
+        if session_id and self.get_session_id() == session_id and self._session_server_url() == server_url:
             return
         # Not through _cleanup_existing_driver: quitting a driver here would end a session others use.
         self.driver = None
@@ -821,6 +828,16 @@ class Appium(DriverInterface):
         except Exception as e:
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
+    def _require_live_session(self, driver: WebDriver, session_id: str) -> None:
+        """Ask the server for something only a live session answers, so a session that ended is not attached to."""
+        try:
+            driver.execute(Command.GET_TIMEOUTS)
+        except Exception as e:
+            if self.is_dead_session_error(e):
+                raise
+            # A server that does not know the command still has the session.
+            internal_logger.debug(f"Could not ask session {session_id} for its timeouts: {e}")
+
     def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
         """
         Attach this driver instance to an existing Appium session.
@@ -883,6 +900,8 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
+            self._require_live_session(attached_driver, session_id)
+            attached_driver.optics_executor_url = executor
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver
