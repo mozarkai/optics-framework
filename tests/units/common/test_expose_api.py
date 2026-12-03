@@ -215,3 +215,15 @@ def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
     assert resp.status_code == 200
     assert resp.json()["variables"] == {}
+
+
+@pytest.mark.parametrize("field", ["driver_sources", "elements_sources", "text_detection", "image_detection"])
+@pytest.mark.parametrize("bad_entry", [{}, {"playwright": {}, "selenium": {}}, "", {"": {}}], ids=["empty", "multiple keys", "blank string", "blank key"])
+def test_create_session_refuses_non_single_key_source_entry(client, field, bad_entry):
+    before = set(expose_api.session_manager.sessions)
+    resp = client.post("/v1/sessions/start", json={field: [bad_entry]})
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["code"] == Code.E0501.value
+    assert field in detail["message"]
+    assert set(expose_api.session_manager.sessions) == before
