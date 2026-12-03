@@ -117,13 +117,11 @@ class TestIndexParam:
     @pytest.mark.parametrize("check", ["enter_text", "get_text", "swipe_from_element", "scroll_from_element"])
     def test_every_keyword_with_an_index_refuses_a_bad_one(self, keywords, check):
         phone, action = keywords(Node("field", (5, 50)))
+        keyword = getattr(action, check)
+        extras = {"enter_text": ("hi",), "swipe_from_element": ("down", "10"), "scroll_from_element": ("down", "10")}
+        args = ("field", *extras.get(check, ()))
         with pytest.raises(OpticsError) as failure:
-            if check == "enter_text":
-                action.enter_text("field", "hi", index="first")
-            elif check == "get_text":
-                action.get_text("field", index="first")
-            else:
-                getattr(action, check)("field", "down", "10", index="first")
+            keyword(*args, index="first")
         assert failure.value.code == Code.E0403
 
     def test_a_negative_index_is_refused_instead_of_counting_from_the_end(self, keywords):
