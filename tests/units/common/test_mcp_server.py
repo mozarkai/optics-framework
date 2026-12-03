@@ -309,6 +309,23 @@ def _label_row(text):
     return {"text": text, "act": ["tap"], "bounds": [0, 0, 10, 10], "extra": {"class": "button"}}
 
 
+def test_a_keyword_that_logs_an_error_without_raising_fails_the_tool_call(desktop, monkeypatch):
+    from functools import partial
+    from optics_framework.common.agent_core import AgentSession, keyword_catalog
+
+    async def logs_an_error(sid, request):
+        internal_logger.error("logged, not raised")
+        return SimpleNamespace(data={"result": None}, lookup_s=None)
+    monkeypatch.setattr(expose_api, "execute_keyword", logs_an_error)
+    keywords = keyword_catalog(mcp_server._keyword_functions(), coordinates=True)
+    agent = AgentSession(desktop.read, partial(mcp_server._run, S1), keywords)
+    monkeypatch.setitem(mcp_server._STATES, S1, mcp_server._Slot(agent, _no_screenshot, owner="client"))
+
+    reply, = _calls(("tap", {"target": "Add Event"}))
+
+    assert "logged, not raised" in _shown(reply)
+
+
 @pytest.mark.parametrize(("row", "verified"), [
     (_camera_row, "pass"),
     (_label_row, "unknown"),

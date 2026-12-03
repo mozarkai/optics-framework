@@ -1,5 +1,6 @@
 """TreeResultPrinter's Failures panel, rendered to a recorded console."""
 import io
+from types import SimpleNamespace
 
 from rich.console import Console
 
@@ -80,3 +81,10 @@ class TestLookupTimes:
         case = _TestCaseResult(id="t0", name="TC", elapsed="0.10s", status="PASS", modules=[module])
         out = TestFailuresPanel._rendered(monkeypatch, {"TC": case}, width=80)
         assert "...  [Text 0.412s]" in out
+
+
+def test_a_row_on_a_narrow_terminal_keeps_its_name_part_within_the_name_width():
+    printer = TreeResultPrinter(SimpleNamespace(get_terminal_width=lambda: 40))
+    name_width = 40 - 26 - 2
+    label = printer.create_label("Press Element", "0.10s", "PASS", 0, suffix=" [Text 0.41s, XPath 1.20s]")
+    assert len(label.plain.split(" | ")[0]) <= name_width

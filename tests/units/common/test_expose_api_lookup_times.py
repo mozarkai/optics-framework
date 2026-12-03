@@ -4,12 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("fastmcp")
-
 from optics_framework.common import expose_api, keyword_outcome
-from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.helper import mcp_server
 
 
 class TextElementStrategy:
@@ -62,10 +58,3 @@ def test_a_caller_capture_still_sees_the_error_and_strategy_of_the_keyword(serve
     with keyword_outcome.capture() as outcome:
         serve("get_text", [])
     assert (outcome.silent, outcome.strategy) == ("logged, not raised", "Text")
-
-
-def test_an_mcp_run_of_a_keyword_that_logs_an_error_without_raising_is_e0401(serve):
-    run = mcp_server._run("s1", "get_text", {})
-    with pytest.raises(OpticsError) as raised:
-        asyncio.run(run)
-    assert raised.value.code == Code.E0401

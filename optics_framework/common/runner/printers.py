@@ -188,11 +188,14 @@ class TreeResultPrinter(IResultPrinter):
         indentation_width = level * 4
         name_width = terminal_width - indentation_width - FIXED_FIELDS_WIDTH - 2
 
-        # The suffix (lookup times) is kept whole; the name gives up room for it.
-        if len(display_name) + len(suffix) > name_width:
-            name_part = display_name[:max(name_width - 3 - len(suffix), 0)] + "..." + suffix
+        # The suffix (lookup times) is kept whole while it fits; the name gives up room for it.
+        text = display_name + suffix
+        if len(text) <= name_width:
+            name_part = text.ljust(name_width)
+        elif len(suffix) + 3 <= name_width:
+            name_part = display_name[:name_width - 3 - len(suffix)] + "..." + suffix
         else:
-            name_part = (display_name + suffix).ljust(name_width)
+            name_part = text[:max(name_width - 3, 0)] + "..."
         elapsed_part = "..." + \
             elapsed[-7:] if len(elapsed) > ELAPSED_WIDTH else elapsed.rjust(ELAPSED_WIDTH)
         status_part = status.center(STATUS_WIDTH)
