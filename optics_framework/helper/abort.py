@@ -54,7 +54,8 @@ def show_start_panel(lines: list[str], code: str | None = None) -> None:
     second traceback. Lines are rendered as plain text, not markup, since
     they carry test names, paths and exception messages verbatim.
     """
-    text = _masked("\n".join(lines))
+    docs = _startup_docs(code) if code else None
+    text = _masked("\n".join([*lines, "", f"Docs: {docs}"] if docs else lines))
     try:
         from rich.console import Console
         from rich.panel import Panel
@@ -65,6 +66,14 @@ def show_start_panel(lines: list[str], code: str | None = None) -> None:
             Panel(Text(text), title=title, border_style="red"))
     except ImportError:
         print(f"{code}\n{text}" if code else text, file=sys.stderr)
+
+
+def _startup_docs(code: str) -> str | None:
+    try:
+        from optics_framework.common.error import error_docs_url
+    except ImportError:
+        return None
+    return error_docs_url(code)
 
 
 def _masked(text: str) -> str:

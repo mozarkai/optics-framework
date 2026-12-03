@@ -60,6 +60,33 @@ def session():
     expose_api.session_manager.terminate_session(session_id)
 
 
+def test_invalid_popup_config_returns_its_documentation_url(client):
+    response = client.post("/v1/sessions/start", json={"popup_rules": [{"name": "Rate Us"}]})
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail["code"] == "E0501"
+    assert "popup_rules" in detail["message"]
+    assert detail["docs"] == "https://optics-framework.org/docs/reference/config.md"
+
+
+def test_error_payload_omits_docs_for_an_undocumented_code():
+    detail = OpticsError(Code.E0402).to_payload(include_status=True)
+
+    assert detail["code"] == "E0402"
+    assert detail["status"] == 404
+    assert "docs" not in detail
+
+
+def test_wrapped_error_payload_links_the_documented_cause():
+    error = OpticsError(Code.E0701, cause=OpticsError(Code.E0501))
+
+    detail = error.to_payload(include_status=True)
+
+    assert detail["code"] == "E0701"
+    assert detail["docs"] == "https://optics-framework.org/docs/reference/config.md"
+
+
 def test_stopping_a_session_that_does_not_exist_is_not_found(client):
     resp = client.delete("/v1/sessions/missing/stop")
     assert (resp.status_code, resp.json()["detail"]) == (404, expose_api.SESSION_NOT_FOUND)
