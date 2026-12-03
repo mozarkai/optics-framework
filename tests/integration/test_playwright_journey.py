@@ -250,6 +250,21 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+def test_is_element_waits_for_a_state_that_comes_after_a_press(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'late_state.html').as_uri()}",
+        "Press Element,css=#enable",
+        "Is Element,css=#code,enabled,5",
+        "Press Element,css=#disable",
+        "Is Element,css=#save,disabled,5",
+        "Press Element,css=#check",
+        "Is Element,css=#news,checked,5",
+        "Press Element,css=#uncheck",
+        "Is Element,css=#ads,unchecked,5",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

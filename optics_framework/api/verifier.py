@@ -91,14 +91,15 @@ class Verifier:
         :param element_state: The state to verify (visible, invisible, enabled, disabled, checked, unchecked).
             On the web, an element marked ``aria-disabled="true"`` counts as disabled and
             ``aria-checked`` counts for checked.
-        :param timeout: Seconds to wait for the element to show (visible) or to go (invisible).
+        :param timeout: Seconds to wait for the element to reach the state.
         :param event_name: The name of the event associated with the check, if any.
         """
         state = element_state.strip().lower()
         if state in ("visible", "invisible"):
             self._check_visibility(element, state, timeout)
         elif state in self._ELEMENT_STATES:
-            self._popup_step("is_element", element, lambda: self._check_state(element, state))
+            seconds = int(timeout)
+            self._popup_step("is_element", element, lambda: self._check_state(element, state, seconds))
         else:
             raise OpticsError(
                 Code.E0403,
@@ -154,7 +155,18 @@ class Verifier:
             time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
         return found
 
-    def _check_state(self, element: str, state: str) -> None:
+    def _check_state(self, element: str, state: str, seconds: int) -> None:
+        """Look again every 0.5 s until the element is in ``state`` or the timeout ends; a page often enables a
+        field or ticks a box a moment after the step that causes it."""
+        check, positive, opposite = self._ELEMENT_STATES[state]
+        deadline = time.monotonic() + seconds
+        while (read := self._read_state(element, state, check))[0] != positive and time.monotonic() < deadline:
+            time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
+        actual, result = read
+        if actual != positive:
+            raise OpticsError(Code.E0401, message=f"Element '{element}' is {opposite} but expected {state}.{self._match_count(element, result)}")
+
+    def _read_state(self, element: str, state: str, check: str) -> tuple[bool, LocateResult]:
         try:
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
@@ -164,7 +176,6 @@ class Verifier:
         if result is None or result.value is None:
             raise missed if isinstance(missed, ElementNotFound) else ElementNotFound(element, cause=missed)
         located = result.value
-        check, positive, opposite = self._ELEMENT_STATES[state]
         if isinstance(located, tuple):
             actual = getattr(located, check, None)
             if actual is None:
@@ -173,8 +184,7 @@ class Verifier:
             actual = self.driver.is_element_enabled(located)
         else:
             actual = self.driver.is_element_checked(located)
-        if actual != positive:
-            raise OpticsError(Code.E0401, message=f"Element '{element}' is {opposite} but expected {state}.{self._match_count(element, result)}")
+        return actual, result
 
     @staticmethod
     def _match_count(element: str, result: LocateResult) -> str:
