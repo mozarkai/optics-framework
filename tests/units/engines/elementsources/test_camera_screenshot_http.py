@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.factories import ElementSourceFactory
 from optics_framework.common.strategies import TextDetectionStrategy
 from optics_framework.engines.elementsources.camera_screenshot import CameraScreenshot, CameraScreenshotHttpError

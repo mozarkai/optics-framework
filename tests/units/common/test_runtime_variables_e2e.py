@@ -9,7 +9,7 @@ import pytest
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder

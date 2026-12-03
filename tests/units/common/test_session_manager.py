@@ -1,4 +1,6 @@
+import gc
 import tempfile
+import weakref
 
 import pytest
 
@@ -21,3 +23,16 @@ def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch
     session_id = manager.create_session(Config(execution_output_path=output), None, None, None, None)
     manager.terminate_session(session_id)
     assert sorted(path.name for path in (tmp_path / "output").glob("junit_output*.xml")) == ["junit_output.xml"]
+
+
+def test_a_terminated_session_is_freed(tmp_path):
+    manager = SessionManager()
+    config = Config(image_detection=[{"templatematch": {"enabled": True}}], execution_output_path=str(tmp_path))
+    session_id = manager.create_session(config, None, None, None, None)
+    session = weakref.ref(manager.get_session(session_id))
+    session().optics.get_image_detection()
+
+    manager.terminate_session(session_id)
+    gc.collect()
+
+    assert session() is None
