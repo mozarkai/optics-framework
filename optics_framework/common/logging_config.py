@@ -6,7 +6,7 @@ import atexit
 import threading
 from collections.abc import Callable, Collection
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from rich.console import Console
 from rich.logging import RichHandler
@@ -26,33 +26,204 @@ class LoggingConfig(BaseModel):
     execution_output_path: Optional[str] = None
 
 
+_current_session_id: ContextVar[Optional[str]] = ContextVar("_current_session_id", default=None)
+
+
+def get_current_session_id() -> Optional[str]:
+    """Return the active session ID bound to the current execution context, if any."""
+    return _current_session_id.get()
+
+
+def bind_session_logging(session_id: Optional[str]) -> Token[Optional[str]]:
+    """Bind ``session_id`` to the current execution context and return the reset token."""
+    return _current_session_id.set(session_id)
+
+
+def reset_session_logging(token: Token[Optional[str]]) -> None:
+    """Restore the previous session logging context using ``token``."""
+    _current_session_id.reset(token)
+
+
+@contextmanager
+def session_logging_context(session_id: Optional[str]):
+    """Bind ``session_id`` for the duration of the block and restore it on exit."""
+    token = bind_session_logging(session_id)
+    try:
+        yield
+    finally:
+        reset_session_logging(token)
+
+
+class _SessionFilter(logging.Filter):
+    """Route log records to handlers owned by a specific session."""
+
+    def __init__(self, session_id: str, manager: "LoggingManager"):
+        super().__init__()
+        self.session_id = session_id
+        self._manager = manager
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record_session_id = getattr(record, "session_id", None) or get_current_session_id()
+        if record_session_id is not None:
+            return record_session_id == self.session_id
+        return self._manager.active_session_count() <= 1
+
+
+def _detach_and_close(logger: logging.Logger, handler: logging.Handler) -> None:
+    """Remove ``handler`` from ``logger``, then flush and close it safely."""
+    try:
+        logger.removeHandler(handler)
+    except ValueError:
+        pass
+    try:
+        handler.flush()
+    except Exception:  # nosec B110
+        pass
+    try:
+        handler.close()
+    except Exception:  # nosec B110
+        pass
+
+
 class LoggingManager:
-    def initialize_handlers(self, config):
+    def active_session_count(self) -> int:
+        with self._lock:
+            return len(self._session_levels)
+
+    def _sync_logger_levels(self) -> None:
+        levels = list(self._session_levels.values())
+        if self._unscoped_level is not None:
+            levels.append(self._unscoped_level)
+        effective_level = min(levels) if levels else logging.INFO
+        self.internal_logger.setLevel(effective_level)
+        self.execution_logger.setLevel(effective_level)
+        if not self._console_quieted:
+            self.internal_console_handler.setLevel(effective_level)
+
+    @staticmethod
+    def _find_owned_handler(
+        owned: list[tuple[logging.Logger, logging.Handler]],
+        logger: logging.Logger,
+        target: str,
+    ) -> Optional[logging.Handler]:
+        for existing_logger, existing_handler in owned:
+            if existing_logger is logger and getattr(existing_handler, "baseFilename", None) == target:
+                return existing_handler
+        return None
+
+    def _adopt_unscoped_handler(
+        self,
+        logger: logging.Logger,
+        target: str,
+        log_level: int,
+        session_id: str,
+        owned: list[tuple[logging.Logger, logging.Handler]],
+    ) -> bool:
+        for idx, (unscoped_logger, unscoped_handler) in enumerate(self._unscoped_handlers):
+            if unscoped_logger is logger and getattr(unscoped_handler, "baseFilename", None) == target:
+                self._unscoped_handlers.pop(idx)
+                unscoped_handler.addFilter(_SessionFilter(session_id, self))
+                unscoped_handler.setLevel(log_level)
+                owned.append((logger, unscoped_handler))
+                if not self._unscoped_handlers:
+                    self._unscoped_level = None
+                return True
+        return False
+
+    def _attach_unscoped_handler(
+        self,
+        logger: logging.Logger,
+        path: Path,
+        target: str,
+        log_level: int,
+    ) -> None:
+        existing = next(
+            (h for h in logger.handlers if getattr(h, "baseFilename", None) == target),
+            None,
+        )
+        if existing is not None:
+            existing.setLevel(log_level)
+            return
+        handler = create_file_handler(path, log_level, LOG_FORMATTER, use_sensitive=True)
+        logger.addHandler(handler)
+        self._unscoped_handlers.append((logger, handler))
+
+    def _attach_file_handler(
+        self,
+        logger: logging.Logger,
+        path: Path,
+        log_level: int,
+        session_id: Optional[str],
+    ) -> None:
+        target = str(path)
+        if session_id is None:
+            self._attach_unscoped_handler(logger, path, target, log_level)
+            return
+        owned = self._session_handlers.setdefault(session_id, [])
+        existing = self._find_owned_handler(owned, logger, target)
+        if existing is not None:
+            existing.setLevel(log_level)
+            return
+        if self._adopt_unscoped_handler(logger, target, log_level, session_id, owned):
+            return
+        handler = create_file_handler(path, log_level, LOG_FORMATTER, use_sensitive=True)
+        handler.addFilter(_SessionFilter(session_id, self))
+        logger.addHandler(handler)
+        owned.append((logger, handler))
+
+    def initialize_handlers(self, config, session_id: Optional[str] = None):
         """
         Dynamically reconfigure logging handlers based on config.
         """
         log_level = getattr(logging, getattr(config, "log_level", "INFO").upper(), logging.INFO)
-        self.internal_logger.setLevel(log_level)
-        self.execution_logger.setLevel(log_level)
-        self.internal_console_handler.setLevel(log_level)
-        # Optionally, add file handlers if config.file_log is True
-        if getattr(config, "file_log", False):
-            log_path = getattr(config, "log_path", None)
-            execution_output_path = getattr(config, "execution_output_path", None)
-            log_dir = Path(execution_output_path or (Path.cwd() / "logs")).expanduser()
-            log_dir.mkdir(parents=True, exist_ok=True)
-            internal_log_path = Path(log_path or log_dir / "internal_logs.log").expanduser()
-            execution_log_path = Path(log_path or log_dir / "execution_logs.log").expanduser()
-            existing_internal = {getattr(h, "baseFilename", None) for h in self.internal_logger.handlers}
-            existing_execution = {getattr(h, "baseFilename", None) for h in self.execution_logger.handlers}
-            if str(internal_log_path) not in existing_internal:
-                self.internal_logger.addHandler(
-                    create_file_handler(internal_log_path, log_level, LOG_FORMATTER, use_sensitive=True)
+        effective_session_id = session_id if session_id is not None else get_current_session_id()
+        with self._lock:
+            if effective_session_id is not None:
+                self._session_levels[effective_session_id] = log_level
+            else:
+                self._unscoped_level = log_level
+
+            if getattr(config, "file_log", False):
+                log_path = getattr(config, "log_path", None)
+                execution_output_path = getattr(config, "execution_output_path", None)
+                log_dir = Path(execution_output_path or (Path.cwd() / "logs")).expanduser().resolve()
+                log_dir.mkdir(parents=True, exist_ok=True)
+                internal_log_path = (
+                    Path(log_path).expanduser().resolve() if log_path else (log_dir / "internal_logs.log")
                 )
-            if str(execution_log_path) not in existing_execution:
-                self.execution_logger.addHandler(
-                    create_file_handler(execution_log_path, log_level, LOG_FORMATTER, use_sensitive=True)
+                execution_log_path = (
+                    Path(log_path).expanduser().resolve() if log_path else (log_dir / "execution_logs.log")
                 )
+                self._attach_file_handler(
+                    self.internal_logger, internal_log_path, log_level, effective_session_id
+                )
+                self._attach_file_handler(
+                    self.execution_logger, execution_log_path, log_level, effective_session_id
+                )
+
+            self._sync_logger_levels()
+
+    def cleanup_session(self, session_id: str) -> None:
+        """Detach and close all file handlers owned by ``session_id``."""
+        with self._lock:
+            owned = self._session_handlers.pop(session_id, [])
+            self._session_levels.pop(session_id, None)
+            self._sync_logger_levels()
+        for logger, handler in owned:
+            _detach_and_close(logger, handler)
+
+    def cleanup_all_file_handlers(self) -> None:
+        """Detach and close all tracked session and unscoped file handlers."""
+        with self._lock:
+            session_ids = list({*self._session_handlers, *self._session_levels})
+            unscoped = list(self._unscoped_handlers)
+            self._unscoped_handlers.clear()
+            self._unscoped_level = None
+            self._sync_logger_levels()
+        for sid in session_ids:
+            self.cleanup_session(sid)
+        for logger, handler in unscoped:
+            _detach_and_close(logger, handler)
 
     def stop_listeners(self):
         def safe_stop(listener, name):
@@ -80,6 +251,7 @@ class LoggingManager:
         try:
             self.disable_logger()
             self.stop_listeners()
+            self.cleanup_all_file_handlers()
             self.internal_logger.debug("Logging shutdown completed")
         except Exception as e:
             self.internal_logger.exception(f"Shutdown error: {e}")
@@ -94,6 +266,12 @@ class LoggingManager:
         return self.execution_logger
 
     def __init__(self):
+        self._lock = threading.RLock()
+        self._session_handlers: dict[str, list[tuple[logging.Logger, logging.Handler]]] = {}
+        self._unscoped_handlers: list[tuple[logging.Logger, logging.Handler]] = []
+        self._session_levels: dict[str, int] = {}
+        self._unscoped_level: Optional[int] = None
+        self._console_quieted = False
         self.internal_log_queue = queue.Queue(-1)
         self.internal_logger = logging.getLogger("optics.internal")
         self.internal_logger.propagate = False
@@ -311,11 +489,15 @@ class LogCaptureBuffer(logging.Handler):
     """
     Custom log handler to capture logs emitted during keyword execution.
     """
-    def __init__(self):
+    def __init__(self, session_id: Optional[str] = None):
         super().__init__()
         self.records = []
+        self.session_id = session_id if session_id is not None else get_current_session_id()
 
     def emit(self, record):
+        record_session_id = getattr(record, "session_id", None) or get_current_session_id()
+        if self.session_id is not None and record_session_id is not None and record_session_id != self.session_id:
+            return
         self.records.append(record)
 
     def clear(self):
@@ -331,8 +513,10 @@ class LoggerContext:
         self.session_id = session_id
         self.original_execution_logger = execution_logger
         self.original_internal_logger = internal_logger
+        self._token: Optional[Token[Optional[str]]] = None
 
     def __enter__(self) -> Tuple[logging.LoggerAdapter, logging.LoggerAdapter]:
+        self._token = bind_session_logging(self.session_id)
         session_execution_logger = SessionLoggerAdapter(
             self.original_execution_logger, {"session_id": self.session_id})
         session_internal_logger = SessionLoggerAdapter(
@@ -340,12 +524,9 @@ class LoggerContext:
         return session_execution_logger, session_internal_logger
 
     def __exit__(self, exc_type, exc_value, traceback):
-        """
-        No-op implementation of the __exit__ method.
-        This method is required to complete the context management protocol,
-        but no cleanup actions are needed for this context manager.
-        """
-        pass
+        if self._token is not None:
+            reset_session_logging(self._token)
+            self._token = None
 
 def create_file_handler(path, log_level, formatter=None, use_sensitive=False):
     handler = RotatingFileHandler(
@@ -363,11 +544,17 @@ LOG_FORMATTER = TextLogFormatter(
 )
 
 
-def initialize_handlers(config):
+def initialize_handlers(config, session_id: Optional[str] = None):
     """
     Initialize logging handlers. Accepts either a full Config or a LoggingConfig.
     """
-    logging_manager.initialize_handlers(config)
+    logging_manager.initialize_handlers(config, session_id=session_id)
+
+
+def cleanup_session_logging(session_id: str) -> None:
+    """Detach and close all file handlers owned by ``session_id``."""
+    logging_manager.cleanup_session(session_id)
+
 
 def shutdown_logging():
     try:
@@ -375,6 +562,7 @@ def shutdown_logging():
         stop_listeners()
         wait_for_threads()
         run_shutdown_hooks()
+        logging_manager.cleanup_all_file_handlers()
         clear_queues()
         internal_logger.debug("Logging shutdown completed")
     except Exception as e:
@@ -442,9 +630,9 @@ atexit.register(shutdown_logging)
 # Dynamic Reconfiguration
 
 
-def reconfigure_logging(config):
+def reconfigure_logging(config, session_id: Optional[str] = None):
     internal_logger.debug("Reconfiguring logging due to config change")
-    initialize_handlers(config)
+    initialize_handlers(config, session_id=session_id)
 
 
 def quiet_console_logs():
@@ -453,6 +641,7 @@ def quiet_console_logs():
     reach the terminal once the result printer has rendered its final summary.
     File handlers keep their configured levels and still record everything.
     """
+    logging_manager._console_quieted = True
     logging_manager.internal_console_handler.setLevel(logging.WARNING)
 
 
@@ -491,10 +680,12 @@ def restore_console_logs():
     Restore console handler levels (used when a new live render starts so
     mid-run records are visible on the console again).
     """
+    logging_manager._console_quieted = False
     logging_manager.internal_console_handler.setLevel(internal_logger.level)
 
 
 __all__ = ["internal_logger","execution_logger",
            "reconfigure_logging", "quiet_console_logs", "restore_console_logs", "console_logs_to_stderr",
            "decouple_console_logs", "drain_console_logs",
+           "cleanup_session_logging", "session_logging_context", "get_current_session_id",
            "LoggerContext", "SessionLoggerAdapter"]
