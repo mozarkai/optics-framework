@@ -93,3 +93,24 @@ class TestDetectedErrorsBeforeTestCaseEvents:
         assert failures[0].get("message").startswith("ERR_SESSION | high")
         assert cases["Login"].find("failure") is None
         assert cases["Checkout"].find("failure") is None
+
+
+class TestRunFailureWithoutAFailedCase:
+    async def test_a_run_failure_reaches_the_report_even_when_every_case_passes(self, tmp_path):
+        registry = JUnitHandlerRegistry()
+        sid = "runfail"
+        registry.setup_junit_for_session(sid, _config(tmp_path))
+        handler = registry.get_handler(sid)
+
+        await _run_testcase(handler, sid, "tc-1", "Login")
+        handler.add_run_failure(sid, "pytest", "pytest did not complete the run.", "E0701")
+        registry.cleanup_session(sid)
+
+        root = ET.parse(tmp_path / "junit_output.xml").getroot()
+        suite = root.find("testsuite")
+        cases = {tc.get("name"): tc for tc in suite.iter("testcase")}
+        assert set(cases) == {"Login", "pytest"}
+        failure = cases["pytest"].find("failure")
+        assert failure.get("code") == "E0701"
+        assert failure.get("message") == "pytest did not complete the run."
+        assert (suite.get("tests"), suite.get("failures")) == ("2", "1")

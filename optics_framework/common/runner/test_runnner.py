@@ -1442,6 +1442,8 @@ class PytestRunner(Runner):
         kind = node.kind if node else CaseKind.TEST
         skip = None if dry_run else self._guard.reason(kind)
         if skip is not None:
+            result.status = "SKIPPED"
+            self._record_result(result)
             self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.NOT_RUN, skip)
             pytest.skip(skip)
         self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.RUNNING)
@@ -1459,7 +1461,12 @@ class PytestRunner(Runner):
         finally:
             if not stopped:
                 self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, start_time)
+                self._record_result(result)
         return result
+
+    def _record_result(self, result: TestCaseResult) -> None:
+        """Keep each case's outcome, which is how the executor reads whether the run passed."""
+        self.result_printer.test_state[result.name] = result
 
     def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time):
         if not dry_run:
@@ -1506,15 +1513,11 @@ class PytestRunner(Runner):
 
     async def run_all(self) -> None:
         test_cases = [node.name for node in self._iter_test_cases()]
-        result = self._run_pytest(test_cases, dry_run=False)
-        if not result:
-            raise RuntimeError("Pytest execution failed")
+        self._run_pytest(test_cases, dry_run=False)
 
     async def dry_run_all(self) -> None:
         test_cases = [node.name for node in self._iter_test_cases()]
-        result = self._run_pytest(test_cases, dry_run=True)
-        if not result:
-            raise RuntimeError("Pytest execution failed")
+        self._run_pytest(test_cases, dry_run=True)
 
     def _iter_test_cases(self):
         current = self.test_cases
@@ -1603,6 +1606,7 @@ def runner():
             return True
         else:
             internal_logger.error("Pytest execution failed")
+            self._record_run_failure()
             queue_event_sync(
                 Event(
                     entity_type=EntityType.EXECUTION,
@@ -1615,6 +1619,20 @@ def runner():
                 self.event_manager
             )
             return False
+
+    def _record_run_failure(self) -> None:
+        """pytest can fail with no case left as FAIL (a collection error), so record the run itself."""
+        if any(case.status != "PASS" for case in self.result_printer.test_state.values()):
+            return
+        result = TestCaseResult(id="pytest", name="pytest", elapsed="0.00s", status="FAIL")
+        self.result_printer.test_state["pytest"] = result
+        self.result_printer.print_tree_log(result)
+        handler = get_junit_handler_registry().get_handler(self.session.session_id)
+        if handler is not None:
+            handler.add_run_failure(
+                self.session.session_id, "pytest", "pytest did not complete the run.", Code.E0701.value
+            )
+
 
 class KeywordRunner(Runner):
     def __init__(self, keyword_map):
