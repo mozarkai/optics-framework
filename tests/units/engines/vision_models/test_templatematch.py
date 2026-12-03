@@ -1,3 +1,5 @@
+import os
+
 import cv2
 import numpy as np
 import pytest
@@ -115,3 +117,28 @@ class TestFindElement:
         assert found is True
         assert abs(center[0] - (x + 60)) <= 6
         assert abs(center[1] - (y + 42)) <= 6
+
+
+class TestTemplateCache:
+    @pytest.mark.parametrize("change_size", [False, True], ids=["mtime_only", "size_change"])
+    def test_modified_template_file_invalidates_cache(self, rng, tmp_path, change_size):
+        # Equal-dimension BMPs have identical file sizes, isolating mtime invalidation.
+        tpl_a = noise(rng, 20, 28, 3)
+        tpl_b = noise(rng, 24, 32, 3) if change_size else noise(rng, 20, 28, 3)
+        path = tmp_path / "btn.bmp"
+        cv2.imwrite(str(path), tpl_a)
+
+        helper = make_helper()
+        helper.templates.add_template("btn.bmp", str(path))
+
+        frame_a = frame_with(noise(rng, 140, 180, 3), tpl_a, [(20, 30)])
+        assert helper.find_element(frame_a, "btn.bmp")[1] == (30 + 14, 20 + 10)
+        assert helper.find_element(frame_a, "btn.bmp")[1] == (30 + 14, 20 + 10)
+
+        cv2.imwrite(str(path), tpl_b)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
+        expected_center = (90 + 16, 70 + 12) if change_size else (90 + 14, 70 + 10)
+        assert helper.find_element(frame_b, "btn.bmp")[1] == expected_center

@@ -1,3 +1,6 @@
+import json
+
+from optics_framework.common.events import Event, EventStatus, redact_event
 from optics_framework.common.logging_config import mask_secrets, register_secret
 from optics_framework.common.models import ElementData
 
@@ -8,3 +11,19 @@ def test_a_marked_element_stays_masked_after_the_first_stored_value():
     register_secret(elements.secrets, "title", "Backpack")
 
     assert mask_secrets("PIN 5555") == "PIN ****"
+
+
+def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digits():
+    secrets = set()
+    register_secret(secrets, "password", "12.5")
+    event = Event(
+        entity_type="keyword",
+        entity_id="step-1",
+        name="Press Element",
+        status=EventStatus.RUNNING,
+        extra={"lookup_times": json.dumps({"Element": 12.5})},
+    )
+
+    redacted = redact_event(event)
+
+    assert json.loads(redacted.extra["lookup_times"]) == {"Element": 12.5}
