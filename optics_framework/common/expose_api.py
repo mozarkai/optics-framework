@@ -34,7 +34,6 @@ from optics_framework.common.server_ops import ServerState, add_probes, max_sess
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
 from optics_framework.common.runner.step_params import bind_params
-from optics_framework.common.utils import STORE_AS_PATTERN
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -1215,6 +1214,17 @@ def _refuse_devices_call(session: Session) -> None:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
 
+def _refuse_unknown_named_params(keyword: str, method: Callable[..., Any], params: Dict[str, Any]) -> None:
+    """Refuse a named param the keyword cannot take, as the CSV runner does (E0403)."""
+    # store_as is the runner's own, and a variadic param takes whatever name it is sent under.
+    variadic = {
+        p.name for p in inspect.signature(method).parameters.values()
+        if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+    }
+    named = {name: None for name in params if name != "store_as" and name not in variadic}
+    bind_params(keyword, method, [], named)
+
+
 async def _execute_keyword_with_fallback(
     engine: ExecutionEngine,
     session_id: str,
@@ -1224,9 +1234,8 @@ async def _execute_keyword_with_fallback(
 ) -> Any:
     """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
     if isinstance(params, dict):
+        _refuse_unknown_named_params(keyword, method, params)
         ctx = _build_named_param_context(method, params)
-        # store_as is the runner's own, not the keyword's; the CSV runner strips it before binding.
-        bind_params(keyword, method, [], {n: None for n in params if not STORE_AS_PATTERN.match(f"{n}=")})
         if ctx.normalized_param_lists:
             return await _try_combos_named(engine, session_id, keyword, ctx)
         params = []

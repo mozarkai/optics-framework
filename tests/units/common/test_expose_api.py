@@ -457,3 +457,54 @@ def test_store_as_is_not_taken_for_an_unknown_param_but_a_typo_is():
     with pytest.raises(OpticsError) as refused:
         asyncio.run(typo)
     assert refused.value.code is Code.E0403
+
+
+def _run_named(keyword, params):
+    class Engine:
+        async def execute(self, _params):
+            return "ok"
+
+    return asyncio.run(expose_api._execute_keyword_with_fallback(Engine(), "s", "kw", params, keyword))
+
+
+def test_named_args_for_a_keyword_that_takes_only_args_are_accepted():
+    def condition(*args):
+        return "ok"
+
+    assert _run_named(condition, {"args": "1==1"}) == "ok"
+
+
+def test_named_args_after_a_required_param_are_accepted():
+    def run_loop(target, *args):
+        return "ok"
+
+    assert _run_named(run_loop, {"target": "m", "args": "x"}) == "ok"
+
+
+def test_named_args_reach_the_real_condition_keyword(monkeypatch):
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
+
+    async def run():
+        started = await expose_api.create_session(
+            expose_api.SessionConfig(driver_sources=[{"appium": appium}], elements_sources=[]))
+        try:
+            request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword="condition", params={"args": "1==1"})
+            with pytest.raises(HTTPException) as ran:
+                await expose_api.execute_keyword(started.session_id, request)
+            return ran.value
+        finally:
+            expose_api.session_manager.terminate_session(started.session_id)
+    # One arg is Condition's else target, so reaching its body shows as the missing module, not E0403.
+    ran = asyncio.run(run())
+    assert (ran.detail["code"], "'1==1'" in ran.detail["message"]) == ("E0601", True)
+
+
+def test_a_misspelt_required_param_is_refused_with_e0403():
+    def keyword(element):
+        return "ok"
+
+    with pytest.raises(OpticsError) as refused:
+        _run_named(keyword, {"elemnt": "a"})
+    assert refused.value.code is Code.E0403
