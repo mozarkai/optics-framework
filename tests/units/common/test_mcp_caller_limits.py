@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 from optics_framework.common.agent_core import AgentSession
 from optics_framework.common import expose_api, http_guard, session_owners
 from optics_framework.common.config_handler import Config
+from optics_framework.common.error import OpticsError
 from optics_framework.helper import mcp_server
 
 ALICE = {"Authorization": "Bearer tok-alice-1"}
@@ -168,4 +170,64 @@ def test_with_no_caller_a_session_is_reachable_by_its_own_later_calls(http, devi
     monkeypatch.setattr(expose_api, "server_reads_allowed", stdio)
     client = _connect(http, {})
     assert _tool(http, client, "start_session")[0] is False
-    assert expose_api._caller_session(devices[0]) is not None
+    sid = devices[0]
+    assert _tool(http, client, "terminate_session", session_id=sid)[0] is False
+    assert expose_api.session_manager.get_session(sid) is None
+
+
+def test_a_cancelled_end_still_stops_the_session_and_frees_its_place_only_then(http, devices, monkeypatch):
+    alice = _connect(http, ALICE)
+    assert _tool(http, alice, "start_session")[0] is False
+    sid = devices[0]
+
+    async def cancelled(session_id):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(expose_api, "delete_session", cancelled)
+    end = mcp_server._end(sid)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(end)
+    assert expose_api.session_manager.get_session(sid) is None
+    assert session_owners.owner_of(sid) is None
+
+
+def test_a_start_cancelled_in_the_sweep_leaves_no_session_and_no_pinned_place(http, devices, monkeypatch):
+    async def cancelled():
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(mcp_server, "_sweep", cancelled)
+    start = mcp_server._start("appium", "", expose_api.SessionConfig())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(start)
+    assert devices == []
+    assert session_owners.reserve("alice", lambda sid: True, "x") is None
+
+
+def test_a_start_with_a_server_wide_limit_takes_the_place_of_another_connections_idle_session(http, devices, monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, "")
+    monkeypatch.setenv("OPTICS_MCP_SESSION_IDLE_S", "5")
+    first, second = _connect(http, {}), _connect(http, {})
+    assert _tool(http, first, "start_session")[0] is False
+    monkeypatch.setattr(mcp_server._STATES[devices[0]], "last_used", time.monotonic() - 60)
+
+    assert _tool(http, second, "start_session")[0] is False
+    assert expose_api.session_manager.get_session(devices[0]) is None
+
+
+@pytest.mark.parametrize(("transport", "starts"), [("stdio", True), ("http", False)])
+def test_a_bad_session_limit_stops_http_at_start_but_not_stdio(monkeypatch, transport, starts):
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "0")
+    ran = []
+
+    async def serve(self, sockets=None):
+        ran.append(True)
+
+    monkeypatch.setattr(uvicorn.Server, "serve", serve)
+    monkeypatch.setattr(mcp_server.FastMCP, "run", lambda self, **kwargs: ran.append(True))
+    if starts:
+        mcp_server.run_mcp_server(transport)
+        assert ran == [True]
+    else:
+        with pytest.raises(OpticsError):
+            mcp_server.run_mcp_server(transport)
+        assert ran == []

@@ -567,8 +567,14 @@ async def _end(sid: str, lost: bool = False, why: str = "") -> None:
                     return
                 internal_logger.warning("Ending MCP session %s: %s", sid, exc.detail)
         await asyncio.to_thread(expose_api.session_manager.terminate_session, sid)
+    except asyncio.CancelledError:
+        # A cancelled call leaves the session open and its slot gone; end it anyway, then let the cancel go on.
+        await asyncio.shield(asyncio.to_thread(expose_api.session_manager.terminate_session, sid))
+        raise
     finally:
-        session_owners.release(sid)
+        # Its place frees only once the session has stopped.
+        if expose_api.session_manager.get_session(sid) is None:
+            session_owners.release(sid)
 
 
 async def _sweep() -> None:
@@ -1090,6 +1096,8 @@ def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[s
 
 async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
     """Create the session, then open ``app`` when one is given; a session that cannot start says where ``setup`` is."""
+    # Before the start: it frees an idle session's place for this start, and a cancel here leaves no session behind.
+    await _sweep()
     try:
         response = await expose_api.create_session(config)
     except HTTPException as exc:
@@ -1104,7 +1112,6 @@ async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup:
         return _failure_reply(Fail("unsupported", f"The {driver} driver needs the Python package '{package}'. "
                                    f"Install it with: optics setup --install {package}"))
     sid = response.session_id
-    await _sweep()
     try:
         _STATES[sid] = await _new_slot(sid)
     except BaseException:
@@ -1424,7 +1431,8 @@ def run_mcp_server(
 ) -> None:
     """Build and run the Optics MCP server on stdio or http."""
     _require_fastmcp()
-    session_owners.max_sessions_per_caller()  # a bad limit stops the server at start, as it stops optics serve
+    if transport != "stdio":
+        session_owners.max_sessions_per_caller()  # a bad limit stops the http server at start, as it stops optics serve
     if transport == "stdio":
         # A stdio client may never read stderr; a full pipe must not block the logger.
         decouple_console_logs()
