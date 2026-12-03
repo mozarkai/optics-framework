@@ -11,6 +11,7 @@ from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.execution import ExecutionEngine
 from optics_framework.common.expose_api import _execute_keyword_with_fallback
 from optics_framework.common.models import ApiData, ElementData, ModuleData
+from optics_framework.api.verifier import timeout_seconds
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.optics import Optics
 from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, phone_keywords
@@ -43,6 +44,10 @@ class TestTimeoutParameter:
             keyword("Login", timeout)
         assert refusal.value.code == Code.E0403
         assert "'timeout" in refusal.value.message
+
+    @pytest.mark.parametrize("value", [2, 2.0, "2", "2.0", " 2 "])
+    def test_a_whole_number_of_seconds_is_accepted_in_any_form(self, value):
+        assert timeout_seconds(value) == 2
 
     @pytest.mark.parametrize("state", ["visible", "invisible", "enabled", "disabled", "checked", "unchecked"])
     @pytest.mark.parametrize("timeout", ["2.5", "soon"])
