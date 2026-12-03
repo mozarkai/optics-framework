@@ -18,6 +18,7 @@ _RECT_SCRIPT = """els => {
 
 class PlaywrightFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "playwright"
+    polls_for_element = True
 
     def __init__(self, driver: Optional[Any] = None):
         self.driver = driver
