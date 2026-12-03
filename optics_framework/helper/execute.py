@@ -124,10 +124,9 @@ def load_elements(element_files: List[str]) -> ElementData:
 
 def discover_templates(project_path: str) -> TemplateData:
     template_data = TemplateData()
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif', '.wav'}
     for root, _dirs, files in walk_project(project_path):
         for name in files:
-            if Path(name).suffix.lower() in image_extensions:
+            if Path(name).suffix.lower() in utils.TEMPLATE_EXTENSIONS:
                 template_data.add_template(name, os.path.join(root, name))
     return template_data
 
