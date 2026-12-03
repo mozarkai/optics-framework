@@ -21,6 +21,8 @@ ENV_SESSION_STORE = "OPTICS_SESSION_STORE"
 ENV_SESSION_LEASE_S = "OPTICS_SESSION_LEASE_S"
 DEFAULT_LEASE_S = 30.0
 MAX_PENDING_EVENTS = 1024
+LOCAL_ENDPOINT_PREFIX = "store-sha256:"
+PORTABLE_ENDPOINT_PREFIX = "hmac-sha256:"
 ENV_TRANSFER_KEY = "OPTICS_SESSION_TRANSFER_KEY"
 
 _SCHEMA = """
@@ -111,7 +113,7 @@ class SessionStore:
         if endpoint is None:
             return None
         key = b"" if local else os.environ.get(ENV_TRANSFER_KEY, "").encode()
-        prefix = "hmac-sha256:" if key else "store-sha256:"
+        prefix = PORTABLE_ENDPOINT_PREFIX if key else LOCAL_ENDPOINT_PREFIX
         return prefix + hmac.digest(key or self._local_key, b"optics-endpoint-v1/" + endpoint.encode(), "sha256").hex()
 
     def _unpack_state(self, db: sqlite3.Connection, sid: str, state: dict) -> None:
@@ -121,7 +123,7 @@ class SessionStore:
                        ((sid, seq, json.dumps(event)) for seq, event in enumerate(events[-MAX_PENDING_EVENTS:], 1)))
         binding = state.get("driver") or {}
         endpoint = binding.get("endpoint")
-        if endpoint and not endpoint.startswith(("hmac-sha256:", "store-sha256:")):
+        if endpoint and not endpoint.startswith((PORTABLE_ENDPOINT_PREFIX, LOCAL_ENDPOINT_PREFIX)):
             binding["endpoint"] = self.fingerprint(endpoint)
             binding["local_endpoint"] = self.fingerprint(endpoint, local=True)
             binding["endpoint_key_id"] = self.transfer_key_id()
@@ -172,10 +174,20 @@ class SessionStore:
         if not live:
             raise OpticsError(Code.E0107, message="The session lease has been lost.")
 
+    def record_backend(self, sid: str, owner: str, binding: dict) -> None:
+        """Publish only the remote handle before setup sends another driver command."""
+        with self._transaction() as db:
+            updated = db.execute(
+                "UPDATE sessions SET state = json_set(state, '$.driver', json(?), '$.pinned_to', NULL), version = version + 1 "
+                "WHERE id = ? AND owner = ? AND lease_until >= ?", (json.dumps(binding), sid, owner, time.time()),
+            ).rowcount
+            if not updated:
+                raise OpticsError(Code.E0107, message="The lease was lost while opening the backend.")
+
     def verify_endpoint(self, sid: str, owner: str, expected: str | None, endpoint: str | None) -> None:
         if not expected:
             return
-        local = expected.startswith("store-sha256:")
+        local = expected.startswith(LOCAL_ENDPOINT_PREFIX)
         if expected != self.fingerprint(endpoint, local=local):
             raise OpticsError(Code.E0108, message="The destination resolves a different driver endpoint.")
         if not local:
@@ -222,8 +234,8 @@ class SessionStore:
                 raise TransferError(404, "Session not found")
 
     def renew_stream(self, token: str) -> bool:
-        now = time.time()
-        with self._connect() as db:
+        with self._transaction() as db:
+            now = time.time()
             return db.execute("UPDATE streams SET expires = ? WHERE token = ? AND expires >= ?",
                               (now + self.lease_s, token, now)).rowcount == 1
 
@@ -299,7 +311,11 @@ class SessionStore:
                 if prior[:2] == (str(move.destination), move.digest):
                     return UUID(prior[2])
                 raise TransferError(409, "This session has already moved.")
-            if self._idle_snapshot(db, sid).digest() != move.digest:
+            snapshot = self._idle_snapshot(db, sid)
+            endpoint = snapshot.state.driver.endpoint
+            if endpoint and not endpoint.startswith(PORTABLE_ENDPOINT_PREFIX):
+                raise TransferError(409, "Export again with the current transfer key before migrating.")
+            if snapshot.digest() != move.digest:
                 raise TransferError(409, "Session state changed. Export it again before moving.")
             ticket = uuid4()
             db.execute("INSERT INTO departures VALUES (?, ?, ?, ?)", (sid, str(move.destination), move.digest, str(ticket)))

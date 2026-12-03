@@ -260,7 +260,7 @@ The server gives the agent 11 tools: `start_session`, `observe`, `tap`, `type_te
 On a single host, give every worker the same local SQLite file. An idle Appium or remote Selenium session then keeps its Optics ID, backend session, variables, modules, pending events, and uploaded templates across requests and server restarts.
 
 ```bash
-optics serve --workers 3 --session-store /var/lib/optics/sessions.db
+optics serve --workers 3 --session-store ./sessions.db
 ```
 
 For a move between hosts, each host keeps its own store. Both must reach the same driver endpoint and trust the same operator-provisioned `OPTICS_SESSION_TRANSFER_KEY`. Use a random secret for that key and set `OPTICS_API_TOKEN` for bearer authentication. The example uses Bash, `jq`, HTTPS server URLs in `SOURCE` and `TARGET`, the same API token on both hosts, and the Optics session ID in `SID`.
@@ -288,7 +288,7 @@ For a move between hosts, each host keeps its own store. Both must reach the sam
 
 Close streams and wait for active operations before exporting. If the session changes before release, `migrate` returns HTTP 409 and the source still owns it. After release, direct requests for the session to the destination. Both release and import can be retried with the same inputs after a dropped response. Keep the private directory for retries. After a successful import, delete the temporary directory and its contents. The snapshot can contain credentials and its 10 MiB limit includes base64-encoded templates. Each session retains its newest 1,024 undelivered execution events and protects events while a subscriber is sending them. An idle export includes the newest 1,024 pending events. A subscriber on any worker can receive them while a command runs. The server acknowledges an event after sending it. A disconnection between send and acknowledgement can cause redelivery.
 
-A bodyless `POST /v1/sessions/{id}/migrate` drops the local client within one store. The next request on that store attaches to the same backend. Drivers with process-local state and sessions with several drivers stay on their original worker. The backend's idle timeout still applies. Recovery resumes from the last checkpoint, and an interrupted device command can require reconciliation. Use `DELETE /v1/sessions/{id}/stop` to end a live session. If the backend is unreachable, retry after it recovers.
+A bodyless `POST /v1/sessions/{id}/migrate` drops the local client within one store. The next request on that store attaches to the same backend. Drivers with process-local state and sessions with several drivers stay on their original worker. The backend's idle timeout still applies. Overlapping requests on one worker checkpoint together when the last request finishes. Recovery resumes from that checkpoint, and an interrupted device command can require reconciliation. Use `DELETE /v1/sessions/{id}/stop` to end a live session. If the backend is unreachable, retry after it recovers.
 
 ## Keywords
 

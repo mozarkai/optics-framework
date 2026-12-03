@@ -4,10 +4,12 @@ from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.common.options import ArgOptions
 from selenium.webdriver.support.ui import Select
 from typing import Any, ClassVar, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, redact_url, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.test_context import record_opened_backend
 from optics_framework.engines.drivers._webdriver_session import WebDriverSession, open_webdriver
 from optics_framework.common.session_liveness import close_webdriver_client, is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -89,6 +91,7 @@ class SeleniumDriver(WebDriverSession, DriverInterface):
                 command_executor=self.selenium_server_url,
                 options=options
             )
+            record_opened_backend()
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -506,10 +509,10 @@ class SeleniumDriver(WebDriverSession, DriverInterface):
             raise OpticsError(Code.E0102, message=f"This driver still holds Selenium session {held}; detach it first.")
         if held != session_id:
             all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
-            options = self._get_browser_options(self._get_browser_name(all_caps, None))
+            options = ArgOptions()  # Attaching only needs a W3C client, even when launch supplied the browser name.
             self._set_options_capabilities(options, all_caps)
             self.driver = open_webdriver(_AttachedRemote, session_id, self.selenium_server_url, options)
-        self._probe_backend(lambda: self.driver.current_url,
+        self._probe_backend(lambda: self.driver.window_handles,
                             f"Could not verify Selenium session {session_id} at {redact_url(self.selenium_server_url)}.")
         internal_logger.info("Reattached to Selenium session %s.", session_id)
         return session_id

@@ -1,7 +1,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, NamedTuple
 
 current_test_case: ContextVar[str] = ContextVar("current_test_case", default=None)
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
@@ -22,11 +22,20 @@ def case_scope(test_case: str, popup: Any) -> Iterator[None]:
         current_test_case.reset(case)
 
 
+class DriverLease(NamedTuple):
+    check: Callable[[], None]
+    record_backend: Callable[[], None]
+
+
 # Copied by asyncio.to_thread into nested keywords and WebDriver calls.
-driver_lease: ContextVar[Callable[[], None] | None] = ContextVar("driver_lease", default=None)
+driver_lease: ContextVar[DriverLease | None] = ContextVar("driver_lease", default=None)
 
 
 def check_driver_lease() -> None:
-    check = driver_lease.get()
-    if check is not None:
-        check()
+    if lease := driver_lease.get():
+        lease.check()
+
+
+def record_opened_backend() -> None:
+    if lease := driver_lease.get():
+        lease.record_backend()

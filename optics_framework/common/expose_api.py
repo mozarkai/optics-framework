@@ -23,7 +23,7 @@ from anyio import CancelScope, create_task_group
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, SessionParts, Session
-from optics_framework.common.session_store import ENV_TRANSFER_KEY, InMemorySessionStore, SessionStore, store_from_env
+from optics_framework.common.session_store import ENV_TRANSFER_KEY, LOCAL_ENDPOINT_PREFIX, InMemorySessionStore, SessionStore, store_from_env
 from optics_framework.common.session_transfer import ExportedSession, MoveSession, SessionTransfer, TransferError
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
@@ -634,10 +634,10 @@ async def _finish_before_release[T](operation: Awaitable[T]) -> T:
 
 
 @asynccontextmanager
-async def _held(session_id: str):
+async def _held(session_id: str, *, verify_driver: bool = False):
     """Keep the runtime leased until every thread this request started is finished."""
     manager = session_manager
-    acquire = asyncio.create_task(manager.take(session_id))
+    acquire = asyncio.create_task(manager.take(session_id, verify_driver=verify_driver))
     try:
         session = await asyncio.shield(acquire)
     except asyncio.CancelledError:
@@ -666,7 +666,7 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     """End the session when its launch is over: a launch that a cancelled request left running opens the driver late."""
     if launch:
         await asyncio.gather(launch, return_exceptions=True)
-    await asyncio.to_thread(session_manager.terminate_session, session_id)
+    await session_manager.stop(session_id, wait=False)
 
 
 @app.post(
@@ -1113,6 +1113,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
         await _finish_before_release(asyncio.to_thread(_write_bytes_to_path, path, raw))
         session.inline_templates[body.name] = path
+        session.template_payloads[body.name] = {"data": base64.b64encode(raw).decode("ascii")}
     return {"name": body.name, "status": STATUS_OK}
 
 
@@ -1650,7 +1651,7 @@ async def export_session(session_id: str, response: Response):
     store = _transfer_store()
     snapshot = await asyncio.to_thread(store.export, session_id)
     binding = snapshot.state.driver
-    if binding and (binding.endpoint or "").startswith("store-sha256:"):
+    if binding and (binding.endpoint or "").startswith(LOCAL_ENDPOINT_PREFIX):
         # The operator enabled transfers after the session started. Verify the local binding
         # before checkpointing it with the key the destination shares.
         async with _held(session_id):
@@ -1676,7 +1677,7 @@ async def import_session(transfer: SessionTransfer, response: Response):
     await asyncio.to_thread(transfer.verify, _transfer_key(), store.store_id)
     await asyncio.to_thread(store.accept, transfer)
     sid = str(transfer.snapshot.session_id)
-    async with _held(sid) as session:
+    async with _held(sid, verify_driver=True) as session:
         driver = session.driver.active_instance
         driver_id = driver.get_driver_session_id()
     response.headers["Cache-Control"] = "no-store"

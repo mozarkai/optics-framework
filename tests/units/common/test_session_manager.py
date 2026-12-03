@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import tempfile
 from types import SimpleNamespace
@@ -42,12 +43,13 @@ def test_an_older_store_keeps_its_events_and_releases_expired_holders(monkeypatc
     now = 100.0
     monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: now))
     monkeypatch.setenv(session_store.ENV_SESSION_LEASE_S, "30")
+    monkeypatch.setenv(session_store.ENV_TRANSFER_KEY, "migration-test-key")
     monkeypatch.setenv(session_store.ENV_SESSION_STORE, str(path))
     monkeypatch.setattr(session_store, "MAX_PENDING_EVENTS", 3)
     store = session_store.store_from_env()
     snap = store.export(sid)
     assert snap.state.pending_events == [{"message": "old"}]
-    assert endpoint not in snap.state.driver.endpoint
+    assert re.fullmatch(r"hmac-sha256:[0-9a-f]{64}", snap.state.driver.endpoint)
     assert store.take(sid, "command")[0] is session_store.Take.TAKEN
     store.open_stream(sid, "subscriber")
     assert store.reserve_event(sid, "subscriber") == {"message": "old"}

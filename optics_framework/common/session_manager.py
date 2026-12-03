@@ -23,7 +23,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import BackendSessionGone
-from optics_framework.common.test_context import driver_lease
+from optics_framework.common.test_context import DriverLease, driver_lease
 from optics_framework.common.session_store import SessionStore, StoredSession, Take
 from optics_framework.common.session_transfer import DriverBinding, MoveSession, Release, SessionState, TransferError
 
@@ -161,6 +161,7 @@ class Session:
         self.error_definitions = error_definitions
         self.request_template_overrides: Dict[str, str] = {}
         self.inline_templates: Dict[str, str] = {}
+        self.template_payloads: dict[str, dict[str, str]] = {}
         self._template_resolver = SessionTemplateResolver(self)
 
         enabled_driver_configs = _get_enabled_config_list(self.config, "driver_sources")
@@ -243,17 +244,13 @@ def _state(session: Session, server_id: str, store: SessionStore) -> dict[str, A
     """The portable data a server needs to resume after the last acknowledged request."""
     binding = resolve_driver_binding(session, store)
     elements = session.elements if isinstance(session.elements, ElementData) else ElementData()
-    templates = {}
-    for name, path in session.inline_templates.copy().items():
-        with open(path, "rb") as f:
-            templates[name] = {"data": base64.b64encode(f.read()).decode()}
     state = SessionState(
         variables=elements.elements,
         secrets=sorted(elements.secrets),
         modules=session.modules,
         apis=session.apis,
         popup_rules=session.config.popup_rules,
-        templates=templates,
+        templates=session.template_payloads.copy(),
         driver=binding,
         pinned_to=server_id if session.driver and not binding else None,
         workspace_hash=session.workspace_hash,
@@ -275,6 +272,7 @@ def _apply_state(session: Session, state: SessionState) -> None:
     session.apis = state.apis
     session.config.popup_rules = state.popup_rules
     session.inline_templates.clear()
+    session.template_payloads = state.templates
     template_dir = Path(session._session_dir, "restored-templates")
     template_dir.mkdir(exist_ok=True)
     for index, (name, template) in enumerate(state.templates.items()):
@@ -294,7 +292,7 @@ def _reattach(session: Session, binding: DriverBinding, store: SessionStore, own
         store.verify_endpoint(session.session_id, owner, binding.endpoint, endpoint)
         if _held_handle(driver) != binding.params:
             driver.detach()
-            driver.reattach(binding.params)
+        driver.reattach(binding.params)
         _, device_id = driver.session_location()
         if binding.device_id is not None and binding.device_id != device_id:
             raise OpticsError(Code.E0108, message="The backend did not confirm the original device ID.")
@@ -372,14 +370,22 @@ class SessionManager(SessionHandler):
 
     @contextmanager
     def driver_commands(self, sid: str):
-        check = partial(self.shared.store.require_owner, sid, self.server_id) if self.shared else None
-        token = driver_lease.set(check)
+        lease = None
+        if self.shared:
+            lease = DriverLease(partial(self.shared.store.require_owner, sid, self.server_id), partial(self._record_backend, sid))
+        token = driver_lease.set(lease)
         try:
             yield
         finally:
             driver_lease.reset(token)
 
-    async def take(self, session_id: str) -> Optional[Session]:
+    def _record_backend(self, sid: str) -> None:
+        store = self.shared.store
+        binding = resolve_driver_binding(self.sessions[sid], store)
+        if binding:
+            store.record_backend(sid, self.server_id, binding.model_dump(mode="json"))
+
+    async def take(self, session_id: str, *, verify_driver: bool = False) -> Optional[Session]:
         """The session, held for this request until ``give_back``; None when no server has it.
 
         With a store, this server holds the session's lease and has the session as the store says it is:
@@ -390,13 +396,15 @@ class SessionManager(SessionHandler):
             return self.get_session(session_id)
         async with self._gates.setdefault(session_id, asyncio.Lock()):
             if self._holds.get(session_id):
+                if verify_driver:
+                    raise TransferError(409, "A request is using this session. Retry import.")
                 if session_id not in self.sessions:
                     return None
                 if not await asyncio.to_thread(shared.store.renew, session_id, self.server_id):
                     raise OpticsError(Code.E0107, message="The session lease has been lost.")
                 session: Optional[Session] = self.sessions[session_id]
             else:
-                session = await self._take_up(shared, session_id)
+                session = await self._take_up(shared, session_id, verify_driver)
             if session is not None:
                 self._holds[session_id] = self._holds.get(session_id, 0) + 1
             return session
@@ -408,34 +416,34 @@ class SessionManager(SessionHandler):
         store = self.shared.store
         async with self._gates.setdefault(session_id, asyncio.Lock()):
             self._holds[session_id] -= 1
-            last = not self._holds[session_id]
+            if self._holds[session_id]:
+                await asyncio.to_thread(store.require_owner, session_id, self.server_id)
+                return
             try:
                 session = self.sessions.get(session_id)
                 if session is not None:
-                    await self._checkpoint(store, session, release=last)
+                    await self._checkpoint(store, session)
             finally:
-                if last:
-                    del self._holds[session_id]
-                    self._renewals.pop(session_id).cancel()
+                del self._holds[session_id]
+                self._renewals.pop(session_id).cancel()
 
-    async def _checkpoint(self, store: SessionStore, session: Session, *, release: bool) -> None:
+    async def _checkpoint(self, store: SessionStore, session: Session) -> None:
         sid = session.session_id
         try:
             state = await asyncio.to_thread(_state, session, self.server_id, store)
             text = json.dumps(state, sort_keys=True)
             changed = state if text != self._saved.get(sid) else None
-            version = await asyncio.to_thread(store.give_back, sid, self.server_id, changed, release=release)
+            version = await asyncio.to_thread(store.give_back, sid, self.server_id, changed)
             if version is None:
                 raise OpticsError(Code.E0107, message="The session lease was lost before the request could be saved.")
         except BaseException:
             self._versions.pop(sid, None)
-            if release:
-                await asyncio.to_thread(store.give_back, sid, self.server_id, None)
+            await asyncio.to_thread(store.give_back, sid, self.server_id, None)
             raise
         self._versions[sid] = version
         self._saved[sid] = text
 
-    async def _claim(self, store: SessionStore, session_id: str) -> StoredSession | None:
+    async def _claim(self, store: SessionStore, session_id: str, *, wait: bool = True) -> StoredSession | None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.WAIT_S
         while True:
@@ -449,11 +457,11 @@ class SessionManager(SessionHandler):
                 raise OpticsError(Code.E0108, message=f"Session {session_id} runs in the server that started it.")
             if taken is Take.TAKEN:
                 return stored
-            if loop.time() >= deadline:
+            if not wait or loop.time() >= deadline:
                 raise OpticsError(Code.E0107, message=f"Session {session_id} is busy on another server.")
             await asyncio.sleep(0.2)
 
-    async def _take_up(self, shared: Shared, session_id: str) -> Optional[Session]:
+    async def _take_up(self, shared: Shared, session_id: str, verify_driver: bool) -> Optional[Session]:
         store = shared.store
         stored = await self._claim(store, session_id)
         if stored is None:
@@ -461,14 +469,14 @@ class SessionManager(SessionHandler):
         self._renewals[session_id] = asyncio.create_task(self._renew(store, session_id))
         try:
             with self.driver_commands(session_id):
-                session = await asyncio.to_thread(self._bring_up_to_date, shared, stored)
+                session = await asyncio.to_thread(self._bring_up_to_date, shared, stored, verify_driver)
         except BaseException:
             self._renewals.pop(session_id).cancel()
             await asyncio.to_thread(store.give_back, session_id, self.server_id, None)
             raise
         return session
 
-    def _bring_up_to_date(self, shared: Shared, stored: StoredSession) -> Session:
+    def _bring_up_to_date(self, shared: Shared, stored: StoredSession, verify_driver: bool = False) -> Session:
         session_id = stored.session_id
         session = self.sessions.get(session_id)
         if session and session.incarnation != stored.state.get("incarnation"):
@@ -476,7 +484,7 @@ class SessionManager(SessionHandler):
             session = None
         if session is None:
             session = self._rebuild(shared, stored)
-        elif stored.version != self._versions.get(session_id):
+        elif verify_driver or stored.version != self._versions.get(session_id):
             self._restore(session, stored, shared.store)
         self._versions[session_id] = stored.version
         self._saved[session_id] = json.dumps(stored.state, sort_keys=True)
@@ -571,19 +579,28 @@ class SessionManager(SessionHandler):
                 if not isinstance(exc.__cause__, BackendSessionGone):
                     raise
             else:
-                if stored.state.get("driver"):
-                    try:
-                        shared.store.require_owner(sid, self.server_id)
-                        session.driver.active_instance.terminate_verified()
-                    except OpticsError:
-                        raise
-                    except Exception as exc:
-                        raise TransferError(502, "Could not confirm backend termination. Retry stop.") from exc
-                    finally:
-                        self._close_runtime(sid, detach=True)
+                self._quit_backend(session, stored, shared.store)
         self._remove_and_close(sid, None, stored.state.get("incarnation"))
 
-    async def stop(self, sid: str) -> bool:
+    def _quit_backend(self, session: Session, stored: StoredSession, store: SessionStore) -> None:
+        sid = stored.session_id
+        if not stored.state.get("driver"):
+            # A new backend may have opened just as its initial lease expired.
+            binding = resolve_driver_binding(session, store)
+            if not binding:
+                return
+            store.record_backend(sid, self.server_id, binding.model_dump(mode="json"))
+        try:
+            store.require_owner(sid, self.server_id)
+            session.driver.active_instance.terminate_verified()
+        except OpticsError:
+            raise
+        except Exception as exc:
+            raise TransferError(502, "Could not confirm backend termination. Retry stop.") from exc
+        finally:
+            self._close_runtime(sid, detach=True)
+
+    async def stop(self, sid: str, *, wait: bool = True) -> bool:
         """Claim the row before closing the driver. An explicit stop can discard a dead backend."""
         shared = self.shared
         if shared is None:
@@ -594,7 +611,7 @@ class SessionManager(SessionHandler):
         async with self._gates.setdefault(sid, asyncio.Lock()):
             if self._holds.get(sid):
                 raise OpticsError(Code.E0107, message="A request is using this session. Retry termination.")
-            stored = await self._claim(shared.store, sid)
+            stored = await self._claim(shared.store, sid, wait=wait)
             if stored is None:
                 return False
             renewal = asyncio.create_task(self._renew(shared.store, sid))

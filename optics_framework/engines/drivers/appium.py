@@ -34,6 +34,7 @@ from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.test_context import record_opened_backend
 from optics_framework.engines.drivers._webdriver_session import WebDriverSession, open_webdriver
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
@@ -525,17 +526,19 @@ class Appium(WebDriverSession, DriverInterface):
             )  # type: ignore
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
-            new_session_id = self.driver.session_id
-            internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
-            self.ui_helper = UIHelper(self)
-            if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
-                # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
-                self.driver.switch_to.context(self.NATIVE_CONTEXT)
-            return new_session_id
         except Exception as e:
             internal_logger.debug(f"Failed to create new Appium session: {e}")
-            self.driver = None
+            if isinstance(e, OpticsError) and e.code == Code.E0107:
+                raise
             raise OpticsError(Code.E0102, message=self._session_error(e), cause=e) from e
+        new_session_id = self.driver.session_id
+        internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
+        record_opened_backend()
+        self.ui_helper = UIHelper(self)
+        if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
+            # A failed context switch leaves the handle available for recovery or explicit stop.
+            self.driver.switch_to.context(self.NATIVE_CONTEXT)
+        return new_session_id
 
     def _session_error(self, error: Exception) -> str:
         missing = _MISSING_DRIVER.search(str(error))

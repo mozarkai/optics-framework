@@ -7,7 +7,7 @@ import threading
 from types import SimpleNamespace
 
 import cv2
-import httpx
+import httpx2 as httpx
 import numpy as np
 import pytest
 from appium import webdriver as appium_webdriver
@@ -444,6 +444,73 @@ def _start_phone(client):
     config = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example"}}
     opened = client.post("/v1/sessions/start", json={"driver_sources": [{"appium": config}]}).raise_for_status().json()
     return opened["session_id"]
+
+
+@pytest.mark.parametrize("failure", ["checkpoint", "lease expiry during setup", "lease expiry during creation"])
+def test_an_unpublished_backend_is_reclaimed_after_a_failed_start(phone_servers, tmp_path, monkeypatch, failure):
+    backend, serve = phone_servers
+    path = tmp_path / "start.db"
+    now = 100.0
+    monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: now))
+    recorded = []
+
+    def lose_lease(_context):
+        nonlocal now
+        with sqlite3.connect(path) as db:
+            recorded.append(db.execute("SELECT json_extract(state, '$.driver.params.reattach_handle') FROM sessions").fetchone()[0])
+        now += 31
+        raise OpticsError(Code.E0107, "Setup lost the lease")
+
+    def expire_while_opening(_capabilities):
+        nonlocal now
+        now += 31
+
+    with serve(path.name) as client:
+        if failure == "checkpoint":
+            with sqlite3.connect(path) as db:
+                db.execute("""CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON sessions
+                              WHEN NEW.version > OLD.version AND NEW.owner IS NULL
+                              BEGIN SELECT RAISE(FAIL, 'checkpoint unavailable'); END""")
+        elif failure == "lease expiry during setup":
+            backend.answers["context"] = lose_lease
+        else:
+            backend.answers["new_session"] = expire_while_opening
+        config = {"platformName": "Android", "appPackage": "com.example", "autoWebview": True}
+        reply = client.post("/v1/sessions/start", json={"driver_sources": [{"appium": {"capabilities": config}}]})
+        assert reply.status_code == (500 if failure == "checkpoint" else 409), reply.text
+        assert backend.commands("quit") == [("quit",)]
+        with sqlite3.connect(path) as db:
+            assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+    if failure == "lease expiry during setup":
+        assert recorded == ["session-1"]
+    if failure == "lease expiry during creation":
+        assert backend.commands("context") == []
+
+
+def test_key_rotation_and_a_retried_import_keep_the_original_phone(phone_servers, monkeypatch):
+    backend, serve = phone_servers
+    with serve("target.db") as target:
+        destination = target.get("/v1/sessions/store").raise_for_status().json()["store_id"]
+    with serve("source.db") as source:
+        sid = _start_phone(source)
+        path = f"/v1/sessions/{sid}"
+        old = source.post(f"{path}/export").raise_for_status().json()
+        monkeypatch.setenv("OPTICS_SESSION_TRANSFER_KEY", "next-deployment-key")
+        move = {"destination": destination, "digest": old["digest"]}
+        assert source.post(f"{path}/migrate", json=move).status_code == 409
+        snapshot = source.post(f"{path}/export").raise_for_status().json()
+        move["digest"] = snapshot["digest"]
+        release = source.post(f"{path}/migrate", json=move).raise_for_status().json()
+    transfer = {"release": release, "snapshot": snapshot["snapshot"]}
+    with serve("target.db") as target:
+        url = "/v1/sessions/import"
+        assert target.post(url, json=transfer).raise_for_status().json()["driver_id"] == "session-1"
+        backend.answers["get_window_size"] = WebDriverException("backend unavailable")
+        assert target.post(url, json=transfer).status_code == 502
+        del backend.answers["get_window_size"]
+        assert target.post(url, json=transfer).raise_for_status().json()["driver_id"] == "session-1"
+        assert backend.sessions == 1
+        target.delete(f"{path}/stop").raise_for_status()
 
 
 def test_event_storage_failure_preserves_the_command_outcome(phone_servers, tmp_path):
