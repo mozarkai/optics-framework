@@ -25,12 +25,22 @@ _CENTER_IN_VIEWPORT_JS = (
     "return x >= v.offsetLeft && x <= v.offsetLeft + v.width && y >= v.offsetTop && y <= v.offsetTop + v.height;"
 )
 _CLOSE_KEYBOARD_JS = "document.activeElement && document.activeElement.blur();"
+_TYPING_FIELD = (
+    "textarea, [contenteditable]:not([contenteditable=false]), input:not([type=checkbox], [type=radio], [type=button],"
+    " [type=submit], [type=reset], [type=file], [type=range], [type=color], [type=image], [type=hidden])"
+)
 # iOS can raise the keyboard a second after typing ends, scrolling the page; until then the viewport is near full height.
 _KEYBOARD_PENDING_JS = (
     "const a = document.activeElement, v = window.visualViewport;"
-    "return !!v && !!a && a !== arguments[0] && v.height > innerHeight * 0.8 && a.matches('textarea,"
-    " [contenteditable]:not([contenteditable=false]), input:not([type=checkbox], [type=radio], [type=button],"
-    " [type=submit], [type=reset], [type=file], [type=range], [type=color], [type=image], [type=hidden])');"
+    f"return !!v && !!a && a !== arguments[0] && v.height > innerHeight * 0.8 && a.matches('{_TYPING_FIELD}');"
+)
+# Android raises it seconds after typing ends, and Chrome's autofill bar covers the bottom of the page meanwhile, so
+# once the page can scroll no further, a field that keeps focus will raise it over a target left in the lower half.
+_KEYBOARD_TO_COME_JS = (
+    "const a = document.activeElement, v = window.visualViewport, r = arguments[0].getBoundingClientRect();"
+    f"return !!v && !!a && a !== arguments[0] && a.matches('{_TYPING_FIELD}')"
+    " && r.top + r.height / 2 > v.offsetTop + v.height / 2"
+    " && v.pageTop + v.height >= document.documentElement.scrollHeight - 1;"
 )
 # One round trip: the rects and the locators.
 _INSPECT_JS = (
@@ -113,10 +123,11 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             target = matches[position]
             if not target.is_displayed():
                 raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
-            if self.driver.native_ui_platform() == "ios":
+            platform = self.driver.native_ui_platform()
+            if platform == "ios":
                 self._await_keyboard(driver, target)
             driver.execute_script(_SCROLL_INTO_VIEW_JS, target)
-            self._uncover(driver, target)
+            self._uncover(driver, target, keyboard_to_come=platform == "android")
             rect = self._settled_rect(target)
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)
         return ScreenPoint(
@@ -131,9 +142,11 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             time.sleep(_SETTLE_INTERVAL_S)
 
     @staticmethod
-    def _uncover(driver: Any, target: Any) -> None:
-        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot."""
-        if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
+    def _uncover(driver: Any, target: Any, keyboard_to_come: bool = False) -> None:
+        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot,
+        or with ``keyboard_to_come``, when a field that keeps focus is still to raise it over ``target``."""
+        if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target) and not (
+                keyboard_to_come and driver.execute_script(_KEYBOARD_TO_COME_JS, target)):
             return
         driver.execute_script(_CLOSE_KEYBOARD_JS)
         deadline = time.monotonic() + _SETTLE_TIMEOUT_S
