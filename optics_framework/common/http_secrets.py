@@ -39,8 +39,24 @@ def secret_texts(value: Any, secret: bool = False) -> set[str]:
     return set() if PLAIN_WORDS.fullmatch(text.strip()) else {text}
 
 
+def _under_secret_keys(value: Any) -> list[Any]:
+    """What the outermost secret-looking keys in ``value`` hold, at any depth."""
+    if isinstance(value, dict):
+        return [found for key, item in value.items() for found in ([item] if is_secret_name(str(key)) else _under_secret_keys(item))]
+    if isinstance(value, list):
+        return [found for item in value for found in _under_secret_keys(item)]
+    return []
+
+
 def named_texts(value: Any) -> set[str]:
-    """Every text and number in a value the test stores under a secret name."""
+    """Every text and number in a value the test stores under a secret name.
+
+    An object that names its secrets gives only what its secret-looking keys hold, so ``{"token": ..., "expires_in": 3600}``
+    leaves ``3600`` readable; one that names none, such as ``{"value": ...}``, is a secret whole.
+    """
+    keyed = _under_secret_keys(value)
+    if keyed:
+        return {text for item in keyed for text in named_texts(item)}
     if isinstance(value, dict):
         value = list(value.values())
     if isinstance(value, list):

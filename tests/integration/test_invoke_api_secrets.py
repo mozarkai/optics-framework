@@ -15,6 +15,7 @@ ENCODED_USER_TOKEN = "p%C3%A4sswort-of-asha"
 TOKEN = "the-access-token"
 SHORT_OTP = "482913"
 NESTED = "the-nested\\refresh-value"
+SESSION_TOKEN = "the-session-token-6"
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
 CLIENT_SECRET = "cs-written-in-the-file-3"
@@ -31,7 +32,7 @@ COOKIE = "the-session-cookie"
 REFUSED_COOKIE = "sid-from-another-domain"
 QUOTED_COOKIE = "the-quoted-cookie"
 FOLDED_COOKIE = "the-second-folded-cookie"
-SECRETS = (PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP),
+SECRETS = (PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP),
            FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE)
 
 _CONFIG = """\
@@ -72,7 +73,7 @@ class _Backend(BaseHTTPRequestHandler):
         answer = {
             "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"id_token": JWT, "issued_at": "2026-12-02T10:00:00Z"}, "code": SHORT_OTP, "user": {"id": 7},
             "seen": BEARER, "renewal": {"value": NESTED}, "echo": QUOTED_COOKIE, "otp": OTP,
-            "items": [{"key": "environment", "value": "production"}],
+            "items": [{"key": "environment", "value": "production"}], "session": {"token": SESSION_TOKEN, "expires_in": 86400},
         }
         self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/',
                                                        f"fold=the-first-folded-cookie; Expires=Wed, 21 Oct 2037 07:28:00 GMT, refold={FOLDED_COOKIE}; Path=/"))
@@ -106,7 +107,7 @@ def _project(tmp_path, port: int) -> None:
             },
             "expected_result": {
                 "expected_status": 200,
-                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal"},
+                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session"},
             },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
@@ -165,3 +166,5 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert "'token_type_hint': 'refresh_token'" in logs
     assert '"key": "environment"' in logs
     assert '"issued_at": "2026-12-02T10:00:00Z"' in logs
+    # An object under a secret-named extract that names its secrets: only those are, the rest stays readable.
+    assert '"expires_in": 86400' in logs
