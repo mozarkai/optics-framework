@@ -51,6 +51,7 @@ from optics_framework.common.logging_config import (
     TextLogFormatter,
     internal_logger,
     initialize_handlers,
+    is_secret_name,
 )
 from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
@@ -1346,9 +1347,12 @@ class LiveController:
 
     def _elements_to_save(self, present: set[str], only: set[str] | None = None) -> Iterator[tuple[str, str]]:
         """Session element rows not in ``present`` (and in ``only`` when given), with secrets redacted."""
+        masked = self.session.elements.secrets
         for name, values in self.session.elements.elements.items():
             if name.strip().lower() not in present and (only is None or name in only):
-                yield from ((name, REDACTED if name in self._secret_names else value) for value in values)
+                # An API call can store a token under a secret name, or one the session already masks.
+                secret = name in self._secret_names or is_secret_name(name)
+                yield from ((name, REDACTED if secret or str(value) in masked else value) for value in values)
 
     # -- Teardown -----------------------------------------------------------------
 

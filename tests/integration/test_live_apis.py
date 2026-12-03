@@ -22,9 +22,12 @@ elements_sources:
 """
 
 
+TOKEN = "the-live-token-9"
+
+
 class _Backend(BaseHTTPRequestHandler):
     def do_GET(self):
-        payload = json.dumps({"order": {"status": "shipped"}}).encode()
+        payload = json.dumps({"order": {"status": "shipped"}, "access_token": TOKEN}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -40,12 +43,13 @@ def controller(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Backend)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     (tmp_path / "config.yaml").write_text(CONFIG)
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nshop_user,asha\n")
     (tmp_path / "api.yaml").write_text(
         "api:\n  collections:\n    shop:\n      name: Shop\n"
         f"      base_url: http://127.0.0.1:{server.server_port}\n"
         "      apis:\n        order:\n          name: Read order\n          endpoint: /orders/1\n"
         "          request:\n            method: GET\n"
-        "          expected_result:\n            extract:\n              order_status: $.order.status\n"
+        "          expected_result:\n            extract:\n              order_status: $.order.status\n              access_token: $.access_token\n"
     )
     try:
         controller = LiveController(str(tmp_path))
@@ -58,6 +62,11 @@ def controller(tmp_path):
         server.server_close()
 
 
-def test_live_calls_a_project_api_and_keeps_its_extract(controller):
+def test_live_calls_a_project_api_and_keeps_its_extract(controller, tmp_path):
     assert controller.run_keyword("invoke_api shop.order").status is ActionStatus.PASS
     assert controller.session.elements.get_first("order_status") == "shipped"
+
+    controller.save("Order ships", "Check Order")
+    saved = "".join(path.read_text() for path in tmp_path.rglob("*.csv"))
+    # /save keeps the recorded step but never writes a token the call returned.
+    assert ("Check Order" in saved, "shipped" in saved, TOKEN in saved) == (True, True, False)
