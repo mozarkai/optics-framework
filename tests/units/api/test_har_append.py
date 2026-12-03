@@ -72,6 +72,50 @@ def test_a_file_that_is_not_a_har_is_replaced(tmp_path):
     assert path.read_bytes() == HAR_HEADER + _entry(1) + HAR_TRAILER
 
 
+@pytest.mark.parametrize(
+    "blanks",
+    [b" " * 5000, b"\n" * 5000, b" \r\n" * 40_000],
+    ids=["5000-spaces", "5000-newlines", "120-KB-mixed"],
+)
+def test_a_long_run_of_trailing_whitespace_keeps_the_earlier_entries(tmp_path, blanks):
+    path = tmp_path / "api_details.har"
+    _har_with_two_entries(path)
+    path.write_bytes(path.read_bytes() + blanks)
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+
+@pytest.mark.parametrize(
+    "reformat",
+    [
+        pytest.param(lambda raw: raw.replace(b"\n]}}", b"]}}"), id="no-newline-before-closing"),
+        pytest.param(lambda raw: json.dumps(json.loads(raw), indent=2).encode(), id="pretty-printed"),
+        pytest.param(lambda raw: json.dumps(json.loads(raw), separators=(",", ":")).encode(), id="minified"),
+    ],
+)
+def test_a_reformatted_but_valid_har_keeps_the_earlier_entries(tmp_path, reformat):
+    path = tmp_path / "api_details.har"
+    _har_with_two_entries(path)
+    path.write_bytes(reformat(path.read_bytes()))
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+
+def test_a_file_cut_off_inside_a_string_holding_the_closing_marker_is_replaced(tmp_path):
+    path = tmp_path / "api_details.har"
+    _har_with_two_entries(path)
+    kept = path.read_bytes().rsplit(b"\n]}}", 1)[0]
+    path.write_bytes(kept + b',\n{"text": "prefix ]}}')  # a crash stopped inside a JSON string
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 3}]
+
+
 def test_a_file_cut_off_inside_an_entry_is_replaced_not_corrupted(tmp_path):
     path = tmp_path / "api_details.har"
     _har_with_two_entries(path)
