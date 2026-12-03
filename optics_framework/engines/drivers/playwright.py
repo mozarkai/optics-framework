@@ -45,7 +45,7 @@ from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, Pl
 _FIELD_SELECTOR = (
     "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button])"
     ":not([type=submit]):not([type=reset]):not([type=image]):not([type=file]),"
-    " textarea, [contenteditable=''], [contenteditable=true], [role=textbox], [role=searchbox]"
+    " textarea, [contenteditable=''], [contenteditable=true], [contenteditable=plaintext-only], [role=textbox], [role=searchbox]"
 )
 _IS_FIELD_JS = "(el, selector) => el.matches(selector)"
 # A WebDriver script is a function body that reads arguments[i]; evaluate() takes an expression.
