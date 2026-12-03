@@ -70,15 +70,6 @@ class OcrProbe:
         self.hit: ScreenHit | None = None
 
     def wait(self, pause: float, left: float) -> bool:
-        try:
-            return self._wait(pause, left)
-        except Exception as e:  # noqa: BLE001 - the probe only helps: a fault in it must never end the web lookup
-            internal_logger.debug(f"Speculative OCR stopped after a fault: {e}")
-            self._reads, self._pending = MAX_READS, None  # from here on, a plain pause
-            time.sleep(pause)
-            return False
-
-    def _wait(self, pause: float, left: float) -> bool:
         if self.hit is not None:
             return True
         if (self._pending is None and self._reads < MAX_READS and time.monotonic() >= self._next_read_at

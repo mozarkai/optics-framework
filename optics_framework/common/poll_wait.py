@@ -22,7 +22,7 @@ def during(waiter: Waiter) -> Iterator[None]:
         _waiter.reset(token)
 
 
-def give_up(interval: float, deadline: float) -> bool:
+def _give_up(interval: float, deadline: float) -> bool:
     """After a poll that missed: True once ``deadline`` (``time.monotonic``) has passed or the waiter found the element;
     otherwise pause and return False. Without a waiter the pause is ``interval``, as before; a waiter's pause stops at
     the deadline."""
@@ -47,7 +47,7 @@ class Looks:
         """After a look that missed: True when the lookup should return nothing."""
         if self._last:
             return True
-        if not give_up(self._interval, self._deadline):
+        if not _give_up(self._interval, self._deadline):
             return False
         if time.monotonic() >= self._deadline:
             return True

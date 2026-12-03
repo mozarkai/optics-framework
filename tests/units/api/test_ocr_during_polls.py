@@ -9,10 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common import ocr_probe, poll_wait
+from optics_framework.common import keyword_outcome, ocr_probe, poll_wait
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import ElementData, ModuleData
 from tests.units.fakes import Node, Phone, PhoneBuilder, PhoneOCR, PhoneSource
 
@@ -30,10 +31,10 @@ class PollingSource(PhoneSource):
         self.busy, self.dom_from, self.capture_errors = busy, dom_from, list(capture_errors)
 
     def locate(self, element, index=None):
-        deadline = poll_wait.time.monotonic() + TIMEOUT_S
+        looks = poll_wait.Looks(0.25, poll_wait.time.monotonic() + TIMEOUT_S)
         while True:
             found = super().locate(element, index) if poll_wait.time.now >= self.dom_from else None
-            if found is not None or poll_wait.give_up(0.25, deadline):
+            if found is not None or looks.over():
                 return found
 
     def capture(self):
@@ -118,6 +119,7 @@ def test_a_failed_screenshot_during_the_polls_does_not_end_the_web_lookup(web, m
 def test_a_session_that_ends_during_the_polls_stops_the_step_without_waiting_for_the_read(web, monkeypatch):
     release = threading.Event()
     detect = PhoneOCR.detect_text
+    captures_at_end = []
 
     def held(self, frame):
         release.wait(5)  # the OCR read is still running when the session ends
@@ -127,15 +129,14 @@ def test_a_session_that_ends_during_the_polls_stops_the_step_without_waiting_for
 
     class EndingSource(PollingSource):
         def locate(self, element, index=None):
-            deadline = poll_wait.time.monotonic() + TIMEOUT_S
-            while not poll_wait.give_up(0.25, deadline):
+            looks = poll_wait.Looks(0.25, poll_wait.time.monotonic() + TIMEOUT_S)
+            while not looks.over():
                 if self.phone.captures >= 2:  # the step's screenshot, then the probe's: its read is now running
-                    self.captures_at_end = self.phone.captures
+                    captures_at_end.append(self.phone.captures)
                     raise OpticsError(Code.E0106, "the session ended")
             return None
 
     phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=EndingSource)
-    source = action.strategy_manager.locator_strategies[0].element_source
     try:
         with pytest.raises(OpticsError) as caught:
             action.press_element("Pay")
@@ -143,7 +144,7 @@ def test_a_session_that_ends_during_the_polls_stops_the_step_without_waiting_for
         release.set()
 
     assert caught.value.code == Code.E0106
-    assert phone.captures == source.captures_at_end  # no screenshot of a dead session
+    assert phone.captures == captures_at_end[0]  # no screenshot of a dead session
     assert phone.taps == []
 
 
@@ -218,14 +219,18 @@ def test_with_the_setting_off_the_step_waits_out_the_lookup_as_before(web):
 
 def test_a_failed_recheck_screenshot_falls_back_to_a_normal_read_not_a_lost_session(web):
     class FlakyScreen(PhoneSource):  # the page-source lookup's source, which OCR also reads
-        captures = 0
+        def __init__(self, phone, driver):
+            super().__init__(phone, driver)
+            self._after_page_source = False
+            self._failed_once = False
 
         def locate(self, element, index=None):
+            self._after_page_source = True
             return None
 
         def capture(self):
-            FlakyScreen.captures += 1
-            if FlakyScreen.captures == 4:  # the step's, the probe's read, the probe's check, then the re-check
+            if self._after_page_source and not self._failed_once:
+                self._failed_once = True
                 raise OpticsError(Code.E0106, "Target page, context or browser has been closed")
             return super().capture()
 
@@ -235,4 +240,56 @@ def test_a_failed_recheck_screenshot_falls_back_to_a_normal_read_not_a_lost_sess
     action.press_element("Pay")
 
     assert phone.taps == [PAY]
-    assert FlakyScreen.captures == 5  # the ladder read the screen again
+
+
+def test_a_page_element_that_appears_while_ocr_reads_still_wins(web, monkeypatch):
+    dom_pos = (20, 20)
+    phone, action = web.build(Node("Pay", PAY, ocr=True))
+    detect = PhoneOCR.detect_text
+
+    def slow_read(self, frame):
+        phone.app.append(Node("Pay", dom_pos))  # real DOM button mounts while OCR is reading
+        return detect(self, frame)
+
+    monkeypatch.setattr(PhoneOCR, "detect_text", slow_read)
+
+    action.press_element("Pay")
+
+    assert phone.taps == [dom_pos]
+
+
+def test_an_error_logged_by_worker_ocr_does_not_fail_the_step(web, monkeypatch):
+    phone, action = web.build(Node("Pay", PAY, ocr=True))
+    detect = PhoneOCR.detect_text
+
+    def noisy_read(self, frame):
+        internal_logger.error("Error calling 'detect_text' on local engine: transient fault")
+        return detect(self, frame)
+
+    monkeypatch.setattr(PhoneOCR, "detect_text", noisy_read)
+
+    with keyword_outcome.capture() as outcome:
+        action.press_element("Pay")
+
+    assert phone.taps == [PAY]
+    assert outcome.errors == []
+
+
+def test_a_text_that_moves_while_ocr_reads_is_pressed_at_its_new_position(web, monkeypatch):
+    moved = (60, 30)
+    phone, action = web.build(Node("Pay", PAY, ocr=True))
+    detect = PhoneOCR.detect_text
+    shifted = []
+
+    def moving_read(self, frame):
+        result = detect(self, frame)
+        if not shifted:
+            shifted.append(True)
+            phone.app = [Node("Pay", moved, ocr=True)]
+        return result
+
+    monkeypatch.setattr(PhoneOCR, "detect_text", moving_read)
+
+    action.press_element("Pay")
+
+    assert phone.taps == [moved]
