@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import poll_wait, utils
+from optics_framework.common import poll_wait, utils, visual_grounding
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
@@ -565,7 +565,7 @@ _SAME_SCREEN_TOLERANCE = 8
 
 
 def _is_vision(strategy: LocatorStrategy) -> bool:
-    return isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy))
+    return isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy, VisualGroundingStrategy))
 
 
 def _run_locate(strategy: LocatorStrategy, element: str, index: int, aoi: tuple | None) -> Any:
@@ -754,22 +754,24 @@ class ScreenshotStrategy:
 
 class StrategyFactory:
     """Factory for creating locator strategies with priority ordering."""
-    def __init__(self, text_detection, image_detection, strategy_manager):
+    def __init__(self, text_detection, image_detection, strategy_manager, llm_provider=None):
         self.text_detection = text_detection
         self.image_detection = image_detection
         self.strategy_manager = strategy_manager
+        self.llm_provider = llm_provider
         self._registry = [
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),
             (ImageDetectionStrategy, "Image", {"image_detection": self.image_detection, "strategy_manager": self.strategy_manager}, 4),
+            (VisualGroundingStrategy, "Visual", {"llm_provider": self.llm_provider, "strategy_manager": self.strategy_manager}, 5),
         ]
 
     def create_strategies(self, element_source: ElementSourceInterface) -> List[LocatorStrategy]:
         strategies = [
             (cls(element_source, **args), priority)
             for cls, etype, args, priority in self._registry
-            if cls.supports(etype, element_source)
+            if cls.supports(etype, element_source) and (etype != "Visual" or self.llm_provider is not None)
         ]
         strategies.sort(key=lambda x: x[1])  # Sort by priority value
         return [strategy for strategy, _ in strategies]
@@ -809,6 +811,7 @@ class StrategyManager:
     def __init__(
         self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
         annotate_assertions: bool = True,
+        llm_provider: Callable[[], Any] | None = None,
     ):
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
@@ -816,7 +819,9 @@ class StrategyManager:
         self.element_source = element_source
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
-        self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
+        self.locator_factory = StrategyFactory(
+            text_detection, image_detection, strategy_manager=self, llm_provider=llm_provider
+        )
         self.screenshot_factory = ScreenshotFactory()
         self.pagesource_factory = PagesourceFactory()
         self.locator_strategies = self._build_locator_strategies()
@@ -959,23 +964,43 @@ class StrategyManager:
         if not text_only:
             effective_element = utils.resolve_locator(effective_element)
         element_type = utils.determine_element_type(element)
+        if element_type == "Visual" and visual_grounding.description_from_locator(element) is None:
+            raise OpticsError(
+                Code.E0205,
+                message="A visual locator needs a description of at most 240 characters, e.g. visual:the blue Pay button.",
+            )
         internal_logger.info(f"Locating element: {element} of type: {element_type}...")
         use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
 
+        yield from self._locate_using_strategies(
+            element, effective_element, text_only, element_type, use_aoi,
+            aoi_x, aoi_y, aoi_width, aoi_height, index,
+        )
+
+    def _locate_using_strategies(
+        self, element: str, effective_element: str, text_only: bool, element_type: str,
+        use_aoi: bool, aoi_x, aoi_y, aoi_width, aoi_height, index: int,
+    ) -> Generator[LocateResult, None, None]:
+        """Run the configured locator ladder and preserve the most useful failure."""
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
         strategies = self._locate_strategies(text_only)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
-        for strategy in strategies:
+        for strategy_index, strategy in enumerate(strategies):
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
                     strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
                 )
-            except Exception as e:
-                raise_if_session_dead(e)
-                last_error, blind = _missed(e, strategy, text_only, last_error, blind)
+            except Exception as error:
+                if self._has_visual_capture_fallback(strategies, strategy_index, strategy, error):
+                    raise_if_session_dead(error)
+                    last_error = error
+                    continue
+                last_error, blind = self._remember_locate_error(
+                    strategy, error, text_only, last_error, blind
+                )
                 continue
             if locate_result:
                 yielded = True
@@ -984,6 +1009,36 @@ class StrategyManager:
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    @staticmethod
+    def _has_visual_capture_fallback(
+        strategies: list[LocatorStrategy], index: int, strategy: LocatorStrategy, error: Exception
+    ) -> bool:
+        """Allow another configured visual source to try after a recoverable screenshot-capture failure."""
+        return (
+            isinstance(strategy, VisualGroundingStrategy)
+            and isinstance(error, OpticsError)
+            and error.code == Code.E0303
+            and any(isinstance(candidate, VisualGroundingStrategy) for candidate in strategies[index + 1:])
+        )
+
+    @staticmethod
+    def _remember_locate_error(
+        strategy: LocatorStrategy,
+        error: Exception,
+        text_only: bool,
+        last_error: Exception | None,
+        blind: Exception | None,
+    ) -> tuple[Exception | None, Exception | None]:
+        """Keep provider errors fatal and retain the source failure that best explains a miss."""
+        raise_if_session_dead(error)
+        if isinstance(strategy, VisualGroundingStrategy):
+            raise error
+        if text_only or not _is_unconfigured_ocr(strategy):
+            last_error = error
+        if _is_blind(error):
+            blind = error
+        return last_error, blind
 
     def _poll_while_reading(
         self, poller: "LocatorStrategy", ocr: "TextDetectionStrategy", element: str, element_type: str, index: int
@@ -1007,7 +1062,12 @@ class StrategyManager:
         _, text_only = utils.parse_text_only_prefix(element)
         element_type = utils.determine_element_type(element)
         able = [s for s in self._locate_strategies(text_only) if s.supports(element_type, s.element_source)]
-        return bool(able) and all(_is_vision(s) for s in able)
+        # Visual grounding is a provider request, not a local screen poll. Repeating it at
+        # the OCR/template cadence would silently resend screenshots and incur hidden cost.
+        return bool(able) and all(
+            _is_vision(strategy) and not isinstance(strategy, VisualGroundingStrategy)
+            for strategy in able
+        )
 
     def _locate_strategies(self, text_only: bool) -> list:
         if not text_only:
@@ -1018,6 +1078,11 @@ class StrategyManager:
         skipped = not text_only and any(
             _is_unconfigured_ocr(s) and s.supports(element_type, s.element_source) for s in self.locator_strategies
         )
+        if element_type == "Visual" and self.locator_factory.llm_provider is None:
+            return (
+                "Visual grounding needs an enabled multimodal llm_models entry; "
+                "only visual: locators send screenshots to it."
+            )
         return OCR_NOT_TRIED_MSG if skipped else None
 
     def assert_presence(self, elements: list, element_type: str, timeout: int = 30, rule: str = 'any'):
@@ -1028,9 +1093,25 @@ class StrategyManager:
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
         return self._assert(elements, element_type, timeout, rule, method_name="assert_elements_visible")
 
+    def _validate_visual_assertions(self, elements: list[str]) -> None:
+        """Reject malformed visual descriptions and missing providers before polling."""
+        if any(visual_grounding.description_from_locator(element) is None for element in elements):
+            raise OpticsError(
+                Code.E0205,
+                message="A visual locator needs a description of at most 240 characters, e.g. visual:the blue Pay button.",
+            )
+        if self.locator_factory.llm_provider is None:
+            raise NoLocatorSource(
+                Code.E0501,
+                message="No multimodal visual-grounding provider is configured.",
+                hint="Enable a multimodal llm_models entry; only visual: locators send screenshots to it.",
+            )
+
     def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
         self.require_screen()
+        if element_type == "Visual":
+            self._validate_visual_assertions(elements)
         rule = checked_rule(rule)
         execution_logger.info(
             f"Asserting ({method_name}) elements: {elements} with rule: {rule} and timeout: {timeout}s")
@@ -1127,12 +1208,15 @@ class StrategyManager:
         if state.frame is None:
             started, timestamp = time.monotonic(), utils.get_timestamp()
             try:
-                frame = self._vision_frame()
+                visual_required = any(isinstance(strategy, VisualGroundingStrategy) for strategy in state.strategies)
+                frame = self._vision_frame(required_visual=visual_required)
             except OpticsError as e:
                 # A camera that sees nothing ends the wait only when no other lookup is left to pass it.
                 if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
                     raise
                 state.last_exception, frame = e, None
+            if frame is None and visual_required:
+                raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG)
             if frame is None or _same_screen(frame, state.checked_frame):
                 state.vision_due = False
                 if frame is not None:
@@ -1142,11 +1226,11 @@ class StrategyManager:
             state.last_vision, state.frame_ts = started, timestamp
         return state.frame
 
-    def _vision_frame(self) -> np.ndarray | None:
+    def _vision_frame(self, required_visual: bool = False) -> np.ndarray | None:
         try:
             return self.capture_screenshot()
         except OpticsError as e:
-            if e.code == Code.E0106 or _is_blind(e):
+            if e.code == Code.E0106 or _is_blind(e) or required_visual:
                 raise
             return None
 
@@ -1158,6 +1242,8 @@ class StrategyManager:
         except Exception as e:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
+            if isinstance(strategy, VisualGroundingStrategy):
+                raise
             state.last_exception = e
             state.strategies.remove(strategy)
             return None
@@ -1436,3 +1522,78 @@ def _still_shown(ocr: "TextDetectionStrategy", hit: ScreenHit) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return region_unchanged(hit.frame, frame, hit.box)
+
+
+class VisualGroundingStrategy(LocatorStrategy):
+    """Locate an explicitly described visual target with the configured multimodal LLM."""
+
+    def __init__(self, element_source: ElementSourceInterface, llm_provider, strategy_manager):
+        self._element_source = element_source
+        self.llm_provider = llm_provider
+        self.strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type == "Visual" and LocatorStrategy._is_method_implemented(element_source, "capture")
+
+    def can_assert(self, element: str) -> bool:
+        return visual_grounding.description_from_locator(element) is not None
+
+    def _find_geometry(self, frame: np.ndarray, element: str):
+        """Return the validated center and box in this frame, or None when the model abstains."""
+        description = visual_grounding.description_from_locator(element)
+        if not description:
+            raise OpticsError(
+                Code.E0205,
+                message="A visual locator needs a description, e.g. visual:the blue Pay button.",
+            )
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            return None
+
+        llm = self.llm_provider()
+        configured = getattr(llm, "instances", None)
+        if llm is None or (configured is not None and not configured):
+            raise OpticsError(
+                Code.E0501,
+                message="Visual grounding needs an enabled multimodal llm_models engine in config.yaml.",
+            )
+
+        response = llm.generate_json(
+            visual_grounding.build_visual_prompt(description),
+            response_schema=visual_grounding.VISUAL_GROUNDING_RESPONSE_SCHEMA,
+            images=[utils.encode_numpy_to_png_bytes(frame)],
+            system=visual_grounding.VISUAL_GROUNDING_SYSTEM,
+        )
+        match = visual_grounding.select_visual_match(response)
+        return visual_grounding.match_box_to_pixels(match, frame.shape) if match else None
+
+    def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
+        if index != 0:
+            return None
+        frame = screen_of(self.element_source)
+        geometry = self._find_geometry(frame, element)
+        if geometry is None:
+            return None
+        center, bbox = geometry
+        annotated = utils.annotate(frame.copy(), [bbox])
+        window_center = utils.screenshot_point_to_window(self.element_source, frame, center)
+        return LocateValueWithFrame(window_center, annotated)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        if frame is None:
+            return [False for _ in elements], None
+        hits: list[bool] = []
+        boxes = []
+        for element in elements:
+            geometry = self._find_geometry(frame, element)
+            hits.append(geometry is not None)
+            if geometry is not None:
+                boxes.append(geometry[1])
+        annotated = utils.annotate(frame.copy(), boxes) if boxes else None
+        return hits, annotated

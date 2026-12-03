@@ -328,3 +328,8 @@ optics serve                               # FastAPI server exposing keyword end
 optics live [folder]                       # interactive REPL/TUI: run keywords (or NL) against a live target
 optics mcp [--transport http]              # MCP server exposing keywords as tools/resources (needs [mcp] extra)
 ```
+
+
+## Natural-language visual grounding
+
+The explicit `visual:<description>` locator is opt-in and uses the configured multimodal `llm_models` provider to ground one target in a screenshot. `VisualGroundingStrategy` reuses the existing screenshot capture and screenshot-to-window coordinate conversion path; `common.visual_grounding` owns its strict JSON response schema, prompt, and local bounding-box validation. Ordinary locator paths do not invoke this provider. The model returns `found=false` with `bbox=null` when the target is absent, occluded, or ambiguous; malformed, non-finite, out-of-bounds, and degenerate boxes fail with E0801. A not-found result never reaches generic AI self-heal, and provider, configuration, or screenshot-capture failures are errors rather than evidence that an element is absent. The model never performs actions, and a model's found/not-found decision is not an accuracy guarantee.

@@ -295,7 +295,8 @@ class ActionKeyword:
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
+            self.element_source, self.text_detection, self.image_detection,
+            llm_provider=builder.get_llm if getattr(getattr(builder, "config", None), "llm_config", None) else None,
         )
         session_config = builder.session_config
         self._config = session_config
@@ -347,6 +348,10 @@ class ActionKeyword:
         original element-not-found error and the param-fallback ladder continues. The one exception
         is a popup that ends the step or run: that error ends the heal and is raised as it is.
         """
+        # Visual grounding is intentionally not followed by the generic recovery agent:
+        # a missing or ambiguous visual target must fail closed, not trigger a different action.
+        if isinstance(element, str) and utils.determine_element_type(element) == "Visual":
+            return False
         if not self._ai_self_heal_ready(screenshot_np):
             return False
         try:
@@ -559,6 +564,14 @@ class ActionKeyword:
             try:
                 return itertools.chain([next(results)], results), screenshot_np
             except OpticsError as miss:
+                # Provider/configuration failures are not locate misses; keep their original
+                # code (e.g. E0501/E0801) instead of wrapping them as ElementNotFound.
+                if (
+                    isinstance(element, str)
+                    and utils.determine_element_type(element) == "Visual"
+                    and miss.code not in (Code.E0201, Code.E0205)
+                ):
+                    raise
                 if not self._look_again(miss, element, deadline):
                     return _missed(miss), screenshot_np
 
@@ -650,6 +663,14 @@ class ActionKeyword:
             except StopIteration:
                 break
             except OpticsError as e:
+                # A later visual source can fail after an earlier candidate's action failed. Do not
+                # hide provider/configuration errors behind that earlier action failure.
+                if (
+                    isinstance(element, str)
+                    and utils.determine_element_type(element) == "Visual"
+                    and e.code not in (Code.E0201, Code.E0205)
+                ):
+                    raise
                 # No strategy found it: leave self-heal a chance and keep this error as the cause.
                 internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
                 locate_error = e
