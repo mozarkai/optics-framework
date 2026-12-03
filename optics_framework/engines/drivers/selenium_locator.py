@@ -79,11 +79,13 @@ def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
         return []
     value = utils.without_prefix(element, "text=")
     literal = utils.xpath_literal(value)
-    exact = (By.XPATH, f"{_RENDERED}[normalize-space(text())={literal}]")
+    # A string function given text() reads only the first text node (the whitespace before an icon, or the words
+    # before an inline child), so each text node is tested on its own.
+    exact = (By.XPATH, f"{_RENDERED}[text()[normalize-space(.)={literal}]]")
     if strict:
         return [exact]
     return [
-        exact, (By.XPATH, f"{_RENDERED}[contains(text(), {literal})]"),
+        exact, (By.XPATH, f"{_RENDERED}[text()[contains(., {literal})]]"),
         (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value), (By.TAG_NAME, value),
         (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.CSS_SELECTOR, value), (By.XPATH, value),
     ]
