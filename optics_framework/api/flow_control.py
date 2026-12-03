@@ -1385,11 +1385,9 @@ class FlowControl:
             raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
 
     def _remember_secrets(self, values: set[str], min_length: int) -> None:
-        """Mask each value in later logs, also as Python, JSON and a URL write it."""
+        """Mask each value in later logs."""
         elements = self._get_or_create_session_elements()
-        for value in values:
-            if len(value) >= min_length:
-                elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1], requests.utils.requote_uri(value)})
+        elements.secrets.update(value for value in values if len(value) >= min_length)
         use_secrets(elements.secrets)
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response, elapsed_ms):
