@@ -1218,6 +1218,13 @@ async def _execute_in(session: Session, session_id: str, request: ExecuteRequest
                 )
 
 
+def _publish_template(session: Session, name: str, path: str, raw: bytes) -> None:
+    payload = {"data": base64.b64encode(raw).decode("ascii")}
+    _write_bytes_to_path(path, raw)
+    session.inline_templates[name] = path
+    session.template_payloads[name] = payload
+
+
 @app.post(
     "/v1/sessions/{session_id}/templates",
     responses={
@@ -1242,9 +1249,8 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-        await _finish_before_release(asyncio.to_thread(_write_bytes_to_path, path, raw))
-        session.inline_templates[body.name] = path
-        session.template_payloads[body.name] = {"data": base64.b64encode(raw).decode("ascii")}
+        async with session.template_lock:
+            await _finish_before_release(asyncio.to_thread(_publish_template, session, body.name, path, raw))
     return {"name": body.name, "status": STATUS_OK}
 
 

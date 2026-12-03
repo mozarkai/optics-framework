@@ -186,6 +186,7 @@ class Session:
         self.workspace_hash: str | None = None
         self.incarnation: str | None = None
         self.keyword_lock = asyncio.Lock()
+        self.template_lock = asyncio.Lock()
 
 
 class SessionParts(NamedTuple):

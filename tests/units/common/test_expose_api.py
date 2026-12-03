@@ -137,6 +137,51 @@ def _png(value: int) -> bytes:
     return cv2.imencode(".png", np.full((2, 2, 3), value, np.uint8))[1].tobytes()
 
 
+@pytest.mark.asyncio
+async def test_overlapping_uploads_publish_the_same_bytes_for_live_use_and_handoff(session, monkeypatch):
+    first, second = _png(0), _png(255)
+    written, release = threading.Event(), threading.Event()
+    write = expose_api._write_bytes_to_path
+
+    def pause_first(path, raw):
+        write(path, raw)
+        if raw == first:
+            written.set()
+            if not release.wait(5):
+                raise TimeoutError("the first upload was never released")
+
+    monkeypatch.setattr(expose_api, "_write_bytes_to_path", pause_first)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=expose_api.app), base_url="http://testserver") as client:
+        path = f"/v1/sessions/{session.session_id}/templates"
+
+        def upload(raw):
+            return asyncio.create_task(client.post(path, json={"name": "button", "image_base64": base64.b64encode(raw).decode()}))
+
+        uploading = upload(first)
+        try:
+            assert await asyncio.to_thread(written.wait, 5)
+            replacing = upload(second)
+            await asyncio.wait([replacing], timeout=0.2)
+        finally:
+            release.set()
+        for response in await asyncio.gather(uploading, replacing):
+            response.raise_for_status()
+        live = pathlib.Path(session.inline_templates["button"])
+        assert live.read_bytes() == base64.b64decode(session.template_payloads["button"]["data"]) == second
+
+        written.clear()
+        release.clear()
+        abandoned = upload(first)
+        try:
+            assert await asyncio.to_thread(written.wait, 5)
+            abandoned.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await abandoned
+        assert live.read_bytes() == base64.b64decode(session.template_payloads["button"]["data"]) == first
+
+
 @pytest.mark.parametrize(("first", "second"), [("Pay Now!", "Pay Now?"), ("login button", "login_button"), ("_logo", "logo")])
 def test_two_uploaded_templates_whose_names_sanitize_alike_keep_their_own_images(client, session, first, second):
     for name, value in ((first, 0), (second, 255)):
