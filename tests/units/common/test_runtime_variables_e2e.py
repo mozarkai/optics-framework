@@ -206,14 +206,15 @@ def test_a_dry_run_counts_names_that_evaluate_and_read_data_define(run, tmp_path
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
-def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner):
+@pytest.mark.parametrize("prefix", ["", "element="])
+def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner, prefix):
     device._last_heal_info = {"summary": "previous run", "suggested_steps": []}
     device.heals["#title"] = {
         "summary": "AI self-heal recovered 'press_element' after 2 steps",
-        "suggested_steps": [{"keyword": "scroll", "params": ["down"]}, {"keyword": "press_element", "params": ["#title"]}],
+        "suggested_steps": [{"keyword": "scroll", "params": ["down"]}, {"keyword": "press_element", "params": [prefix + "#title"]}],
     }
     run({"M": [("Get Text", "${title_label}", "store_as=title"),
-               ("Press Element", "${title_label}"),
+               ("Press Element", prefix + "${title_label}"),
                ("Enter Text", "#search", "${title}")]}, {"TC": ["M"]}, runner=runner)
 
     assert device.calls[-1] == ("enter_text", "#search", "Backpack")
@@ -223,7 +224,7 @@ def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, de
         ("Get Text", "PASS", None), ("Press Element", "PASS", "true"), ("Enter Text", "PASS", None)]
     assert healed.find("heal").get("summary") == "AI self-heal recovered 'press_element' after 2 steps"
     assert [(s.get("keyword"), [a.text for a in s.iter("arg")]) for s in healed.iter("step")] == [
-        ("scroll", ["down"]), ("press_element", ["${title_label}"])]
+        ("scroll", ["down"]), ("press_element", [prefix + "${title_label}"])]
 
 
 

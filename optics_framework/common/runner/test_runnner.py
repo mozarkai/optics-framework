@@ -52,7 +52,7 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import bind_params, split_params_by_signature, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
@@ -102,26 +102,29 @@ class Runner:
         return {}
 
     def _run_step(
-        self, name: str, params: list[str], method: Callable, candidates: list[list[Any]], store_as: str | None,
+        self, name: str, method: Callable, candidates: list[list[Any]], store_as: str | None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Run a batch keyword and collect its stored values and recovery steps for the report."""
+        names = test_context.element_names.get({})
         pop_heal(self.keyword_map)
         try:
             stored = run_step(name, method, candidates, self.elements, store_as)
         finally:
             heal = pop_heal(self.keyword_map)
-        return stored, heal_extra(heal, self._steps_with_refs(heal, params)) if heal else {}
+        return stored, heal_extra(heal, self._steps_with_refs(heal, names)) if heal else {}
 
-    def _steps_with_refs(self, heal: dict[str, Any], params: list[str]) -> list[dict[str, Any]]:
-        """The heal's steps with each value of the keyword's ``${name}`` params written back as ``${name}``."""
+    def _steps_with_refs(self, heal: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:
+        """Restore suite element references in positional and named arguments of the suggested steps."""
         refs = {}
-        for name in filter(None, map(utils.whole_var_name, params)):
-            for value in self.elements.get_element(name) or []:
-                refs.setdefault(utils.without_prefix(value, SENSITIVE_PREFIX), f"${{{name}}}")
-        return [
-            {**step, "params": [refs.get(param, param) for param in step.get("params", [])]}
-            for step in heal.get("suggested_steps", [])
-        ]
+        for value, name in names.items():
+            refs.setdefault(utils.without_prefix(value, SENSITIVE_PREFIX), f"${{{name}}}")
+        steps = []
+        for step in heal.get("suggested_steps", []):
+            params = step.get("params", [])
+            _, named = split_params_by_signature(self.keyword_map.get(step["keyword"]), params)
+            named_refs = {f"{key}={value}": f"{key}={refs[value]}" for key, value in named.items() if value in refs}
+            steps.append({**step, "params": [refs.get(p, named_refs.get(p, p)) for p in params]})
+        return steps
 
     def execute_test_case(self, test_case: str) -> Optional[TestCaseResult]:
         """Empty implementation to satisfy the interface contract.
@@ -209,7 +212,7 @@ class SetupGuard:
 
 
 def run_step(name: str, method: Callable, candidates: list[list[Any]], elements: ElementData, store_as: str | None) -> dict[str, str]:
-    def attempt(combo: list[Any]) -> dict[str, str]:
+    def attempt(combo: fallback.Combo) -> dict[str, str]:
         positional, keywords = step_arguments(method, combo, elements)
         bind_params(name, method, positional, keywords)
         return utils.call_and_store(elements, method, positional, keywords, store_as)[1]
@@ -630,7 +633,7 @@ class TestRunner(Runner):
     ):
         try:
             with keyword_outcome.capture() as outcome:
-                stored, healed = self._run_step(keyword_node.name, keyword_node.params, method, param_candidates, store_as)
+                stored, healed = self._run_step(keyword_node.name, method, param_candidates, store_as)
         except Exception as exc:
             await self._handle_keyword_failure(
                 keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, outcome.lookup_s,
@@ -1280,7 +1283,7 @@ class PytestRunner(Runner):
         param_candidates = self._build_param_candidates_pytest(method, params, keyword_id, keyword, module_id)
         try:
             return self._try_execute_with_fallback_pytest(
-                method, param_candidates, keyword, params, keyword_id, module_id, store_as
+                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as
             )
         finally:
             for popup in self.popup_run.drain():
@@ -1346,10 +1349,10 @@ class PytestRunner(Runner):
             failure = error
         self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
 
-    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, params, keyword_id, module_id, store_as):
+    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id, store_as=None):
         try:
             with keyword_outcome.capture() as outcome:
-                stored, healed = self._run_step(keyword, params, method, param_candidates, store_as)
+                stored, healed = self._run_step(keyword, method, param_candidates, store_as)
         except Exception as exc:
             failure = exc
             lookups = outcome.lookup_s
