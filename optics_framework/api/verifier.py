@@ -1,4 +1,5 @@
 import time
+from decimal import Decimal
 from collections.abc import Sequence
 from typing import Callable, Optional, Any, List, Tuple
 
@@ -31,11 +32,15 @@ def _is_miss(error: OpticsError) -> bool:
 def timeout_seconds(value: Any, name: str = "timeout") -> int:
     """``value`` as whole seconds; E0403 unless it is a whole number from 0 to ``MAX_TIMEOUT_SECONDS``."""
     try:
-        number = float(value) if isinstance(value, str) else value
-        seconds = int(number)
-        if isinstance(number, float) and seconds != number:
-            seconds = None
-    except (TypeError, ValueError, OverflowError):
+        if isinstance(value, str):
+            number = Decimal(value)
+            whole = number == number.to_integral_value() and abs(number) <= MAX_TIMEOUT_SECONDS
+            seconds = int(number) if whole else None
+        else:
+            seconds = int(value)
+            if isinstance(value, float) and seconds != value:
+                seconds = None
+    except (TypeError, ValueError, ArithmeticError):
         seconds = None
     if seconds is None or not 0 <= seconds <= MAX_TIMEOUT_SECONDS:
         try:

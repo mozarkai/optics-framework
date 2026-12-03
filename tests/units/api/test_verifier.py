@@ -35,7 +35,7 @@ def expect_failure(check, code, message):
 
 class TestTimeoutParameter:
     @pytest.mark.parametrize("timeout", [
-        "2.5", "abc", "-1", "86401", 2.5, float("inf"), float("nan"), pytest.param(10**5000, id="a huge integer"),
+        "2.5", "abc", "-1", "86401", "2.0000000000000001", "86400.000000000001", "1e999999999", "sNaN", 2.5, float("inf"), float("nan"), pytest.param(10**5000, id="a huge integer"),
     ])
     @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility", "validate_element", "validate_screen"])
     def test_a_timeout_that_is_not_whole_seconds_is_refused(self, verifier, check, timeout):
