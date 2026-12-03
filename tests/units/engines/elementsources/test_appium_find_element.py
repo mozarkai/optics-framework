@@ -78,6 +78,7 @@ def test_an_xpath_index_past_the_last_match_is_not_found_by_any_appium_source(mo
     find = source_on(monkeypatch, *ROWS)
     strategies = StrategyManager(InstanceFallback([find, AppiumPageSource(driver=find.driver)]), None, None)
     assert next(strategies.locate(ROW, index=2)).value.rect["y"] == 120
+    matches = strategies.locate(ROW, index=3)
     with pytest.raises(OpticsError) as caught:
-        list(strategies.locate(ROW, index=3))
+        next(matches)
     assert caught.value.code == Code.E0201
