@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from playwright.async_api import Error as PlaywrightError
 
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
 from optics_framework.engines.drivers.playwright import Playwright
 
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
@@ -103,7 +103,7 @@ def find(
     warn_if_ambiguous: bool = False,
 ) -> Any | None:
     """The ``index``-th (visible) match of ``element`` on the page in front, or ``None`` after ``timeout_s``."""
-    deadline = time.monotonic() + timeout_s
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         page = driver.page
         try:
@@ -119,9 +119,8 @@ def find(
             if warn_if_ambiguous:
                 utils.warn_if_ambiguous(element, count, index)
             return match
-        if time.monotonic() >= deadline:
+        if looks.over():
             return None
-        time.sleep(_POLL_INTERVAL_S)
 
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
