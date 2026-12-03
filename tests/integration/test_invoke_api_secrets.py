@@ -118,7 +118,7 @@ def _project(tmp_path, port: int) -> None:
     (tmp_path / "modules").mkdir()
     (tmp_path / "config.yaml").write_text(_CONFIG)
     (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"demo": collection, "gone": gone}}}))
-    (tmp_path / "elements.csv").write_text(f"Element_Name,Element_ID\napi_password,{PASSWORD}\nuser_token,{USER_TOKEN}\n")
+    (tmp_path / "elements.csv").write_text(f"Element_Name,Element_ID\napi_password,{PASSWORD}\nuser_token,{USER_TOKEN}\n", encoding="utf-8")
     (tmp_path / "modules" / "modules.csv").write_text(
         "module_name,module_step,param_1,param_2\n"
         "Sign In,Invoke API,demo.login,store_as=login_response\n"
