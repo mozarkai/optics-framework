@@ -277,6 +277,11 @@ class ApiDefinition(BaseModel):
     request: RequestDefinition
     expected_result: Optional[ExpectedResultDefinition] = None
 
+    @property
+    def extract_names(self) -> list[str]:
+        """The names a call stores from the response."""
+        return list(self.expected_result.extract) if self.expected_result and self.expected_result.extract else []
+
 
 class ApiCollection(BaseModel):
     name: str

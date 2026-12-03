@@ -243,36 +243,50 @@ def resolve_scalar_param(session: Any, param: str) -> str:
     return str(value[0])
 
 
-def checked_in_dry_run(
-    param: str, check: Callable[[Any, Any], Iterable[str]], unknown: Optional[Callable[[Any], Iterable[str]]] = None,
-) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """A dry run calls ``check(instance, value)`` with the value bound to ``param``; what it raises fails the step, and it returns the names the step defines.
+def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
-    When only the run defines that value, ``unknown(instance)`` gives the names the step may define instead.
+    What it raises fails the step; it returns the names the step defines.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        func._dry_run_check = (param, check, unknown)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        func._dry_run_defines = (param, defines)  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
 
 
-def dry_run_check(method: Any, params: List[Any], elements: Any) -> Callable[[], Iterable[str]]:
-    """The keyword's ``checked_in_dry_run`` check on the value its params hold before the step defines its own names."""
-    param, check, unknown = getattr(method, "_dry_run_check", (None, None, None))
-    signature = readable_signature(method) if check is not None else None
+def dry_run_placeholder(name: str) -> str:
+    """What a dry run stores for a name only the run gives a value."""
+    return f"<{name}>"
+
+
+def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
+    """Whether ``value`` holds the placeholder a dry run stored for a name, so only the run knows it."""
+    return any(
+        dry_run_placeholder(name) in value and values[:1] == [dry_run_placeholder(name)] for name, values in elements.elements.items()
+    )
+
+
+def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData) -> str | None:
+    """The value of the param a keyword checks in a dry run, read before the step defines its own names.
+
+    ``None`` when the keyword checks nothing, or only the run knows the value: it holds a dry run's placeholder.
+    """
+    param, _ = getattr(method, "_dry_run_defines", (None, None))
+    signature = readable_signature(method) if param is not None else None
+    if signature is None:
+        return None
     try:
         positional, keywords = step_arguments(method, params, elements)
-        value = signature.bind(*positional, **keywords).arguments.get(param) if signature is not None else None
-    except (OpticsError, TypeError):
-        # The step fails on these params anyway, after it defines its names.
-        return lambda: ()
-    if value is None:
-        return lambda: ()
-    if _dry_run_placeholder(value, elements):
-        return (lambda: unknown(method.__self__)) if unknown is not None else (lambda: ())
-    return lambda: check(method.__self__, value)
+        value = signature.bind(*positional, **keywords).arguments.get(param)
+    except TypeError:
+        # Params the keyword cannot take fail the step's own check, after it defines its names.
+        return None
+    if not isinstance(value, str) or holds_dry_run_placeholder(value, elements):
+        return None
+    return value
 
 
-def _dry_run_placeholder(value: Any, elements: Any) -> bool:
-    """A dry run stores ``<name>`` for a name only the run defines (``store_as``, ``Evaluate``), so a value holding one is unknown."""
-    return isinstance(value, str) and any((elements.get_element(name) or [None])[0] == f"<{name}>" for name in re.findall(r"<([^<>]+)>", value))
+def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
+    """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
+    _, defines = getattr(method, "_dry_run_defines", (None, None))
+    return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
