@@ -20,6 +20,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
+from optics_framework.common.image_decode import image_size
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.models import (
@@ -273,6 +274,7 @@ def _materialize_inline_templates(
             raw = base64.b64decode(b64_value, validate=True)
         except Exception as exc:
             raise OpticsError(Code.E0304, message=f"Invalid template payload for '{name}': {exc}") from exc
+        image_size(raw)
         total_bytes += len(raw)
         if total_bytes > MAX_INLINE_TEMPLATE_BYTES:
             raise OpticsError(
@@ -285,8 +287,8 @@ def _materialize_inline_templates(
     return restored
 
 
-def _reregister_element_secrets(elements: ElementData) -> None:
-    """Restore ``ElementData.secrets`` markers after deserializing a SessionState."""
+def reregister_element_secrets(elements: ElementData) -> None:
+    """Restore ``ElementData.secrets`` markers after deserializing a SessionState or loading CSV elements."""
     for name, values in elements.elements.items():
         for value in values:
             register_marked_secret(value)
@@ -457,7 +459,7 @@ class InMemorySessionStore(SessionStore):
                 )
                 self._states[state.session_id] = reserved
                 return reserved.model_copy(deep=True), True, False
-            if _is_held_by_other(existing, instance_id, now):
+            if _is_held_by_other(existing, instance_id, now) or _is_sticky_active_foreign(existing, instance_id):
                 return existing.model_copy(deep=True), False, True
             existing.lease_generation += 1
             existing.owner_instance_id = instance_id
@@ -492,7 +494,11 @@ class InMemorySessionStore(SessionStore):
             return saved.model_copy(deep=True)
 
     def begin_stop(
-        self, session_id: str, instance_id: str, expected_generation: Optional[int]
+        self,
+        session_id: str,
+        instance_id: str,
+        expected_generation: Optional[int],
+        ttl: float = DEFAULT_LEASE_TTL_S,
     ) -> Tuple[bool, Optional[int]]:
         with self._lock:
             now = time.time()
@@ -505,7 +511,7 @@ class InMemorySessionStore(SessionStore):
                 return False, None
             existing.lease_generation += 1
             existing.owner_instance_id = instance_id
-            existing.lease_expires_at = now + DEFAULT_LEASE_TTL_S
+            existing.lease_expires_at = now + ttl
             existing.updated_at = now
             return True, existing.lease_generation
 
@@ -526,7 +532,7 @@ class InMemorySessionStore(SessionStore):
         with self._lock:
             now = time.time()
             state = self._states.get(session_id)
-            if state is None or state.status == SessionStatus.TERMINATED:
+            if state is None or state.status in (SessionStatus.TERMINATED, SessionStatus.CREATING):
                 return False
             if state.owner_instance_id != instance_id:
                 return False
@@ -649,18 +655,23 @@ def _cleanup_built_runtime(
     raise_on_error: bool = False,
 ) -> None:
     """Close or detach local drivers and element sources on runtime teardown or failed init."""
+    target_driver = driver
+    if target_driver is None and optics is not None:
+        instances = getattr(optics, "_instances", None)
+        if isinstance(instances, dict):
+            target_driver = instances.get("driver")
     first_error: Optional[Exception] = None
-    for drv in getattr(driver, "instances", [driver] if driver else []):
+    for drv in getattr(target_driver, "instances", [target_driver] if target_driver else []):
         err = _cleanup_single_driver(drv, detach_only=detach_only, raise_on_error=raise_on_error)
         if err is not None and first_error is None:
             first_error = err
+    if first_error is not None:
+        raise first_error
     if optics is not None:
         try:
             optics.close_element_sources()
         except Exception as e:
             internal_logger.warning("Failed to close the element sources: %s", e)
-    if first_error is not None:
-        raise first_error
 
 
 @dataclass
@@ -678,6 +689,8 @@ class SessionRuntime:
     inline_templates: Dict[str, str] = field(default_factory=dict)
     template_resolver: Optional[SessionTemplateResolver] = None
     workspace_needs_initial_frame: bool = False
+    imported_existed: bool = False
+    inflight_keyword_task: Optional["asyncio.Future[Any]"] = None
     state_lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -711,7 +724,7 @@ class Session:
                 self.state.apis = apis
                 self.state.error_definitions = error_definitions
             elif self.state.elements is not None:
-                _reregister_element_secrets(self.state.elements)
+                reregister_element_secrets(self.state.elements)
             materialized_templates = (
                 _materialize_inline_templates(self.state.inline_templates, session_dir)
                 if self.state.inline_templates
@@ -930,6 +943,7 @@ class SessionManager(SessionHandler):
         self.sessions: Dict[str, Session] = {}
         self._busy_counts: Dict[str, int] = {}
         self._busy_owners: Dict[str, Session] = {}
+        self._busy_timers: Dict[str, threading.Timer] = {}
         self._busy_lock = threading.Lock()
         self._id_locks_guard = threading.Lock()
         self._id_locks: Dict[str, Tuple[threading.RLock, int]] = {}
@@ -1000,12 +1014,57 @@ class SessionManager(SessionHandler):
                     return self.sessions.get(session_id)
                 self._busy_counts.pop(session_id, None)
                 self._busy_owners.pop(session_id, None)
+                self._cancel_lease_heartbeat(session_id)
                 self.sessions.pop(session_id, None)
             self._teardown_local_runtime(session, detach_only=True)
         current = self.store.get_state(session_id)
-        if current is None or current.status == SessionStatus.TERMINATED:
+        if current is None or current.status in (SessionStatus.TERMINATED, SessionStatus.DETACHED):
+            return None
+        if current.owner_instance_id == self.instance_id:
             return None
         raise SessionOwnedElsewhere(session_id, current.owner_instance_id)
+
+    def _cancel_lease_heartbeat(self, session_id: str) -> None:
+        timer = self._busy_timers.pop(session_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _schedule_lease_heartbeat(self, session_id: str, session: Session) -> None:
+        self._cancel_lease_heartbeat(session_id)
+        if self.lease_ttl_s <= 0:
+            return
+        interval = max(0.05, min(self.lease_ttl_s / 3.0, 30.0))
+        timer = threading.Timer(interval, self._renew_busy_lease_tick, args=(session_id, session))
+        timer.daemon = True
+        self._busy_timers[session_id] = timer
+        timer.start()
+
+    def _renew_busy_lease_tick(self, session_id: str, session: Session) -> None:
+        with self._busy_lock:
+            if (
+                self.sessions.get(session_id) is not session
+                or self._busy_owners.get(session_id) is not session
+                or self._busy_counts.get(session_id, 0) <= 0
+            ):
+                self._busy_timers.pop(session_id, None)
+                return
+        try:
+            renewed = self.store.renew_lease(session_id, self.instance_id, self.lease_ttl_s)
+        except Exception as exc:
+            internal_logger.debug("Busy lease renewal failed for %s: %s", session_id, exc)
+            renewed = False
+        with self._busy_lock:
+            if (
+                self.sessions.get(session_id) is not session
+                or self._busy_owners.get(session_id) is not session
+                or self._busy_counts.get(session_id, 0) <= 0
+            ):
+                self._busy_timers.pop(session_id, None)
+                return
+            if renewed:
+                self._schedule_lease_heartbeat(session_id, session)
+            else:
+                self._busy_timers.pop(session_id, None)
 
     @staticmethod
     def _state_lock_for(session: Session):
@@ -1044,6 +1103,19 @@ class SessionManager(SessionHandler):
             return self._invalidate_local_session(session_id, cached)
         return cached
 
+    def is_session_owned_locally(self, session_id: str, session: Session) -> bool:
+        """Verify ``session`` is still active locally and renew its store lease; invalidate on loss."""
+        with self._session_transition(session_id):
+            if self.sessions.get(session_id) is not session:
+                return False
+            if self.store.renew_lease(session_id, self.instance_id, self.lease_ttl_s):
+                return True
+        try:
+            self._invalidate_local_session(session_id, session)
+        except SessionOwnedElsewhere:
+            return False
+        return False
+
     def _raise_claim_refusal(self, session_id: str, claimed: SessionState) -> None:
         if _is_sticky_active_foreign(claimed, self.instance_id):
             expired = claimed.lease_expires_at is None or claimed.lease_expires_at <= time.time()
@@ -1059,10 +1131,6 @@ class SessionManager(SessionHandler):
 
     def get_or_rehydrate(self, session_id: str, *, strict: bool = True) -> Optional[Session]:
         """Return the local session or reconstruct and reattach it from ``SessionStore``."""
-        cached = self._get_live_cached_session(session_id)
-        if cached is not None:
-            return cached
-
         with self._session_transition(session_id):
             cached = self._get_live_cached_session(session_id)
             if cached is not None:
@@ -1106,9 +1174,12 @@ class SessionManager(SessionHandler):
         if not hasattr(session, "refresh_state"):
             return None
         saved = self._save_owned_state(session, include_templates=include_templates)
-        self.store.renew_lease(session_id, self.instance_id, self.lease_ttl_s)
+        if not self.store.renew_lease(session_id, self.instance_id, self.lease_ttl_s):
+            return saved.model_copy(deep=True)
         refreshed = self.store.get_state(session_id) or saved
-        session.state.lease_expires_at = refreshed.lease_expires_at
+        with self._state_lock_for(session):
+            if refreshed.owner_instance_id == self.instance_id:
+                session.state.lease_expires_at = refreshed.lease_expires_at
         return refreshed.model_copy(deep=True)
 
     def _write_busy_state(self, session: Session, busy: bool) -> None:
@@ -1148,9 +1219,12 @@ class SessionManager(SessionHandler):
                 if count <= 1:
                     self._busy_counts.pop(session_id, None)
                     self._busy_owners.pop(session_id, None)
+                    self._cancel_lease_heartbeat(session_id)
                 else:
                     self._busy_counts[session_id] = count - 1
                 raise
+            if self._busy_counts.get(session_id) == 1:
+                self._schedule_lease_heartbeat(session_id, current)
 
     def release_busy(self, session_id: str, session: Optional[Session] = None) -> None:
         """Decrement the active work count for ``session_id`` and clear busy when idle."""
@@ -1165,6 +1239,7 @@ class SessionManager(SessionHandler):
                 return
             self._busy_counts.pop(session_id, None)
             self._busy_owners.pop(session_id, None)
+            self._cancel_lease_heartbeat(session_id)
             if current is None:
                 return
             try:
@@ -1196,7 +1271,13 @@ class SessionManager(SessionHandler):
             except OpticsError:
                 pass
 
-    def create_session_from_state(self, state: SessionState, *, strict: bool = True) -> str:
+    def create_session_from_state(
+        self,
+        state: SessionState,
+        *,
+        strict: bool = True,
+        templates: Optional[TemplateData] = None,
+    ) -> str:
         """Reconstruct a session on this instance from an exported ``SessionState``."""
         sid = state.session_id
         with self._session_transition(sid):
@@ -1207,7 +1288,7 @@ class SessionManager(SessionHandler):
                 )
             reserved, ok, existed = self.store.reserve_session(state, self.instance_id, self.lease_ttl_s)
             if not ok:
-                raise SessionOwnedElsewhere(sid, reserved.owner_instance_id)
+                self._raise_claim_refusal(sid, reserved)
 
             imported = state.model_copy(deep=True)
             imported.owner_instance_id = self.instance_id
@@ -1215,7 +1296,8 @@ class SessionManager(SessionHandler):
             imported.lease_generation = reserved.lease_generation
             session: Optional[Session] = None
             try:
-                session = Session.from_state(imported, strict=strict)
+                session = Session.from_state(imported, strict=strict, templates=templates)
+                session.runtime.imported_existed = existed
                 session.state.status = SessionStatus.ACTIVE
                 session.state.busy = False
                 self._save_owned_state(session, include_templates=False)
@@ -1259,10 +1341,12 @@ class SessionManager(SessionHandler):
                 )
             return SessionStatus.TERMINATED
         if not binding.reattach_handle:
-            raise SessionConflictError(
-                Code.E0105,
-                message=f"Session '{session_id}' has no live backend reattach handle to migrate.",
-            )
+            if require_migratable:
+                raise SessionConflictError(
+                    Code.E0105,
+                    message=f"Session '{session_id}' has no live backend reattach handle to migrate.",
+                )
+            return SessionStatus.DETACHED
         return SessionStatus.DETACHED
 
     def detach_session(self, session_id: str, *, require_migratable: bool = False) -> SessionState:
@@ -1271,11 +1355,6 @@ class SessionManager(SessionHandler):
             session = self.get_or_rehydrate(session_id)
             if session is None:
                 raise OpticsError(Code.E0702, message=_SESSION_NOT_FOUND)
-            initial_state = session.refresh_state(include_templates=True, strict_binding=True)
-            self._detached_status_for_state(
-                session_id, initial_state, require_migratable=require_migratable
-            )
-
             with self._busy_lock:
                 if self._busy_counts.get(session_id, 0) > 0 or session.state.busy:
                     raise SessionConflictError(
@@ -1284,31 +1363,34 @@ class SessionManager(SessionHandler):
                     )
                 if self.sessions.get(session_id) is not session:
                     raise OpticsError(Code.E0702, message=_SESSION_NOT_FOUND)
-                self._busy_counts.pop(session_id, None)
-                self._busy_owners.pop(session_id, None)
-                self.sessions.pop(session_id, None)
 
-            try:
+            with self._state_lock_for(session):
+                if session.state.busy:
+                    raise SessionConflictError(
+                        Code.E0701,
+                        message=f"Session '{session_id}' is busy and cannot be migrated while running.",
+                    )
                 state = session.refresh_state(include_templates=True, strict_binding=True)
                 target_status = self._detached_status_for_state(
                     session_id, state, require_migratable=require_migratable
                 )
-            except BaseException:
-                with self._busy_lock:
-                    if session_id not in self.sessions:
-                        self.sessions[session_id] = session
-                raise
+                state.busy = False
+                state.status = target_status
+                state.updated_at = time.time()
+                saved = self.store.save_fenced(
+                    state,
+                    self.instance_id,
+                    state.lease_generation,
+                    detach=True,
+                )
+
+            with self._busy_lock:
+                self._busy_counts.pop(session_id, None)
+                self._busy_owners.pop(session_id, None)
+                self._cancel_lease_heartbeat(session_id)
+                self.sessions.pop(session_id, None)
 
             self._teardown_local_runtime(session, detach_only=True)
-            state.busy = False
-            state.status = target_status
-            state.updated_at = time.time()
-            saved = self.store.save_fenced(
-                state,
-                self.instance_id,
-                state.lease_generation,
-                detach=True,
-            )
             return saved.model_copy(deep=True)
 
     def prepare_stop_or_cleanup_dead(
@@ -1316,14 +1398,14 @@ class SessionManager(SessionHandler):
     ) -> Tuple[Optional[Session], bool]:
         """Prepare a session for stop, returning ``(session, existed)`` and deleting confirmed-dead detached records."""
         with self._session_transition(session_id):
-            local = self.get_session(session_id)
+            local = self._get_live_cached_session(session_id)
             if local is not None:
                 return local, True
             claimed, ok = self.store.claim_session(session_id, self.instance_id, self.lease_ttl_s)
             if claimed is None or claimed.status == SessionStatus.CREATING:
                 return None, False
             if not ok:
-                raise SessionOwnedElsewhere(session_id, claimed.owner_instance_id)
+                self._raise_claim_refusal(session_id, claimed)
             session: Optional[Session] = None
             try:
                 session = Session.from_state(claimed, strict=True)
@@ -1348,7 +1430,7 @@ class SessionManager(SessionHandler):
     def release_unstarted_session(
         self, session_id: str, expected_session: Optional[Session] = None
     ) -> None:
-        """Drop a locally imported session from cache and store without terminating its backend."""
+        """Drop a locally imported session from cache without terminating its backend."""
         with self._session_transition(session_id):
             with self._busy_lock:
                 current = self.sessions.get(session_id)
@@ -1356,21 +1438,29 @@ class SessionManager(SessionHandler):
                     return
                 self._busy_counts.pop(session_id, None)
                 self._busy_owners.pop(session_id, None)
+                self._cancel_lease_heartbeat(session_id)
                 self.sessions.pop(session_id, None)
             expected_generation: Optional[int] = None
+            existed = False
             if current is not None:
                 expected_generation = current.state.lease_generation
+                existed = bool(getattr(getattr(current, "runtime", None), "imported_existed", False))
                 self._teardown_local_runtime(current, detach_only=True)
             else:
                 _release(session_id, None)
-            self.store.delete_if_owner(
-                session_id, self.instance_id, expected_generation=expected_generation
-            )
+            if existed:
+                self.store.release_lease(
+                    session_id, self.instance_id, expected_generation=expected_generation
+                )
+            else:
+                self.store.delete_if_owner(
+                    session_id, self.instance_id, expected_generation=expected_generation
+                )
 
     def _terminate_owned_session(self, session_id: str, session: Session) -> None:
         expected_gen = session.state.lease_generation if hasattr(session, "state") else None
         owned, stop_gen = (
-            self.store.begin_stop(session_id, self.instance_id, expected_gen)
+            self.store.begin_stop(session_id, self.instance_id, expected_gen, ttl=self.lease_ttl_s)
             if expected_gen is not None
             else (True, None)
         )
@@ -1406,16 +1496,35 @@ class SessionManager(SessionHandler):
                     )
                 self._busy_counts.pop(session_id, None)
                 self._busy_owners.pop(session_id, None)
+                self._cancel_lease_heartbeat(session_id)
                 session: Session | None = self.sessions.pop(session_id, None)
             if session is not None:
                 self._terminate_owned_session(session_id, session)
             else:
+                stored = self.store.get_state(session_id)
+                if (
+                    stored is not None
+                    and stored.status == SessionStatus.DETACHED
+                    and stored.driver_binding is not None
+                    and stored.driver_binding.migratable
+                    and stored.driver_binding.reattach_handle
+                ):
+                    prepared, _ = self.prepare_stop_or_cleanup_dead(
+                        session_id, _is_confirmed_dead_error
+                    )
+                    if prepared is not None:
+                        with self._busy_lock:
+                            self.sessions.pop(session_id, None)
+                        self._terminate_owned_session(session_id, prepared)
+                    return
                 _release(session_id, None)
                 self.store.delete_if_owner(session_id, self.instance_id)
 
     def terminate_all(self) -> None:
         """Terminate every local session; one session failing to close does not spare the rest."""
-        for session_id in list(self.sessions):
+        with self._busy_lock:
+            session_ids = list(self.sessions)
+        for session_id in session_ids:
             try:
                 self.terminate_session(session_id)
             except Exception as e:

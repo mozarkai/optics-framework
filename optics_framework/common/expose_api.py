@@ -14,6 +14,7 @@ import uuid
 import warnings
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
+from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Header, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
@@ -21,8 +22,11 @@ from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import (
     MAX_INLINE_TEMPLATE_BYTES,
     Session,
+    SessionConflictError,
     SessionManager,
+    SessionOwnedElsewhere,
     create_session_store,
+    reregister_element_secrets,
     safe_template_filename,
 )
 from optics_framework.common.models import ApiData, DriverBinding, ElementData, ModuleData, SessionState, parse_popup_rules
@@ -31,7 +35,9 @@ from optics_framework.common.execution import (
     ExecutionParams,
 )
 from optics_framework.common.logging_config import (
+    MIN_SECRET_LENGTH,
     internal_logger,
+    is_secret_name,
     mask_secret_values,
     mask_secrets,
     reconfigure_logging,
@@ -611,11 +617,11 @@ def _invoke_sync_state(
     session_id: str,
     include_templates: bool,
     expected_session: Optional[Session],
-) -> None:
+) -> Any:
     try:
-        sync(session_id, include_templates=include_templates, expected_session=expected_session)
+        return sync(session_id, include_templates=include_templates, expected_session=expected_session)
     except TypeError:
-        sync(session_id, include_templates=include_templates)
+        return sync(session_id, include_templates=include_templates)
 
 
 async def _sync_session_state(
@@ -623,11 +629,12 @@ async def _sync_session_state(
     *,
     include_templates: bool = False,
     expected_session: Optional[Session] = None,
-) -> None:
+) -> Any:
     """Persist mutable session updates to the store when the session is managed locally."""
     sync = getattr(session_manager, "sync_state", None)
     if callable(sync):
-        await asyncio.to_thread(_invoke_sync_state, sync, session_id, include_templates, expected_session)
+        return await asyncio.to_thread(_invoke_sync_state, sync, session_id, include_templates, expected_session)
+    return None
 
 
 def _invoke_busy_op(fn: Callable[..., Any], session_id: str, session: Optional[Session]) -> None:
@@ -699,20 +706,39 @@ def _caller_authorized_for_secrets(session_token: Optional[str], state: SessionS
     return hmac.compare_digest(presented, expected)
 
 
+def _redact_url_for_export(url: str) -> str:
+    """Strip userinfo, path, and query tokens from URLs on unauthenticated export."""
+    masked = mask_secrets(url)
+    try:
+        parts = urlsplit(masked)
+    except ValueError:
+        return _REDACTED_MARKER
+    if parts.scheme and parts.hostname:
+        return redact_url(masked)
+    path_only = parts.path
+    if parts.query:
+        keys = [part.split("=", 1)[0] for part in parts.query.split("&") if part]
+        redacted_query = "&".join(f"{k}={_REDACTED_MARKER}" for k in keys)
+        return f"{path_only}?{redacted_query}"
+    return path_only
+
+
 def _redact_capabilities(caps: Dict[str, Any]) -> Dict[str, Any]:
     redacted = redact_secret_values(caps)
     headers = redacted.get("headers")
     if isinstance(headers, dict):
         redacted["headers"] = dict.fromkeys(headers, _REDACTED_MARKER)
+    if "storage_state" in redacted:
+        redacted["storage_state"] = _REDACTED_MARKER
     return mask_secret_values(redacted)
 
 
 def _redact_driver_binding(binding: DriverBinding) -> DriverBinding:
     copied = binding.model_copy(deep=True)
     if copied.endpoint:
-        copied.endpoint = mask_secrets(copied.endpoint)
-    if copied.reattach_handle and "://" in copied.reattach_handle:
-        copied.reattach_handle = mask_secrets(copied.reattach_handle)
+        copied.endpoint = _redact_url_for_export(copied.endpoint)
+    if copied.reattach_handle:
+        copied.reattach_handle = _REDACTED_MARKER
     copied.capabilities = _redact_capabilities(copied.capabilities)
     return copied
 
@@ -722,7 +748,7 @@ def _redact_source_cfg(cfg: Any) -> Any:
         return cfg
     cfg_copy = redact_secret_values(cfg)
     if isinstance(cfg_copy.get(KEY_URL), str):
-        cfg_copy[KEY_URL] = mask_secrets(cfg_copy[KEY_URL])
+        cfg_copy[KEY_URL] = _redact_url_for_export(cfg_copy[KEY_URL])
     if isinstance(cfg_copy.get(KEY_CAPABILITIES), dict):
         cfg_copy[KEY_CAPABILITIES] = _redact_capabilities(cfg_copy[KEY_CAPABILITIES])
     return cfg_copy
@@ -739,7 +765,7 @@ def _redact_source_list(entries: Any) -> Any:
 
 def _redact_api_definition_request(definition: Any) -> None:
     if isinstance(getattr(definition, "endpoint", None), str):
-        definition.endpoint = mask_secrets(definition.endpoint)
+        definition.endpoint = _redact_url_for_export(definition.endpoint)
     req = getattr(definition, "request", None)
     if req is None:
         return
@@ -757,7 +783,7 @@ def _redact_api_data(apis: Any) -> None:
         return
     for collection in collections.values():
         if isinstance(getattr(collection, "base_url", None), str):
-            collection.base_url = mask_secrets(collection.base_url)
+            collection.base_url = _redact_url_for_export(collection.base_url)
         if isinstance(getattr(collection, "global_headers", None), dict):
             collection.global_headers = dict.fromkeys(collection.global_headers, _REDACTED_MARKER)
         for definition in getattr(collection, "apis", {}).values():
@@ -771,6 +797,8 @@ def _mask_with_known_tokens(value: Any, known_tokens: Any) -> Any:
         return {k: _mask_with_known_tokens(v, known_tokens) for k, v in value.items()}
     if isinstance(value, list):
         return [_mask_with_known_tokens(item, known_tokens) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_mask_with_known_tokens(item, known_tokens) for item in value)
     return value
 
 
@@ -787,28 +815,78 @@ def _sanitize_exported_state(state: SessionState, authorized: bool) -> SessionSt
         if field_name in cfg:
             cfg[field_name] = _redact_source_list(cfg[field_name])
     exported.config = mask_secret_values(cfg)
+    known_tokens: set[str] = set()
     if exported.elements is not None:
         known_tokens = set(exported.elements.secrets)
+        for k, vals in exported.elements.elements.items():
+            if is_secret_name(k):
+                for val in vals:
+                    if isinstance(val, str) and len(val) >= MIN_SECRET_LENGTH:
+                        known_tokens.add(val)
         exported.elements.elements = {
-            k: mask_secret_values(_mask_with_known_tokens(v, known_tokens))
+            k: (
+                [_REDACTED_MARKER for _ in v]
+                if is_secret_name(k)
+                else mask_secret_values(_mask_with_known_tokens(v, known_tokens))
+            )
             for k, v in exported.elements.elements.items()
         }
         exported.elements.secrets = set()
+    if exported.modules is not None:
+        exported.modules.modules = {
+            mod_name: [
+                (step_kw, mask_secret_values(_mask_with_known_tokens(step_params, known_tokens)))
+                for step_kw, step_params in steps
+            ]
+            for mod_name, steps in exported.modules.modules.items()
+        }
+    if exported.error_definitions is not None:
+        exported.error_definitions.errors = mask_secret_values(
+            _mask_with_known_tokens(exported.error_definitions.errors, known_tokens)
+        )
+    exported.metadata = mask_secret_values(_mask_with_known_tokens(exported.metadata, known_tokens))
     if exported.apis is not None:
         _redact_api_data(exported.apis)
     return exported
 
 
-def _validate_single_source_entry(name: str, cfg: Any) -> None:
+_ALLOWED_IMPORTED_LLM_CAPABILITY_KEYS = frozenset(
+    {"model", "temperature", "max_tokens", "timeout_s", "response_format"}
+)
+
+
+def _validate_imported_llm_entry(name: str, cfg: Any) -> None:
+    if not isinstance(cfg, dict):
+        raise OpticsError(Code.E0501, f"{name}: imported dependency config must be a mapping.")
+    if cfg.get(KEY_URL):
+        raise OpticsError(
+            Code.E0501,
+            f"{name}: custom LLM endpoint url is not permitted in remote imports.",
+        )
+    raw_caps = cfg.get(KEY_CAPABILITIES)
+    if raw_caps is not None and not isinstance(raw_caps, dict):
+        raise OpticsError(Code.E0501, f"{name}: capabilities must be a mapping.")
+    if isinstance(raw_caps, dict):
+        disallowed = sorted(set(raw_caps) - _ALLOWED_IMPORTED_LLM_CAPABILITY_KEYS)
+        if disallowed:
+            raise OpticsError(
+                Code.E0501,
+                f"{name}: imported llm_models capabilities may not set {', '.join(disallowed)}.",
+            )
+
+
+def _validate_single_source_entry(name: str, cfg: Any, *, is_llm: bool = False) -> None:
     if not isinstance(cfg, dict):
         raise OpticsError(Code.E0501, f"{name}: imported dependency config must be a mapping.")
     raw_caps = cfg.get(KEY_CAPABILITIES)
     if raw_caps is not None and not isinstance(raw_caps, dict):
         raise OpticsError(Code.E0501, f"{name}: capabilities must be a mapping.")
+    if is_llm and not server_reads_allowed:
+        _validate_imported_llm_entry(name, cfg)
     _refuse_server_side_reads(name, cfg.get(KEY_URL), raw_caps or {}, bool(cfg.get(KEY_ENABLED, True)))
 
 
-def _validate_source_entries(entries: Any) -> None:
+def _validate_source_entries(entries: Any, *, is_llm: bool = False) -> None:
     if not isinstance(entries, list):
         return
     for entry in entries:
@@ -817,7 +895,7 @@ def _validate_source_entries(entries: Any) -> None:
         if len(entry) > 1:
             raise OpticsError(Code.E0501, "Imported source entries must contain at most one dependency per item.")
         for name, cfg in entry.items():
-            _validate_single_source_entry(name, cfg)
+            _validate_single_source_entry(name, cfg, is_llm=is_llm)
 
 
 _FORBIDDEN_IMPORT_PATH_FIELDS = (
@@ -838,8 +916,9 @@ def _validate_imported_state(state: SessionState) -> SessionState:
         raise OpticsError(Code.E0501, "Imported session state config must be a mapping.")
     if state.config.get("project_path") and not server_reads_allowed:
         raise OpticsError(Code.E0501, "project_path names a server folder; upload templates instead")
-    for field_name in (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, "llm_models"):
+    for field_name in (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION):
         _validate_source_entries(state.config.get(field_name))
+    _validate_source_entries(state.config.get("llm_models"), is_llm=True)
     if state.driver_binding is not None:
         _refuse_server_side_reads(
             state.driver_binding.driver_type,
@@ -861,6 +940,7 @@ def _validate_imported_state(state: SessionState) -> SessionState:
             sanitized.config.pop(path_field, None)
         sanitized.config["remote_caller"] = True
         sanitized.config["save_captures"] = False
+        sanitized.config["file_log"] = False
         sanitized.config["log_level"] = LOG_LEVEL_DEBUG
     return sanitized
 
@@ -911,19 +991,23 @@ async def create_session(config: SessionConfig):
         )
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
-        session_id = await asyncio.to_thread(
-            session_manager.create_session,
-            session_config,
-            test_cases=None,
-            modules=modules,
-            elements=elements,
-            apis=apis,
-            templates=templates,
-        )
-        created_session = session_manager.get_session(session_id)
-        session_token = _issue_session_token(created_session) if created_session is not None else None
+        session_id: Optional[str] = None
+        session_token: Optional[str] = None
         launch: Optional[asyncio.Future] = None
         try:
+            session_id = await _await_shielded(
+                asyncio.to_thread(
+                    session_manager.create_session,
+                    session_config,
+                    test_cases=None,
+                    modules=modules,
+                    elements=elements,
+                    apis=apis,
+                    templates=templates,
+                )
+            )
+            created_session = session_manager.get_session(session_id)
+            session_token = _issue_session_token(created_session) if created_session is not None else None
             reconfigure_logging(session_config)
             internal_logger.info(
                 "Created session %s with sources: %s",
@@ -941,7 +1025,8 @@ async def create_session(config: SessionConfig):
             await _sync_session_state(session_id)
         except BaseException:
             # The caller never gets this id, so nothing else can end the session.
-            await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
+            if session_id is not None:
+                await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
             raise
         return SessionResponse(
             session_id=session_id,
@@ -1003,13 +1088,19 @@ class _NamedParamsContext(NamedTuple):
     param_is_list: Dict[str, bool]
 
 
-def _keyword_execution_params(session_id: str, keyword: str, param_list: List[str]) -> ExecutionParams:
+def _keyword_execution_params(
+    session_id: str,
+    keyword: str,
+    param_list: List[str],
+    request_template_overrides: Optional[Dict[str, str]] = None,
+) -> ExecutionParams:
     """Build ExecutionParams for a single keyword run."""
     return ExecutionParams(
         session_id=session_id,
         mode=MODE_KEYWORD,
         keyword=keyword,
         params=param_list,
+        request_template_overrides=request_template_overrides,
         runner_type=RUNNER_TYPE_KEYWORD,
         output=OutputMode.NONE,
     )
@@ -1100,11 +1191,14 @@ async def _try_combos_named(
     session_id: str,
     keyword: str,
     ctx: _NamedParamsContext,
+    request_template_overrides: Optional[Dict[str, str]] = None,
 ) -> Any:
     """Try the named-param combos in order; return the first success."""
     async def attempt(combo: tuple) -> Any:
         args = _combo_to_positional_named(combo, ctx)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, args))
+        return await engine.execute(
+            _keyword_execution_params(session_id, keyword, args, request_template_overrides)
+        )
 
     return await fallback.run_async(ctx.normalized_param_lists, attempt, f"keyword '{keyword}'")
 
@@ -1114,10 +1208,13 @@ async def _try_combos_positional(
     session_id: str,
     keyword: str,
     normalized_param_lists: List[List[str]],
+    request_template_overrides: Optional[Dict[str, str]] = None,
 ) -> Any:
     """Try the positional combos in order; return the first success."""
     async def attempt(combo: tuple) -> Any:
-        return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
+        return await engine.execute(
+            _keyword_execution_params(session_id, keyword, list(combo), request_template_overrides)
+        )
 
     return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
 
@@ -1142,24 +1239,30 @@ async def _execute_keyword_with_fallback(
     keyword: str,
     params: List[str | List[str]] | Dict[str, str | List[str]],
     method: Callable[..., Any],
+    request_template_overrides: Optional[Dict[str, str]] = None,
 ) -> Any:
     """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
     if isinstance(params, dict):
         ctx = _build_named_param_context(method, params)
         if ctx.normalized_param_lists:
-            return await _try_combos_named(engine, session_id, keyword, ctx)
+            return await _try_combos_named(
+                engine, session_id, keyword, ctx, request_template_overrides
+            )
         params = []
     fallback.check_arity(method, len(params), keyword)
-    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params))
+    return await _try_combos_positional(
+        engine, session_id, keyword, _build_positional_normalized(params), request_template_overrides
+    )
 
 
 async def _setup_request_template_overrides(
-    session: Session, template_images: Optional[Dict[str, str]]
-) -> List[str]:
-    """Write template images to a temp dir and update session.request_template_overrides. Returns temp dirs for cleanup."""
+    template_images: Optional[Dict[str, str]],
+) -> Tuple[Dict[str, str], List[str]]:
+    """Write template images to a request temp dir and return ``(overrides_map, temp_dirs)``."""
     if not template_images:
-        return []
+        return {}, []
     temp_dir = tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
+    overrides: Dict[str, str] = {}
     for name, b64_value in template_images.items():
         try:
             safe_stem = safe_template_filename(name)
@@ -1172,9 +1275,13 @@ async def _setup_request_template_overrides(
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
         path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
-        await asyncio.to_thread(_write_bytes_to_path, path, raw)
-        session.request_template_overrides[name] = path
-    return [temp_dir]
+        try:
+            await asyncio.to_thread(_write_bytes_to_path, path, raw)
+        except BaseException:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise
+        overrides[name] = path
+    return overrides, [temp_dir]
 
 
 async def _handle_execution_failure(
@@ -1211,6 +1318,30 @@ async def _sync_session_after_keyword(
         )
 
 
+def _schedule_deferred_keyword_cleanup(
+    session_id: str,
+    session: Session,
+    request_temp_dirs: List[str],
+    inflight: "asyncio.Future[Any]",
+) -> None:
+    """Keep busy held and request templates intact until a cancelled worker thread finishes."""
+    async def _finish() -> None:
+        try:
+            await asyncio.shield(inflight)
+        except BaseException:
+            pass
+        try:
+            await _sync_session_after_keyword(session_id, session, execution_failed=True)
+        except BaseException:
+            pass
+        try:
+            await _release_busy(session_id, session)
+        finally:
+            _cleanup_temp_dirs(request_temp_dirs)
+
+    asyncio.ensure_future(_finish())
+
+
 async def _execute_keyword_for_session(
     session_id: str,
     session: Session,
@@ -1223,14 +1354,14 @@ async def _execute_keyword_for_session(
 
     engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
-    request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
+    request_overrides, request_temp_dirs = await _setup_request_template_overrides(request.template_images)
     try:
         await _acquire_busy(session_id, session)
     except OpticsError as e:
-        _clear_request_templates(session, request_temp_dirs)
+        _cleanup_temp_dirs(request_temp_dirs)
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    except asyncio.CancelledError:
-        _clear_request_templates(session, request_temp_dirs)
+    except BaseException:
+        _cleanup_temp_dirs(request_temp_dirs)
         raise
 
     execution_failed = False
@@ -1252,7 +1383,7 @@ async def _execute_keyword_for_session(
         _reject_server_env_read(keyword_slug, request.params)
 
         result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
+            engine, session_id, request.keyword, request.params, method, request_overrides
         )
 
         await session.event_queue.put(ExecutionEvent(
@@ -1271,11 +1402,18 @@ async def _execute_keyword_for_session(
         execution_failed = True
         await _handle_execution_failure(e, session, execution_id, request.keyword)
     finally:
-        try:
-            await _release_busy(session_id, session)
-            await _sync_session_after_keyword(session_id, session, execution_failed)
-        finally:
-            _clear_request_templates(session, request_temp_dirs)
+        runtime = getattr(session, "runtime", None)
+        inflight = getattr(runtime, "inflight_keyword_task", None) if runtime is not None else None
+        if inflight is not None and not inflight.done():
+            _schedule_deferred_keyword_cleanup(session_id, session, request_temp_dirs, inflight)
+        else:
+            try:
+                await _sync_session_after_keyword(session_id, session, execution_failed)
+            finally:
+                try:
+                    await _release_busy(session_id, session)
+                finally:
+                    _cleanup_temp_dirs(request_temp_dirs)
 
 
 @app.post(
@@ -1297,8 +1435,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     return await _execute_keyword_for_session(session_id, session, request)
 
 
-def _clear_request_templates(session: Session, request_temp_dirs: list[str]) -> None:
-    session.request_template_overrides.clear()
+def _cleanup_temp_dirs(request_temp_dirs: list[str]) -> None:
     for dir_path in request_temp_dirs:
         try:
             shutil.rmtree(dir_path, ignore_errors=True)
@@ -1332,12 +1469,12 @@ class _TemplateLockEntry:
         self.waiters = 0
 
 
-_TEMPLATE_UPLOAD_LOCKS: Dict[Tuple[str, str], _TemplateLockEntry] = {}
+_TEMPLATE_UPLOAD_LOCKS: Dict[str, _TemplateLockEntry] = {}
 
 
 @asynccontextmanager
-async def _template_upload_lock(session_id: str, name: str):
-    key = (session_id, name)
+async def _template_upload_lock(session_id: str):
+    key = session_id
     entry = _TEMPLATE_UPLOAD_LOCKS.get(key)
     if entry is None:
         entry = _TemplateLockEntry()
@@ -1362,22 +1499,33 @@ def _restore_template_mapping(
     prev_path: Optional[str],
     new_path: str,
 ) -> None:
-    if prev_had and prev_path is not None:
-        session.inline_templates[name] = prev_path
-    else:
-        session.inline_templates.pop(name, None)
+    lock = SessionManager._state_lock_for(session)
+    with lock:
+        if prev_had and prev_path is not None:
+            session.inline_templates[name] = prev_path
+        else:
+            session.inline_templates.pop(name, None)
     _remove_file_quietly(new_path)
 
 
 async def _commit_uploaded_template(session_id: str, session: Session, name: str, path: str) -> None:
-    prev_had = name in session.inline_templates
-    prev_path = session.inline_templates.get(name)
-    session.inline_templates[name] = path
-    sync_task = asyncio.ensure_future(_sync_session_state(session_id, include_templates=True))
+    lock = SessionManager._state_lock_for(session)
+    with lock:
+        prev_had = name in session.inline_templates
+        prev_path = session.inline_templates.get(name)
+        session.inline_templates[name] = path
+    sync_task = asyncio.ensure_future(
+        _sync_session_state(session_id, include_templates=True, expected_session=session)
+    )
     try:
         await _await_shielded(sync_task)
     except asyncio.CancelledError:
-        if sync_task.done() and not sync_task.cancelled() and sync_task.exception() is None:
+        if (
+            sync_task.done()
+            and not sync_task.cancelled()
+            and sync_task.exception() is None
+            and session_manager.get_session(session_id) is session
+        ):
             if prev_had and prev_path != path:
                 _remove_file_quietly(prev_path)
         else:
@@ -1389,6 +1537,9 @@ async def _commit_uploaded_template(session_id: str, session: Session, name: str
     except Exception:
         _restore_template_mapping(session, name, prev_had, prev_path, path)
         raise
+    if session_manager.get_session(session_id) is not session:
+        _restore_template_mapping(session, name, prev_had, prev_path, path)
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     if prev_had and prev_path != path:
         _remove_file_quietly(prev_path)
 
@@ -1396,12 +1547,17 @@ async def _commit_uploaded_template(session_id: str, session: Session, name: str
 async def _stage_and_commit_template(
     session_id: str, session: Session, name: str, raw: bytes
 ) -> None:
-    projected = _inline_template_bytes(session.inline_templates, exclude_name=name) + len(raw)
+    if session_manager.get_session(session_id) is not session:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    with SessionManager._state_lock_for(session):
+        projected = _inline_template_bytes(session.inline_templates, exclude_name=name) + len(raw)
     if projected > MAX_INLINE_TEMPLATE_BYTES:
         raise HTTPException(
             status_code=422,
             detail=f"Inline templates exceed the {MAX_INLINE_TEMPLATE_BYTES} byte limit.",
         )
+    if session_manager.get_session(session_id) is not session:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     os.makedirs(session._session_dir, exist_ok=True)
     path = os.path.join(session._session_dir, f"{uuid.uuid4().hex}{TEMPLATE_EXT_PNG}")
     try:
@@ -1439,7 +1595,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     try:
-        async with _template_upload_lock(session_id, body.name):
+        async with _template_upload_lock(session_id):
             await _stage_and_commit_template(session_id, session, body.name, raw)
     finally:
         await _release_busy(session_id, session)
@@ -1471,7 +1627,40 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
         elements = elements_from_rows(_request_rows(elements_csv, "elements_csv"))
     except (csv.Error, ValueError, KeyError, TypeError) as e:
         raise OpticsError(Code.E0501, message="The modules or elements CSV could not be read", cause=e) from e
-    return (ModuleData(modules=modules) if modules else None), ElementData(elements=elements)
+    element_data = ElementData(elements=elements)
+    reregister_element_secrets(element_data)
+    return (ModuleData(modules=modules) if modules else None), element_data
+
+
+@asynccontextmanager
+async def _busy_session_guard(session_id: str, session: Session):
+    try:
+        await _acquire_busy(session_id, session)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    try:
+        yield
+    finally:
+        await _release_busy(session_id, session)
+
+
+async def _sync_owned_or_raise(
+    session_id: str, session: Session, rollback: Callable[[], None]
+) -> None:
+    try:
+        synced = await _sync_session_state(session_id, expected_session=session)
+    except OpticsError as e:
+        with SessionManager._state_lock_for(session):
+            rollback()
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    except BaseException:
+        with SessionManager._state_lock_for(session):
+            rollback()
+        raise
+    if synced is None and getattr(session_manager, "get_session", lambda _sid: session)(session_id) is not session:
+        with SessionManager._state_lock_for(session):
+            rollback()
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
 
 
 @app.put(
@@ -1479,6 +1668,7 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
     responses={
         400: {"description": "Modules or elements that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": "Session ownership conflict"},
     },
 )
 async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
@@ -1491,12 +1681,22 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
         modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    session.modules = modules
-    if isinstance(session.elements, ElementData):
-        session.elements.elements.update(elements.elements)
-    elif elements.elements:
-        session.elements = elements
-    await _sync_session_state(session_id)
+    async with _busy_session_guard(session_id, session):
+        with SessionManager._state_lock_for(session):
+            prev_modules = session.modules
+            prev_elements = session.elements.model_copy(deep=True) if isinstance(session.elements, ElementData) else session.elements
+            session.modules = modules
+            if isinstance(session.elements, ElementData):
+                session.elements.elements.update(elements.elements)
+                reregister_element_secrets(session.elements)
+            elif elements.elements:
+                session.elements = elements
+
+        def _rollback_modules() -> None:
+            session.modules = prev_modules
+            session.elements = prev_elements
+
+        await _sync_owned_or_raise(session_id, session, _rollback_modules)
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
@@ -1505,6 +1705,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     responses={
         400: {"description": "A rule list that cannot be read (E0501)"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": "Session ownership conflict"},
     },
 )
 async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
@@ -1514,11 +1715,19 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     """
     session = await _require_session(session_id)
     try:
-        session.config.popup_rules = parse_popup_rules(body.popup_rules)
+        parsed_rules = parse_popup_rules(body.popup_rules)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    await _sync_session_state(session_id)
-    return {"popup_rules": len(session.config.popup_rules)}
+    async with _busy_session_guard(session_id, session):
+        with SessionManager._state_lock_for(session):
+            prev_rules = list(session.config.popup_rules)
+            session.config.popup_rules = parsed_rules
+
+        def _rollback_rules() -> None:
+            session.config.popup_rules = prev_rules
+
+        await _sync_owned_or_raise(session_id, session, _rollback_rules)
+    return {"popup_rules": len(parsed_rules)}
 
 
 @app.put(
@@ -1535,14 +1744,16 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
     session = await _require_session(session_id)
-    driver = session.driver.active_instance if session.driver else None
-    update = getattr(driver, "update_appium_settings", None)
-    if update is None:
-        raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
-    try:
-        await asyncio.to_thread(update, body.settings)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
+    async with _busy_session_guard(session_id, session):
+        async with session.keyword_lock:
+            driver = session.driver.active_instance if session.driver else None
+            update = getattr(driver, "update_appium_settings", None)
+            if update is None:
+                raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
+            try:
+                await asyncio.to_thread(update, body.settings)
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
 
 
@@ -1552,6 +1763,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     responses={
         400: {"description": "Invalid API data format"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": "Session ownership conflict"},
     },
 )
 async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(...)]):
@@ -1568,8 +1780,15 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
             status_code=400,
             detail=f"{MSG_INVALID_API_DATA} {e}",
         ) from e
-    session.apis = api_data
-    await _sync_session_state(session_id)
+    async with _busy_session_guard(session_id, session):
+        with SessionManager._state_lock_for(session):
+            prev_apis = session.apis
+            session.apis = api_data
+
+        def _rollback_apis() -> None:
+            session.apis = prev_apis
+
+        await _sync_owned_or_raise(session_id, session, _rollback_apis)
 
 
 # Helper for DRY keyword execution endpoints
@@ -1769,30 +1988,31 @@ async def _gather_workspace_data(
     Returns a dict with screenshot, elements, and optionally source.
     """
     try:
-        verifier = session.optics.build(Verifier)
+        async with session.keyword_lock:
+            verifier = session.optics.build(Verifier)
 
-        # Capture one frame and derive both the returned image and the element bounds
-        # from it, so bounds are scaled to the exact screenshot pixel space the client
-        # renders (see Verifier._collect_interactive_elements).
-        screenshot_np = await asyncio.to_thread(verifier._safe_capture_screenshot_np)
-        elements = await asyncio.to_thread(
-            verifier._collect_interactive_elements, filter_config, screenshot_np
-        )
-        screenshot = (
-            await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
-            if screenshot_np is not None else ""
-        )
+            # Capture one frame and derive both the returned image and the element bounds
+            # from it, so bounds are scaled to the exact screenshot pixel space the client
+            # renders (see Verifier._collect_interactive_elements).
+            screenshot_np = await asyncio.to_thread(verifier._safe_capture_screenshot_np)
+            elements = await asyncio.to_thread(
+                verifier._collect_interactive_elements, filter_config, screenshot_np
+            )
+            screenshot = (
+                await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
+                if screenshot_np is not None else ""
+            )
 
-        workspace_data: Dict[str, Any] = {
-            KEY_SCREENSHOT: screenshot or "",
-            KEY_ELEMENTS: elements or [],
-            KEY_SCREENSHOT_FAILED: not screenshot,
-        }
+            workspace_data: Dict[str, Any] = {
+                KEY_SCREENSHOT: screenshot or "",
+                KEY_ELEMENTS: elements or [],
+                KEY_SCREENSHOT_FAILED: not screenshot,
+            }
 
-        if include_source:
-            workspace_data[KEY_SOURCE] = await _capture_source_safe(verifier)
+            if include_source:
+                workspace_data[KEY_SOURCE] = await _capture_source_safe(verifier)
 
-        return workspace_data
+            return workspace_data
     except Exception as e:
         internal_logger.error(f"Error gathering workspace data: {e}")
         return _empty_workspace_data(include_source)
@@ -1824,16 +2044,18 @@ async def _set_workspace_hash(session: Session, digest: str) -> None:
         return
     if session_manager.get_session(session.session_id) is not session:
         return
-    prev_had = "workspace_hash" in state.metadata
-    prev_hash = state.metadata.get("workspace_hash")
-    state.metadata["workspace_hash"] = digest
+    with SessionManager._state_lock_for(session):
+        prev_had = "workspace_hash" in state.metadata
+        prev_hash = state.metadata.get("workspace_hash")
+        state.metadata["workspace_hash"] = digest
     try:
         await _sync_session_state(session.session_id, expected_session=session)
     except BaseException:
-        if prev_had:
-            state.metadata["workspace_hash"] = prev_hash
-        else:
-            state.metadata.pop("workspace_hash", None)
+        with SessionManager._state_lock_for(session):
+            if prev_had:
+                state.metadata["workspace_hash"] = prev_hash
+            else:
+                state.metadata.pop("workspace_hash", None)
         raise
 
 
@@ -1848,6 +2070,13 @@ def _mark_workspace_frame_sent(session: Session) -> None:
         runtime.workspace_needs_initial_frame = False
 
 
+def _session_still_owned(session: Session) -> bool:
+    checker = getattr(session_manager, "is_session_owned_locally", None)
+    if callable(checker):
+        return bool(checker(session.session_id, session))
+    return session_manager.get_session(session.session_id) is session
+
+
 async def _emit_workspace_poll(
     session: Session,
     include_source: bool,
@@ -1855,8 +2084,12 @@ async def _emit_workspace_poll(
     last_heartbeat: float,
     heartbeat_interval: float,
 ) -> Tuple[Optional[Dict[str, str]], float]:
+    if not await asyncio.to_thread(_session_still_owned, session):
+        internal_logger.warning(f"Session {session.session_id} lost ownership before frame capture, ending workspace stream")
+        return None, last_heartbeat
+
     workspace_data = await _gather_workspace_data(session, include_source, filter_config)
-    if session_manager.get_session(session.session_id) is not session:
+    if not await asyncio.to_thread(_session_still_owned, session):
         internal_logger.warning(f"Session {session.session_id} was replaced during frame capture, ending workspace stream")
         return None, last_heartbeat
 
@@ -1897,8 +2130,8 @@ async def workspace_generator(
     try:
         while True:
             try:
-                if session_manager.get_session(session.session_id) is not session:
-                    internal_logger.warning(f"Session {session.session_id} no longer exists or was replaced, ending workspace stream")
+                if not await asyncio.to_thread(_session_still_owned, session):
+                    internal_logger.warning(f"Session {session.session_id} no longer exists or lost lease, ending workspace stream")
                     break
 
                 payload, last_heartbeat = await _emit_workspace_poll(
@@ -1914,6 +2147,36 @@ async def workspace_generator(
             except asyncio.CancelledError:
                 internal_logger.warning(f"Workspace stream cancelled for session {session.session_id}")
                 raise
+            except (SessionConflictError, SessionOwnedElsewhere) as conflict_err:
+                internal_logger.warning(f"Session {session.session_id} ownership changed during workspace stream: {conflict_err}")
+                yield {KEY_DATA: json.dumps({
+                    KEY_TYPE: WORKSPACE_TYPE_ERROR,
+                    KEY_MESSAGE: plain(conflict_err),
+                    KEY_SCREENSHOT: "",
+                    KEY_ELEMENTS: [],
+                    KEY_SCREENSHOT_FAILED: True
+                })}
+                break
+            except OpticsError as optics_err:
+                if optics_err.code == Code.E0702 or optics_err.status_code == 409:
+                    internal_logger.warning(f"Session {session.session_id} ended during workspace stream: {optics_err}")
+                    yield {KEY_DATA: json.dumps({
+                        KEY_TYPE: WORKSPACE_TYPE_ERROR,
+                        KEY_MESSAGE: plain(optics_err),
+                        KEY_SCREENSHOT: "",
+                        KEY_ELEMENTS: [],
+                        KEY_SCREENSHOT_FAILED: True
+                    })}
+                    break
+                internal_logger.error(f"Error in workspace stream for session {session.session_id}: {optics_err}")
+                yield {KEY_DATA: json.dumps({
+                    KEY_TYPE: WORKSPACE_TYPE_ERROR,
+                    KEY_MESSAGE: plain(optics_err),
+                    KEY_SCREENSHOT: "",
+                    KEY_ELEMENTS: [],
+                    KEY_SCREENSHOT_FAILED: True
+                })}
+                await asyncio.sleep(interval_seconds)
             except Exception as e:
                 internal_logger.error(f"Error in workspace stream for session {session.session_id}: {e}")
                 yield {KEY_DATA: json.dumps({
@@ -1946,11 +2209,17 @@ async def event_generator(session: Session):
     try:
         while True:
             try:
+                if not await asyncio.to_thread(_session_still_owned, session):
+                    internal_logger.info(f"Session {session.session_id} ended or lost ownership, closing event stream")
+                    break
                 try:
                     event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
                     internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
                     yield {KEY_DATA: json.dumps(event)}
                 except asyncio.TimeoutError:
+                    if not await asyncio.to_thread(_session_still_owned, session):
+                        internal_logger.info(f"Session {session.session_id} ended or lost ownership, closing event stream")
+                        break
                     # Send heartbeat if no event in interval
                     internal_logger.debug(f"Heartbeat for session {session.session_id}")
                     yield {KEY_DATA: json.dumps(ExecutionEvent(
@@ -1976,11 +2245,6 @@ async def event_generator(session: Session):
                 break
             except asyncio.CancelledError as cancel_err:
                 internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_UNKNOWN,
-                    status=STATUS_CANCELLED,
-                    message=f"Event streaming cancelled: {cancel_err}"
-                ).model_dump())}
                 raise
             except Exception as e:
                 internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
@@ -2041,8 +2305,16 @@ async def import_session(state: SessionState):
     """Rehydrate a session on this instance from an exported ``SessionState``."""
     try:
         sanitized = _validate_imported_state(state)
+        session_token = secrets.token_urlsafe(24)
+        sanitized.metadata[_OWNER_TOKEN_META_KEY] = hashlib.sha256(session_token.encode()).hexdigest()
+        project_path = sanitized.config.get("project_path")
+        templates = discover_templates(project_path) if (server_reads_allowed and project_path) else None
         build_task = asyncio.ensure_future(
-            asyncio.to_thread(session_manager.create_session_from_state, sanitized)
+            asyncio.to_thread(
+                session_manager.create_session_from_state,
+                sanitized,
+                templates=templates,
+            )
         )
         try:
             session_id = await _await_shielded(build_task)
@@ -2055,8 +2327,6 @@ async def import_session(state: SessionState):
         try:
             if session is not None:
                 reconfigure_logging(session.config)
-                session_token = _issue_session_token(session)
-                await _await_shielded(_sync_session_state(session_id))
             else:
                 session_token = None
         except BaseException:
@@ -2073,10 +2343,24 @@ async def import_session(state: SessionState):
         raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
 
 
+def _ensure_migrate_authorized(session_id: str, session_token: Optional[str]) -> None:
+    """Require the session owner token before migrating when one was issued and API auth is disabled."""
+    if api_token():
+        return
+    cached = session_manager.get_session(session_id)
+    state = getattr(cached, "state", None)
+    if state is None:
+        state = session_manager.store.get_state(session_id)
+    if state is not None and _OWNER_TOKEN_META_KEY in state.metadata:
+        if not _caller_authorized_for_secrets(session_token, state):
+            raise HTTPException(status_code=403, detail="Invalid or missing session token.")
+
+
 @app.post(
     "/v1/sessions/{session_id}/migrate",
     response_model=SessionMigrationResponse,
     responses={
+        403: {"description": "Invalid or missing session token"},
         404: {"description": SESSION_NOT_FOUND},
         409: {"description": "Session is busy or backed by a non-migratable driver"},
     },
@@ -2086,6 +2370,7 @@ async def migrate_session(
     x_optics_session_token: Annotated[Optional[str], Header(alias="X-Optics-Session-Token")] = None,
 ):
     """Detach a migratable session from this instance while keeping its backend session alive."""
+    await asyncio.to_thread(_ensure_migrate_authorized, session_id, x_optics_session_token)
     try:
         state = await asyncio.to_thread(
             session_manager.detach_session,

@@ -722,6 +722,7 @@ def test_remote_cdp_session_migrates_and_reattaches_preserving_dom(tmp_path, mon
             )
             assert start.status_code == 200, start.text
             sid = start.json()["session_id"]
+            owner_token = start.json()["session_token"]
 
             nav = client.post(
                 f"/v1/sessions/{sid}/action",
@@ -734,14 +735,20 @@ def test_remote_cdp_session_migrates_and_reattaches_preserving_dom(tmp_path, mon
             )
             assert pressed.status_code == 200, pressed.text
 
-            exported = client.post(f"/v1/sessions/{sid}/export")
+            exported = client.post(
+                f"/v1/sessions/{sid}/export",
+                headers={"X-Optics-Session-Token": owner_token},
+            )
             assert exported.status_code == 200
             payload = exported.json()
             assert payload["driver_binding"]["driver_type"] == "playwright"
             assert payload["driver_binding"]["migratable"] is True
             assert payload["driver_binding"]["capabilities"].get("active_target_id")
 
-            migrated = client.post(f"/v1/sessions/{sid}/migrate")
+            migrated = client.post(
+                f"/v1/sessions/{sid}/migrate",
+                headers={"X-Optics-Session-Token": owner_token},
+            )
             assert migrated.status_code == 200
             assert migrated.json()["status"] == "detached"
             assert proc.poll() is None
@@ -749,6 +756,7 @@ def test_remote_cdp_session_migrates_and_reattaches_preserving_dom(tmp_path, mon
             reimported = client.post("/v1/sessions/import", json=payload)
             assert reimported.status_code == 200, reimported.text
             assert reimported.json()["session_id"] == sid
+            reimported_token = reimported.json()["session_token"]
 
             status_text = client.post(
                 f"/v1/sessions/{sid}/action",
@@ -757,7 +765,10 @@ def test_remote_cdp_session_migrates_and_reattaches_preserving_dom(tmp_path, mon
             assert status_text.status_code == 200, status_text.text
             assert status_text.json()["data"]["result"] == "hit save"
 
-            assert client.post(f"/v1/sessions/{sid}/migrate").status_code == 200
+            assert client.post(
+                f"/v1/sessions/{sid}/migrate",
+                headers={"X-Optics-Session-Token": reimported_token},
+            ).status_code == 200
 
             # Closing the exported tab while leaving a second tab open at the same URL must fail strict target-id reattach.
             from playwright.sync_api import sync_playwright

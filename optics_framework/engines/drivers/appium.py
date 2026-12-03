@@ -288,7 +288,11 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
 class Appium(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
-    supports_session_migration = True
+
+    @property
+    def supports_session_migration(self) -> bool:
+        """Appium sessions can migrate once backed by a live WebDriver handle."""
+        return self.driver is not None
     # appium-xa11y-driver says this when text went out after the field lost keyboard focus.
     TYPED_ELSEWHERE = "lost keyboard focus while the text was typed"
     NOT_INITIALIZED = "Appium driver is not initialized. Please start the session first."
@@ -792,8 +796,27 @@ class Appium(DriverInterface):
         """Fetch capabilities from the attached session and set them on the driver if possible."""
         try:
             resp = driver.execute(MobileCommand.GET_SESSION, None)
-            value = resp.get(self.RESPONSE_VALUE, {}) if isinstance(resp, dict) else {}
-            capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
+            if resp is None:
+                return
+            if not isinstance(resp, dict):
+                if strict:
+                    raise OpticsError(
+                        Code.E0102,
+                        message="Appium GET_SESSION returned non-mapping capabilities.",
+                    )
+                return
+            if self.RESPONSE_VALUE in resp:
+                raw_value = resp.get(self.RESPONSE_VALUE)
+                if not isinstance(raw_value, dict):
+                    if strict:
+                        raise OpticsError(
+                            Code.E0102,
+                            message="Appium GET_SESSION returned non-mapping capabilities.",
+                        )
+                    return
+            else:
+                raw_value = resp
+            capabilities = raw_value.get(self.RESPONSE_CAPABILITIES, raw_value)
             if not isinstance(capabilities, dict):
                 if strict:
                     raise OpticsError(
@@ -811,6 +834,8 @@ class Appium(DriverInterface):
         except OpticsError:
             raise
         except Exception as e:
+            if self.is_dead_session_error(e):
+                raise
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
     def attach_to_session(
@@ -877,6 +902,7 @@ class Appium(DriverInterface):
                     }
                 return super().execute(command, params)
 
+        attached_driver: Optional[WebDriver] = None
         try:
             options = self._get_options_for_attach()
             attached_driver = SessionAttachmentWebDriver(
@@ -895,9 +921,18 @@ class Appium(DriverInterface):
                 except InvalidSessionIdException:
                     raise
                 except Exception as e:
-                    raise WebDriverException(
-                        f"Appium session {session_id} could not be verified as active: {e}"
-                    ) from e
+                    has_live_caps = bool(
+                        getattr(attached_driver, "caps", None) or getattr(attached_driver, "capabilities", None)
+                    )
+                    msg = str(e).lower()
+                    is_unsupported_rect = (
+                        not self.is_dead_session_error(e)
+                        and ("unknown command" in msg or "unknown method" in msg or "not implemented" in msg)
+                    )
+                    if not (has_live_caps and is_unsupported_rect):
+                        raise WebDriverException(
+                            f"Appium session {session_id} could not be verified as active: {e}"
+                        ) from e
             self.appium_server_url = str(executor)
             self.ui_helper = UIHelper(self)
             if event_name:
@@ -906,12 +941,24 @@ class Appium(DriverInterface):
             return attached_driver
         except Exception as e:
             internal_logger.debug(f"Failed to attach to existing Appium session {session_id}: {e}")
+            if attached_driver is not None:
+                self._close_command_executor(attached_driver)
             self.driver = None
             raise OpticsError(
                 Code.E0102,
                 message=f"Failed to attach to existing Appium session: {session_id} due to: {plain(e)}",
                 cause=e,
             ) from e
+
+    @staticmethod
+    def _close_command_executor(driver_obj: Any) -> None:
+        executor = getattr(driver_obj, "command_executor", None)
+        close_fn = getattr(executor, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception as exc:
+                internal_logger.debug("Ignoring error closing Appium command executor: %s", exc)
 
     def get_reattach_params(self) -> Dict[str, Any]:
         """Return the Appium session id, server url and capabilities for cross-process reattachment."""
@@ -934,8 +981,8 @@ class Appium(DriverInterface):
         executor_url = reattach_params.get("executor_url") or self.appium_server_url
         caps = reattach_params.get("capabilities")
         if isinstance(caps, dict):
-            merged = dict(caps)
-            merged.update(self.capabilities or {})
+            merged = dict(self.capabilities or {})
+            merged.update(caps)
             self.capabilities = promote_appium_options(merged)
         target_sid = str(session_id)
         target_url = str(executor_url) if executor_url else self.appium_server_url
@@ -950,13 +997,14 @@ class Appium(DriverInterface):
                         cause=e,
                     ) from e
             return
-        self.attach_to_session(target_sid, executor_url=str(executor_url), strict=strict)
+        self.attach_to_session(target_sid, executor_url=target_url, strict=strict)
 
     def detach(self) -> None:
         """Drop local WebDriver handles while leaving the remote Appium session running."""
         if self.driver is None:
             return
         internal_logger.debug("Detaching from Appium session %s without terminating it", self.get_session_id())
+        self._close_command_executor(self.driver)
         self.driver = None
         self.ui_helper = None
         self._tv = None
@@ -1028,7 +1076,14 @@ class Appium(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event(event_name)
             self.driver.quit()
+            self._close_command_executor(self.driver)
             self.driver = None
+            self.ui_helper = None
+            self._tv = None
+            self._ios_web_context = None
+            self._attached_tabs.clear()
+            self._known_web_contexts.clear()
+            self._frozen_web_contexts.clear()
             self.event_sdk.send_all_events()
 
     @supported_on(*MOBILE, TIZEN, WEBOS)

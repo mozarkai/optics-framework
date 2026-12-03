@@ -23,16 +23,19 @@ from optics_framework.common import expose_api  # noqa: E402
 from optics_framework.common.config_handler import Config, ConfigHandler, env_names  # noqa: E402
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.common.eventSDK import EventSDK  # noqa: E402
+from optics_framework.common.instance_fallback import InstanceFallback  # noqa: E402
 from optics_framework.common.models import (  # noqa: E402
     ApiCollection,
     ApiData,
     ApiDefinition,
     DriverBinding,
     ElementData,
+    ErrorDefinitions,
     RequestDefinition,
     SessionState,
     SessionStatus,
 )
+from optics_framework.common.optics_builder import OpticsBuilder  # noqa: E402
 from optics_framework.common.session_manager import (  # noqa: E402
     ENV_SESSION_STORE,
     InMemorySessionStore,
@@ -148,7 +151,10 @@ def test_session_export_migrate_and_import_preserves_appium_session_and_state(mo
         assert "_owner_token_hash" not in payload["metadata"]
         assert "badge_img.png" in payload["inline_templates"]
 
-        migrated = client.post(f"/v1/sessions/{sid}/migrate")
+        migrated = client.post(
+            f"/v1/sessions/{sid}/migrate",
+            headers={"X-Optics-Session-Token": owner_token},
+        )
         assert migrated.status_code == 200
         assert migrated.json()["status"] == SessionStatus.DETACHED.value
         assert sid not in isolated_manager.sessions
@@ -240,6 +246,7 @@ async def test_migrate_refuses_while_sse_stream_is_open(monkeypatch, isolated_ma
             )
             assert start.status_code == 200
             sid = start.json()["session_id"]
+            owner_token = start.json()["session_token"]
 
             matched_line: asyncio.Future[str] = asyncio.get_running_loop().create_future()
             reader: asyncio.Task[None] | None = None
@@ -268,7 +275,10 @@ async def test_migrate_refuses_while_sse_stream_is_open(monkeypatch, isolated_ma
                     data_line = await asyncio.wait_for(asyncio.shield(matched_line), timeout=5.0)
                     assert "SUCCESS" in data_line
 
-                    blocked = await client.post(f"/v1/sessions/{sid}/migrate")
+                    blocked = await client.post(
+                        f"/v1/sessions/{sid}/migrate",
+                        headers={"X-Optics-Session-Token": owner_token},
+                    )
                     assert blocked.status_code == 409
             finally:
                 if reader is not None:
@@ -278,7 +288,10 @@ async def test_migrate_refuses_while_sse_stream_is_open(monkeypatch, isolated_ma
 
             # Wait briefly for SSE disconnect cleanup to release busy count.
             for _ in range(50):
-                migrated = await client.post(f"/v1/sessions/{sid}/migrate")
+                migrated = await client.post(
+                    f"/v1/sessions/{sid}/migrate",
+                    headers={"X-Optics-Session-Token": owner_token},
+                )
                 if migrated.status_code == 200:
                     break
                 await asyncio.sleep(0.02)
@@ -496,7 +509,11 @@ def test_stop_cleans_up_dead_detached_backend_and_keeps_transient_failures(monke
             },
         )
         sid = start.json()["session_id"]
-        assert client.post(f"/v1/sessions/{sid}/migrate").status_code == 200
+        owner_token = start.json()["session_token"]
+        assert client.post(
+            f"/v1/sessions/{sid}/migrate",
+            headers={"X-Optics-Session-Token": owner_token},
+        ).status_code == 200
 
         # Transient error preserves the detached store record so caller can retry later.
         server.answers["get_window_size"] = RequestsConnectionError("temporary blip")
@@ -593,7 +610,10 @@ def test_strict_attach_fails_closed_when_backend_session_is_gone(monkeypatch, is
             f"/v1/sessions/{sid}/export",
             headers={"X-Optics-Session-Token": owner_token},
         ).json()
-        assert client.post(f"/v1/sessions/{sid}/migrate").status_code == 200
+        assert client.post(
+            f"/v1/sessions/{sid}/migrate",
+            headers={"X-Optics-Session-Token": owner_token},
+        ).status_code == 200
 
         server.answers["get_window_size"] = InvalidSessionIdException("session expired")
         failed = client.post("/v1/sessions/import", json=exported)
@@ -774,3 +794,486 @@ def test_terminate_preserves_store_on_transient_quit_and_multihop_keeps_driver_i
         server.answers.pop("quit", None)
         isolated_manager.terminate_all()
         worker_b.terminate_all()
+
+
+def test_import_rejects_llm_url_and_bad_template_and_strips_file_log(isolated_manager, monkeypatch, tmp_path):
+    img_b64, _ = _textured_screen_and_patch()
+    server = AppiumServer(page=PAGE_XML)
+    monkeypatch.setattr(appium_webdriver, "Remote", _remote_with_screenshot(server, img_b64))
+    client = TestClient(expose_api.app)
+
+    base_config = Config(
+        driver_sources=[{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": ANDROID_CAPS}}],
+        elements_sources=[{"appium_page_source": {"enabled": True}}],
+        image_detection=[{"templatematch": {"enabled": True}}],
+    )
+    base_state = SessionState(
+        session_id="import-sec-test",
+        config=base_config.model_dump(mode="json"),
+        driver_binding=DriverBinding(
+            driver_type="appium",
+            driver_index=0,
+            migratable=True,
+            supports_migration=True,
+            endpoint="http://appium.test:4723",
+            reattach_handle="session-1",
+            capabilities=dict(ANDROID_CAPS),
+        ),
+    )
+
+    bad_url = base_state.model_copy(deep=True)
+    bad_url.session_id = "import-bad-llm-url"
+    bad_url.config["llm_models"] = [{"openai": {"enabled": True, "url": "http://169.254.169.254/v1"}}]
+    assert client.post("/v1/sessions/import", json=bad_url.model_dump(mode="json")).status_code == 400
+
+    bad_cap = base_state.model_copy(deep=True)
+    bad_cap.session_id = "import-bad-llm-cap"
+    bad_cap.config["llm_models"] = [{"openai": {"enabled": True, "capabilities": {"base_url": "http://169.254.169.254/v1"}}}]
+    assert client.post("/v1/sessions/import", json=bad_cap.model_dump(mode="json")).status_code == 400
+
+    bad_tpl = base_state.model_copy(deep=True)
+    bad_tpl.session_id = "import-bad-tpl"
+    bad_tpl.inline_templates = {"corrupt": base64.b64encode(b"not-an-image").decode("ascii")}
+    assert client.post("/v1/sessions/import", json=bad_tpl.model_dump(mode="json")).status_code == 422
+
+    # Valid template with file_log=True should import cleanly with file_log & log_path neutralized.
+    log_target = tmp_path / "should_not_write.log"
+    server_live = AppiumServer(page=PAGE_XML)
+    server_live.answers["getSession"] = {"value": dict(ANDROID_CAPS)}
+    monkeypatch.setattr(appium_webdriver, "Remote", _remote_with_screenshot(server_live, img_b64))
+    valid_state = base_state.model_copy(deep=True)
+    valid_state.session_id = "import-safe-ok"
+    valid_state.config["file_log"] = True
+    valid_state.config["log_path"] = str(log_target)
+    valid_state.config["llm_models"] = [{"openai": {"enabled": True, "capabilities": {"model": "gpt-4o-mini", "temperature": 0.2}}}]
+    valid_state.inline_templates = {"ok_tpl": img_b64}
+
+    res = client.post("/v1/sessions/import", json=valid_state.model_dump(mode="json"))
+    assert res.status_code == 200, res.text
+    imported_sess = isolated_manager.get_session("import-safe-ok")
+    assert imported_sess is not None
+    assert imported_sess.config.file_log is False
+    assert imported_sess.config.log_path is None
+    assert not log_target.exists()
+    assert client.delete("/v1/sessions/import-safe-ok/stop").status_code == 200
+
+
+def test_store_reserve_sticky_foreign_and_failed_import_preserves_detached(monkeypatch):
+    store = InMemorySessionStore()
+    sticky_state = SessionState(
+        session_id="sticky-owned",
+        status=SessionStatus.ACTIVE,
+        driver_binding=DriverBinding(driver_type="playwright", migratable=False, supports_migration=False),
+    )
+    reserved_sticky, ok_a, _ = store.reserve_session(sticky_state, "worker-a", 0.05)
+    assert ok_a
+    store.save_fenced(sticky_state, "worker-a", reserved_sticky.lease_generation)
+    time.sleep(0.08)
+    _, ok_b, _ = store.reserve_session(sticky_state.model_copy(deep=True), "worker-b", 0.05)
+    assert not ok_b
+
+    # Pre-existing DETACHED session remains intact if Worker B fails import reattach.
+    server = AppiumServer(page=PAGE_XML)
+    server.answers["getSession"] = {"value": None}
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+
+    mgr_a = SessionManager(store=store, instance_id="worker-a", lease_ttl_s=30.0)
+    mgr_b = SessionManager(store=store, instance_id="worker-b", lease_ttl_s=30.0)
+    detached_state = SessionState(
+        session_id="detached-keep",
+        status=SessionStatus.DETACHED,
+        config=Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": ANDROID_CAPS}}],
+            elements_sources=[{"appium_page_source": {"enabled": True}}],
+            image_detection=[{"templatematch": {"enabled": True}}],
+        ).model_dump(mode="json"),
+        driver_binding=DriverBinding(
+            driver_type="appium",
+            driver_index=0,
+            migratable=True,
+            supports_migration=True,
+            endpoint="http://appium.test:4723",
+            reattach_handle="dead-backend-session",
+            capabilities=dict(ANDROID_CAPS),
+        ),
+    )
+    reserved_a, _, _ = store.reserve_session(detached_state, "worker-a", 30.0)
+    store.save_fenced(
+        detached_state,
+        "worker-a",
+        reserved_a.lease_generation,
+        detach=True,
+    )
+    with pytest.raises(OpticsError):
+        mgr_b.create_session_from_state(detached_state.model_copy(deep=True), strict=True)
+    after = store.get_state("detached-keep")
+    assert after is not None
+    assert after.status == SessionStatus.DETACHED
+    assert after.owner_instance_id is None
+    mgr_a.terminate_all()
+    mgr_b.terminate_all()
+
+
+def test_unauthenticated_export_redacts_all_sensitive_surfaces_and_migrate_requires_token(
+    isolated_manager, monkeypatch
+):
+    monkeypatch.delenv("OPTICS_API_TOKEN", raising=False)
+    img_b64, _ = _textured_screen_and_patch()
+    server = AppiumServer(page=PAGE_XML)
+    monkeypatch.setattr(appium_webdriver, "Remote", _remote_with_screenshot(server, img_b64))
+    client = TestClient(expose_api.app)
+
+    start_res = client.post(
+        "/v1/sessions/start",
+        json={
+            "driver_sources": [
+                {
+                    "appium": {
+                        "url": "http://user:secretpass@appium.test:4723/wd/hub?api_key=leakme",
+                        "capabilities": ANDROID_CAPS,
+                    }
+                }
+            ],
+            "elements_sources": ["appium_page_source"],
+            "image_detection": ["templatematch"],
+            "elements_csv": "element_name,element_id\napi_token,super_csv_secret\n",
+        },
+    )
+    assert start_res.status_code == 200, start_res.text
+    sid = start_res.json()["session_id"]
+    owner_token = start_res.json()["session_token"]
+
+    assert (
+        client.put(
+            f"/v1/sessions/{sid}/modules",
+            json={
+                "modules_csv": "module_name,module_step,param_1\nlogin,Enter Text,super_csv_secret\n",
+                "elements_csv": "element_name,element_id\nuser_password,super_module_pw\n",
+            },
+        ).status_code
+        == 200
+    )
+
+    # Inject error_definitions, metadata, and storage_state directly into session state to verify redaction.
+    sess = isolated_manager.get_session(sid)
+    assert sess is not None
+    err_defs = ErrorDefinitions()
+    err_defs.add_error("E999", "super_csv_secret", "token super_module_pw leaked")
+    sess.error_definitions = err_defs
+    sess.state.metadata["custom_note"] = "contains super_csv_secret"
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "optics_framework.common.session_manager.resolve_driver_binding",
+            lambda *_a, **_kw: DriverBinding(
+                driver_type="playwright",
+                migratable=True,
+                supports_migration=True,
+                reattach_handle="cdp-secret-handle",
+                capabilities={
+                    "storage_state": {"cookies": [{"name": "sid", "value": "cookie-val"}], "origins": [{"origin": "https://x"}]},
+                },
+            ),
+        )
+
+        # Unauthenticated /export omits or masks secrets, cookies, modules, error_definitions, metadata, URL credentials.
+        anon_export = client.post(f"/v1/sessions/{sid}/export")
+        assert anon_export.status_code == 200, anon_export.text
+        body = anon_export.json()
+        dumped = str(body)
+        for leaked in (
+            "super_csv_secret",
+            "super_module_pw",
+            "secretpass",
+            "leakme",
+            "cookie-val",
+            "cdp-secret-handle",
+        ):
+            assert leaked not in dumped
+        assert body["driver_binding"]["capabilities"]["storage_state"] == "****"
+        assert body["driver_binding"]["reattach_handle"] == "****"
+
+    # With real resolve_driver_binding restored, /migrate token checks exercise real Appium detach.
+    assert client.post(f"/v1/sessions/{sid}/migrate").status_code == 403
+    assert client.post(f"/v1/sessions/{sid}/migrate", headers={"X-Optics-Session-Token": "wrong"}).status_code == 403
+
+    auth_export = client.post(f"/v1/sessions/{sid}/export", headers={"X-Optics-Session-Token": owner_token})
+    assert auth_export.status_code == 200
+    assert auth_export.json()["metadata"]["custom_note"] == "contains super_csv_secret"
+
+    assert client.post(f"/v1/sessions/{sid}/migrate", headers={"X-Optics-Session-Token": owner_token}).status_code == 200
+
+
+def test_state_mutating_endpoints_hold_busy_and_rollback_on_ownership_loss(isolated_manager, monkeypatch):
+    img_b64, _ = _textured_screen_and_patch()
+    server = AppiumServer(page=PAGE_XML)
+    monkeypatch.setattr(appium_webdriver, "Remote", _remote_with_screenshot(server, img_b64))
+    client = TestClient(expose_api.app)
+
+    start_res = client.post(
+        "/v1/sessions/start",
+        json={
+            "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": ANDROID_CAPS}}],
+            "elements_sources": ["appium_page_source"],
+            "image_detection": ["templatematch"],
+        },
+    )
+    assert start_res.status_code == 200, start_res.text
+    sid = start_res.json()["session_id"]
+    owner_token = start_res.json()["session_token"]
+    sess = isolated_manager.get_session(sid)
+    assert sess is not None
+
+    busy_during_sync: list[bool] = []
+    orig_sync = isolated_manager.sync_state
+
+    def _spy_sync(session_id: str, **kwargs):
+        busy_during_sync.append(isolated_manager._busy_counts.get(session_id, 0) > 0)
+        return orig_sync(session_id, **kwargs)
+
+    monkeypatch.setattr(isolated_manager, "sync_state", _spy_sync)
+    assert client.put(
+        f"/v1/sessions/{sid}/modules",
+        json={"modules_csv": "module_name,module_step\nm1,Wait\n"},
+    ).status_code == 200
+    rule_a = {"name": "Dismiss", "detect": {"text_contains": ["dismiss"]}, "action": {"type": "tap", "target": "Close"}}
+    rule_b = {"name": "OtherRule", "detect": {"text_contains": ["other"]}, "action": {"type": "back"}}
+    assert client.put(
+        f"/v1/sessions/{sid}/popup_rules",
+        json={"popup_rules": [rule_a]},
+    ).status_code == 200
+    assert client.post(
+        f"/v1/sessions/{sid}/api",
+        json={"collections": {"c1": {"name": "c1", "base_url": "https://api.example.com", "apis": {}}}},
+    ).status_code == 204
+    assert busy_during_sync == [True, True, True]
+    assert isolated_manager._busy_counts.get(sid, 0) == 0
+
+    # Ownership loss during sync rolls back in-memory mutations and returns 409.
+    prev_modules = sess.modules
+    prev_rules = list(sess.config.popup_rules)
+    prev_apis = sess.apis
+    monkeypatch.setattr(
+        isolated_manager,
+        "sync_state",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(SessionOwnedElsewhere("taken")),
+    )
+    assert client.put(
+        f"/v1/sessions/{sid}/modules",
+        json={"modules_csv": "module_name,module_step\nnewmod,Wait\n"},
+    ).status_code == 409
+    assert sess.modules is prev_modules
+    assert client.put(
+        f"/v1/sessions/{sid}/popup_rules",
+        json={"popup_rules": [rule_b]},
+    ).status_code == 409
+    assert sess.config.popup_rules == prev_rules
+    assert client.post(
+        f"/v1/sessions/{sid}/api",
+        json={"collections": {"c2": {"name": "c2", "base_url": "https://other.example.com", "apis": {}}}},
+    ).status_code == 409
+    assert sess.apis is prev_apis
+
+    # appium_settings holds busy + serializes under keyword_lock.
+    monkeypatch.setattr(isolated_manager, "sync_state", orig_sync)
+    settings_busy: list[bool] = []
+    driver_inst = sess.driver.active_instance
+
+    def _fake_update_settings(settings):
+        settings_busy.append(isolated_manager._busy_counts.get(sid, 0) > 0)
+        return {"updated": settings}
+
+    monkeypatch.setattr(driver_inst, "update_appium_settings", _fake_update_settings)
+    res_settings = client.put(
+        f"/v1/sessions/{sid}/appium_settings",
+        json={"settings": {"ignoreUnimportantViews": True}},
+    )
+    assert res_settings.status_code == 200
+    assert settings_busy == [True]
+    assert isolated_manager._busy_counts.get(sid, 0) == 0
+    assert client.post(
+        f"/v1/sessions/{sid}/migrate",
+        headers={"X-Optics-Session-Token": owner_token},
+    ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_concurrent_template_uploads_enforce_quota_and_action_overrides_isolated(
+    isolated_manager, monkeypatch
+):
+    img_b64, patch_b64 = _textured_screen_and_patch()
+    img_bytes = base64.b64decode(patch_b64)
+    monkeypatch.setattr(expose_api, "MAX_INLINE_TEMPLATE_BYTES", len(img_bytes) + 10)
+    server = AppiumServer(page=PAGE_XML)
+    monkeypatch.setattr(appium_webdriver, "Remote", _remote_with_screenshot(server, img_b64))
+
+    # Concurrent uploads and keyword actions run inside a single async client & event loop.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=expose_api.app),
+        base_url="http://testserver",
+    ) as async_client:
+        start_res = await async_client.post(
+            "/v1/sessions/start",
+            json={
+                "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": ANDROID_CAPS}}],
+                "elements_sources": ["appium_page_source", "appium_screenshot"],
+                "image_detection": ["templatematch"],
+            },
+        )
+        assert start_res.status_code == 200, start_res.text
+        sid = start_res.json()["session_id"]
+
+        r1, r2 = await asyncio.gather(
+            async_client.post(f"/v1/sessions/{sid}/templates", json={"name": "tpl_a", "image_base64": patch_b64}),
+            async_client.post(f"/v1/sessions/{sid}/templates", json={"name": "tpl_b", "image_base64": patch_b64}),
+        )
+        assert sorted([r1.status_code, r2.status_code]) == [200, 422]
+
+        # Concurrent /action executions keep per-request template_images isolated inside keyword_lock.
+        sess = isolated_manager.get_session(sid)
+        assert sess is not None
+        seen_override_sets: list[set[str]] = []
+        orig_execute = expose_api.ExecutionEngine.execute
+
+        async def _spy_execute(self, params):
+            try:
+                return await orig_execute(self, params)
+            finally:
+                if params.request_template_overrides:
+                    seen_override_sets.append(set(params.request_template_overrides.keys()))
+
+        monkeypatch.setattr(expose_api.ExecutionEngine, "execute", _spy_execute)
+        a1, a2 = await asyncio.gather(
+            async_client.post(
+                f"/v1/sessions/{sid}/action",
+                json={"mode": "keyword", "keyword": "assert_visibility", "params": ["ov_1.png", "1"], "template_images": {"ov_1.png": patch_b64}},
+            ),
+            async_client.post(
+                f"/v1/sessions/{sid}/action",
+                json={"mode": "keyword", "keyword": "assert_visibility", "params": ["ov_2.png", "1"], "template_images": {"ov_2.png": patch_b64}},
+            ),
+        )
+        assert a1.status_code == 200
+        assert a2.status_code == 200
+        assert sorted([sorted(s) for s in seen_override_sets]) == [["ov_1.png"], ["ov_2.png"]]
+        assert "ov_1.png" not in (sess.templates.image_templates if sess.templates else {})
+        assert "ov_2.png" not in (sess.templates.image_templates if sess.templates else {})
+        assert (await async_client.delete(f"/v1/sessions/{sid}/stop")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_busy_heartbeat_renews_short_ttl_and_workspace_generator_exits_on_takeover(monkeypatch):
+    store = InMemorySessionStore()
+    worker_a = SessionManager(store=store, instance_id="hb-worker-a", lease_ttl_s=0.12)
+    worker_b = SessionManager(store=store, instance_id="hb-worker-b", lease_ttl_s=0.12)
+    server = AppiumServer(page=PAGE_XML)
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+
+    try:
+        cfg = Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": ANDROID_CAPS}}],
+            elements_sources=[{"appium_page_source": {"enabled": True}}],
+            image_detection=[{"templatematch": {"enabled": True}}],
+        )
+        sid = worker_a.create_session(cfg, None, None, None, None)
+        sess = worker_a.get_session(sid)
+        assert sess is not None
+        sess.driver.active_instance.launch_app()  # type: ignore[union-attr]
+        worker_a.sync_state(sid, expected_session=sess)
+
+        worker_a.acquire_busy(sid)
+        await asyncio.sleep(0.28)
+        assert worker_a.is_session_owned_locally(sid, sess)
+        with pytest.raises(SessionOwnedElsewhere):
+            worker_b.get_or_rehydrate(sid, strict=True)
+        worker_a.release_busy(sid)
+
+        # Once no longer busy, lease expires naturally and worker_b can claim it after 0.16s.
+        await asyncio.sleep(0.16)
+        rehydrated = worker_b.get_or_rehydrate(sid, strict=True)
+        assert rehydrated is not None
+
+        # workspace_generator must exit cleanly on ownership loss rather than spinning forever.
+        monkeypatch.setattr(expose_api, "session_manager", worker_a)
+        events: list[dict] = []
+        async for item in expose_api.workspace_generator(sess, interval_seconds=0.01):
+            events.append(item)
+        assert len(events) <= 2
+    finally:
+        worker_a.terminate_all()
+        worker_b.terminate_all()
+
+
+def test_driver_edge_cases_and_reattach_isolation(monkeypatch):
+    # 1. Appium.supports_session_migration is False when driver is None;
+    # missing endpoint raises E0104 and unreachable fallback url fails closed with E0102.
+    app_drv = Appium(
+        config={"url": "http://appium.test:4723", "capabilities": dict(ANDROID_CAPS)},
+        event_sdk=EventSDK(ConfigHandler(Config())),
+    )
+    assert app_drv.supports_session_migration is False
+    with pytest.raises(OpticsError) as exc_fallback:
+        app_drv.attach_to_existing({"session_id": "abc", "executor_url": None}, strict=True)
+    assert exc_fallback.value.code == Code.E0102
+    app_drv.appium_server_url = ""
+    with pytest.raises(OpticsError) as exc_missing:
+        app_drv.attach_to_existing({"session_id": "abc", "executor_url": None}, strict=True)
+    assert exc_missing.value.code == Code.E0104
+
+    # 2. InstanceFallback.routed_to isolates current_instance across invocations.
+    class _FakeDriver:
+        def __init__(self, label: str) -> None:
+            self.label = label
+            self.terminated = False
+
+        def ping(self) -> str:
+            return self.label
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    d0, d1 = _FakeDriver("d0"), _FakeDriver("d1")
+    fb = InstanceFallback(instances=[d0, d1])
+    fb.current_instance = d1
+    with fb.routed_to(d0):
+        assert fb.ping() == "d0"
+    assert fb.current_instance is d1
+
+    # 3. OpticsBuilder.reattach_driver(strict=True) closes discarded driver instances.
+    d_target = _FakeDriver("target")
+    d_unused = _FakeDriver("unused")
+    d_target.NAME = "appium"  # type: ignore[attr-defined]
+    d_unused.NAME = "ble"  # type: ignore[attr-defined]
+    d_target.attach_to_existing = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+    builder = OpticsBuilder.__new__(OpticsBuilder)
+    fallback_multi = InstanceFallback(instances=[d_unused, d_target])
+    monkeypatch.setattr(builder, "get_driver", lambda: fallback_multi)
+    result = builder.reattach_driver(
+        DriverBinding(driver_type="appium", driver_index=1, migratable=True, reattach_handle="s1"),
+        strict=True,
+    )
+    assert d_unused.terminated is True
+    assert d_target.terminated is False
+    assert result.instances == [d_target]
+
+    # 4. Playwright._on_page_closed tolerates failing page.opener(), and terminate() flushes event_sdk off loop.
+    pw = Playwright.__new__(Playwright)
+    pw.page = object()
+    pw._pages = []
+    pw.config = {"url": "http://127.0.0.1:9222", "capabilities": {"protocol": "cdp", "context": "existing"}}
+    pw._loop = None
+    pw._thread = None
+    pw._playwright = None
+    pw._browser = None
+    pw._context = None
+    pw.event_sdk = EventSDK(ConfigHandler(Config()))
+    flushed: list[str] = []
+    monkeypatch.setattr(pw.event_sdk, "send_all_events", lambda: flushed.append("flushed"))
+    monkeypatch.setattr(pw, "run", lambda coro, timeout=15: coro.close())
+
+    class _BadPage:
+        async def opener(self):
+            raise RuntimeError("target closed")
+
+    asyncio.run(pw._on_page_closed(_BadPage()))  # type: ignore[arg-type]
+    pw.terminate()
+    assert flushed == ["flushed"]

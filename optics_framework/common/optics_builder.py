@@ -8,6 +8,7 @@ from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.factories import (
     DeviceFactory,
     ElementSourceFactory,
@@ -184,6 +185,13 @@ class OpticsBuilder:
         instances = getattr(driver_fallback, "instances", [])
         matching = [drv for drv in instances if getattr(drv, "NAME", None) == binding.driver_type]
         if binding.driver_index is not None:
+            pinned_idx = getattr(driver_fallback, "pinned_index", None)
+            if (
+                pinned_idx == binding.driver_index
+                and len(instances) == 1
+                and getattr(instances[0], "NAME", None) == binding.driver_type
+            ):
+                return instances[0]
             indexed = (
                 instances[binding.driver_index]
                 if 0 <= binding.driver_index < len(instances)
@@ -229,13 +237,26 @@ class OpticsBuilder:
             if strict and exc.code == Code.E0105:
                 raise OpticsError(Code.E0102, message=exc.message, cause=exc) from exc
             raise
-        if strict and hasattr(driver_fallback, "instances"):
+        if hasattr(driver_fallback, "instances"):
             instances = list(getattr(driver_fallback, "instances", []))
             orig_idx = next((idx for idx, cand in enumerate(instances) if cand is target), None)
-            # Pin strict rehydration to the reattached driver so fallback calls never launch a secondary driver.
-            driver_fallback.instances = [target]
-            if hasattr(driver_fallback, "pinned_index"):
-                driver_fallback.pinned_index = orig_idx
+            if orig_idx is None:
+                orig_idx = getattr(driver_fallback, "pinned_index", None)
+            if strict:
+                for cand in instances:
+                    if cand is not target:
+                        try:
+                            cand.terminate()
+                        except Exception as exc:
+                            internal_logger.debug(
+                                f"Ignoring driver terminate error while pruning non-target driver: {exc}"
+                            )
+                # Pin strict rehydration to the reattached driver so fallback calls never launch a secondary driver.
+                driver_fallback.instances = [target]
+                if hasattr(driver_fallback, "pinned_index"):
+                    driver_fallback.pinned_index = orig_idx
+            else:
+                driver_fallback.instances = [target, *[cand for cand in instances if cand is not target]]
         driver_fallback.current_instance = target
         return driver_fallback
 

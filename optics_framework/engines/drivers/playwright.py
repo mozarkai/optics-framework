@@ -333,7 +333,10 @@ class Playwright(DriverInterface):
         open_pages = [p for p in self._context.pages if not p.is_closed()]
         if not open_pages:
             return
-        opener = await page.opener()
+        try:
+            opener = await page.opener()
+        except PlaywrightError:
+            opener = None
         self.page = opener if opener in open_pages else open_pages[-1]
         await self.page.bring_to_front()
 
@@ -1046,6 +1049,8 @@ class Playwright(DriverInterface):
 
     def terminate(self):
         self.run(self._terminate_async())
+        if self.event_sdk:
+            self.event_sdk.send_all_events()
 
     async def _cleanup_resources(self):
         """Close the browser, ending any remote session but leaving an adopted context's tabs open, then stop Playwright."""
@@ -1076,8 +1081,6 @@ class Playwright(DriverInterface):
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
         await self._cleanup_resources()
-        if self.event_sdk:
-            self.event_sdk.send_all_events()
         internal_logger.info("[Playwright] Session terminated successfully")
 
     def get_driver_session_id(self):
@@ -1114,16 +1117,24 @@ class Playwright(DriverInterface):
                 except Exception as exc:
                     internal_logger.debug("[Playwright] Failed to detach CDP helper session: %s", exc)
 
+    async def _probe_reattach_target_async(self) -> tuple[Optional[str], Optional[str], bool]:
+        """Read ``(page.url, targetId, probe_ok)`` atomically on the Playwright loop."""
+        page = self.page
+        ctx = getattr(page, "context", None) if page is not None else self._context
+        if ctx is None:
+            ctx = self._context
+        if page is None or page.is_closed() or ctx is None:
+            return None, None, False
+        active_page_url = page.url
+        target_id, probe_ok = await self._page_target_id_async(ctx, page)
+        return active_page_url, target_id, probe_ok
+
     def get_reattach_params(self, *, strict: bool = False) -> dict[str, Any]:
         """Return CDP endpoint and active tab identity when backed by a live remote CDP session."""
         if not self.supports_session_migration:
             return {}
         url = str(self.config["url"])
-        active_page_url = self.page.url if self.page is not None and not self.page.is_closed() else None
-        active_target_id: Optional[str] = None
-        probe_ok = False
-        if self.page is not None and not self.page.is_closed() and self._context is not None:
-            active_target_id, probe_ok = self.run(self._page_target_id_async(self._context, self.page))
+        active_page_url, active_target_id, probe_ok = self.run(self._probe_reattach_target_async())
         if strict and (not probe_ok or not active_target_id):
             raise OpticsError(
                 Code.E0102,
@@ -1143,7 +1154,10 @@ class Playwright(DriverInterface):
 
     def detach(self) -> None:
         """Disconnect from a remote CDP browser without ending external tabs; sticky sessions terminate."""
-        self.terminate()
+        if self.supports_session_migration:
+            self.run(self._terminate_async())
+        else:
+            self.terminate()
 
     def attach_to_existing(self, reattach_params: dict[str, Any], *, strict: bool = True) -> None:
         """Reattach to an existing remote Chromium browser over CDP without opening a fresh browser."""
@@ -1177,7 +1191,8 @@ class Playwright(DriverInterface):
     async def _find_page_by_target_id(self, pages: list[Any], active_target_id: str) -> tuple[Any, bool]:
         all_probes_ok = True
         for candidate in pages:
-            target_id, probe_ok = await self._page_target_id_async(self._context, candidate)
+            ctx = getattr(candidate, "context", None) or self._context
+            target_id, probe_ok = await self._page_target_id_async(ctx, candidate)
             if not probe_ok:
                 all_probes_ok = False
             elif target_id == active_target_id:
@@ -1251,10 +1266,13 @@ class Playwright(DriverInterface):
                     meta={"dead_backend": True},
                 )
             self._context = contexts[0]
-            pages = [p for p in self._context.pages if not p.is_closed()]
+            pages = [p for ctx in contexts for p in ctx.pages if not p.is_closed()]
             self.page = await self._select_reattach_page_async(
                 pages, active_page_url, active_target_id, strict=strict
             )
+            matched_ctx = getattr(self.page, "context", None)
+            if matched_ctx is not None:
+                self._context = matched_ctx
             await self.page.bring_to_front()
             self._context.set_default_timeout(self.element_timeout_s() * 1000)
             self._follow_pages()

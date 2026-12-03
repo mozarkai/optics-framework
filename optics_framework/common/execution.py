@@ -1,10 +1,11 @@
 from uuid import uuid4
 import asyncio
+import contextlib
 import os
 import json
 import inspect
 from abc import ABC, abstractmethod
-from typing import Optional, List, Any, Callable
+from typing import Optional, List, Any, Callable, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.keyword_register import keyword_not_found
@@ -30,6 +31,7 @@ class ExecutionParams(BaseModel):
     mode: str
     keyword: Optional[str] = None
     params: List[str] = Field(default_factory=list)
+    request_template_overrides: Optional[Dict[str, str]] = None
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
@@ -162,10 +164,17 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
-    def __init__(self, keyword: str, params: List[str], event_manager: EventManager):
+    def __init__(
+        self,
+        keyword: str,
+        params: List[str],
+        event_manager: EventManager,
+        request_template_overrides: Optional[Dict[str, str]] = None,
+    ):
         self.keyword = keyword
         self.params = params
         self.event_manager = event_manager
+        self.request_template_overrides = request_template_overrides
 
     async def execute(self, session: Session, runner: Runner) -> Any:
         """Run one keyword and return its result.
@@ -182,8 +191,36 @@ class KeywordExecutor(Executor):
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
-                    result = await asyncio.to_thread(method, *deserialized_params)
-                    heal_info = pop_heal(runner.keyword_map)
+                    runtime = getattr(session, "runtime", None)
+                    prev_inflight = getattr(runtime, "inflight_keyword_task", None) if runtime is not None else None
+                    if prev_inflight is not None and not prev_inflight.done():
+                        with contextlib.suppress(BaseException):
+                            await asyncio.shield(prev_inflight)
+                    overrides = getattr(session, "request_template_overrides", None)
+                    prev_overrides = dict(overrides) if overrides is not None else None
+                    if overrides is not None and self.request_template_overrides:
+                        overrides.clear()
+                        overrides.update(self.request_template_overrides)
+                    thread_task = asyncio.ensure_future(asyncio.to_thread(method, *deserialized_params))
+                    if runtime is not None:
+                        runtime.inflight_keyword_task = thread_task
+                    try:
+                        result = await asyncio.shield(thread_task)
+                        heal_info = pop_heal(runner.keyword_map)
+                    finally:
+                        if thread_task.done():
+                            if runtime is not None and runtime.inflight_keyword_task is thread_task:
+                                runtime.inflight_keyword_task = None
+                            if overrides is not None and prev_overrides is not None:
+                                overrides.clear()
+                                overrides.update(prev_overrides)
+                        elif overrides is not None and prev_overrides is not None:
+                            def _restore_overrides(_fut: asyncio.Future, target=overrides, prev=prev_overrides, rt=runtime, task=thread_task) -> None:
+                                if rt is not None and rt.inflight_keyword_task is task:
+                                    rt.inflight_keyword_task = None
+                                target.clear()
+                                target.update(prev)
+                            thread_task.add_done_callback(_restore_overrides)
             except Exception as e:
                 await event_manager.publish_event(Event(
                     entity_type=EntityType.KEYWORD,
@@ -331,7 +368,12 @@ class ExecutionEngine:
             )
             raise OpticsError(Code.E0403, message="Keyword mode requires a keyword")
         try:
-            return KeywordExecutor(params.keyword, params.params, event_manager=event_manager)
+            return KeywordExecutor(
+                params.keyword,
+                params.params,
+                event_manager=event_manager,
+                request_template_overrides=params.request_template_overrides,
+            )
         except Exception as e:
             await event_manager.publish_event(
                 _execution_event(params.session_id, EventStatus.ERROR, "Failed to create keyword executor", e)

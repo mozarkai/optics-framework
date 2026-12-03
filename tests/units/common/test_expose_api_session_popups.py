@@ -48,7 +48,13 @@ def test_an_unknown_permission_name_stops_the_start_as_a_client_error(monkeypatc
 
 
 def _running(monkeypatch, session):
+    if not hasattr(session, "keyword_lock"):
+        session.keyword_lock = asyncio.Lock()
     monkeypatch.setattr(expose_api.session_manager, "get_session", lambda session_id: session)
+    monkeypatch.setattr(expose_api.session_manager, "get_or_rehydrate", lambda session_id, **_: session)
+    monkeypatch.setattr(expose_api.session_manager, "acquire_busy", lambda session_id, sess=None: None)
+    monkeypatch.setattr(expose_api.session_manager, "release_busy", lambda session_id, sess=None: None)
+    monkeypatch.setattr(expose_api.session_manager, "sync_state", lambda session_id, **_: None)
 
 
 def test_the_rules_of_a_running_session_are_replaced(monkeypatch):
