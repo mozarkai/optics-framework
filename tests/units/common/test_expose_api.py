@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import pathlib
 import threading
 
@@ -11,9 +12,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
+from optics_framework.api.verifier import Verifier
 from optics_framework.common import expose_api, http_guard
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import register_secret, use_secrets
+from optics_framework.common.models import ElementData
 from tests.units.fake_appium import AppiumServer
 
 
@@ -237,3 +241,49 @@ def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
     assert resp.status_code == 200
     assert resp.json()["variables"] == {}
+
+
+def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps(monkeypatch, session):
+    session.elements = ElementData()
+    register_secret(session.elements.secrets, "token", "tok-secret-99")
+    captures = iter([
+        {"page_source": "<screen token='tok-secret-99'>home</screen>", "timestamp": "t1"},
+        {"page_source": "<screen token='tok-secret-99'>home</screen>", "timestamp": "t2"},
+        {"page_source": "<screen token='tok-secret-99'>next</screen>", "timestamp": "t3"},
+    ])
+    calls = 0
+
+    class _FakeVerifier:
+        def _safe_capture_screenshot_np(self):
+            return None
+
+        def _collect_interactive_elements(self, _filter_config, _screenshot_np):
+            return [{"name": "btn"}]
+
+        def capture_pagesource(self):
+            nonlocal calls
+            calls += 1
+            return next(captures)
+
+    monkeypatch.setattr(
+        session.optics,
+        "build",
+        lambda cls: _FakeVerifier() if cls is Verifier else None,
+    )
+
+    async def collect_two():
+        gen = expose_api.workspace_generator(session, interval_seconds=0, include_source=True)
+        try:
+            first = json.loads((await gen.__anext__())["data"])
+            second = json.loads((await gen.__anext__())["data"])
+            return first, second
+        finally:
+            await gen.aclose()
+
+    try:
+        first, second = asyncio.run(collect_two())
+    finally:
+        use_secrets(set())
+    assert calls == 3
+    assert first[expose_api.KEY_SOURCE] == "<screen token='****'>home</screen>"
+    assert second[expose_api.KEY_SOURCE] == "<screen token='****'>next</screen>"
