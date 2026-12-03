@@ -9,18 +9,23 @@ from selenium.webdriver.common.by import By
 from optics_framework.common import poll_wait, utils
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
-_ON_SCREEN_FLAGS = f"return ({utils.VISIBLE_FLAGS_JS})(arguments[0], true);"
+# WebDriver lets send_keys fill a file input it cannot interact with, and Selenium cannot answer a file chooser, so a
+# lookup keeps a hidden file input: on a page that opens the chooser from a styled button, it is the only way to upload.
+_VISIBLE_FLAGS = (
+    f"const [els, onScreen] = arguments; return ({utils.VISIBLE_FLAGS_JS})(els, onScreen)"
+    ".map((shown, i) => shown || (!onScreen && els[i].matches('input[type=file]')));"
+)
 _POLL_INTERVAL_S = 0.25
 
 
-def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
-    """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
+def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True, on_screen: bool = False, timeout_s: float = 0.0) -> Any:
+    """The ``index``-th (visible) match of ``element``, or ``None`` after ``timeout_s``; see ``playwright_locator.find``."""
     webdriver = driver.require_webdriver()
     queries = _queries(element, _strict_element_match(driver))
     looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         for query in queries:
-            matches = _matches(webdriver, query, visible)
+            matches = _matches(webdriver, query, visible_only, on_screen)
             if len(matches) > index:
                 return matches[index]
         if looks.over():
@@ -28,14 +33,14 @@ def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, ti
 
 
 def count(driver: Any, element: str) -> int:
-    """How many nodes the first query of ``element`` that matches anything finds."""
+    """How many visible nodes the first query of ``element`` with a visible match finds."""
     webdriver = driver.require_webdriver()
-    return next((len(m) for q in _queries(element, _strict_element_match(driver)) if (m := _matches(webdriver, q, False))), 0)
+    return next((len(m) for q in _queries(element, _strict_element_match(driver)) if (m := _matches(webdriver, q, True, False))), 0)
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
     """One look, no waiting: whether each element is present, or on screen when ``visible``."""
-    return [find(driver, element, visible=visible) is not None for element in elements]
+    return [find(driver, element, visible_only=visible, on_screen=visible) is not None for element in elements]
 
 
 def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visible: bool = False) -> None:
@@ -50,11 +55,11 @@ def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visi
         time.sleep(_POLL_INTERVAL_S)
 
 
-def _matches(webdriver: Any, query: tuple[str, str], visible: bool) -> list[Any]:
+def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_screen: bool) -> list[Any]:
     try:
         matches = webdriver.find_elements(*query)
-        if visible and matches:
-            flags = webdriver.execute_script(_ON_SCREEN_FLAGS, matches)
+        if visible_only and matches:
+            flags = webdriver.execute_script(_VISIBLE_FLAGS, matches, on_screen)
             matches = [match for match, shown in zip(matches, flags) if shown]
     except (InvalidSelectorException, StaleElementReferenceException):
         return []

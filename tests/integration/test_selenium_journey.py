@@ -84,6 +84,32 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_actions_skip_a_hidden_match_of_their_element(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'cart.html').as_uri()}",
+        "Press Element,Remove,index=1",
+        "Assert Presence,Removed Cake,2",
+        "Get Text,css=.total,store_as=total",
+        "Assert Equality,${total},$25.00",
+        "Press Element,Checkout",
+        "Assert Presence,Checking out,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_hidden_element_is_present_but_not_found_to_act_on(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'cart.html').as_uri()}",
+        "Assert Presence,Saved carts,2",
+        "Press Element,Saved carts",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+    assert report.find(".//kw[@name='Press Element'][@status='FAIL']").get("code") == "E0201"
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
@@ -150,10 +176,12 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
-def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
+def test_a_journey_uploads_a_file_through_its_label_or_a_hidden_field(tmp_path, server_url):
     (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        "Upload File,css=#avatar,notes.txt",
+        "Assert Presence,Avatar: notes.txt",
         "Upload File,Attachment,notes.txt",
         "Assert Presence,Attached: notes.txt",
     ])
