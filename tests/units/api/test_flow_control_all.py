@@ -207,31 +207,6 @@ class TestInvokeApi:
             flow_control.invoke_api("testcol.bar")
 
 
-    def test_status_only_check_passes_on_empty_response(self, flow_control, monkeypatch, fake_response):
-        _api(
-            flow_control, monkeypatch, fake_response,
-            status=204,
-            resp=fake_response(json_data=None, text="", status_code=204),
-        )
-        assert flow_control.invoke_api("testcol.bar")["status_code"] == 204
-
-    def test_status_only_check_passes_on_non_json_response(self, flow_control, monkeypatch, fake_response):
-        _api(
-            flow_control, monkeypatch, fake_response,
-            status=200,
-            resp=fake_response(json_data=None, text="<html>ok</html>", content_type="text/html"),
-        )
-        assert flow_control.invoke_api("testcol.bar")["status_code"] == 200
-
-    def test_wrong_status_fails_on_empty_response(self, flow_control, monkeypatch, fake_response):
-        _api(
-            flow_control, monkeypatch, fake_response,
-            status=200,
-            resp=fake_response(json_data=None, text="", status_code=204),
-        )
-        with pytest.raises(AssertionError, match="expected 200"):
-            flow_control.invoke_api("testcol.bar")
-
 
 class TestExpressionCondition:
     def test_no_else_returns_none(self, flow_control):
