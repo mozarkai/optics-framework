@@ -254,17 +254,13 @@ class SeleniumDriver(DriverInterface):
         try:
             select.select_by_visible_text(option)
         except NoSuchElementException as exc:
-            labelled_index = next(
-                (
-                    index
-                    for index, candidate in enumerate(select.options)
-                    if candidate.get_dom_attribute("label") == option
-                ),
+            labelled_option = next(
+                (candidate for candidate in select.options if candidate.get_dom_attribute("label") == option),
                 None,
             )
-            if labelled_index is None:
+            if labelled_option is None:
                 raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
-            select.select_by_index(labelled_index)
+            select._set_selected(labelled_option)
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
