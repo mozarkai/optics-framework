@@ -99,8 +99,9 @@ def apart() -> Iterator[None]:
 def capture() -> Iterator[Outcome]:
     """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along.
 
-    Inside another ``capture`` this one still starts empty and keeps its own errors and strategy; only the
-    lookup seconds are added to the outer outcome when the block ends.
+    Inside another ``capture`` this one starts empty, and what it ends with is added to the outer outcome: the
+    errors it still holds, its strategy if the outer has none, and the lookup seconds. A lookup inside clears only
+    the inner errors, so the outer's earlier ones stay.
     """
     outer = _outcome.get()
     outcome = Outcome()
@@ -110,5 +111,8 @@ def capture() -> Iterator[Outcome]:
     finally:
         _outcome.reset(token)
         if outer is not None:
+            outer.errors += outcome.errors
+            outer.acted = outer.acted or outcome.acted
+            outer.strategy = outer.strategy or outcome.strategy
             for strategy, seconds in outcome.lookup_s.items():
                 outer.lookup_s[strategy] = outer.lookup_s.get(strategy, 0.0) + seconds

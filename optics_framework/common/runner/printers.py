@@ -265,7 +265,7 @@ class TreeResultPrinter(IResultPrinter):
                 for keyword in module.keywords:
                     lookups = f"  [{lookup_text(keyword.lookup_s)}]" if keyword.lookup_s else ""
                     module_node.add(self.create_label(
-                        keyword.resolved_name + lookups, keyword.elapsed, keyword.status, 2, width=width))
+                        keyword.resolved_name, keyword.elapsed, keyword.status, 2, lookups, width=width))
 
         completed = sum(1 for tc in self._display_cases.values()
                         if tc.status in ["PASS", "FAIL", "SKIPPED"])
