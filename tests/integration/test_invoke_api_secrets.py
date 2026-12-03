@@ -1,0 +1,167 @@
+import json
+import socket
+import threading
+import xml.etree.ElementTree as ET  # nosec B405
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from optics_framework.helper.execute import run_project
+
+# Named secret by the test: a ${name} or an extract into a secret name.
+PASSWORD = "hunter\\_two-secret"
+USER_TOKEN = "pässwort-of-asha"
+ENCODED_USER_TOKEN = "p%C3%A4sswort-of-asha"
+TOKEN = "the-access-token"
+SHORT_OTP = "482913"
+NESTED = "the-nested\\refresh-value"
+# Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
+API_KEY = "the-api-key-2"
+CLIENT_SECRET = "cs-written-in-the-file-3"
+# Only letters, as some issuers make them: a credential after its scheme all the same.
+BEARER = "thebearerinthefileonlyletters"
+JWT = "the-json-web-token-5"
+PIN = 12345678
+OTP = 987654321
+FORM_TOKEN = "the-form+encoded-token"
+ENCODED_FORM_TOKEN = "the-form%2Bencoded-token"
+FIRST_FORM_TOKEN = "the-first-of-2-tokens"
+# Cookies.
+COOKIE = "the-session-cookie"
+REFUSED_COOKIE = "sid-from-another-domain"
+QUOTED_COOKIE = "the-quoted-cookie"
+FOLDED_COOKIE = "the-second-folded-cookie"
+SECRETS = (PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP),
+           FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE)
+
+_CONFIG = """\
+driver_sources:
+  - selenium:
+      enabled: false
+      capabilities: {}
+elements_sources:
+  - selenium_find_element:
+      enabled: false
+      capabilities: {}
+file_log: true
+json_log: true
+log_level: DEBUG
+"""
+
+
+class _Server(ThreadingHTTPServer):
+    received: list[tuple[str, dict[str, str], dict]]
+
+
+class _Backend(BaseHTTPRequestHandler):
+    server: _Server
+
+    def _reply(self, payload: str, content_type: str = "application/json", cookies: tuple[str, ...] = ()) -> None:
+        data = payload.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.received.append((self.path, dict(self.headers), body))
+        answer = {
+            "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"id_token": JWT, "issued_at": "2026-12-02T10:00:00Z"}, "code": SHORT_OTP, "user": {"id": 7},
+            "seen": BEARER, "renewal": {"value": NESTED}, "echo": QUOTED_COOKIE, "otp": OTP,
+            "items": [{"key": "environment", "value": "production"}],
+        }
+        self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/',
+                                                       f"fold=the-first-folded-cookie; Expires=Wed, 21 Oct 2037 07:28:00 GMT, refold={FOLDED_COOKIE}; Path=/"))
+
+    def do_GET(self):
+        self.server.received.append((self.path, dict(self.headers), {}))
+        self._reply(f"access_token={ENCODED_FORM_TOKEN}&access_token={FIRST_FORM_TOKEN}&scope=repo", "Application/X-WWW-Form-Urlencoded")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def backend():
+    server = _Server(("127.0.0.1", 0), _Backend)
+    server.received = []
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield server
+    server.shutdown()
+
+
+def _project(tmp_path, port: int) -> None:
+    apis = {
+        "login": {
+            "name": "Sign in",
+            "endpoint": "/login",
+            "request": {
+                "method": "POST",
+                "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}"},
+                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token"},
+            },
+            "expected_result": {
+                "expected_status": 200,
+                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal"},
+            },
+        },
+        "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
+    }
+    collection = {"name": "Demo", "base_url": f"http://127.0.0.1:{port}", "apis": apis}
+    # A call that cannot connect: its error names the URL as requests encoded it.
+    gone = {"name": "Old host", "base_url": f"http://127.0.0.1:{_closed_port()}",
+            "apis": {"profile": {"name": "Profile", "endpoint": "/users/${user_token}/profile", "request": {"method": "GET"}}}}
+    (tmp_path / "test_cases").mkdir()
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "config.yaml").write_text(_CONFIG)
+    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"demo": collection, "gone": gone}}}))
+    (tmp_path / "elements.csv").write_text(f"Element_Name,Element_ID\napi_password,{PASSWORD}\nuser_token,{USER_TOKEN}\n", encoding="utf-8")
+    (tmp_path / "modules" / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        "Sign In,Invoke API,demo.login,store_as=login_response\n"
+        "Sign In,Invoke API,demo.oauth,store_as=oauth_response\n"
+        "Read Profile,Invoke API,gone.profile\n"
+    )
+    (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nSign in,Sign In\nOld host,Read Profile\n")
+
+
+def _closed_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(tmp_path, backend):
+    _project(tmp_path, backend.server_port)
+
+    run_project(str(tmp_path), use_printer=False)
+
+    suite = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
+    assert suite is not None
+    failures = {case.get("name"): case.find("failure") for case in suite.findall("testcase")}
+    assert {name: None if failure is None else failure.get("code") for name, failure in failures.items()} == {"Sign in": None, "Old host": "E0401"}
+
+    (login_path, login_headers, login_body), (oauth_path, oauth_headers, _) = backend.received
+    assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
+        "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token"})
+    assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
+    # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
+    written = {
+        path.name: path.read_text(errors="replace")
+        for path in (tmp_path / "execution_output").rglob("*")
+        if path.is_file() and not path.name.startswith("api_details.")
+    }
+    assert {"internal_logs.log", "junit_output.xml"} <= written.keys()
+    # A log line or an event may print a secret escaped, once or more, so each part between backslashes counts.
+    parts = {part for secret in SECRETS for part in secret.split("\\")}
+    assert {name: part for name, text in written.items() for part in parts if part in text} == {}
+    logs = written["internal_logs.log"].replace("\\", "")
+    assert '"grant": "****", "token_type": "Bearer", "remember": "true"' in logs
+    # Words under a secret-looking key, and a value under a secret-looking parent, stay readable.
+    assert "'token_type_hint': 'refresh_token'" in logs
+    assert '"key": "environment"' in logs
+    assert '"issued_at": "2026-12-02T10:00:00Z"' in logs
