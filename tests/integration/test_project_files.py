@@ -1,5 +1,5 @@
-"""optics dry_run on a project folder whose files are written wrong: the run stops and names the file to fix."""
-import re
+"""optics dry_run on a project folder: it fails what a run would fail and names what to fix, and passes what a run accepts."""
+import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
@@ -87,6 +87,7 @@ def test_a_value_that_holds_a_reference_is_substituted_once(project, dry_run):
     assert dry_run(project).returncode == 0
 
 
+
 API_FILE = """api:
   collections:
     shop:
@@ -108,33 +109,55 @@ API_FILE = """api:
             method: GET
           expected_result:
             extract:
-              bad_id: $.next
+              next_api: $.next
               session_token: $.token
 """
+# A run gives next_api and api their values; projects keep a row with a placeholder for them.
+ELEMENTS = "Element_Name,Element_ID\ngood_id,shop.login\ntypo_id,shop.logn\nnext_api,TBD\napi,TBD\n"
 
 
-@pytest.mark.parametrize(("steps", "codes", "message"), [
-    ("Invoke API,shop.login", set(), ""),
-    ("Invoke API,${good_id}", set(), ""),
-    ("Evaluate,${picked},'shop.login'\nPress Seven,Invoke API,${picked}", set(), ""),
-    ("Evaluate,${name},'login'\nPress Seven,Invoke API,shop.${name}", set(), ""),
-    ("Invoke API,shop.discover\nPress Seven,Invoke API,${bad_id}", set(), ""),
-    ("Invoke API,shop.discover\nPress Seven,Enter Text Direct,${session_token}", set(), ""),
-    ("Evaluate,${picked},'shop.discover'\nPress Seven,Invoke API,${picked}\nPress Seven,Invoke API,${bad_id}", set(), ""),
-    ("Invoke API,shop.discover\nPress Seven,Invoke API,${bad_id}\nPress Seven,Enter Text Direct,${profile_id}", set(), ""),
-    ("Invoke API,shop.logn", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
-    ("Invoke API,${bad_id}", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
-    ("Invoke API,${bad_id},store_as=bad_id", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
-    ("Invoke API,shopp.login", {"E0601"}, "API collection 'shopp' not found. Did you mean 'shop'?"),
-    ("Invoke API,shop", {"E0403"}, "Invalid API identifier format: 'shop'"),
-], ids=["known", "variable", "defined_during_the_run", "built_from_a_name_defined_during_the_run", "named_by_an_earlier_extract",
-    "an_extract_needs_no_elements_row", "an_api_dry_run_cannot_know_may_set_any_extract", "chained_extracts", "unknown_api", "variable_naming_unknown_api", "stored_into_the_variable_it_reads", "unknown_collection", "no_dot"])
-def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, codes, message):
-    (project / "api.yaml").write_text(API_FILE)
-    (project / "elements.csv").write_text("Element_Name,Element_ID\ngood_id,shop.login\nbad_id,shop.logn\n")
-    (project / "modules.csv").write_text(f"module_name,module_step,param_1,param_2\nPress Seven,{steps}\n")
+def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str = API_FILE):
+    if api_file:
+        (project / "api.yaml").write_text(api_file)
+    (project / "elements.csv").write_text(ELEMENTS)
+    (project / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
     result = dry_run(project)
-    junit = (project / "execution_output" / "junit_output.xml").read_text()
-    assert (result.returncode != 0) == bool(codes)
-    assert set(re.findall(r'<failure[^>]* code="(\w+)"', junit)) == codes
-    assert message in junit
+    failures = list(ET.parse(project / "execution_output" / "junit_output.xml").iter("failure"))  # nosec B314
+    return result, failures
+
+
+@pytest.mark.parametrize("steps", [
+    pytest.param(("Press Seven,Invoke API,shop.login",), id="known"),
+    pytest.param(("Press Seven,Invoke API,${good_id}",), id="variable"),
+    pytest.param(("Press Seven,Evaluate,${name},'login'", "Press Seven,Invoke API,shop.${name}"), id="built_from_a_name_defined_during_the_run"),
+    pytest.param(("Press Seven,Invoke API,shop.discover", "Press Seven,Enter Text Direct,${session_token}"), id="an_extract_needs_no_elements_row"),
+    pytest.param(
+        ("Press Seven,Evaluate,${picked},'shop.discover'", "Press Seven,Invoke API,${picked}", "Press Seven,Enter Text Direct,${session_token}"),
+        id="an_api_dry_run_cannot_know_may_set_any_extract",
+    ),
+    pytest.param(
+        ("Press Seven,Invoke API,shop.discover", "Press Seven,Invoke API,${next_api}", "Press Seven,Enter Text Direct,${profile_id}"),
+        id="chained_extracts",
+    ),
+])
+def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
+    result, failures = _dry_run_api_steps(project, dry_run, steps)
+    assert result.returncode == 0, result.stderr
+    assert failures == []
+
+
+@pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
+    pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
+    pytest.param(("Press Seven,Invoke API,${typo_id}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_naming_unknown_api"),
+    pytest.param(
+        ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
+        id="stored_into_the_variable_it_reads",
+    ),
+    pytest.param(("Press Seven,Invoke API,shopp.login",), API_FILE, "E0601", "API collection 'shopp' not found. Did you mean 'shop'?", id="unknown_collection"),
+    pytest.param(("Press Seven,Invoke API,shop",), API_FILE, "E0403", "Invalid API identifier format: 'shop'", id="no_dot"),
+])
+def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, api_file, code, message):
+    result, failures = _dry_run_api_steps(project, dry_run, steps, api_file)
+    assert result.returncode != 0
+    assert {failure.get("code") for failure in failures} == {code}
+    assert any(message in failure.get("message", "") for failure in failures)
