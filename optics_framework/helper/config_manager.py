@@ -184,7 +184,7 @@ class ProjectConfigTUI(App):
         self.folder = folder
         self.config_path = _project_config_path(folder)
         self.config, self.refused, self.warning = _load_project_config(folder)
-        self.options = list(self.config.model_fields.keys())
+        self.options = list(type(self.config).model_fields.keys())
         self._editing_key: str | None = None
 
     def compose(self) -> ComposeResult:
