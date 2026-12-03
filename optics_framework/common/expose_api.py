@@ -90,6 +90,7 @@ STATUS_RUNNING = "RUNNING"
 STATUS_SUCCESS = "SUCCESS"
 STATUS_FAIL = "FAIL"
 STATUS_HEARTBEAT = "HEARTBEAT"
+STREAM_HEARTBEAT_S = 15.0
 KEYWORD_LAUNCH_APP = "launch_app"
 KEY_RESULT = "result"
 EXECUTION_ID_HEARTBEAT = "heartbeat"
@@ -1427,11 +1428,12 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
-    # Report a pinned or unreachable driver before sending the SSE response headers.
-    async with _held(session_id):
-        pass
     interval_seconds = max(0.5, interval_ms / 1000.0)
-    return SessionStream(session_id, lambda sid, _: workspace_generator(sid, interval_seconds, include_source, filter_config))
+    # Report a pinned or unreachable driver before sending the SSE response headers.
+    async with _held(session_id) as session:
+        return SessionStream(
+            session.session_id, lambda sid, _: workspace_generator(sid, interval_seconds, include_source, filter_config)
+        )
 
 
 @app.get("/v1/keywords", response_model=List[KeywordInfo])
@@ -1528,7 +1530,6 @@ async def workspace_generator(
     Generator for streaming workspace updates with change detection.
     Only emits when workspace data actually changes.
     """
-    HEARTBEAT_INTERVAL = 15.0  # seconds
     last_heartbeat = asyncio.get_event_loop().time()
     last_sent_hash = None
 
@@ -1544,7 +1545,7 @@ async def workspace_generator(
                 last_sent_hash = current_hash
                 yield {KEY_DATA: json.dumps(workspace_data)}
                 last_heartbeat = now
-            elif now - last_heartbeat >= HEARTBEAT_INTERVAL:
+            elif now - last_heartbeat >= STREAM_HEARTBEAT_S:
                 yield {KEY_DATA: json.dumps({KEY_TYPE: WORKSPACE_TYPE_HEARTBEAT, KEY_TIMESTAMP: now})}
                 last_heartbeat = now
         except Exception as exc:
@@ -1558,19 +1559,20 @@ async def workspace_generator(
         await asyncio.sleep(interval_seconds)
 
 
-async def _next_stream_event(sid: str, token: str, timeout: float) -> dict | None:
+async def _next_stream_event(sid: str, token: str) -> dict | None:
     shared = session_manager.shared
     if shared is None:
         session = session_manager.get_session(sid)
         if session is None:
             raise TransferError(404, SESSION_NOT_FOUND)
         try:
-            return await asyncio.wait_for(session.event_queue.get(), timeout)
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(STREAM_HEARTBEAT_S):
+                return await session.event_queue.get()
+        except TimeoutError:
             return None
 
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
+    deadline = loop.time() + STREAM_HEARTBEAT_S
     while loop.time() < deadline:
         event = await asyncio.to_thread(shared.store.reserve_event, sid, token)
         if event is not None:
@@ -1584,7 +1586,7 @@ async def event_generator(sid: str, token: str):
     shared = session_manager.shared
     while True:
         try:
-            event = await _next_stream_event(sid, token, 15)
+            event = await _next_stream_event(sid, token)
         except TransferError:
             return
         except Exception as exc:
@@ -1652,9 +1654,9 @@ async def export_session(session_id: str, response: Response):
     snapshot = await asyncio.to_thread(store.export, session_id)
     binding = snapshot.state.driver
     if binding and (binding.endpoint or "").startswith(LOCAL_ENDPOINT_PREFIX):
-        # The operator enabled transfers after the session started. Verify the local binding
-        # before checkpointing it with the key the destination shares.
         async with _held(session_id):
+            # Taking the lease verifies the local binding. Releasing it checkpoints the
+            # fingerprint under the current transfer key before the idle snapshot is read.
             pass
         snapshot = await asyncio.to_thread(store.export, session_id)
     response.headers["Cache-Control"] = "no-store"
