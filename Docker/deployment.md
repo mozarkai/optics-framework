@@ -37,7 +37,7 @@ docker build -t optics-api-prod .
 docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-api-prod optics-api-prod
 ```
 
-`OPTICS_ALLOWED_HOSTS` lists the host names the server answers besides loopback names. Inside a container the server binds `0.0.0.0`, so without it a web page that rebinds its domain to `127.0.0.1` can reach the API.
+`OPTICS_ALLOWED_HOSTS` lists the host names the server answers besides loopback names; an entry may be a pattern such as `*.example.com`, but a wildcard must keep a domain after it: `*` or `*.com` is refused at startup. Inside a container the server binds `0.0.0.0`, so without it a web page that rebinds its domain to `127.0.0.1` can reach the API.
 
 To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
 
@@ -133,6 +133,8 @@ docker build -f Docker/mcp/prod/Dockerfile -t optics-mcp-prod .
 ```sh
 docker run -d -p 127.0.0.1:8090:8090 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-mcp-prod optics-mcp-prod
 ```
+
+The server has the same guards as the REST API (`OPTICS_API_TOKEN`, `OPTICS_CORS_ORIGINS`, `OPTICS_ALLOWED_HOSTS`). Once `OPTICS_API_TOKEN` is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
 
 #### Vision Backend Selection
 Same as the REST API images: use `--build-arg VISION_BACKEND=...` (`easyocr`, `google-vision`, or `pytesseract`).

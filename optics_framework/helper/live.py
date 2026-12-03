@@ -1156,6 +1156,7 @@ class LiveController:
             if driver_to_release is not None:
                 # Same-platform sessions can share Appium ports and driver resources.
                 restart_old = bool(driver_to_release.get_driver_session_id())
+                self._focus = Focus()
                 driver_to_release.terminate()
             if not keywords.keyword_map["launch_app"]():
                 raise OpticsError(Code.E0702, message="Appium did not return a session ID for the selected device.")

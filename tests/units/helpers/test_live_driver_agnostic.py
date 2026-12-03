@@ -56,6 +56,11 @@ class TestComposeConfig:
         assert "needs a config.yaml" in exc.value.message
 
 
+    @pytest.mark.parametrize(("extra", "expected"), [("", True), ("ocr_while_waiting: false\n", False)], ids=["omitted", "off"])
+    def test_ocr_while_waiting_in_config_yaml_reaches_the_live_session(self, extra, expected):
+        assert live_mod._compose_config(_project(_PLAYWRIGHT + extra)).ocr_while_waiting is expected
+
+
 class TestConfigErrorSurfacing:
 
     def test_unrelated_malformed_yaml_is_skipped(self):
@@ -311,10 +316,12 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
 
         server.answers["new_session"] = reject_once
         previous = ctrl.session_id
+        ctrl._focus.field = (None, None, ("old-field",))
         with pytest.raises(OpticsError, match="device disconnected"):
             ctrl.switch_device("ABCD1234", "android")
         assert list(ctrl.manager.sessions) == [previous]
         assert ctrl.active_target_label == "emulator-5554"
+        assert ctrl._focus.field is None
         assert server.commands("new_session")[-1][1]["appium:udid"] == "emulator-5554"
         assert ctrl.keyword_map["get_driver_session_id"]()
         assert len(connected) == int(camera_enabled)
