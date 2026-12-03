@@ -62,6 +62,7 @@ from optics_framework.common import session_owners
 from optics_framework.common.http_guard import (
     acting_as,
     allowed_hosts,
+    check_http_guards,
     cors_origins,
     current_caller,
     http_guards,
@@ -1735,6 +1736,7 @@ def run_mcp_server(
         if transport == "stdio":
             mcp.run(transport="stdio")
         else:
+            check_http_guards()
             warn_if_exposed("optics mcp", host)
             mcp.run(
                 transport=transport, host=host, port=port,
