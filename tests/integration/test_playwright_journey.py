@@ -840,3 +840,40 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_is_element_verifies_enabled_disabled_and_invisible_states(tmp_path, engine):
+    orders = (FIXTURE / "orders.html").as_uri()
+    project = _project(tmp_path, [
+        "Is Element,Sign in,enabled,2",
+        f"Launch App,{orders}",
+        "Is Element,Reorder,disabled,2",
+        "Is Element,${sign_in},invisible,2",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    statuses = [kw.get("status") for kw in report.findall(".//kw[@name='Is Element']")]
+    assert statuses == ["PASS", "PASS", "PASS"]
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("page", "element", "state", "expected_reason"), [
+    ("index.html", "Sign in", "disabled", "Element 'Sign in' is enabled but expected disabled."),
+    ("orders.html", "Reorder", "enabled", "Element 'Reorder' is disabled but expected enabled."),
+    ("index.html", "${sign_in}", "invisible", "Element 'Sign in' is visible but expected invisible."),
+], ids=["enabled-expected-disabled", "disabled-expected-enabled", "present-expected-invisible"])
+def test_is_element_fails_with_e0401_on_mismatched_state(
+    tmp_path, engine, page, element, state, expected_reason,
+):
+    steps = [f"Launch App,{(FIXTURE / page).as_uri()}"] if page != "index.html" else []
+    steps.append(f"Is Element,{element},{state},0")
+    project = _project(tmp_path, steps, config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    failed = report.find(".//kw[@name='Is Element'][@status='FAIL']")
+    assert failed is not None
+    assert failed.get("code") == "E0401"
+    assert expected_reason in failed.attrib["message"]
