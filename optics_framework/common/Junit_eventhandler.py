@@ -206,6 +206,7 @@ class JUnitEventHandler(EventSubscriber):
         self.run_plans: Dict[str, List[PlannedCase]] = {}
         self.started_names: Dict[str, set[str]] = {}
         self.start_errors: Dict[str, tuple[str, str]] = {}
+        self.trailing_testcases: Dict[str, List[ET.Element]] = {}
 
         internal_logger.debug(f"Initialized JUnitEventHandler with output: {self.output_path}")
 
@@ -372,8 +373,32 @@ class JUnitEventHandler(EventSubscriber):
             msg = describe_detected_error(err)
             failure = ET.SubElement(testcase, "failure", message=msg, type="OnScreenError", code=err["error_code"])
             failure.text = msg
+        self.trailing_testcases.setdefault(session_id, []).append(testcase)
         session_suite.set("tests", str(int(session_suite.get("tests", "0")) + 1))
         session_suite.set("failures", str(int(session_suite.get("failures", "0")) + len(detected)))
+
+    def add_run_failure(self, session_id: str, name: str, message: str, code: str = "") -> None:
+        """Insert a failing testcase for a run that failed without any case failing (a collection error).
+
+        The run's test-case events may still be queued when this is called, so the
+        session suite is created here if needed and those events attach to it once
+        they are processed.
+        """
+        session_suite = self._session_suite(session_id)
+        testcase = ET.SubElement(
+            session_suite, "testcase",
+            name=name,
+            classname=self._classname(session_id),
+            kind=CaseKind.TEST.value,
+            time="0",
+            status=EventStatus.FAIL.value,
+        )
+        failure = ET.SubElement(
+            testcase, "failure", message=message, type="Failure", **({"code": code} if code else {}))
+        failure.text = message
+        self.trailing_testcases.setdefault(session_id, []).append(testcase)
+        session_suite.set("tests", str(int(session_suite.get("tests", "0")) + 1))
+        session_suite.set("failures", str(int(session_suite.get("failures", "0")) + 1))
 
     def _flush_json(self):
         if self.json_output_path is None:
@@ -404,13 +429,16 @@ class JUnitEventHandler(EventSubscriber):
 
     def close(self):
         self._mark_unfinished()
-        self._move_detection_last()
+        self._move_synthetic_last()
         self.flush()
 
-    def _move_detection_last(self) -> None:
-        """Put the on-screen error test case after the test cases, which may still have been queued when it was added."""
-        for suite in self.session_suites.values():
-            for testcase in suite.findall(f"testcase[@name='{ON_SCREEN_ERROR_CASE}']"):
+    def _move_synthetic_last(self) -> None:
+        """Put the synthetic test cases after the real ones, which may still have been queued when they were added."""
+        for session_id, testcases in self.trailing_testcases.items():
+            suite = self.session_suites.get(session_id)
+            if suite is None:
+                continue
+            for testcase in testcases:
                 suite.remove(testcase)
                 suite.append(testcase)
 
