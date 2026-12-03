@@ -543,8 +543,10 @@ class FlowControl:
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
             (pandas-style). Any ``${varname}`` in the query is resolved from `session.elements` before
             evaluation. Default ``""``.
-        :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
-            `session.elements` under the name derived from `input_element`.
+        :returns: One matching row: its cells, stored as one text joined with commas. Any other number
+            of rows: the values of a single column, or the rows as lists of cells, stored as a JSON list
+            that ``Run Loop`` iterates. Also writes into `session.elements` under the name derived from
+            `input_element`.
         """
         internal_logger.debug(f"[READ_DATA] Called with input_element={input_element}, file_path={file_path}, query={query}")
         self._ensure_session()
@@ -569,9 +571,7 @@ class FlowControl:
         select_cols, filter_expr = self._parse_query_string(query)
         df = self._apply_filter(df, filter_expr, query)
         df = self._apply_column_selection(df, select_cols)
-        result = self._format_result(df)
-        store_value = self._store_result(elem_name, result)
-        return store_value
+        return self._store_result(elem_name, *self._format_result(df))
 
     def _load_data_frame(self, file_path):
         """Loads data into a DataFrame from list, file, or environment variable."""
@@ -759,37 +759,30 @@ class FlowControl:
             internal_logger.debug(f"[READ_DATA] Selected columns from DataFrame: {select_cols}")
         return df
 
-    def _format_result(self, df):
-        result = df.values.tolist()
-        internal_logger.debug(f"[READ_DATA] Resulting data: {result}")
-        if len(result) == 1:
-            data = result[0]
-        else:
-            data = result
-        def to_str(val):
-            if isinstance(val, list):
-                return [str(v) for v in val]
-            return str(val)
-        return to_str(data)
+    def _format_result(self, df) -> tuple[str, List[Any], List[str]]:
+        """The text to store, the value to return and the cells to mask on their own under a secret name.
 
-    def _store_result(self, elem_name, data_str):
+        One row is stored as its cells joined by commas. Any other number of rows is stored as a JSON
+        list, which Run Loop iterates: of the values when there is one column, else of the rows. Run Loop
+        hands each value on alone, so each cell is masked as well as the whole text.
+        """
+        rows = [[str(cell) for cell in row] for row in df.values.tolist()]
+        if len(rows) == 1:
+            return ",".join(rows[0]), rows[0], []
+        values = [row[0] for row in rows] if len(df.columns) == 1 else rows
+        return json.dumps(values, ensure_ascii=False), values, [cell for row in rows for cell in row]
+
+    def _store_result(self, elem_name, store_value, result, cells):
         runner_elements = self.session.elements
         if isinstance(runner_elements, ElementData):
-            if isinstance(data_str, list):
-                store_value = ','.join(data_str)
-            else:
-                store_value = data_str
-            register_secret(runner_elements.secrets, elem_name, store_value)
+            for text in (store_value, *cells):
+                register_secret(runner_elements.secrets, elem_name, text)
             internal_logger.debug(f"[READ_DATA] Storing value under element '{elem_name}': {store_value}")
             runner_elements.remove_element(elem_name)
             runner_elements.add_element(elem_name, store_value)
         else:
             internal_logger.warning("[READ_DATA] Cannot store value: session.elements is not an ElementData instance.")
-            if isinstance(data_str, list):
-                store_value = ','.join(data_str)
-            else:
-                store_value = data_str
-        return [store_value] if not isinstance(data_str, list) else data_str
+        return result
 
     def _load_data_with_query(self, file_path: str | List[Any], query: str) -> List[Any]:
         # Load as 2D list

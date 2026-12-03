@@ -129,6 +129,20 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
     assert device.calls[-1] == ("press_element", "second")
 
 
+def test_run_loop_runs_once_per_row_that_read_data_found(run, device, tmp_path):
+    (tmp_path / "users.csv").write_text("name,pin\nalice,4821\nbob,7395\n")
+    results = run({"Body": [("Enter Text", "${name}", "${pin}")],
+                   "M": [("Read Data", "${names}", "users.csv", "select=name"),
+                         ("Read Data", "${pin_codes}", "users.csv", "select=pin"),
+                         ("Run Loop", "Body", "${name}", "${names}", "${pin}", "${pin_codes}")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [c for c in device.calls if c[0] == "enter_text"] == [
+        ("enter_text", "alice", "4821"), ("enter_text", "bob", "7395")]
+    assert "4821" not in _logs(tmp_path)
+
+
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
     results = run({"Hit": [("Press Element", "#hit")],
                    "M": [("Get Text", "${price_label}", "store_as=price"),
