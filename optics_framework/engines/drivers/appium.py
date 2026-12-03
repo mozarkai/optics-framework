@@ -935,16 +935,34 @@ class Appium(DriverInterface):
     def terminate(self, event_name: Optional[str] = None) -> None:
         """End the Appium session if active."""
         if self.driver:
-
-            current_session_id = self.driver.session_id
-            internal_logger.debug(
-                f"Terminating Appium session with session_id: {current_session_id}"
-            )
+            try:
+                current_session_id = getattr(self.driver, "session_id", None)
+                internal_logger.debug(
+                    f"Terminating Appium session with session_id: {current_session_id}"
+                )
+            except Exception as e:
+                internal_logger.debug(
+                    f"Failed to read Appium session_id during termination: {e}"
+                )
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            self.driver.quit()
-            self.driver = None
-            self.event_sdk.send_all_events()
+            quit_exc: Optional[Exception] = None
+            try:
+                self.driver.quit()
+            except Exception as e:
+                quit_exc = e
+                raise
+            finally:
+                self.driver = None
+                try:
+                    self.event_sdk.send_all_events()
+                except Exception as flush_exc:
+                    if quit_exc is not None:
+                        internal_logger.warning(
+                            f"Failed to flush events after driver.quit() error: {flush_exc}"
+                        )
+                    else:
+                        raise
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
