@@ -296,7 +296,7 @@ Bug reports and code are welcome. Larger tasks have the [`help wanted`](https://
 git clone git@github.com:mozarkai/optics-framework.git
 cd optics-framework
 pipx install poetry
-poetry install --with dev,test
+poetry install --with dev,test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble
 poetry run pytest
 poetry run pre-commit run --all-files
 ```
