@@ -603,7 +603,7 @@ class FlowControl:
 
         if looks_like_json:
             try:
-                json_data = json.loads(env_data)
+                json_data = json.loads(env_data, parse_int=str, parse_float=str)
                 internal_logger.debug(f"[READ_DATA] Parsed environment variable as JSON: {json_data}")
                 # If the parsed JSON is a scalar (not list/dict), return as string
                 if not isinstance(json_data, (list, dict)):
@@ -620,7 +620,7 @@ class FlowControl:
         # Try CSV parsing
         internal_logger.debug("[READ_DATA] Failed to parse environment variable as JSON, trying CSV.")
         try:
-            df = pd.read_csv(StringIO(env_data))
+            df = pd.read_csv(StringIO(env_data), dtype=str, keep_default_na=False)
             internal_logger.debug("[READ_DATA] Parsed environment variable as CSV.")
             if df.empty:
                 return pd.DataFrame(), str(env_data)
@@ -688,11 +688,11 @@ class FlowControl:
             raise OpticsError(Code.E0501, message=f"File '{file_path}' with extension '{ext}' does not exist.")
 
     def _load_csv_file(self, file_path):
-        return pd.read_csv(file_path)
+        return pd.read_csv(file_path, dtype=str, keep_default_na=False)
 
     def _load_json_file(self, file_path):
         with open(file_path, 'r', encoding='utf-8') as f:
-            json_data = json.load(f)
+            json_data = json.load(f, parse_int=str, parse_float=str)
         internal_logger.debug(f"[READ_DATA] Loaded JSON file: {file_path}")
         if isinstance(json_data, dict):
             for v in json_data.values():
@@ -705,7 +705,7 @@ class FlowControl:
 
     def _ensure_df_string(self, df):
         if df is not None and not df.empty:
-            return df.astype(str)
+            return df.astype(object).where(df.notna(), "").astype(str)
         return df
 
     def _parse_query_string(self, query):

@@ -109,6 +109,33 @@ class TestReadData:
         monkeypatch.setenv("SCALAR", env_value)
         assert flow_control.read_data("e", "ENV:SCALAR") == expected
 
+    @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
+    @pytest.mark.parametrize(
+        "query, expected",
+        [
+            ("user == 'asha';select=pin", "0042"),
+            ("user == 'asha';select=phone", "+919876543210"),
+            ("user == 'asha';select=amount", "10.50"),
+            ("user == 'ravi';select=amount", "7"),
+            ("user == 'asha';select=note", ""),
+            ("user == 'ravi';select=note", "NA"),
+            ("pin == '0042';select=user", "asha"),
+        ],
+    )
+    def test_a_cell_keeps_the_text_of_its_source(self, tmp_path, flow_control, monkeypatch, source, query, expected):
+        as_csv = "user,pin,phone,amount,note\nasha,0042,+919876543210,10.50,\nravi,1234,+14155550100,7,NA\n"
+        as_json = (
+            '[{"user": "asha", "pin": "0042", "phone": "+919876543210", "amount": 10.50, "note": null},'
+            ' {"user": "ravi", "pin": "1234", "phone": "+14155550100", "amount": 7, "note": "NA"}]'
+        )
+        (tmp_path / "people.csv").write_text(as_csv)
+        (tmp_path / "people.json").write_text(as_json)
+        monkeypatch.setenv("PEOPLE_CSV", as_csv)
+        monkeypatch.setenv("PEOPLE_JSON", as_json)
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
+        assert flow_control.read_data("e", path, query) == [expected]
+
     def test_env_csv_with_filter(self, flow_control, monkeypatch):
         monkeypatch.setenv("MYCSV", "x,y\n7,8\n9,10")
         assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
