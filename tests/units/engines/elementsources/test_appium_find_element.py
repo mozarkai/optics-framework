@@ -27,8 +27,8 @@ class _NativeQueryServer(AppiumServer):
         self.queries.append((by, value))
         if by in (
             AppiumBy.ANDROID_UIAUTOMATOR,
-            AppiumBy.ANDROID_PREDICATE,
-            AppiumBy.ANDROID_CLASS_CHAIN,
+            getattr(AppiumBy, "ANDROID_PREDICATE", "-android predicate string"),
+            getattr(AppiumBy, "ANDROID_CLASS_CHAIN", "-android class chain"),
             AppiumBy.IOS_PREDICATE,
             AppiumBy.IOS_CLASS_CHAIN,
         ):
@@ -95,14 +95,14 @@ def test_an_index_past_the_last_match_is_not_found(monkeypatch):
         pytest.param(
             ANDROID,
             "predicate=label == 'Continue' AND visible == 1",
-            AppiumBy.ANDROID_PREDICATE,
+            getattr(AppiumBy, "ANDROID_PREDICATE", "-android predicate string"),
             "label == 'Continue' AND visible == 1",
             id="android predicate",
         ),
         pytest.param(
             ANDROID,
             "classchain=**/XCUIElementTypeButton[`label == 'Continue'`]",
-            AppiumBy.ANDROID_CLASS_CHAIN,
+            getattr(AppiumBy, "ANDROID_CLASS_CHAIN", "-android class chain"),
             "**/XCUIElementTypeButton[`label == 'Continue'`]",
             id="android classchain",
         ),

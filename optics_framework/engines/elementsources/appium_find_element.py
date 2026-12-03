@@ -15,14 +15,17 @@ from optics_framework.engines.drivers.appium import largest_part
 from optics_framework.engines.drivers.appium_platforms import normalize_platform
 
 
+_ANDROID_PREDICATE = getattr(AppiumBy, "ANDROID_PREDICATE", "-android predicate string")
+_ANDROID_CLASS_CHAIN = getattr(AppiumBy, "ANDROID_CLASS_CHAIN", "-android class chain")
+
 _PLATFORM_LOOKUPS: dict[str, dict[str, str] | str] = {
     "uiautomator=": {"android": AppiumBy.ANDROID_UIAUTOMATOR},
     "predicate=": {
-        "android": AppiumBy.ANDROID_PREDICATE,
+        "android": _ANDROID_PREDICATE,
         "ios": AppiumBy.IOS_PREDICATE,
     },
     "classchain=": {
-        "android": AppiumBy.ANDROID_CLASS_CHAIN,
+        "android": _ANDROID_CLASS_CHAIN,
         "ios": AppiumBy.IOS_CLASS_CHAIN,
     },
     "accessibility_id=": AppiumBy.ACCESSIBILITY_ID,
