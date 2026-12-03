@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import pathlib
+import platform
 import shutil
 import subprocess  # nosec
 import threading
@@ -55,6 +56,19 @@ def _xcrun(*args):
     return subprocess.run(["xcrun", *args], capture_output=True, text=True, check=True).stdout  # nosec
 
 
+def _runtime_version(udid: str) -> str:
+    """The iOS version of the simulator's runtime, as the swiftc target spells it."""
+    devices = json.loads(_xcrun("simctl", "list", "devices", "available", "--json"))["devices"]
+    for runtime, entries in devices.items():
+        if not any(entry.get("udid") == udid for entry in entries):
+            continue
+        marker = runtime.rsplit("iOS-", 1)
+        if len(marker) == 2:
+            return marker[1].replace("-", ".")
+        raise RuntimeError(f"Simulator {udid} does not run an iOS runtime: {runtime}")
+    raise RuntimeError(f"No runtime found for simulator {udid}")
+
+
 @pytest.fixture(scope="module")
 def simulator(tmp_path_factory):
     udid = os.environ.get("OPTICS_E2E_SIMULATOR")
@@ -71,7 +85,8 @@ def simulator(tmp_path_factory):
     app = tmp_path_factory.mktemp("ios_app") / "OpticsLinks.app"
     app.mkdir()
     shutil.copy(APP_SOURCE / "Info.plist", app / "Info.plist")
-    _xcrun("-sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-target", "arm64-apple-ios17.0-simulator",
+    target = f"{platform.machine()}-apple-ios{_runtime_version(udid)}-simulator"
+    _xcrun("-sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-target", target,
            str(APP_SOURCE / "OpticsLinks.swift"), "-o", str(app / "OpticsLinks"))
     subprocess.run(["codesign", "-s", "-", str(app)], capture_output=True, check=True)  # nosec
     _xcrun("simctl", "install", udid, str(app))
