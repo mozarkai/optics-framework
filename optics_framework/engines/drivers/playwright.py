@@ -5,17 +5,20 @@ import pathlib
 import re
 import shutil
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urlsplit
 from playwright.async_api import (
     async_playwright,
+    Frame,
     Page,
+    Request,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -95,6 +98,26 @@ class Playwright(DriverInterface):
         const body = document.body;
         return [location.href, body.getElementsByTagName('*').length, body.textContent.length].join('|');
     }"""
+    _REPEAT_SOURCE = """() => {
+        if (!document.documentElement) return null;
+        const snapshot = document.documentElement.cloneNode(true);
+        const live = document.querySelectorAll('input, textarea, option');
+        snapshot.querySelectorAll('input, textarea, option').forEach((copy, index) => {
+            const control = live[index];
+            if (control.tagName === 'OPTION') {
+                copy.toggleAttribute('selected', control.selected);
+            } else if (control.tagName === 'TEXTAREA') {
+                copy.textContent = control.value;
+            } else if (control.type === 'checkbox' || control.type === 'radio') {
+                copy.toggleAttribute('checked', control.checked);
+            } else if (control.type === 'password' || control.type === 'file') {
+                copy.removeAttribute('value');
+            } else {
+                copy.setAttribute('value', control.value);
+            }
+        });
+        return snapshot.outerHTML;
+    }"""
 
     _SPECIAL_KEYS = {
         SpecialKey.ENTER: "Enter",
@@ -146,6 +169,7 @@ class Playwright(DriverInterface):
         self.page: Optional[Page] = None
         self._touch = False
         self._profile_copy: pathlib.Path | None = None
+        self._repeat_requests: dict[Request, Frame] | None = None
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -285,12 +309,55 @@ class Playwright(DriverInterface):
         self._context.on("page", self._on_page_opened)
         for page in self._context.pages:
             page.on("close", self._on_page_closed)
+            self._watch_repeat_page(page)
+        if self._repeat_requests is not None:
+            self._context.on("request", self._repeat_request_started)
+            self._context.on("requestfinished", self._repeat_request_ended)
+            self._context.on("requestfailed", self._repeat_request_ended)
 
     def _on_page_opened(self, page: Page):
         page.on("close", self._on_page_closed)
+        self._watch_repeat_page(page)
         self.page = page
 
+    def enable_repeat_observation(self) -> None:
+        self._repeat_requests = {}
+
+    def _watch_repeat_page(self, page: Page) -> None:
+        if self._repeat_requests is not None:
+            page.on("framenavigated", self._clear_frame_requests)
+            page.on("framedetached", self._clear_frame_requests)
+
+    def _repeat_request_started(self, request: Request) -> None:
+        try:
+            frame = request.frame
+        except PlaywrightError:
+            # Service workers and some requests that create a frame have no attributable page.
+            return
+        self._repeat_requests[request] = frame
+
+    def _repeat_request_ended(self, request: Request) -> None:
+        self._repeat_requests.pop(request, None)
+
+    def _clear_frame_requests(self, frame: Frame) -> None:
+        for request, owner in tuple(self._repeat_requests.items()):
+            if owner is frame and not request.is_navigation_request():
+                self._repeat_request_ended(request)
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        if self.page is None or self.page.is_closed():
+            return None
+        return self.run(self._observe_repeat_page(self.page), timeout_s=self.element_timeout_s())
+
+    async def _observe_repeat_page(self, page: Page) -> StepObservation:
+        pending = Counter(request.resource_type for request, frame in self._repeat_requests.items() if frame.page is page)
+        return StepObservation("playwright_html", await page.evaluate(self._REPEAT_SOURCE), dict(pending))
+
     async def _on_page_closed(self, page: Page):
+        if self._repeat_requests is not None:
+            for request, frame in tuple(self._repeat_requests.items()):
+                if frame.page is page:
+                    self._repeat_request_ended(request)
         if page is not self.page or self._context is None:
             return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
@@ -838,6 +905,8 @@ class Playwright(DriverInterface):
                     await pw.stop()
             except Exception as e:
                 internal_logger.warning("[Playwright] Error stopping Playwright: %s", e)
+            if self._repeat_requests is not None:
+                self._repeat_requests.clear()
 
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")

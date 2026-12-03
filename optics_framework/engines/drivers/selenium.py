@@ -6,7 +6,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
@@ -129,6 +129,11 @@ class SeleniumDriver(DriverInterface):
     def keep_alive(self) -> None:
         if self.driver is not None:
             self.driver.get_window_size()
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        if self.driver is None:
+            return None
+        return StepObservation("selenium_html", self.driver.page_source)
 
     def terminate(self, event_name: str | None = None) -> None:
         """End the current Selenium session."""

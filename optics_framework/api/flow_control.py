@@ -229,9 +229,10 @@ class FlowControl:
         module_def = self._get_validated_module_def(module_name)
         results = []
         execution_logger.info(f"Executing module: {module_name}")
-        for keyword, params in module_def:
+        for index, (keyword, params) in enumerate(module_def, 1):
             try:
-                results.append(self._execute_single_keyword(module_name, keyword, params))
+                with test_context.observe_nested_step(module_name, index, keyword):
+                    results.append(self._execute_single_keyword(module_name, keyword, params))
             except Exception as e:
                 internal_logger.error(f"Step '{keyword}' of module '{module_name}' failed: {e}")
                 raise StepFailed.inside(module_name, keyword, e) from e

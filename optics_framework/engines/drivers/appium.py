@@ -34,7 +34,7 @@ from selenium.webdriver.common.actions.pointer_input import PointerInput  # type
 from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -737,6 +737,15 @@ class Appium(DriverInterface):
     def keep_alive(self) -> None:
         if self.driver is not None:
             self.driver.get_window_size()
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        if self.driver is None:
+            return None
+        platform = self.native_ui_platform()
+        if platform is None:
+            web = self.is_web_ui() or _starts_in_web(self._session_capabilities())
+            platform = "html" if web else self._active_platform()
+        return StepObservation(f"appium_{platform}", self.driver.page_source)
 
     def _is_session_alive(self) -> bool:
         if self.driver is None:

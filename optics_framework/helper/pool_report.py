@@ -38,11 +38,14 @@ class PoolRun:
     suites: Element
     notes: dict[str, list[str]]
     output_dir: Path
+    repeat: int = 1
+    case_order: tuple[str, ...] = ()
 
 
 def write_report(run: PoolRun) -> Path:
     outcomes = {device: _outcomes(run, device) for device in [*run.devices, ""]}
-    cases = list(dict.fromkeys(outcome.name for by_device in outcomes.values() for outcome in by_device.values()))
+    found = dict.fromkeys(outcome.name for by_device in outcomes.values() for outcome in by_device.values())
+    cases = list(dict.fromkeys([*(name for name in run.case_order if name in found), *found]))
     path = run.output_dir / "report.html"
     path.write_text(_page(run, cases, outcomes), encoding="utf-8")
     return path
@@ -84,6 +87,8 @@ def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]
     counts = {status: sum(1 for outcome in every if outcome.status == status) for status in ("PASS", "FAIL", "ERROR")}
     others = len(every) - sum(counts.values())
     mode = "shared out (--split)" if run.split else "on every device"
+    if run.repeat > 1:
+        mode = f"repeated {run.repeat} times across the pool"
     stats = "".join(f'<li class="stat {status.lower()}"><b>{count}</b> {label}</li>' for status, label, count in (
         ("PASS", "passed", counts["PASS"]), ("FAIL", "failed", counts["FAIL"]), ("ERROR", "errors", counts["ERROR"]),
         ("NOT_RUN", "not run", others)))

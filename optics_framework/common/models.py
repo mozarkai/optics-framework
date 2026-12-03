@@ -98,7 +98,14 @@ class ModuleNode(Node):
 class TestCaseNode(Node):
     modules_head: Optional[ModuleNode] = None
     kind: CaseKind = CaseKind.TEST
+    repeat_index: int | None = None
+    logical_case: str | None = None
     next: Optional['TestCaseNode'] = None
+
+    def repeat_attributes(self) -> dict[str, str]:
+        if self.repeat_index is None or self.logical_case is None:
+            return {}
+        return {"repeat_index": str(self.repeat_index), "logical_case": self.logical_case}
 
     def add_module(self, module: 'ModuleNode'):
         if not self.modules_head:

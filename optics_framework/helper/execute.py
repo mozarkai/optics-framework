@@ -7,13 +7,14 @@ import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 from optics_framework.api import ActionKeyword, AppManagement, Verifier
+from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -30,6 +31,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
+from optics_framework.common.runner.repeat_trace import RepeatRecorder, RepeatTrace, TraceTarget
 from optics_framework.common.models import (
     CaseKind,
     DeviceStep,
@@ -38,7 +40,6 @@ from optics_framework.common.models import (
     KeywordNode,
     ElementData,
     ApiData,
-    TestSuite,
     ModuleData,
     TemplateData,
     ErrorDefinitions,
@@ -455,10 +456,10 @@ def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[T
     :param queue: Ordered ``(name, steps, kind)`` triples.
     :return: Head of the TestCaseNode linked list, or None if empty.
     """
-    test_suite = TestSuite()
-    for tc_name, _, kind in queue:
-        test_suite.add_test_case(TestCaseNode(name=tc_name, kind=kind))
-    return test_suite.test_cases_head
+    head = None
+    for name, _, kind in reversed(queue):
+        head = TestCaseNode(name=name, kind=kind, next=head)
+    return head
 
 
 _SHOWN_PROBLEMS = 10
@@ -517,8 +518,37 @@ def load_api_data(file_path: str) -> ApiData:
         raise OpticsError(Code.E0503, message=f"Invalid API data structure: {e}", details={"exception": str(e)})
 
 
+def _repeat_queue(
+    queue: list[tuple[str, Any, CaseKind]], repeat: int,
+) -> tuple[list[tuple[str, Any, CaseKind]], dict[str, tuple[int, str]]]:
+    scheduled = [row for row in queue if row[2] is CaseKind.SUITE_SETUP]
+    cases = [row for row in queue if row[2] not in (CaseKind.SUITE_SETUP, CaseKind.SUITE_TEARDOWN)]
+    owners = iter(name for name, _, kind in cases if kind is CaseKind.TEST)
+    owner = ""
+    named_cases = []
+    for row in cases:
+        name, _, kind = row
+        if kind is CaseKind.SETUP:
+            owner = next(owners)
+        elif kind is CaseKind.TEST:
+            owner = name
+        named_cases.append((row, owner))
+    aliases: dict[str, tuple[int, str]] = {}
+    used = {name for name, _, _ in queue}
+    for index in range(1, repeat + 1):
+        for (name, steps, kind), logical in named_cases:
+            alias = f"{name} [run {index}]"
+            while alias in used:
+                alias += "#"
+            used.add(alias)
+            aliases[alias] = index, logical
+            scheduled.append((alias, steps, kind))
+    scheduled.extend(row for row in queue if row[2] is CaseKind.SUITE_TEARDOWN)
+    return scheduled, aliases
+
+
 def build_linked_list(
-    test_cases_data: Dict[str, Any], modules_data: ModuleData
+    test_cases_data: Dict[str, Any], modules_data: ModuleData, *, repeat: int = 1,
 ) -> TestCaseNode:
     """
     Build a nested linked list structure representing the test execution flow.
@@ -529,6 +559,9 @@ def build_linked_list(
     """
     try:
         queue = get_execution_queue(test_cases_data)
+        aliases = {}
+        if repeat > 1:
+            queue, aliases = _repeat_queue(queue, repeat)
 
         # Create TestCaseNode linked list
         head = create_test_case_nodes(queue)
@@ -536,8 +569,10 @@ def build_linked_list(
             raise OpticsError(Code.E0702, message="No test cases found to build execution linked list.")
 
         current = head
-        for _, modules, _ in queue:
+        for name, modules, _ in queue:
             populate_module_nodes(current, modules, modules_data)
+            if name in aliases:
+                current.repeat_index, current.logical_case = aliases[name]
             current = current.next
         return head
     except Exception as e:
@@ -786,6 +821,7 @@ class RunnerArgs(BaseModel):
     # A pool device leased from this entry of the devices block, with the capabilities its provider granted.
     leased_from: str | None = None
     leased_capabilities: dict[str, Any] | None = None
+    repeat: int = Field(default=1, ge=1, strict=True)
 
     @field_validator("folder_path")
     @classmethod
@@ -808,10 +844,12 @@ class BaseRunner:
 
     opens_devices = True
     cases: AsyncIterable[TestCaseNode] | None = None
+    repeat_recorder: RepeatRecorder | None = None
 
     def __init__(self, args: RunnerArgs):
         self.folder_path = args.folder_path
         self.runner = args.runner
+        self.repeat = args.repeat
         self.output = output_mode_for(args.output, args.use_printer)
         self.selection_override = args.include is not None or args.exclude is not None
         internal_logger.debug(f"Using runner: {self.runner}")
@@ -953,7 +991,7 @@ class BaseRunner:
         except OpticsError as e:
             self._exit_invalid_selection(e)
         self.execution_queue: TestCaseNode = build_linked_list(
-            self.filtered_test_cases, self.modules_data
+            self.filtered_test_cases, self.modules_data, repeat=self.repeat,
         )
 
     def _ignore_devices_without_a_block(self) -> None:
@@ -1079,6 +1117,7 @@ class BaseRunner:
 
     async def run(self, mode: str):
         """Run the specified mode using ExecutionEngine."""
+        token = test_context.repeat_recorder.set(self.repeat_recorder)
         try:
             params = ExecutionParams(
                 session_id=self.session_id,
@@ -1095,7 +1134,15 @@ class BaseRunner:
             internal_logger.error(f"{mode.capitalize()} failed: {e}")
             raise
         finally:
-            self.cleanup()
+            test_context.repeat_recorder.reset(token)
+            try:
+                if self.repeat_recorder is not None:
+                    self.repeat_recorder.finish_interrupted()
+            finally:
+                self.cleanup()
+
+    def observe_repeats(self, target: TraceTarget) -> None:
+        self.repeat_recorder = RepeatRecorder(target, self.manager.get_session(self.session_id))
 
     def report_no_start(self, problem: StartProblem | None = None) -> None:
         """Report every queued test case of a run that ends before its first step: as an error when the run could not
@@ -1150,11 +1197,13 @@ def execute_main(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    *,
+    repeat: int = 1,
 ):
     """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
     try:
-        passed = run_project(folder_path, runner, use_printer, include, exclude, output)
+        passed = run_project(folder_path, runner, use_printer, include, exclude, output, repeat=repeat)
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped: one more stop would only cut its exit short, on Windows with 0xC000013A.
         ignore_stops()
@@ -1170,6 +1219,8 @@ def run_project(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    *,
+    repeat: int = 1,
 ) -> bool:
     """Execute a project; True when nothing failed.
 
@@ -1181,9 +1232,30 @@ def run_project(
     reports failure with."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
+        output=output, include=include, exclude=exclude, repeat=repeat,
     )
     runner_instance = ExecuteRunner(args)
+    with _trace_project(runner_instance) if repeat > 1 else nullcontext():
+        return _run_project(runner_instance, folder_path)
+
+
+@contextmanager
+def _trace_project(runner: ExecuteRunner):
+    handler = get_junit_handler_registry().get_handler(runner.session_id)
+    if handler is None:
+        raise OpticsError(Code.E0701, message="Repeated runs require an execution output directory.")
+    trace = RepeatTrace(handler.output_path.parent)
+    try:
+        runner.observe_repeats(trace.target())
+        yield
+    finally:
+        try:
+            trace.publish(handler.testsuites)
+        finally:
+            trace.close()
+
+
+def _run_project(runner_instance: ExecuteRunner, folder_path: str) -> bool:
     problem = start_problem(runner_instance, folder_path)
     if problem is not None:
         show_start_panel(problem.lines, problem.code)
