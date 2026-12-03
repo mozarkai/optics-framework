@@ -33,6 +33,8 @@ from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
+from optics_framework.common.runner.step_params import bind_params
+from optics_framework.common.utils import STORE_AS_PATTERN
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -1223,6 +1225,8 @@ async def _execute_keyword_with_fallback(
     """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
     if isinstance(params, dict):
         ctx = _build_named_param_context(method, params)
+        # store_as is the runner's own, not the keyword's; the CSV runner strips it before binding.
+        bind_params(keyword, method, [], {n: None for n in params if not STORE_AS_PATTERN.match(f"{n}=")})
         if ctx.normalized_param_lists:
             return await _try_combos_named(engine, session_id, keyword, ctx)
         params = []

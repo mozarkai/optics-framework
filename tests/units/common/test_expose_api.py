@@ -418,3 +418,42 @@ def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatc
             assert live_client.post("/v1/sessions/start", json={}).status_code == 503
         finally:
             expose_api.session_manager.terminate_session(session_id)
+
+
+def test_a_named_param_the_keyword_does_not_have_is_refused_before_it_runs(monkeypatch):
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
+
+    async def launch():
+        started = await expose_api.create_session(
+            expose_api.SessionConfig(driver_sources=[{"appium": appium}], elements_sources=[]))
+        try:
+            request = expose_api.ExecuteRequest(
+                mode=expose_api.MODE_KEYWORD, keyword="launch_app", params={"event_name": "opened", "app_activty": ".Main"})
+            with pytest.raises(HTTPException) as refused:
+                await expose_api.execute_keyword(started.session_id, request)
+            return refused.value
+        finally:
+            expose_api.session_manager.terminate_session(started.session_id)
+    refused = asyncio.run(launch())
+    assert (refused.status_code, "app_activty" in str(refused.detail), server.commands("activate_app")) == (400, True, [])
+
+
+def test_store_as_is_not_taken_for_an_unknown_param_but_a_typo_is():
+    # store_as is the runner's own, stripped before the keyword is bound.
+    def keyword(element, repeat="1"):
+        return "ok"
+
+    class Engine:
+        async def execute(self, params):
+            return "ok"
+
+    async def run(params):
+        return await expose_api._execute_keyword_with_fallback(Engine(), "s", "press_element", params, keyword)
+
+    assert asyncio.run(run({"element": "a", "store_as": "x"})) == "ok"
+    typo = run({"element": "a", "repat": "3"})
+    with pytest.raises(OpticsError) as refused:
+        asyncio.run(typo)
+    assert refused.value.code is Code.E0403
