@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import contextlib
 import json
+import logging
 import os
 import pathlib
 import threading
@@ -11,6 +13,7 @@ import uvicorn
 
 pytest.importorskip("fastmcp")
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import fastmcp
 from fastmcp import Client
@@ -21,6 +24,7 @@ from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
     internal_logger,
+    use_secrets,
     logging_manager,
 )
 from optics_framework.helper import feedback, mcp_server
@@ -489,3 +493,253 @@ def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, 
 
     _run(go())
     assert started[0].ocr_while_waiting is expected
+
+
+class _Keyword:
+    """execute_keyword for a full-toolset session: each call is logged, and one held call waits for release()."""
+
+    def __init__(self, monkeypatch):
+        self.ran, self.terminated, self.outcome, self.secrets = [], [], "done", set()
+        self.held = self.release = None
+        monkeypatch.setattr(expose_api, "execute_keyword", self.execute)
+        monkeypatch.setattr(expose_api.session_manager, "terminate_session", self.terminated.append)
+        monkeypatch.setenv(mcp_server.ENV_CALL_TIMEOUT_S, "0.05")
+
+    def hold(self):
+        self.held, self.release = asyncio.Event(), asyncio.Event()
+
+    async def execute(self, session_id, request):
+        self.ran.append(request.keyword)
+        use_secrets(self.secrets)  # as execute_keyword does with the session's element secrets
+        if self.release is not None:
+            self.held.set()
+            await self.release.wait()
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return expose_api.ExecutionResponse(execution_id="x", status="SUCCESS", data={expose_api.KEY_RESULT: self.outcome})
+
+
+@pytest.fixture
+def keyword(desktop, monkeypatch):
+    monkeypatch.setattr(mcp_server, "_ENDED", {})
+    return _Keyword(monkeypatch)
+
+
+def _http_error(code, message):
+    error = OpticsError(code, message=message)
+    return HTTPException(status_code=error.status_code, detail=error.to_payload(include_status=True))
+
+
+def _answer(client, tool, **args):
+    """A full-toolset call that must answer at once or at the 0.05 s ceiling; one that hangs fails the test."""
+    return asyncio.wait_for(client.call_tool(tool, {"session_id": S1, **args}), 5)
+
+
+def _scenario(go):
+    """Run a whole call scenario under a deadline, so a call or a wait that never settles fails the test, not hangs it."""
+    return _run(asyncio.wait_for(go(), 10))
+
+
+def _full(*calls):
+    async def go():
+        async with Client(mcp_server.build_server("full")) as client:
+            return [await _answer(client, tool, **args) for tool, args in calls]
+
+    return _scenario(go)
+
+
+def test_a_keyword_tool_returns_the_keyword_result_and_drops_the_refs_it_may_have_moved(keyword):
+    slot = mcp_server._STATES[S1]
+    slot.session.refs.latest = object()
+
+    pressed, = _full(("press_element", {"element": "Add Event"}))
+
+    assert keyword.ran == ["press_element"]
+    assert _shown(pressed) == "done"
+    assert slot.session.refs.latest is None
+    assert (slot.busy, slot.running, slot.lock.locked()) == (False, 0, False)
+
+
+def test_a_keyword_failure_raises_its_code_and_keeps_the_session_usable(keyword, debug_log):
+    keyword.outcome = _http_error(Code.E0201, "Cannot find 'Save'")
+
+    with pytest.raises(ToolError, match=r"^\[E0201\] Cannot find 'Save'"):
+        _full(("press_element", {"element": "Save"}))
+
+    assert [text for _, text in debug_log if "failed later" in text] == []  # its caller heard it
+    slot = mcp_server._STATES[S1]
+    assert (slot.busy, slot.running, slot.lock.locked()) == (False, 0, False)
+    keyword.outcome = "done"
+    assert _shown(_full(("press_element", {"element": "Add Event"}))[0]) == "done"
+
+
+def test_a_timeout_raised_inside_a_keyword_is_not_taken_for_the_call_ceiling(keyword, debug_log):
+    keyword.outcome = TimeoutError("The driver did not answer")
+
+    with pytest.raises(ToolError) as raised:
+        _full(("press_element", {"element": "Add Event"}))
+
+    assert "Did not finish" not in str(raised.value)
+    assert "The driver did not answer" in str(raised.value)
+    slot = mcp_server._STATES[S1]
+    assert (slot.busy, slot.running, slot.lock.locked()) == (False, 0, False)
+    assert [text for _, text in debug_log if "failed later" in text] == []
+
+
+def test_a_keyword_tool_that_outlasts_the_call_ceiling_times_out_and_the_session_recovers(keyword):
+    slot = mcp_server._STATES[S1]
+
+    async def go():
+        keyword.hold()
+        async with Client(mcp_server.build_server("full")) as client:
+            with pytest.raises(ToolError, match=r"Did not finish in 0\.05 s"):
+                await _answer(client, "press_element", element="Add Event")
+            assert keyword.held.is_set()
+            assert (slot.busy, slot.running) == (True, 1)
+            with pytest.raises(ToolError, match=f"Session {S1} is busy"):
+                await _answer(client, "press_element", element="Add Event")
+            keyword.release.set()
+            while slot.running:
+                await asyncio.sleep(0)
+            assert (slot.busy, slot.lock.locked()) == (False, False)
+            keyword.release = None
+            return await _answer(client, "enter_text", element="Title", text="Lunch")
+
+    entered = _scenario(go)
+
+    assert keyword.ran == ["press_element", "enter_text"]
+    assert _shown(entered) == "done"
+
+
+def test_a_keyword_tool_on_a_busy_session_says_busy_without_running_the_keyword(keyword):
+    slot = mcp_server._STATES[S1]
+    slot.busy, slot.running = True, 1
+
+    with pytest.raises(ToolError, match=f"Session {S1} is busy"):
+        _full(("press_element", {"element": "Add Event"}))
+
+    assert keyword.ran == []
+
+
+def test_a_keyword_tool_that_loses_the_driver_closes_only_that_session_and_keeps_its_steps(keyword, monkeypatch):
+    other = mcp_server._Slot(SimpleNamespace(), _no_screenshot, owner="client")
+    monkeypatch.setitem(mcp_server._STATES, "other", other)
+    keyword.outcome = _http_error(Code.E0101, "The driver session is gone")
+
+    with pytest.raises(ToolError, match=r"^\[E0101\] The driver session is gone"):
+        _full(("press_element", {"element": "Add Event"}))
+
+    assert S1 not in mcp_server._STATES
+    assert keyword.terminated == [S1]
+    assert mcp_server._STATES["other"] is other
+    assert mcp_server._ENDED[S1].why == "Its driver session ended."
+    with pytest.raises(ToolError, match=f"Session '{S1}' has ended. Its driver session ended. Its 0 recorded steps"):
+        _full(("press_element", {"element": "Add Event"}))
+    assert keyword.ran == ["press_element"]
+
+
+@pytest.fixture
+def debug_log(internal_log, request):
+    request.addfinalizer(lambda level=internal_logger.level: internal_logger.setLevel(level))
+    internal_logger.setLevel(logging.DEBUG)
+    return internal_log
+
+
+@pytest.mark.parametrize("left_by", ["timeout", "cancel"])
+def test_a_keyword_call_its_caller_left_keeps_the_lock_until_it_ends_and_logs_its_late_failure_masked(
+    keyword, monkeypatch, debug_log, left_by,
+):
+    slot = mcp_server._STATES[S1]
+    keyword.secrets = {"hunter2-secret"}
+    keyword.outcome = _http_error(Code.E0201, "Cannot find hunter2-secret")
+    if left_by == "cancel":
+        monkeypatch.setenv(mcp_server.ENV_CALL_TIMEOUT_S, "60")
+    within_ceiling, gone = mcp_server._within_ceiling, []
+
+    async def watched(slot_, locked):
+        try:
+            return await within_ceiling(slot_, locked)
+        except BaseException as exc:
+            gone.append(type(exc).__name__)
+            raise
+
+    monkeypatch.setattr(mcp_server, "_within_ceiling", watched)
+
+    async def go():
+        keyword.hold()
+        async with Client(mcp_server.build_server("full")) as client:
+            call = asyncio.ensure_future(client.call_tool("press_element", {"session_id": S1, "element": "Add Event"}))
+            await keyword.held.wait()
+            if left_by == "cancel":
+                call.cancel()
+            while not gone:
+                await asyncio.sleep(0)
+            assert (slot.lock.locked(), slot.running) == (True, 1)
+            keyword.release.set()
+            while slot.running:
+                await asyncio.sleep(0)
+            keyword.release, keyword.outcome = None, "done"
+            with contextlib.suppress(ToolError, asyncio.CancelledError):
+                await call
+            return await _answer(client, "go_back")
+
+    after = _scenario(go)
+
+    assert gone[0] == {"timeout": "Fail", "cancel": "CancelledError"}[left_by]
+    assert keyword.ran == ["press_element", "go_back"]
+    assert _shown(after) == "done"
+    assert (slot.busy, slot.running, slot.lock.locked()) == (False, 0, False)
+    late = [text for _, text in debug_log if "failed later" in text]
+    assert late == ["A call its caller stopped waiting for failed later: [E0201] Cannot find ****"]
+
+
+def test_a_core_action_past_the_call_ceiling_replies_timeout_and_keeps_the_session_busy_until_it_ends(
+    desktop, monkeypatch,
+):
+    monkeypatch.setenv(mcp_server.ENV_CALL_TIMEOUT_S, "0.05")
+    slot = mcp_server._STATES[S1]
+
+    async def go():
+        desktop.gate = asyncio.Event()
+        async with Client(mcp_server.build_server("core")) as client:
+            late = await client.call_tool("tap", {"target": "Add Event"}, raise_on_error=False)
+            held = (slot.busy, slot.running, slot.lock.locked())
+            busy = await client.call_tool("tap", {"target": "Add Event"}, raise_on_error=False)
+            desktop.gate.set()
+            while slot.running:
+                await asyncio.sleep(0)
+            settled = (slot.busy, slot.running, slot.lock.locked())
+            return late, held, busy, settled, await client.call_tool("tap", {"target": "Add Event"}, raise_on_error=False)
+
+    late, held, busy, settled, again = _scenario(go)
+
+    assert late.is_error
+    assert _shown(late).startswith("Did not finish in 0.05 s.\nNext: The device may still be busy")
+    assert held == (True, 1, True)
+    assert busy.is_error
+    assert _shown(busy).startswith(f"Session {S1} is busy.\nNext: The previous action is still running")
+    assert settled == (False, 0, False)
+    assert not again.is_error
+    assert len(desktop.ran) == 2
+
+
+def test_a_core_action_that_loses_the_driver_ends_the_session(desktop, monkeypatch):
+    terminated = []
+    monkeypatch.setattr(expose_api.session_manager, "terminate_session", terminated.append)
+    monkeypatch.setattr(mcp_server, "_ENDED", {})
+
+    def lost():
+        raise OpticsError(Code.E0101, message="The driver session is gone")
+
+    desktop.effect = lost
+
+    async def go():
+        async with Client(mcp_server.build_server("core")) as client:
+            return await client.call_tool("tap", {"target": "Add Event"}, raise_on_error=False)
+
+    reply = _scenario(go)
+
+    assert reply.is_error
+    assert "[E0101]" in _shown(reply)
+    assert S1 not in mcp_server._STATES
+    assert terminated == [S1]
