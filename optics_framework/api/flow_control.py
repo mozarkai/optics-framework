@@ -5,7 +5,7 @@ import operator
 import re
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 import json
 import csv
@@ -1415,11 +1415,22 @@ class FlowControl:
     def _json_text(body: Any) -> Any:
         """A body written as JSON text is sent as the JSON it holds, not as one JSON string."""
         if not isinstance(body, str):
-            return body
+            return FlowControl._iso_dates(body)
         try:
             return json.loads(body)
         except ValueError:
             return body
+
+    @staticmethod
+    def _iso_dates(value: Any) -> Any:
+        """YAML reads an unquoted 2026-12-24 as a date, which JSON has no type for, so it is sent as ISO 8601 text."""
+        if isinstance(value, date):
+            return value.isoformat()
+        if isinstance(value, dict):
+            return {key: FlowControl._iso_dates(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [FlowControl._iso_dates(item) for item in value]
+        return value
 
     def _parse_response_json(self, response: requests.Response):
         """Parses the JSON response or raises OpticsError if it is invalid."""
