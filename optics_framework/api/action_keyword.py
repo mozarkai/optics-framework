@@ -361,7 +361,7 @@ class ActionKeyword:
         self._recent_steps.append((func_name, [str(element), *map(str, args), *typed]))
 
     def _ai_self_heal(
-        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None
+        self, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None = None, act_ran: bool = False
     ) -> bool:
         """Last-resort AI recovery after every locate strategy failed. Returns True if healed.
 
@@ -388,6 +388,7 @@ class ActionKeyword:
             failed_strategies=sorted(
                 {type(s).__name__ for s in self.strategy_manager.locator_strategies}
             ),
+            act_ran=act_ran,
         )
         if self._ai_healer is None:
             self._ai_healer = AISelfHealHandler(
@@ -745,7 +746,7 @@ class ActionKeyword:
         if not heal:
             return False
         seed = self._fresh_screenshot() if dismissed else screenshot_np
-        return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value)
+        return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value, act_ran=act_ran)
 
     @staticmethod
     def _after_failed_acts(
