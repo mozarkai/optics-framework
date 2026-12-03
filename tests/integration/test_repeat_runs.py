@@ -52,7 +52,7 @@ def _project(path, mode, cases, modules):
         config += STACK % 1024
     (path / 'config.yaml').write_text(config)
     _write_csv(path / 'cases.csv', ('test_case', 'test_step'), cases)
-    _write_csv(path / 'modules.csv', ('module_name', 'module_step', 'param_1', 'param_2'), modules)
+    _write_csv(path / 'modules.csv', ('module_name', 'module_step', 'param_1', 'param_2', 'param_3'), modules)
     return path / 'execution_output'
 
 
@@ -103,6 +103,7 @@ def test_repeat_runs_the_selected_fixture_wrapped_case(tmp_path, mode, repeat):
     if repeat == 1:
         assert {node.get('name') for node in regular} == {'Probe'}
         assert not (out / 'runs.jsonl').exists()
+        assert not (out / 'flaky.json').exists()
         return
     rows = _rows(out)
     cases = [row for row in rows if row['record'] == 'case']
@@ -228,3 +229,77 @@ def test_stopping_a_repeat_reports_the_interrupted_step_and_pending_attempts(tmp
     assert sorted((row['repeat_index'], row['status'], row['reported']) for row in rows if row['record'] == 'case') == [
         (1, 'ERROR', True), (2, 'NOT_RUN', True), (3, 'NOT_RUN', True),
     ]
+
+
+@pytest.mark.parametrize(('mode', 'repeat', 'kind', 'keyword', 'step'), [
+    ('single', 2, 'outcome', 'Assert Presence', 3),
+    ('single', 8, 'screen', 'Press Element', 2),
+    ('pool', 8, 'screen', 'Press Element', 2),
+])
+def test_repeat_reports_the_first_difference_and_omits_uniform_results(tmp_path, mode, repeat, kind, keyword, step):
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri()
+    out = _project(tmp_path, mode, [('Quote', 'Review'), ('Stable', 'Profile'), ('Broken', 'Permanent failure')], [
+        ('Review', 'Launch App', quote),
+        ('Review', 'Press Element', 'css=#review'),
+        ('Review', 'Assert Presence', 'css=#ready', '0'),
+        ('Profile', 'Launch App', FIXTURE.as_uri()),
+        ('Profile', 'Assert Presence', 'css=#city', '0'),
+        ('Permanent failure', 'Launch App', FIXTURE.as_uri()),
+        ('Permanent failure', 'Assert Presence', 'css=#absent', '0'),
+    ])
+    assert _launch(tmp_path, mode, repeat) is False
+
+    analysis = json.loads((out / 'flaky.json').read_text())
+    assert analysis['repeat'] == repeat
+    assert [item['case'] for item in analysis['flaky']] == ['Quote']
+    case = analysis['flaky'][0]
+    assert case['passed'] + case['failed'] == repeat
+    assert case['unscored'] == 0
+    assert case['split'] == {'kind': kind, 'phase': 'after',
+                             'path': [{'module': 'Review', 'occurrence': 1, 'keyword': keyword, 'index': step}]}
+
+
+def test_repeat_locates_the_first_different_branch_in_a_nested_module(tmp_path):
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri()
+    out = _project(tmp_path, 'single', [('Quote', 'Review')], [
+        ('Review', 'Launch App', quote),
+        ('Review', 'Execute Script', "return window.quoteReady ? 'available' : 'unavailable'", 'store_as=readiness'),
+        ('Review', 'Condition', '${readiness} == "available"', 'Confirm', 'Missing'),
+        ('Confirm', 'Assert Presence', 'css=#review', '0'),
+        ('Missing', 'Assert Presence', 'css=#missing', '0'),
+    ])
+    assert _launch(tmp_path, 'single', 4) is False
+
+    analysis = json.loads((out / 'flaky.json').read_text())
+    case, = analysis['flaky']
+    assert case['passing_runs'] == [1, 3]
+    assert case['failing_runs'] == [2, 4]
+    split = case['split']
+    assert split['kind'] == 'control_flow'
+    assert split['passing_paths'] == [{'phase': 'before', 'path': [
+        {'module': 'Review', 'occurrence': 1, 'keyword': 'Condition', 'index': 3},
+        {'module': 'Confirm', 'occurrence': 1, 'keyword': 'Assert Presence', 'index': 1},
+    ]}]
+    assert split['failing_paths'] == [{'phase': 'before', 'path': [
+        {'module': 'Review', 'occurrence': 1, 'keyword': 'Condition', 'index': 3},
+        {'module': 'Missing', 'occurrence': 1, 'keyword': 'Assert Presence', 'index': 1},
+    ]}]
+
+
+def test_repeat_rejoins_after_branches_that_both_outcome_groups_take(tmp_path):
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri()
+    out = _project(tmp_path, 'single', [('Quote', 'Review')], [
+        ('Review', 'Launch App', quote),
+        ('Review', 'Execute Script', "return window.showEstimate ? 'estimate' : 'receipt'", 'store_as=panel'),
+        ('Review', 'Condition', '${panel} == "estimate"', 'Estimate', 'Receipt'),
+        ('Review', 'Press Element', 'css=#review'),
+        ('Review', 'Assert Presence', 'css=#ready', '0'),
+        ('Estimate', 'Assert Presence', 'css=#review', '0'),
+        ('Receipt', 'Assert Presence', 'css=#review', '0'),
+    ])
+    assert _launch(tmp_path, 'single', 8) is False
+
+    case, = json.loads((out / 'flaky.json').read_text())['flaky']
+    assert case['split'] == {'kind': 'screen', 'phase': 'after', 'path': [
+        {'module': 'Review', 'occurrence': 1, 'keyword': 'Press Element', 'index': 4},
+    ]}

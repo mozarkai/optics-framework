@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Review a quote</title></head>
+<body>
+  <h1>Order quote</h1>
+  <button id="review" type="button">Review quote</button>
+  <script>
+    const previous = Number(localStorage.getItem('quote-reads') || '0');
+    localStorage.setItem('quote-reads', String(previous + 1));
+    window.quoteReady = previous % 2 === 0;
+    window.showEstimate = Math.floor(previous / 2) % 2 === 0;
+    document.querySelector('#review').addEventListener('click', () => {
+      if (window.quoteReady) {
+        document.body.insertAdjacentHTML('beforeend', '<p id="ready">Quote ready</p>');
+      }
+    });
+  </script>
+</body>
+</html>
