@@ -10,7 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Input, Label, ListView, ListItem, Static
 
 from optics_framework.common import safe_fs
-from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig, config_from, load_project_yaml, parse_yaml
+from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig, canonical_keys, config_from, load_project_yaml, parse_yaml
 from optics_framework.common.error import OpticsError
 
 _CONFIG_LIST_ID = "#config-list"
@@ -43,6 +43,7 @@ def _load_project_config(folder: str) -> ProjectConfig:
         return ProjectConfig(Config(), {}, None)
     if not isinstance(data, dict):
         return ProjectConfig(Config(), {}, None)
+    data = canonical_keys(data)
     try:
         return ProjectConfig(config_from(data), {}, None)
     except OpticsError as error:

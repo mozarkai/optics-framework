@@ -82,6 +82,21 @@ class TestConfigureOpensAConfigWithABadValue:
         assert shown in " ".join(capsys.readouterr().err.split())
 
 
+PLAYWRIGHT_SOURCES = [{"playwright_find_element": {"enabled": True}}, {"playwright_screenshot": {"enabled": True}}]
+
+
+@pytest.mark.parametrize("other", ["log_level: INFO\n", "permissions: {camera: yes_please}\n"],
+                         ids=["valid config", "config with a refused value"])
+def test_edit_keeps_sources_written_as_element_sources(tmp_path, monkeypatch, other):
+    path = tmp_path / "config.yaml"
+    path.write_text(other + yaml.safe_dump({"element_sources": PLAYWRIGHT_SOURCES}), encoding="utf-8")
+    monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("name", "checkout_suite"))
+    config_manager.configure(str(tmp_path), edit=True)
+    saved = load_project_yaml(str(path))
+    assert saved["name"] == "checkout_suite"
+    assert saved["elements_sources"] == config_from({"elements_sources": PLAYWRIGHT_SOURCES}).model_dump()["elements_sources"]
+
+
 def test_configure_offers_to_replace_a_config_that_is_not_a_mapping(tmp_path, monkeypatch, capsys):
     (tmp_path / "config.yaml").write_text("- camera\n", encoding="utf-8")
     monkeypatch.setattr(config_manager.Confirm, "ask", lambda *a, **k: False)
