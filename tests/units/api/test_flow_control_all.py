@@ -159,7 +159,7 @@ class TestInvokeApi:
         flow_control.session.elements.add_element("resource", "orders")
         calls = []
 
-        def request(_self, _method, url, *, headers, json, timeout, allow_redirects=False):
+        def request(_self, _method, url, *, timeout, **_):
             calls.append((url, timeout))
             return response
 
