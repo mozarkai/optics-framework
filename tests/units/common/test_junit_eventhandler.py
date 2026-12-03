@@ -72,7 +72,10 @@ async def test_active_sessions_keep_separate_reports(tmp_path, custom_path):
         assert [case.get("name") for case in report.findall(".//testcase")] == [name]
 
 
-async def test_pytest_preserves_report_from_a_session_that_closed_first(tmp_path):
+async def test_pytest_preserves_report_from_a_session_that_closed_first(tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     sessions = SessionManager()
     try:
         first = sessions.create_session(_config(tmp_path), None, None, None, None)
