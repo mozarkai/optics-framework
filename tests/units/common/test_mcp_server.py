@@ -447,7 +447,7 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert "Carry on with your task" in reply.content[0].text
 
 
-@pytest.mark.parametrize(("extra", "expected"), [({}, False), ({"ocr_while_waiting": True}, True)], ids=["omitted", "on"])
+@pytest.mark.parametrize(("extra", "expected"), [({}, True), ({"ocr_while_waiting": False}, False)], ids=["omitted", "off"])
 def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, expected):
     started = []
 
