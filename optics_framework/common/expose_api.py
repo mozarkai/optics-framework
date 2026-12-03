@@ -65,9 +65,6 @@ def _note_client(request: Request) -> None:
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown, dependencies=[Depends(_note_client)])
 
-# Store last workspace hash per session for change detection
-workspace_hashes: Dict[str, str] = {}
-
 # --- API / HTTP messages ---
 SESSION_NOT_FOUND = "Session not found"
 MSG_ONLY_KEYWORD_MODE_SUPPORTED = "Only keyword mode with a keyword is supported"
@@ -1573,6 +1570,8 @@ async def workspace_generator(
     """
     HEARTBEAT_INTERVAL = 15.0  # seconds
     last_heartbeat = asyncio.get_event_loop().time()
+    # Each subscriber compares with what it was sent, so a second one, or a reconnect, gets the current screen first.
+    last_hash: Optional[str] = None
 
     while True:
         try:
@@ -1586,11 +1585,10 @@ async def workspace_generator(
 
             # Compute hash for change detection
             current_hash = _compute_workspace_hash(workspace_data)
-            last_hash = workspace_hashes.get(session.session_id)
 
             # Only emit if data changed
-            if last_hash is None or current_hash != last_hash:
-                workspace_hashes[session.session_id] = current_hash
+            if current_hash != last_hash:
+                last_hash = current_hash
                 internal_logger.debug(f"Workspace data changed for session {session.session_id}, emitting update")
                 yield {KEY_DATA: json.dumps(workspace_data)}
                 last_heartbeat = asyncio.get_event_loop().time()
@@ -1698,7 +1696,6 @@ async def delete_session(session_id: str):
             await execute_keyword(ended, kill_request)
         except Exception as e:
             internal_logger.warning(f"Could not close the app of session {ended}; terminating it anyway: {e}")
-        workspace_hashes.pop(ended, None)
     await asyncio.to_thread(session_manager.terminate_session, session_id)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
