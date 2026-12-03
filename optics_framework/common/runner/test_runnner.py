@@ -1246,20 +1246,25 @@ class PytestRunner(Runner):
     ) -> bool:
         keyword_id = str(uuid.uuid4())
         func_name = "_".join(keyword.split()).lower()
+        started = (time.time(), time.monotonic())
 
         if dry_run:
-            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id)
+            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id, started=started)
 
-        self._queue_event_running(keyword, keyword_id, module_id)
+        self._queue_event_running(keyword, keyword_id, module_id, start_time=started[0])
         method = self.keyword_map.get(func_name)
         if not method:
-            self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
+            self._handle_keyword_fail(
+                keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map), started=started
+            )
 
         params, store_as = utils.split_store_as(params)
-        param_candidates = self._build_param_candidates_pytest(method, params, keyword_id, keyword, module_id)
+        param_candidates = self._build_param_candidates_pytest(
+            method, params, keyword_id, keyword, module_id, started=started
+        )
         try:
             return self._try_execute_with_fallback_pytest(
-                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as
+                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as, started=started
             )
         finally:
             for popup in self.popup_run.drain():
@@ -1268,9 +1273,12 @@ class PytestRunner(Runner):
                     self.event_manager,
                 )
 
-    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id):
+    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id, started=None):
         if not self.keyword_map.get(func_name):
-            self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
+            self._handle_keyword_fail(
+                keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map), started=started
+            )
+        timing = event_timing(*started) if started else {}
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1280,12 +1288,13 @@ class PytestRunner(Runner):
                 message="Keyword validated",
                 parent_id=module_id,
                 extra={"session_id": self.session.session_id},
+                **timing,
             ),
             self.event_manager
         )
         return True
 
-    def _queue_event_running(self, keyword, keyword_id, module_id):
+    def _queue_event_running(self, keyword, keyword_id, module_id, start_time=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1294,11 +1303,12 @@ class PytestRunner(Runner):
                 status=EventStatus.RUNNING,
                 parent_id=module_id,
                 extra={"session_id": self.session.session_id},
+                start_time=start_time,
             ),
             self.event_manager
         )
 
-    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None):
+    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, timing=None):
         self._note_failure(message, code, hint=hint)
         queue_event_sync(
             Event(
@@ -1310,18 +1320,21 @@ class PytestRunner(Runner):
                 code=code,
                 parent_id=module_id,
                 extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, message)},
+                **(timing or {}),
             ),
             self.event_manager
         )
 
-    def _build_param_candidates_pytest(self, method, params, keyword_id, keyword, module_id):
+    def _build_param_candidates_pytest(self, method, params, keyword_id, keyword, module_id, started=None):
         try:
             return step_candidates(method, params, self.elements)
         except OpticsError as error:
             failure = error
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, started=started)
 
-    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id, store_as=None):
+    def _try_execute_with_fallback_pytest(
+        self, method, param_candidates, keyword, keyword_id, module_id, store_as=None, started=None
+    ):
         def attempt(candidate_args):
             positional, keywords = step_arguments(method, candidate_args, self.elements)
             bind_params(keyword, method, positional, keywords)
@@ -1332,12 +1345,13 @@ class PytestRunner(Runner):
         except Exception as exc:
             failure = exc
         else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored)
+            timing = event_timing(*started) if started else None
+            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored, timing=timing)
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, started=started)
 
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None):
+    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, timing=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1346,13 +1360,17 @@ class PytestRunner(Runner):
                 status=EventStatus.PASS,
                 parent_id=module_id,
                 extra={"session_id": self.session.session_id, **({"stored": json.dumps(stored)} if stored else {})},
+                **(timing or {}),
             ),
             self.event_manager
         )
 
-    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException):
+    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, started=None):
         explanation = explain(error)
-        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint)
+        timing = event_timing(*started) if started else None
+        self._queue_event_fail(
+            keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, timing=timing
+        )
         _fail(explanation.summary)
 
     def _process_module(
@@ -1362,6 +1380,7 @@ class PytestRunner(Runner):
             raise TypeError("self.modules must be a ModuleData instance.")
 
         module_id = str(uuid.uuid4())
+        started = (time.time(), time.monotonic())
         queue_event_sync(
             Event(
                 entity_type=EntityType.MODULE,
@@ -1370,6 +1389,7 @@ class PytestRunner(Runner):
                 status=EventStatus.RUNNING,
                 parent_id=testcase_id,
                 extra={"session_id": self.session.session_id},
+                start_time=started[0],
             ),
             self.event_manager
         )
@@ -1388,6 +1408,7 @@ class PytestRunner(Runner):
                     code=Code.E0402,
                     parent_id=testcase_id,
                     extra={"session_id": self.session.session_id},
+                    **event_timing(*started),
                 ),
                 self.event_manager
             )
@@ -1408,10 +1429,10 @@ class PytestRunner(Runner):
             raise
         finally:
             if not stopped:
-                self._queue_module_event(module_id, module_name, testcase_id, passed)
+                self._queue_module_event(module_id, module_name, testcase_id, passed, timing=event_timing(*started))
         return passed
 
-    def _queue_module_event(self, module_id, module_name, testcase_id, passed):
+    def _queue_module_event(self, module_id, module_name, testcase_id, passed, timing=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.MODULE,
@@ -1421,6 +1442,7 @@ class PytestRunner(Runner):
                 code=None if passed else self._last_failure_code,
                 parent_id=testcase_id,
                 extra={"session_id": self.session.session_id},
+                **(timing or {}),
             ),
             self.event_manager
         )
@@ -1432,7 +1454,7 @@ class PytestRunner(Runner):
             return self._execute_case(test_case, dry_run)
 
     def _execute_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
-        start_time = time.time()
+        started = (time.time(), time.monotonic())
         use_secrets(self.elements.secrets)
         testcase_id = str(uuid.uuid4())
         result = TestCaseResult(
@@ -1444,7 +1466,7 @@ class PytestRunner(Runner):
         if skip is not None:
             self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.NOT_RUN, skip)
             pytest.skip(skip)
-        self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.RUNNING)
+        self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.RUNNING, start_time=started[0])
         self._clear_failure()
         passed = stopped = False
         try:
@@ -1458,20 +1480,21 @@ class PytestRunner(Runner):
             raise
         finally:
             if not stopped:
-                self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, start_time)
+                self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, started)
         return result
 
-    def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time):
+    def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, started):
         if not dry_run:
             self._guard.record(kind, passed, self._last_failure_reason)
         status = EventStatus.PASS if passed else EventStatus.FAIL
+        timing = event_timing(*started)
         self._queue_test_case_event(
-            testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code
+            testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code, timing=timing
         )
         if self.popup_run.stop:
             self._guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
         result.status = status.value
-        result.elapsed = f"{time.time() - start_time:.2f}s"
+        result.elapsed = f"{timing['elapsed']:.2f}s"
 
     def _run_modules(self, node: Optional[TestCaseNode], test_case: str, testcase_id: str, dry_run: bool) -> bool:
         if node is None:
@@ -1484,7 +1507,13 @@ class PytestRunner(Runner):
             module = module.next
         return True
 
-    def _queue_test_case_event(self, testcase_id, name, kind, status, message=None, code=None):
+    def _queue_test_case_event(self, testcase_id, name, kind, status, message=None, code=None, start_time=None, timing=None):
+        if timing is not None:
+            times = timing
+        elif start_time is not None:
+            times = {"start_time": start_time}
+        else:
+            times = {}
         queue_event_sync(
             Event(
                 entity_type=EntityType.TEST_CASE,
@@ -1494,6 +1523,7 @@ class PytestRunner(Runner):
                 message=message or "",
                 code=code,
                 extra={"session_id": self.session.session_id, "kind": kind.value, **self._hint_extra(status, message)},
+                **times,
             ),
             self.event_manager
         )
@@ -1619,3 +1649,12 @@ def runner():
 class KeywordRunner(Runner):
     def __init__(self, keyword_map):
         self.keyword_map = keyword_map
+
+
+def event_timing(start_time: float, started_mono: float) -> dict[str, float]:
+    """Return event wall-clock endpoints and monotonic elapsed duration."""
+    return {
+        "start_time": start_time,
+        "end_time": time.time(),
+        "elapsed": max(0.0, time.monotonic() - started_mono),
+    }

@@ -3,6 +3,7 @@ import asyncio
 import os
 import json
 import inspect
+import time
 from abc import ABC, abstractmethod
 from typing import Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
@@ -12,7 +13,7 @@ from optics_framework.common.runner.printers import TreeResultPrinter, TerminalW
 from optics_framework.common.runner.event_stream import (
     EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter, OutputMode, prints_lines, resolve_output_mode,
 )
-from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner, Runner, KeywordRunner, heal_extra, pop_heal
+from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner, Runner, KeywordRunner, heal_extra, pop_heal, event_timing
 from optics_framework.common.logging_config import LoggerContext, internal_logger
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
@@ -175,6 +176,8 @@ class KeywordExecutor(Executor):
         ``expose_api.KEY_RESULT``; this lower layer shouldn't import the HTTP module.
         """
         event_manager = self.event_manager
+        start_time = time.time()
+        started_mono = time.monotonic()
         method = runner.keyword_map.get("_".join(self.keyword.split()).lower())
         result = None
         if method:
@@ -191,6 +194,7 @@ class KeywordExecutor(Executor):
                     name=self.keyword,
                     status=EventStatus.FAIL,
                     **_failure_fields(e, session.session_id, "Keyword execution failed"),
+                    **event_timing(start_time, started_mono),
                 ))
                 if isinstance(e, OpticsError):
                     raise
@@ -205,6 +209,7 @@ class KeywordExecutor(Executor):
                 status=EventStatus.PASS,
                 message="Keyword executed successfully",
                 extra=extra,
+                **event_timing(start_time, started_mono),
             ))
             if heal_info:
                 return {
@@ -222,6 +227,7 @@ class KeywordExecutor(Executor):
                 name=self.keyword,
                 status=EventStatus.FAIL,
                 **_failure_fields(error, session.session_id),
+                **event_timing(start_time, started_mono),
             ))
             raise error
 
