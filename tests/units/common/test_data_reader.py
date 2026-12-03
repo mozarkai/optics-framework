@@ -13,6 +13,43 @@ from optics_framework.common.runner.data_reader import (
 from tests.units.popup_helpers import rule, rule_dict
 
 
+from optics_framework.common.runner.data_reader import (
+    _keyword_catalogue,
+    _object_keyword_entries,
+)
+
+
+class TestKeywordCatalogue:
+    def test_derives_arity_from_facade_callables(self):
+        def press_element_with_index(element, index, tap_count):
+            return (element, index, tap_count)
+
+        def quit():
+            return None
+
+        catalogue = _keyword_catalogue(
+            facade_keywords={
+                "press_element_with_index": press_element_with_index,
+                "quit": quit,
+            }
+        )
+
+        assert catalogue["press_element_with_index"] == 3
+        assert catalogue["quit"] == 0
+
+    def test_ignores_private_and_non_callable_attributes(self):
+        class SampleSource:
+            not_a_method = 42
+            _private_helper = staticmethod(lambda x: x)
+
+            @staticmethod
+            def do_something(a, b):
+                return (a, b)
+
+        entries = _object_keyword_entries(SampleSource)
+        assert entries == {"do_something": 2}
+
+
 def _write(tmp_path, name, content):
     path = tmp_path / name
     path.write_text(content, encoding="utf-8")
@@ -23,24 +60,44 @@ class TestCSVDataReader:
     reader = CSVDataReader()
 
     def test_read_modules_skips_rows_missing_name_or_step(self, tmp_path):
-        path = _write(tmp_path, "m.csv", "module_name,module_step,param_1\nM,Launch App,\n,Sleep,1\nM,,2\n")
+        path = _write(
+            tmp_path,
+            "m.csv",
+            "module_name,module_step,param_1\nM,Launch App,\n,Sleep,1\nM,,2\n",
+        )
         assert self.reader.read_modules(path) == {"M": [("Launch App", [])]}
 
-    @pytest.mark.parametrize(("content", "read", "expected"), [
-        (
-            "module_name,module_step,param_1,param_2\nM,Is Element,${x},invisible,10\n",
-            "read_modules",
-            {"M": [("Is Element", ["${x}", "invisible", "10"])]},
-        ),
-        ("Element_Name,Element_ID\nok,Ok,OK,text=Ok\n", "read_elements", {"ok": ["Ok", "OK", "text=Ok"]}),
-        ("test_case,test_step\nT,Open,,Check\n", "read_test_cases", {"T": ["Open", "Check"]}),
-    ])
-    def test_cells_past_the_header_are_kept_in_order(self, tmp_path, content, read, expected):
-        assert getattr(self.reader, read)(_write(tmp_path, "f.csv", content)) == expected
+    @pytest.mark.parametrize(
+        ("content", "read", "expected"),
+        [
+            (
+                "module_name,module_step,param_1,param_2\nM,Is Element,${x},invisible,10\n",
+                "read_modules",
+                {"M": [("Is Element", ["${x}", "invisible", "10"])]},
+            ),
+            (
+                "Element_Name,Element_ID\nok,Ok,OK,text=Ok\n",
+                "read_elements",
+                {"ok": ["Ok", "OK", "text=Ok"]},
+            ),
+            (
+                "test_case,test_step\nT,Open,,Check\n",
+                "read_test_cases",
+                {"T": ["Open", "Check"]},
+            ),
+        ],
+    )
+    def test_cells_past_the_header_are_kept_in_order(
+        self, tmp_path, content, read, expected
+    ):
+        assert (
+            getattr(self.reader, read)(_write(tmp_path, "f.csv", content)) == expected
+        )
 
     def test_read_error_definitions_parses_and_skips_incomplete(self, tmp_path):
         path = _write(
-            tmp_path, "err.csv",
+            tmp_path,
+            "err.csv",
             "error_code,match_string,description,severity\n"
             "E1,Session expired,Auth error,high\n"
             ",no code,skipped,low\n"
@@ -48,7 +105,11 @@ class TestCSVDataReader:
         )
         result = self.reader.read_error_definitions(path)
         assert result == {
-            "E1": {"match_string": "Session expired", "description": "Auth error", "severity": "high"}
+            "E1": {
+                "match_string": "Session expired",
+                "description": "Auth error",
+                "severity": "high",
+            }
         }
 
 
@@ -60,11 +121,17 @@ class TestYAMLDataReader:
         assert self.reader.read_file(path) == {}
 
     def test_read_test_cases(self, tmp_path):
-        path = _write(tmp_path, "tc.yaml", "Test Cases:\n  - Login:\n      - M1\n      - M2\n")
+        path = _write(
+            tmp_path, "tc.yaml", "Test Cases:\n  - Login:\n      - M1\n      - M2\n"
+        )
         assert self.reader.read_test_cases(path) == {"Login": ["M1", "M2"]}
 
     def test_read_modules_splits_on_variable(self, tmp_path):
-        path = _write(tmp_path, "m.yaml", "Modules:\n  - M:\n      - Press Element ${btn}\n      - Sleep\n")
+        path = _write(
+            tmp_path,
+            "m.yaml",
+            "Modules:\n  - M:\n      - Press Element ${btn}\n      - Sleep\n",
+        )
         assert self.reader.read_modules(path) == {
             "M": [("Press Element", ["${btn}"]), ("Sleep", [])]
         }
@@ -73,20 +140,31 @@ class TestYAMLDataReader:
         assert parse_module_step("Sleep Well", {"Sleep Well"}) == ("Sleep Well", [])
         assert parse_module_step("Sleep Well") == ("Sleep", ["Well"])
 
-    @pytest.mark.parametrize("step", ["Add Note now", "With Traceback now", "To Payload now", "Log now"])
+    @pytest.mark.parametrize(
+        "step", ["Add Note now", "With Traceback now", "To Payload now", "Log now"]
+    )
     def test_parse_module_step_splits_only_at_a_keyword_a_session_can_run(self, step):
         assert parse_module_step(step) == (step, [])
 
     def test_read_modules_takes_module_names_from_other_files(self, tmp_path):
-        caller = _write(tmp_path, "a.yaml", "Modules:\n  - Caller:\n      - Sleep Well\n")
-        defined = _write(tmp_path, "b.yaml", "Modules:\n  - Sleep Well:\n      - Sleep 1\n")
-        names = self.reader.read_module_names(caller) | self.reader.read_module_names(defined)
+        caller = _write(
+            tmp_path, "a.yaml", "Modules:\n  - Caller:\n      - Sleep Well\n"
+        )
+        defined = _write(
+            tmp_path, "b.yaml", "Modules:\n  - Sleep Well:\n      - Sleep 1\n"
+        )
+        names = self.reader.read_module_names(caller) | self.reader.read_module_names(
+            defined
+        )
         assert names == {"Caller", "Sleep Well"}
-        assert self.reader.read_modules(caller, names) == {"Caller": [("Sleep Well", [])]}
+        assert self.reader.read_modules(caller, names) == {
+            "Caller": [("Sleep Well", [])]
+        }
 
     def test_read_elements_single_and_list_values(self, tmp_path):
         path = _write(
-            tmp_path, "e.yaml",
+            tmp_path,
+            "e.yaml",
             "Elements:\n  single: loginBtn\n  fallback:\n    - //a\n    - //b\n",
         )
         assert self.reader.read_elements(path) == {
@@ -95,18 +173,24 @@ class TestYAMLDataReader:
         }
 
     def test_read_api_data_invalid_structure_raises(self, tmp_path):
-        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n    col1:\n      missing: required\n")
+        path = _write(
+            tmp_path,
+            "api.yaml",
+            "api:\n  collections:\n    col1:\n      missing: required\n",
+        )
         with pytest.raises(ValueError, match="Invalid API data structure"):
             self.reader.read_api_data(path)
 
     def test_read_api_data_merges_into_existing(self, tmp_path):
         first = _write(
-            tmp_path, "a.yaml",
+            tmp_path,
+            "a.yaml",
             "api:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n"
             "      apis:\n        a1:\n          name: A1\n          endpoint: /a\n          request:\n            method: GET\n",
         )
         second = _write(
-            tmp_path, "b.yaml",
+            tmp_path,
+            "b.yaml",
             "api:\n  collections:\n    c2:\n      name: C2\n      base_url: http://y\n"
             "      apis:\n        a2:\n          name: A2\n          endpoint: /b\n          request:\n            method: POST\n",
         )
@@ -121,30 +205,55 @@ class TestMergeDicts:
 
 
 class TestReadPopupRules:
-    @pytest.mark.parametrize(("content", "rules"), [
-        pytest.param("[]", [], id="an empty list"),
-        pytest.param(json.dumps([rule_dict()]), [rule()], id="one rule"),
-    ])
+    @pytest.mark.parametrize(
+        ("content", "rules"),
+        [
+            pytest.param("[]", [], id="an empty list"),
+            pytest.param(json.dumps([rule_dict()]), [rule()], id="one rule"),
+        ],
+    )
     def test_read_popup_rules(self, tmp_path, content, rules):
         assert read_popup_rules(_write(tmp_path, "popup_rules.json", content)) == rules
 
-    @pytest.mark.parametrize(("content", "problem"), [
-        pytest.param("", "cannot read popup rules (Expecting value: line 1 column 1 (char 0))", id="an empty file"),
-        pytest.param("{not json",
-                     "cannot read popup rules (Expecting property name enclosed in double quotes: line 1 column 2 (char 1))",
-                     id="text that is not JSON"),
-        pytest.param(json.dumps({"name": "x"}), "popup_rules: expected a list of rules", id="one rule not in a list"),
-        pytest.param(json.dumps([{"name": "x"}]), "popup_rules['x'].detect: Field required", id="a rule with no detect"),
-    ])
+    @pytest.mark.parametrize(
+        ("content", "problem"),
+        [
+            pytest.param(
+                "",
+                "cannot read popup rules (Expecting value: line 1 column 1 (char 0))",
+                id="an empty file",
+            ),
+            pytest.param(
+                "{not json",
+                "cannot read popup rules (Expecting property name enclosed in double quotes: line 1 column 2 (char 1))",
+                id="text that is not JSON",
+            ),
+            pytest.param(
+                json.dumps({"name": "x"}),
+                "popup_rules: expected a list of rules",
+                id="one rule not in a list",
+            ),
+            pytest.param(
+                json.dumps([{"name": "x"}]),
+                "popup_rules['x'].detect: Field required",
+                id="a rule with no detect",
+            ),
+        ],
+    )
     def test_read_popup_rules_refuses(self, tmp_path, content, problem):
         path = _write(tmp_path, "popup_rules.json", content)
         with pytest.raises(OpticsError) as caught:
             read_popup_rules(path)
-        assert (caught.value.code, caught.value.message) == (Code.E0501, f"{path}: {problem}")
+        assert (caught.value.code, caught.value.message) == (
+            Code.E0501,
+            f"{path}: {problem}",
+        )
 
     def test_read_popup_rules_from_a_missing_file(self, tmp_path):
         path = str(tmp_path / "popup_rules.json")
         with pytest.raises(OpticsError) as caught:
             read_popup_rules(path)
         assert (caught.value.code, caught.value.message) == (
-            Code.E0501, f"{path}: cannot read popup rules ([Errno 2] No such file or directory: {path!r})")
+            Code.E0501,
+            f"{path}: cannot read popup rules ([Errno 2] No such file or directory: {path!r})",
+        )

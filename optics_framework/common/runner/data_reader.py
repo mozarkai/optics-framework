@@ -18,7 +18,9 @@ from optics_framework.common.models import (
 )
 from optics_framework.common.runner.step_params import readable_signature
 from optics_framework.common.utils import unescape_csv_value
-
+from collections.abc import Callable, Mapping
+from typing import Any
+from optics_framework.api.keywords import KEYWORD_SOURCES
 
 # A quoted run is one token. Applied to the whole step, so a locator keeps the quotes inside
 # it (`//button[@id="save"]`) while a value written as one (`text="a b"`) gives them up.
@@ -688,3 +690,31 @@ def read_popup_rules(file_path: str) -> List[PopupRule]:
     except (OSError, json.JSONDecodeError) as e:
         raise OpticsError(Code.E0501, message=f"{file_path}: cannot read popup rules ({e})") from e
     return parse_popup_rules(raw, file_path)
+
+
+def _object_keyword_entries(obj: Any) -> dict[str, int]:
+    """Collect public non-underscore callables and their argument arities."""
+    entries: dict[str, int] = {}
+    for attr_name in dir(obj):
+        if attr_name.startswith("_"):
+            continue
+        attr = getattr(obj, attr_name, None)
+        if callable(attr):
+            entries[_keyword_slug(attr_name)] = _arity(attr)
+    return entries
+
+
+def _keyword_catalogue(
+    facade_keywords: Mapping[str, Callable[..., Any]] | None = None,
+) -> dict[str, int]:
+    """Build slug -> arity map from KEYWORD_SOURCES plus optional facade callables."""
+    catalogue: dict[str, int] = {}
+    for source_cls in KEYWORD_SOURCES:
+        catalogue.update(_object_keyword_entries(source_cls))
+
+    if facade_keywords:
+        for name, func in facade_keywords.items():
+            if callable(func):
+                catalogue[_keyword_slug(name)] = _arity(func)
+
+    return catalogue
