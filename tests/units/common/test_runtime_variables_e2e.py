@@ -28,7 +28,7 @@ file_log: true
 log_level: DEBUG
 """
 ELEMENTS = {"price_label": "#price", "title_label": "#title"}
-SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com", "(//row)[1]": "first", "(//row)[2]": "second"}
+SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com", "#login": "corp\\bob", "(//row)[1]": "first", "(//row)[2]": "second"}
 
 
 class Device:
@@ -146,13 +146,18 @@ def test_an_unknown_name_in_an_evaluate_expression_gets_evaluates_own_error(run)
     assert "not found in elements" in _reasons(results, "TC")[0]
 
 
-def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path):
-    run({"M": [("Get Text", "#user", "store_as=user_api_key"),
-               ("Press Element", '//field[@text="${user_api_key}"]')]}, {"TC": ["M"]})
+# The failed step's error repeats the value, and a logged event prints that error as Python does, so a backslash doubles.
+@pytest.mark.parametrize("element", ["#user", "#login"], ids=["plain", "escaped in a logged event"])
+def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path, element):
+    value = SCREEN[element]
+    run({"M": [("Get Text", element, "store_as=user_api_key"),
+               ("Press Element", '//field[@text="${user_api_key}"]'),
+               ("Evaluate", "${size}", "len(${user_api_key})")]}, {"TC": ["M"]})
 
-    assert ("press_element", '//field[@text="bob@example.com"]') in device.calls
-    assert "bob@example.com" not in _logs(tmp_path)
-    assert "Text of element: ****" in _logs(tmp_path)
+    assert ("press_element", f'//field[@text="{value}"]') in device.calls
+    logs = _logs(tmp_path)
+    assert [form for form in (value, repr(value)[1:-1]) if form in logs] == []
+    assert "Text of element: ****" in logs
 
 
 @pytest.mark.parametrize("name", ["password1", "login_otp2", "OTPCode", "myAPIToken"])

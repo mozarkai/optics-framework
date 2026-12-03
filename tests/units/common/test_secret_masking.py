@@ -1,9 +1,11 @@
+import contextvars
 import json
+import logging
 
 import pytest
 
 from optics_framework.common.events import Event, EventStatus, redact_event
-from optics_framework.common.logging_config import mask_secrets, register_secret
+from optics_framework.common.logging_config import SecretMaskingFilter, mask_secrets, register_secret
 from optics_framework.common.models import ElementData
 
 
@@ -42,3 +44,29 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
 )
 def test_mask_secrets_masks_url_credentials_including_hash_and_semicolon(raw_url, expected):
     assert mask_secrets(raw_url) == expected
+
+
+def test_a_secret_no_url_can_hold_is_masked_without_failing_the_log_call():
+    lone_surrogate = "s3cr\ud800t"
+    lines: list[str] = []
+    logger = logging.getLogger("test.lone_surrogate_secret")
+    logger.addFilter(SecretMaskingFilter())
+    logger.addHandler(_Collect(lines))
+    logger.propagate = False
+
+    def log() -> None:
+        register_secret(set(), "password", lone_surrogate)
+        logger.warning("password %s at 50%% and %r", lone_surrogate, lone_surrogate)
+
+    contextvars.copy_context().run(log)
+
+    assert lines == ["password **** at 50% and '****'"]
+
+
+class _Collect(logging.Handler):
+    def __init__(self, lines: list[str]):
+        super().__init__()
+        self.lines = lines
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
