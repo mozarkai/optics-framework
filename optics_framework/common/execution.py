@@ -4,9 +4,11 @@ import os
 import json
 import inspect
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from typing import Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
 from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_store import SessionOwnedElsewhere
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.printers import TreeResultPrinter, TerminalWidthProvider, NullResultPrinter
 from optics_framework.common.runner.event_stream import (
@@ -159,6 +161,12 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
     ]
 
 
+def _in_turn(session: Session, method: Callable[..., Any], params: List[Any]) -> Any:
+    """Run the keyword while the session is held for it: with a session store, no other instance steps in."""
+    with getattr(session, "turn", nullcontext)():
+        return method(*params)
+
+
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
@@ -182,7 +190,7 @@ class KeywordExecutor(Executor):
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
-                    result = await asyncio.to_thread(method, *deserialized_params)
+                    result = await asyncio.to_thread(_in_turn, session, method, deserialized_params)
                     heal_info = pop_heal(runner.keyword_map)
             except Exception as e:
                 await event_manager.publish_event(Event(
@@ -192,7 +200,7 @@ class KeywordExecutor(Executor):
                     status=EventStatus.FAIL,
                     **_failure_fields(e, session.session_id, "Keyword execution failed"),
                 ))
-                if isinstance(e, OpticsError):
+                if isinstance(e, (OpticsError, SessionOwnedElsewhere)):
                     raise
                 raise OpticsError(Code.E0401, message="Keyword execution failed", cause=e) from e
             extra = {"session_id": session.session_id}

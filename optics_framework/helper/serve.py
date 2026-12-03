@@ -1,8 +1,12 @@
 import logging
+import os
+
 import uvicorn
 
 from optics_framework.common.http_guard import api_token, warn_if_exposed
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.optics_home import optics_home
+from optics_framework.common.session_store import STORE_ENV
 from optics_framework.helper import updates
 
 # Local console format for optics serve only (keeps global logging_config unchanged)
@@ -57,6 +61,13 @@ def _apply_optics_logging_to_uvicorn() -> None:
             print("Error applying optics logging to uvicorn, and internal_logger is unavailable.")
 
 
+def share_sessions_between(workers: int) -> None:
+    """Give several workers one session store: each is its own process and would know only its own sessions (#351)."""
+    if workers > 1 and not os.environ.get(STORE_ENV):
+        os.environ[STORE_ENV] = os.path.join(optics_home(), "sessions")
+        internal_logger.info("%d workers share their sessions in %s", workers, os.environ[STORE_ENV])
+
+
 def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int = 1):
     """
     Run the Optics Framework API server using uvicorn.
@@ -68,6 +79,7 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
     """
     # Apply Optics logging handlers to uvicorn so access/error logs match
     _apply_optics_logging_to_uvicorn()
+    share_sessions_between(workers)
     if not api_token():
         warn_if_exposed("optics serve", host)
     updates.refresh_in_background("serve", then=internal_logger.warning)

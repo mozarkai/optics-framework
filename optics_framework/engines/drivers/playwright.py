@@ -1083,6 +1083,53 @@ class Playwright(DriverInterface):
     def get_driver_session_id(self):
         return None
 
+    @property
+    def supports_session_migration(self) -> bool:
+        """A remote browser's own context outlives a connection: another instance finds the same tabs in it."""
+        return bool(
+            self.config.get("url") and not self._setting("app", None)
+            and self._setting("protocol", "cdp") == "cdp" and self._setting("context", "new") == "existing"
+        )
+
+    async def _target_id(self, page: Page) -> Optional[str]:
+        cdp = await page.context.new_cdp_session(page)
+        try:
+            return (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+        finally:
+            await cdp.detach()
+
+    def get_reattach_params(self) -> dict:
+        """The tab in front, by the id the browser gives it."""
+        if self.page is None or self.page.is_closed():
+            return {}
+        try:
+            return {"target_id": self.run(self._target_id(self.page))}
+        except Exception as e:
+            internal_logger.debug("[Playwright] Could not read the tab's id: %s", e)
+            return {}
+
+    def reattach(self, params: dict) -> None:
+        self.run(self._reattach_async(params), timeout_s=self._launch_budget_s())
+
+    async def _reattach_async(self, params: dict) -> None:
+        if self.page is None or self.page.is_closed():
+            await self._cleanup_resources()
+            try:
+                await self._start_browser()
+            except BaseException:
+                await self._cleanup_resources()
+                raise
+        target_id = params.get("target_id")
+        for page in self._context.pages if target_id else []:
+            if page is not self.page and await self._target_id(page) == target_id:
+                self.page = page
+                await page.bring_to_front()
+                return
+
+    def detach(self) -> None:
+        """Close this connection; the remote browser keeps its tabs."""
+        self.run(self._cleanup_resources())
+
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript in the current browser context.

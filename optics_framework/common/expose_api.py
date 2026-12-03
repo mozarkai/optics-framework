@@ -11,13 +11,15 @@ import inspect
 import asyncio
 import warnings
 import hashlib
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
-from fastapi import FastAPI, HTTPException, Query, Body
+from fastapi import FastAPI, HTTPException, Query, Body, Request
+from fastapi.responses import JSONResponse
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_store import SessionOwnedElsewhere, store_from_env
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
@@ -46,6 +48,9 @@ session_manager = SessionManager()
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    # Only this server shares sessions: `optics mcp` uses the same manager and owns its sessions itself.
+    # OPTICS_SESSION_STORE names a folder that several workers share; unset, sessions stay in this process.
+    session_manager.store = store_from_env()
     try:
         yield
     finally:
@@ -53,6 +58,32 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
 
 
 app = FastAPI(title="Optics Framework API", version="1.0", lifespan=_end_sessions_on_shutdown)
+
+
+
+@app.exception_handler(SessionOwnedElsewhere)
+async def _owned_elsewhere(_request: Request, error: SessionOwnedElsewhere) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"detail": str(error)})
+
+
+async def _find_session(session_id: str) -> Optional[Session]:
+    """The session, rebuilt here first when a session store holds it and another worker started it."""
+    return await asyncio.to_thread(session_manager.get_session, session_id)
+
+
+async def _change(session: Session, change: Callable[[], None]) -> None:
+    """Change the session's data; with a session store, while this worker holds the session."""
+    turn = getattr(session, "turn", nullcontext)
+    if turn is nullcontext:
+        change()
+        return
+
+    def held() -> None:
+        with turn():
+            change()
+
+    await asyncio.to_thread(held)
+
 
 # Store last workspace hash per session for change detection
 workspace_hashes: Dict[str, str] = {}
@@ -908,6 +939,9 @@ async def _handle_execution_failure(
         status=STATUS_FAIL,
         message=f"{keyword}: {plain(e)}"
     ).model_dump())
+    if isinstance(e, SessionOwnedElsewhere):
+        # Answered as a 409 by the handler above.
+        raise e
     if isinstance(e, OpticsError):
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     raise HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {plain(e)}") from e
@@ -918,6 +952,7 @@ async def _handle_execution_failure(
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": "The session is busy on, or pinned to, another server instance"},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -928,7 +963,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
 
@@ -999,7 +1034,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     Upload a template image for the session. The name can be used in execute
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
@@ -1014,7 +1049,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         raise HTTPException(status_code=400, detail=str(e)) from e
     path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
-    session.inline_templates[body.name] = path
+    await _change(session, lambda: session.inline_templates.__setitem__(body.name, path))
     return {"name": body.name, "status": STATUS_OK}
 
 
@@ -1058,16 +1093,19 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     Replace the modules the session can run, and add the elements they name. A popup rule that runs a module
     reads them on every check, so the next step already uses them. Empty text removes the modules.
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
         modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    session.modules = modules
-    if isinstance(session.elements, ElementData):
-        session.elements.elements.update(elements.elements)
+    def replace() -> None:
+        session.modules = modules
+        if isinstance(session.elements, ElementData):
+            session.elements.elements.update(elements.elements)
+
+    await _change(session, replace)
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
@@ -1083,13 +1121,14 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     Replace the session's popup rules. The popup guard reads them on every check,
     so the next step already uses the new list. An empty list turns popup handling off.
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
-        session.config.popup_rules = parse_popup_rules(body.popup_rules)
+        rules = parse_popup_rules(body.popup_rules)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    await _change(session, lambda: setattr(session.config, "popup_rules", rules))
     return {"popup_rules": len(session.config.popup_rules)}
 
 
@@ -1106,7 +1145,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     Change Appium settings of the running session, for example the iOS
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     driver = session.driver.active_instance if session.driver else None
@@ -1134,7 +1173,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     object: either { "api": { "collections": ... } } or the api content at root.
     Replaces session API data (same semantics as Add API keyword).
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
@@ -1144,7 +1183,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
             status_code=400,
             detail=f"{MSG_INVALID_API_DATA} {e}",
         ) from e
-    session.apis = api_data
+    await _change(session, lambda: setattr(session, "apis", api_data))
 
 
 # Helper for DRY keyword execution endpoints
@@ -1198,7 +1237,7 @@ async def get_driver_session_id(session_id: str):
 )
 async def get_session_variables(session_id: str):
     """Return the session's ``${variable}`` namespace: name -> ordered values."""
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     elements = session.elements
@@ -1283,7 +1322,7 @@ async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         internal_logger.error(f"Session not found for event streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1301,7 +1340,7 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
-    session = session_manager.get_session(session_id)
+    session = await _find_session(session_id)
     if not session:
         internal_logger.error(f"Session not found for workspace streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1412,7 +1451,7 @@ async def workspace_generator(
     while True:
         try:
             # Check if session still exists
-            if not session_manager.get_session(session.session_id):
+            if not await _find_session(session.session_id):
                 internal_logger.warning(f"Session {session.session_id} no longer exists, ending workspace stream")
                 break
 
@@ -1520,7 +1559,7 @@ async def delete_session(session_id: str):
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
-    if not session_manager.get_session(session_id):
+    if not await _find_session(session_id):
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     kill_request = ExecuteRequest(
         mode=MODE_KEYWORD,
@@ -1531,7 +1570,7 @@ async def delete_session(session_id: str):
         await execute_keyword(session_id, kill_request)
     except Exception as e:
         internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
-    session_manager.terminate_session(session_id)
+    await asyncio.to_thread(session_manager.terminate_session, session_id)
     workspace_hashes.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()

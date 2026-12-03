@@ -41,6 +41,16 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. Unset, the server asks for no token.
 
+#### More than one worker
+
+Set `UVICORN_WORKERS` (or `optics serve --workers N`) to run several worker processes. They share their sessions through a folder: `$OPTICS_HOME/sessions` unless `OPTICS_SESSION_STORE` names another. Any worker then serves a session another one started, and a session is still there after the server restarts, when its driver can be reached from another process:
+
+- **Appium**: yes. The Appium server holds the session; a worker attaches to it by its id.
+- **Playwright on a remote browser** (`url`, `protocol: cdp`, `context: existing`): yes. The browser keeps its tabs.
+- **A browser Optics launches itself, Selenium, BLE**: no. The session stays with the worker that started it, and another worker answers `409` and says so. Run one worker for these.
+
+Steps of one session run one at a time across workers. `GET /v1/sessions/{id}/events` streams the events of the worker it reaches only. The folder holds each session's configuration, so it is readable by its owner alone; to share sessions across hosts, mount the same folder on each.
+
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
 

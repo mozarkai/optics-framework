@@ -668,6 +668,25 @@ class Appium(DriverInterface):
         """DriverInterface-compliant getter for Appium session id."""
         return self.get_session_id()
 
+    # The Appium server holds the session, so any instance that knows its id can drive it.
+    supports_session_migration = True
+
+    def get_reattach_params(self) -> Dict[str, Any]:
+        session_id = self.get_session_id()
+        return {"session_id": session_id, "executor_url": self.appium_server_url} if session_id else {}
+
+    def reattach(self, params: Dict[str, Any]) -> None:
+        session_id = params.get("session_id")
+        if session_id and self.get_session_id() == session_id:
+            return
+        # Not through _cleanup_existing_driver: quitting a driver here would end a session others use.
+        self.driver = None
+        self.attach_to_session(str(session_id or ""), executor_url=params.get("executor_url"))
+
+    def detach(self) -> None:
+        """Forget the session without ending it on the Appium server."""
+        self.driver = None
+
     def update_appium_settings(self, settings: Dict[str, Any]) -> None:
         """Change Appium settings of the running session, such as ``autoClickAlertSelector`` on iOS."""
         self._require_driver().update_settings(settings)

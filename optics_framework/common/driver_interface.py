@@ -48,6 +48,21 @@ class DriverInterface(ABC):
         """
         pass
 
+    # Whether another server instance can reach this driver's running session (#351).
+    supports_session_migration: bool = False
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        """What another instance needs to reach this driver's running session."""
+        return {}
+
+    def reattach(self, params: dict[str, Any]) -> None:
+        """Reach the running session ``params`` describes instead of starting one."""
+        raise NotImplementedError(f"{type(self).__name__} cannot reach a session another instance started")
+
+    def detach(self) -> None:
+        """Let go of the session and leave it running where it can be; otherwise end it."""
+        self.terminate()
+
     @abstractmethod
     def launch_other_app(self, app_name: str, event_name: str | None) -> None:
         """
