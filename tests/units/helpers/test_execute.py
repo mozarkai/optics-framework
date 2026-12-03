@@ -88,6 +88,7 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
         shown = capsys.readouterr().err
         assert stopped.value.code == 1
         assert "Cannot start: E0501" in shown
+        assert "Docs: https://optics-framework.org/docs/reference/config.md" in shown
         for text in expected:
             assert text in shown
 

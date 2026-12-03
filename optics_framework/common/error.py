@@ -190,6 +190,12 @@ ERROR_REGISTRY: Dict[str, ErrorSpec] = {
 }
 
 
+def error_docs_url(code: str) -> str | None:
+    """The documentation URL for a registered error code, if one exists."""
+    spec = ERROR_REGISTRY.get(code)
+    return f"https://optics-framework.org/{spec.docs}" if spec and spec.docs else None
+
+
 class ErrorPayload(BaseModel):
     """Pydantic model for serialized error payloads."""
 
@@ -201,6 +207,7 @@ class ErrorPayload(BaseModel):
     details: Optional[Any] = None
     meta: Optional[Dict[str, Any]] = None
     cause: Optional[str] = None
+    docs: Optional[str] = None
 
 
 _CAUSE_MAX_CHARS = 300
@@ -256,6 +263,7 @@ class Explanation:
     hint: str | None
     code: str | None
     detail: tuple[str, ...]
+    docs: str | None = None
 
 
 def explain(error: BaseException) -> Explanation:
@@ -266,11 +274,13 @@ def explain(error: BaseException) -> Explanation:
     general = next((h for h in (ERROR_REGISTRY[e.code].hint for e in reversed(optics) if e.code in ERROR_REGISTRY) if h), None)
     if general and not hints:
         hints.append(general)
+    docs = next((url for e in reversed(optics) if (url := error_docs_url(e.code))), None)
     return Explanation(
         summary=plain(error),
         hint=" ".join(hints) or None,
         code=str(optics[0].code) if optics else None,
         detail=_detail(chain),
+        docs=docs,
     )
 
 
@@ -422,18 +432,20 @@ class OpticsError(Exception):
     def to_payload(
         self, include_status: bool = False, meta: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """A JSON-serializable payload for HTTP error responses: ``{type, code, status, message, hint, details, meta, cause}``."""
+        """A JSON-serializable HTTP error response, with a documentation URL when available."""
+        explanation = explain(self)
         payload = ErrorPayload(
             type=f"optics:{self.category.value}",
             code=str(self.code),
             status=(self.status_code if include_status else None),
-            message=self.summary,
-            hint=self.hint,
+            message=explanation.summary,
+            hint=explanation.hint,
             details=self.details,
             meta=meta or self.meta,
             cause=self.cause_text,
+            docs=explanation.docs,
         )
-        return payload.model_dump()
+        return payload.model_dump(exclude={"docs"} if explanation.docs is None else None)
 
 
 def element_label(locator: str) -> str:
