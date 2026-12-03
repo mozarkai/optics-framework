@@ -254,3 +254,16 @@ def test_a_pytest_run_reports_its_outcome_instead_of_raising(tmp_path, test_case
     cases, suite = _report(tmp_path)
     assert cases["TC One"].get("status") == ("PASS" if passed else "FAIL")
     assert (suite.get("tests"), suite.get("failures")) == ("1", failures)
+
+
+def test_a_pytest_run_that_fails_without_a_failed_case_still_fails_the_report(tmp_path, monkeypatch):
+    _project(tmp_path, "TC One,Pass\n")
+    monkeypatch.setattr(
+        "optics_framework.common.runner.test_runnner.pytest.main", lambda *args, **kwargs: 5
+    )
+    assert run_project(str(tmp_path), runner="pytest", use_printer=False) is False
+    cases, suite = _report(tmp_path)
+    failure = cases["pytest"].find("failure")
+    assert failure.get("code") == "E0701"
+    assert failure.get("message") == "pytest did not complete the run."
+    assert int(suite.get("failures")) >= 1

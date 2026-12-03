@@ -1624,9 +1624,14 @@ def runner():
         """pytest can fail with no case left as FAIL (a collection error), so record the run itself."""
         if any(case.status != "PASS" for case in self.result_printer.test_state.values()):
             return
-        self.result_printer.test_state["pytest"] = TestCaseResult(
-            id="pytest", name="pytest", elapsed="0.00s", status="FAIL"
-        )
+        result = TestCaseResult(id="pytest", name="pytest", elapsed="0.00s", status="FAIL")
+        self.result_printer.test_state["pytest"] = result
+        self.result_printer.print_tree_log(result)
+        handler = get_junit_handler_registry().get_handler(self.session.session_id)
+        if handler is not None:
+            handler.add_run_failure(
+                self.session.session_id, "pytest", "pytest did not complete the run.", Code.E0701.value
+            )
 
 
 class KeywordRunner(Runner):
