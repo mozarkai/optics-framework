@@ -24,13 +24,13 @@ def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch
     assert sorted(path.name for path in (tmp_path / "output").glob("junit_output*.xml")) == ["junit_output.xml"]
 
 
-def test_a_terminated_session_is_freed(tmp_path):
+def test_a_terminated_session_frees_its_engines_while_a_caller_still_holds_them(tmp_path):
     manager = SessionManager()
     config = Config(image_detection=[{"templatematch": {"enabled": True}}], execution_output_path=str(tmp_path))
     session_id = manager.create_session(config, None, None, None, None)
-    session = weakref.ref(manager.get_session(session_id))
-    session().optics.get_image_detection()
+    held = manager.get_session(session_id).optics.get_image_detection()
+    engine = weakref.ref(held.instances[0])
 
     manager.terminate_session(session_id)
 
-    assert session() is None
+    assert engine() is None

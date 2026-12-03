@@ -1,4 +1,3 @@
-import gc
 import shutil
 import os
 import tempfile
@@ -210,12 +209,8 @@ class SessionManager(SessionHandler):
             except Exception as e:
                 internal_logger.warning("Failed to close the element sources: %s", e)
             session.inline_templates.clear()
+            session.optics.drop_engines()
         _release(session_id, getattr(session, "_session_dir", None))
-        # A session's objects point at each other (OpticsBuilder.session, the keywords' strategy managers), so only
-        # the cycle collector frees them, and it runs on allocation counts: without this an ended session's OCR model
-        # stays in memory until later work happens to trigger it, which an idle server may never do.
-        del session
-        gc.collect()
 
     def terminate_all(self) -> None:
         """Terminates every session; one session failing to close does not spare the rest."""
