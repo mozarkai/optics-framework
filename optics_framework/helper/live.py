@@ -881,31 +881,36 @@ class LiveController:
 
     @staticmethod
     def _test_case_header(path: str) -> List[str]:
-        """The columns of test_cases.csv as the runner keys them; empty when there is no header yet.
+        """The columns of test_cases.csv as the runner keys them; empty for a missing or blank file.
 
         Read before /save writes anything, so a file the runner would not read as test cases
-        is refused with nothing changed.
+        is refused with nothing changed. The runner takes the first line as the header even
+        when it is blank, so only a file with nothing but whitespace counts as having no header.
         """
         if not os.path.isfile(path):
             return []
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            header = [h.strip().lower() for h in next(csv.reader(fh), [])]
-        if header and not {"test_case", "test_step"}.issubset(header):
+            text = fh.read()
+        if not text.strip():
+            return []
+        header = [h.strip().lower() for h in next(csv.reader(text.splitlines()), [])]
+        if not {"test_case", "test_step"}.issubset(header):
             raise OpticsError(Code.E0503, message=f"{path} has no test_case and test_step columns, so /save cannot add a test case to it")
         return header
 
     def _append_test_case_csv(self, path: str, header: List[str], test_case: str, module_name: str) -> None:
         """Append a ``(test_case, module_name)`` row under the file's own columns, skipping an exact duplicate.
 
-        The file is appended to, never rewritten, so its other columns and cells stay as they are.
+        A file with a header is appended to, never rewritten, so its other columns and cells
+        stay as they are. A missing or blank file holds nothing to keep and is written fresh.
         """
+        values = {"test_case": test_case, "test_step": module_name}
+        if not header:
+            self._write_rows(path, list(values), [values])
+            return
         if any((row.get("test_case") or "").strip() == test_case and module_name in test_steps(row) for row in self._read_rows(path)):
             return
-        values = {"test_case": test_case, "test_step": module_name}
-        columns = header or list(values)
-        rows = [] if header else [columns]
-        rows.append([values.get(column, "") for column in columns])
-        self._append_csv_rows(path, rows)
+        self._append_csv_rows(path, [[values.get(column, "") for column in header]])
 
     @staticmethod
     def _append_csv_rows(path: str, rows: Iterable[Sequence[str]]) -> None:

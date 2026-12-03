@@ -6,6 +6,7 @@ import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.common.runner.data_reader import CSVDataReader
 from optics_framework.helper.live import LiveController, SaveConflictError
 
 
@@ -103,10 +104,27 @@ def test_save_appends_a_test_case_and_keeps_every_existing_cell(tmp_path, origin
     assert {key.lower(): value for key, value in added.items() if value} == {"test_case": "Checkout", "test_step": "Pay"}
 
 
-def test_save_refuses_a_test_cases_file_without_its_columns_and_writes_nothing(tmp_path):
+@pytest.mark.parametrize("blank", ["", "\n", "\ufeff", "  \r\n\n"], ids=["empty", "newline", "bom", "whitespace"])
+def test_save_into_a_blank_test_cases_file_leaves_one_the_runner_reads(tmp_path, blank):
     test_cases = tmp_path / "test_cases" / "test_cases.csv"
     test_cases.parent.mkdir()
-    test_cases.write_text("name,steps\nLogin,Open App\n")
+    test_cases.write_text(blank, encoding="utf-8")
+    c = _Controller(str(tmp_path))
+    c.recorded = [("launch_app", [])]
+
+    c.save("Checkout", "Pay")
+
+    assert CSVDataReader().read_test_cases(str(test_cases)) == {"Checkout": ["Pay"]}
+
+
+@pytest.mark.parametrize("original", [
+    "name,steps\nLogin,Open App\n",
+    "\ntest_case,test_step\nLogin,Open App\n",
+], ids=["other_columns", "blank_first_line"])
+def test_save_refuses_a_test_cases_file_without_its_columns_and_writes_nothing(tmp_path, original):
+    test_cases = tmp_path / "test_cases" / "test_cases.csv"
+    test_cases.parent.mkdir()
+    test_cases.write_text(original)
     c = _Controller(str(tmp_path))
     c.recorded = [("launch_app", [])]
 
@@ -114,6 +132,6 @@ def test_save_refuses_a_test_cases_file_without_its_columns_and_writes_nothing(t
         c.save("Checkout", "Pay")
 
     assert exc.value.code == Code.E0503
-    assert test_cases.read_text() == "name,steps\nLogin,Open App\n"
+    assert test_cases.read_text() == original
     assert not (tmp_path / "modules" / "modules.csv").exists()
     assert c.recorded, "a refused save keeps the recording"
