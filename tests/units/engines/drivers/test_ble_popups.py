@@ -109,6 +109,8 @@ def guard(rig, *rules):
 
 @pytest.mark.parametrize(("rows", "unknown"), [
     (BANNER, True),
+    ([*BANNER, text("Crossing content", 20, 20, width=180, height=280)], False),
+    ([*BANNER, text("Status", 20, 15, height=20)], True),
     ([*BANNER, text("Clipped body", 480, 150, height=100)], False),
     ([text("New message", 30, 60), text("Not now", 300, 100), *BODY], True),
     ([text("New message", 30, 60), text("Close", 300, 100, width=60), *BODY], True),

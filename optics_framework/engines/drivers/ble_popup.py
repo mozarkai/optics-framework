@@ -88,7 +88,7 @@ class OCRPopupScreen(BlankScreen):
     def _banner(self) -> list[tuple]:
         # OCR alone cannot distinguish a title from a popup. Require a dismiss control,
         # several lines near the top, and a clear gap to *every* remaining body row.
-        rows = [row for row in self._detections if row[0][0][1] >= 0.035 * self._height]
+        rows = [row for row in self._detections if row[0][2][1] > 0.035 * self._height]
         banner = [row for row in rows if row[0][2][1] <= 0.22 * self._height]
         body = [row for row in rows if row not in banner]
         if not 2 <= len(banner) <= 4 or not body:
