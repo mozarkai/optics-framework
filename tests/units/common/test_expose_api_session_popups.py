@@ -7,7 +7,8 @@ from fastapi import HTTPException
 
 from optics_framework.common import expose_api
 from optics_framework.common.config_handler import Config
-from optics_framework.common.expose_api import PopupRulesUpdate, SessionConfig
+from optics_framework.common.models import ElementData
+from optics_framework.common.expose_api import PopupRulesUpdate, SessionConfig, SessionModulesUpdate
 from tests.units.popup_helpers import rule_dict
 
 
@@ -48,3 +49,17 @@ def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(session):
     with pytest.raises(HTTPException):
         asyncio.run(call)
     assert [rule.name for rule in session.config.popup_rules] == ["Kept"]
+
+
+def test_an_elements_csv_without_a_locator_column_is_refused_as_the_runner_refuses_it(session):
+    session.elements = ElementData(elements={"kept": ["Kept"]})
+    call = expose_api.replace_session_modules(session.session_id, SessionModulesUpdate(
+        modules_csv="module_name,module_step,param_1\nDismiss,press element,${later}\n",
+        elements_csv="Element_Name,Locator\nlater,Maybe Later\n"))
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(call)
+    assert caught.value.status_code == 400
+    assert caught.value.detail["code"] == "E0503"
+    assert "no Element_ID column" in caught.value.detail["message"]
+    assert session.modules is None
+    assert session.elements.elements == {"kept": ["Kept"]}
