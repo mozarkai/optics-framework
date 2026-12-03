@@ -13,7 +13,7 @@ from optics_framework.common.strategies import (
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import keyword_outcome, test_context, utils
+from optics_framework.common import fallback, keyword_outcome, test_context, utils
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
@@ -915,6 +915,8 @@ class ActionKeyword:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
         except Exception as e:
+            if isinstance(e, OpticsError) and is_element_not_found(e.code) and e.code != Code.E0205 and fallback.more_to_try():
+                raise
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False
         if result:
