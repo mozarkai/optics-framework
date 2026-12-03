@@ -848,7 +848,7 @@ def _read_project_file(file_path: str, data_type: str) -> dict:
     if data_type == "test_cases":
         return reader.read_test_cases(file_path)  # NOSONAR
     if data_type == "modules":
-        return reader.read_modules(file_path)
+        return reader.read_modules(file_path)  # NOSONAR
     return {name: ids if len(ids) > 1 else ids[0] for name, ids in reader.read_elements(file_path).items()}
 
 
