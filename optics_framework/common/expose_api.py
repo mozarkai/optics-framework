@@ -1344,18 +1344,20 @@ def _schedule_deferred_keyword_cleanup(
             await asyncio.shield(inflight)
         except asyncio.CancelledError:
             internal_logger.debug("Deferred keyword cleanup shield cancelled for session %s", session_id)
+            raise
         except Exception as exc:
             internal_logger.debug("In-flight keyword thread raised before cleanup for session %s: %s", session_id, exc)
-        try:
-            await _sync_session_after_keyword(session_id, session, execution_failed=True)
-        except HTTPException as exc:
-            internal_logger.debug("Deferred keyword state sync conflict for session %s: %s", session_id, exc.detail)
-        except Exception as exc:
-            internal_logger.debug("Deferred keyword state sync failed for session %s: %s", session_id, exc)
-        try:
-            await _release_busy(session_id, session)
         finally:
-            _cleanup_temp_dirs(request_temp_dirs)
+            try:
+                await _sync_session_after_keyword(session_id, session, execution_failed=True)
+            except HTTPException as exc:
+                internal_logger.debug("Deferred keyword state sync conflict for session %s: %s", session_id, exc.detail)
+            except Exception as exc:
+                internal_logger.debug("Deferred keyword state sync failed for session %s: %s", session_id, exc)
+            try:
+                await _release_busy(session_id, session)
+            finally:
+                _cleanup_temp_dirs(request_temp_dirs)
 
     task = asyncio.create_task(_finish())
     _DEFERRED_CLEANUP_TASKS.add(task)
@@ -2154,7 +2156,6 @@ def _event_payload(execution_id: str, event_status: str, message: str) -> Dict[s
 
 async def _poll_workspace_once(
     session: Session,
-    interval_seconds: float,
     include_source: bool,
     filter_config: Optional[List[str]],
     last_heartbeat: float,
@@ -2208,7 +2209,7 @@ async def workspace_generator(
     try:
         while True:
             payload, last_heartbeat, should_continue = await _poll_workspace_once(
-                session, interval_seconds, include_source, filter_config, last_heartbeat, HEARTBEAT_INTERVAL
+                session, include_source, filter_config, last_heartbeat, HEARTBEAT_INTERVAL
             )
             if payload is not None:
                 yield payload
@@ -2258,7 +2259,7 @@ async def event_generator(session: Session):
             except asyncio.CancelledError as cancel_err:
                 internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
                 raise
-            except (AttributeError, Exception) as e:
+            except Exception as e:
                 internal_logger.error(f"Error in event streaming for session {session.session_id}: {e}")
                 yield _event_payload(EXECUTION_ID_UNKNOWN, STATUS_ERROR, f"Event streaming failed: {e}")
                 break

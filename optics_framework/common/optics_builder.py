@@ -219,7 +219,8 @@ class OpticsBuilder:
                 Code.E0102,
                 message=f"Ambiguous '{binding.driver_type}' driver entries for strict reattachment without driver_index.",
             )
-        target = matching[0] if matching else (None if strict else driver_fallback.active_instance)
+        fallback_target = None if strict else driver_fallback.active_instance
+        target = matching[0] if matching else fallback_target
         if target is None:
             raise OpticsError(Code.E0102, message=f"No driver instance matches '{binding.driver_type}' for reattachment.")
         return target
