@@ -130,6 +130,16 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):
     assert run_project(project, use_printer=False) is False
 
 
+def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'locators.html').as_uri()}",
+        "Assert Presence,items in cart,2",
+        "Press Element,Save draft",
+        "Assert Presence,hit draft",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_missing_element_fails_the_run(tmp_path, server_url):
     project = _project(tmp_path, server_url, ["Assert Presence,css=#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
