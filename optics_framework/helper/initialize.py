@@ -172,27 +172,23 @@ file_log: true
 
 
 def _contains_cwd(project_path: str) -> bool:
-    """Return True if ``project_path`` is the current directory or an ancestor of it.
+    """Return True if ``project_path`` is the current directory or an ancestor of it, or if that cannot be checked.
 
     Checks both lexical containment and inode identity (``os.path.samestat``) so
     case-insensitive filesystems (macOS APFS, Windows NTFS) cannot bypass the guard
-    with a differently cased path.
+    with a differently cased path. When the current directory or a path cannot be read,
+    it counts as containing the current directory, so ``--force`` never deletes a folder
+    it could not check.
     """
-    cwd = pathlib.Path.cwd().resolve()
-    target = pathlib.Path(project_path).resolve()
-    if cwd.is_relative_to(target):
-        return True
     try:
+        cwd = pathlib.Path.cwd().resolve()
+        target = pathlib.Path(project_path).resolve()
+        if cwd.is_relative_to(target):
+            return True
         target_stat = target.stat()
+        return any(os.path.samestat(target_stat, ancestor.stat()) for ancestor in (cwd, *cwd.parents))
     except OSError:
-        return False
-    for ancestor in (cwd, *cwd.parents):
-        try:
-            if os.path.samestat(target_stat, ancestor.stat()):
-                return True
-        except OSError:
-            continue
-    return False
+        return True
 
 
 def _check_and_prepare_directory(project_path: str, force: bool) -> None:
@@ -206,7 +202,7 @@ def _check_and_prepare_directory(project_path: str, force: bool) -> None:
             if _contains_cwd(project_path):
                 raise ValueError(
                     f"--force cannot delete '{project_path}': it is the current folder or contains it,"
-                    " so the files there would be lost. Run `optics init` from the folder that should"
+                    " or Optics could not check that, so the files there could be lost. Run `optics init` from the folder that should"
                     " hold the project, and pass a new project name.")
             shutil.rmtree(project_path)
             print(

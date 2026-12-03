@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -77,6 +78,26 @@ class TestForce:
             create_project(args, pick_template=False)
 
         assert (work / "notes.txt").read_text() == "mine"
+
+    def test_force_refuses_when_the_current_folder_cannot_be_checked(self, tmp_path, monkeypatch):
+        locked = tmp_path / "locked"
+        work = locked / "work"
+        sibling = tmp_path / "existing"
+        work.mkdir(parents=True)
+        sibling.mkdir()
+        (sibling / "keep.txt").write_text("mine")
+        monkeypatch.chdir(work)
+        args = _args("existing", path=str(tmp_path), force=True)
+        locked.chmod(0)
+        try:
+            if os.access(work, os.F_OK):
+                pytest.skip("permissions are not enforced for this user")
+            with pytest.raises(ValueError, match="could not check"):
+                create_project(args, pick_template=False)
+        finally:
+            locked.chmod(0o755)
+
+        assert (sibling / "keep.txt").read_text() == "mine"
 
     def test_force_replaces_an_existing_sibling_folder(self, tmp_path, monkeypatch):
         work = tmp_path / "work"
