@@ -11,10 +11,11 @@ from optics_framework.engines.drivers.web_visibility import VISIBLE_FLAGS_JS
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
 # WebDriver lets send_keys fill a file input it cannot interact with, and Selenium cannot answer a file chooser, so a
-# lookup keeps a hidden file input: on a page that opens the chooser from a styled button, it is the only way to upload.
+# lookup to act on keeps a hidden file input: on a page that opens the chooser from a styled button, it is the only way
+# to upload.
 _VISIBLE_FLAGS = (
-    f"const [els, onScreen] = arguments; return ({VISIBLE_FLAGS_JS})(els, onScreen)"
-    ".map((shown, i) => shown || (!onScreen && els[i].matches('input[type=file]')));"
+    f"const [els, onScreen, fileInputs] = arguments; return ({VISIBLE_FLAGS_JS})(els, onScreen)"
+    ".map((shown, i) => shown || (fileInputs && els[i].matches('input[type=file]')));"
 )
 _POLL_INTERVAL_S = 0.25
 
@@ -26,7 +27,7 @@ def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True
     looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         for query in queries:
-            matches = _matches(webdriver, query, visible_only, on_screen)
+            matches = _matches(webdriver, query, visible_only, on_screen, file_inputs=not on_screen)
             if len(matches) > index:
                 return matches[index]
         if looks.over():
@@ -56,11 +57,11 @@ def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visi
         time.sleep(_POLL_INTERVAL_S)
 
 
-def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_screen: bool) -> list[Any]:
+def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_screen: bool, file_inputs: bool = False) -> list[Any]:
     try:
         matches = webdriver.find_elements(*query)
         if visible_only and matches:
-            flags = webdriver.execute_script(_VISIBLE_FLAGS, matches, on_screen)
+            flags = webdriver.execute_script(_VISIBLE_FLAGS, matches, on_screen, file_inputs)
             matches = [match for match, shown in zip(matches, flags) if shown]
     except (InvalidSelectorException, StaleElementReferenceException):
         return []
