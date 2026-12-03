@@ -329,3 +329,9 @@ class TestDateEvaluate:
         result = flow_control.date_evaluate("${d}", input_date, expression, out_fmt)
         assert result == expected
         assert flow_control.session.elements.get_first("d") == expected
+
+    @pytest.mark.parametrize("expression", ["+5days", "+x days", "+1 day extra", "+ ", "+1 week"])
+    def test_malformed_day_expression_raises_e0403(self, flow_control, expression):
+        with pytest.raises(OpticsError) as raised:
+            flow_control.date_evaluate("${d}", "2025-08-14", expression)
+        assert raised.value.code is Code.E0403
