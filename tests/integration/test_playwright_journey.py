@@ -214,11 +214,15 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
-def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path):
-    fields = (FIXTURE / "fields.html").as_uri()
-    steps = [f"Launch App,{fields}", "Enter Text,Mobile Number,9876543210"]
-    right = _project(tmp_path / "right", [*steps, 'Assert Text,css=input[type="tel"],9876543210,2'])
-    wrong = _project(tmp_path / "wrong", [*steps, 'Assert Text,css=input[type="tel"],1234567890,2'])
+@pytest.mark.parametrize("page, fill, locator, shown, other", [
+    ("fields.html", "Enter Text,Mobile Number,9876543210", 'css=input[type="tel"]', "9876543210", "1234567890"),
+    # A select shows the chosen option's label, which a label attribute overrides, and never its value.
+    ("state.html", "Select Dropdown Option,css=#size,Extra large", "css=#size", "Extra large", "XL"),
+])
+def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path, page, fill, locator, shown, other):
+    steps = [f"Launch App,{(FIXTURE / page).as_uri()}", fill]
+    right = _project(tmp_path / "right", [*steps, f"Assert Text,{locator},{shown},2"])
+    wrong = _project(tmp_path / "wrong", [*steps, f"Assert Text,{locator},{other},2"])
 
     assert run_project(right, use_printer=False) is True
     assert run_project(wrong, use_printer=False) is False
@@ -446,7 +450,7 @@ async def test_mcp_selects_only_options_of_the_native_list():
         session_id = await _core_session(client, "state.html", element_timeout_ms=700)
         try:
             chosen = await client.call_tool(
-                "run_keyword", {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Large"}},
+                "run_keyword", {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Extra large"}},
             )
             missing = await client.call_tool(
                 "run_keyword",
@@ -457,10 +461,10 @@ async def test_mcp_selects_only_options_of_the_native_list():
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
-    assert '= "Large"' in chosen.content[0].text
+    assert '= "Extra large"' in chosen.content[0].text
     assert missing.is_error
     assert "E0201" in missing.content[0].text
-    assert '= "Large"' in seen.content[0].text
+    assert '= "Extra large"' in seen.content[0].text
     assert 'button "Size guide"' in seen.content[0].text
 
 
