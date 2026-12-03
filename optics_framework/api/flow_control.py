@@ -26,7 +26,6 @@ from optics_framework.common.runner.step_params import bind_params, resolve_scal
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
 NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or is None."
 ENV_SOURCE_PREFIX = "ENV:"
-API_RESPONSE_HINT = "Check the API response in api_details.log and compare it with the expected result."
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
 
@@ -1099,14 +1098,8 @@ class FlowControl:
         self, collection, api_def
     ) -> Tuple[str, dict[str, str], Optional[Any]]:
         """Constructs the full request URL, headers, and body."""
-        base_url = collection.base_url
         endpoint = self._resolve_placeholders(api_def.endpoint)
-        if endpoint.startswith(("http://", "https://")):
-            full_url = endpoint
-        elif not endpoint or endpoint.startswith(("?", "#")):
-            full_url = f"{base_url}{endpoint}"
-        else:
-            full_url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
+        full_url = _join_api_url(collection.base_url, endpoint)
 
         headers = {**collection.global_headers, **api_def.request.headers}
         resolved_headers = self._resolve_placeholders(headers)
@@ -1133,11 +1126,11 @@ class FlowControl:
         return value
 
     def _execute_request(
-        self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None,
+        self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None = None,
     ) -> requests.Response:
         """Executes the HTTP request and returns the response."""
         if timeout is not None and timeout <= 0:
-            raise OpticsError(Code.E0403, message="API request timeout must be greater than zero.")
+            raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
         try:
             config_handler = self.config_handler
             execution_output_path = config_handler.config.execution_output_path
@@ -1354,9 +1347,8 @@ class FlowControl:
         expected_status = api_def.expected_result.expected_status
         if expected_status is not None and response.status_code != expected_status:
             raise OpticsError(
-                Code.E0403,
+                Code.E0410,
                 message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
-                hint=API_RESPONSE_HINT,
             )
 
         if self.session is None:
@@ -1451,15 +1443,14 @@ class FlowControl:
 
                 if not match:
                     internal_logger.warning(f"[JSONPATH] JSONPath '{path}' found no match.")
-                    raise OpticsError(Code.E0403, message=f"JSONPath '{path}' found no match.", hint=API_RESPONSE_HINT)
+                    raise OpticsError(Code.E0410, message=f"JSONPath '{path}' found no match.")
 
                 matched_value = match[0].value
                 if not expression.check_condition(condition, matched_value):
                     internal_logger.warning(f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.")
                     raise OpticsError(
-                        Code.E0403,
+                        Code.E0410,
                         message=f"JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.",
-                        hint=API_RESPONSE_HINT,
                     )
                 internal_logger.debug(
                     f"JSONPath assertion passed: Path '{path}', Condition '{condition}'."
@@ -1468,8 +1459,7 @@ class FlowControl:
                 raise
             except Exception as e:
                 raise OpticsError(
-                    Code.E0403, message=f"Error evaluating JSONPath assertion {assertion}", cause=e,
-                    hint=API_RESPONSE_HINT,
+                    Code.E0503, message=f"Error evaluating JSONPath assertion {assertion}", cause=e,
                 ) from e
 
     def _extract_from_json(self, data: Any, path: str) -> Optional[Any]:
@@ -1484,3 +1474,12 @@ class FlowControl:
             internal_logger.warning(f"Extract path '{path}' matched nothing in the response.")
             return None
         return matches[0].value
+
+
+def _join_api_url(base_url: str, endpoint: str) -> str:
+    """Join a relative API endpoint onto ``base_url`` with a single slash, preserving full HTTP(S) overrides."""
+    if endpoint.lower().startswith(("http://", "https://")):
+        return endpoint
+    if not endpoint or endpoint.startswith(("?", "#")):
+        return f"{base_url}{endpoint}"
+    return f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
