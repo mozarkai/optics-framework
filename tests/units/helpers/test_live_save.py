@@ -1,5 +1,7 @@
 import csv
+import io
 import os
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -84,12 +86,14 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("original", [
-    "test_case,test_step,test_step_2,notes\nLogin,Open App,Sign In,keep me\n",
-    "Test_Step,Test_Case\r\nOpen App,Login\r\n",
-    "test_case,test_step\nLogin,Open App,Sign In",
-], ids=["extra_columns", "reordered_crlf", "cells_past_header_no_final_newline"])
-def test_save_appends_a_test_case_and_keeps_every_existing_cell(tmp_path, original):
+@pytest.mark.parametrize(("original", "breaks"), [
+    ("test_case,test_step,test_step_2,notes\nLogin,Open App,Sign In,keep me\n", "\n"),
+    ("Test_Step,Test_Case\r\nOpen App,Login\r\n", "\r\n"),
+    ("test_case,test_step\nLogin,Open App,Sign In", "\n\n"),
+    ('test_case,test_step,notes\nLogin,Open App,"first\r\nsecond"\n', "\n"),
+    ("test_case,test_step\rLogin,Open App\r", "\r"),
+], ids=["extra_columns", "reordered_crlf", "cells_past_header_no_final_newline", "crlf_inside_a_quoted_cell", "cr_only"])
+def test_save_appends_a_test_case_and_keeps_every_existing_cell(tmp_path, original, breaks):
     test_cases = tmp_path / "test_cases" / "test_cases.csv"
     test_cases.parent.mkdir()
     test_cases.write_bytes(original.encode())
@@ -100,7 +104,8 @@ def test_save_appends_a_test_case_and_keeps_every_existing_cell(tmp_path, origin
 
     written = test_cases.read_bytes().decode()
     assert written.startswith(original)
-    added = list(csv.DictReader(written.splitlines()))[-1]
+    assert re.sub(r"[^\r\n]", "", written[len(original):]) == breaks, "new rows end as the file's records do"
+    added = list(csv.DictReader(io.StringIO(written, newline="")))[-1]
     assert {key.lower(): value for key, value in added.items() if value} == {"test_case": "Checkout", "test_step": "Pay"}
 
 

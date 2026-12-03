@@ -913,13 +913,27 @@ class LiveController:
         self._append_csv_rows(path, [[values.get(column, "") for column in header]])
 
     @staticmethod
+    def _line_ending(text: str) -> str:
+        """The line ending of the first record break in CSV text, ``\\n`` when it has none.
+
+        A CR or LF inside a quoted cell is the cell's data, not a record break, so it is skipped.
+        """
+        quoted = False
+        for index, char in enumerate(text):
+            if char == '"':
+                quoted = not quoted
+            elif char in "\r\n" and not quoted:
+                return "\r\n" if text.startswith("\r\n", index) else char
+        return "\n"
+
+    @staticmethod
     def _append_csv_rows(path: str, rows: Iterable[Sequence[str]]) -> None:
         """Append ``rows`` to ``path`` in the file's line ending, ending an unterminated last line first."""
         raw = ""
         if os.path.isfile(path):
             with open(path, "r", encoding="utf-8", newline="") as fh:
                 raw = fh.read()
-        terminator = "\r\n" if "\r\n" in raw else "\n"
+        terminator = LiveController._line_ending(raw)
         with open(path, "a", encoding="utf-8", newline="") as fh:
             if raw and not raw.endswith(("\r", "\n")):
                 fh.write(terminator)
