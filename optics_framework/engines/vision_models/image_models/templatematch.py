@@ -1,7 +1,7 @@
-from collections import OrderedDict
-from dataclasses import dataclass
 import math
 import os
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Literal
 import cv2
 import numpy as np
@@ -33,8 +33,8 @@ _COARSE_FIDELITY = 0.8
 _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
-_DEFAULT_TEMPLATE_CACHE_SIZE = 64
-_DEFAULT_TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
+_TEMPLATE_CACHE_SIZE = 64
+_TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
 
 
 @dataclass
@@ -230,12 +230,6 @@ class TemplateMatchingHelper(ImageInterface):
             capabilities.get("sift_nfeatures", self._DEFAULT_SIFT_NFEATURES)
         )
         self._scales = _parse_scale_range(capabilities.get("scale_range"))
-        self._template_cache_max = max(
-            0, int(capabilities.get("template_cache_size", _DEFAULT_TEMPLATE_CACHE_SIZE))
-        )
-        self._template_cache_max_bytes = max(
-            0, int(capabilities.get("template_cache_bytes", _DEFAULT_TEMPLATE_CACHE_BYTES))
-        )
         self._template_cache: OrderedDict[tuple[str, int, int], _PreparedTemplate] = (
             OrderedDict()
         )
@@ -261,39 +255,34 @@ class TemplateMatchingHelper(ImageInterface):
     def _evict_template_cache(self) -> None:
         total_bytes = sum(entry.nbytes for entry in self._template_cache.values())
         while self._template_cache and (
-            len(self._template_cache) > self._template_cache_max
-            or total_bytes > self._template_cache_max_bytes
+            len(self._template_cache) > _TEMPLATE_CACHE_SIZE
+            or total_bytes > _TEMPLATE_CACHE_BYTES
         ):
             _, evicted = self._template_cache.popitem(last=False)
             total_bytes -= evicted.nbytes
 
-    def _get_prepared_template(
-        self, image: str
-    ) -> tuple[tuple[str, int, int] | None, _PreparedTemplate]:
-        """Load ``image`` once per (path, mtime_ns, size) and return its cache key and wrapper."""
-        if (
-            self._template_cache_max == 0
-            or self._template_cache_max_bytes == 0
-            or self.templates is None
-        ):
-            return None, _PreparedTemplate(bgr=load_template(image, self.templates))
-
-        template_path = self.templates.get_template_path(image)
+    def _template_cache_key(self, image: str) -> tuple[str, int, int] | None:
+        template_path = self.templates.get_template_path(image) if self.templates is not None else None
         if not template_path:
-            return None, _PreparedTemplate(bgr=load_template(image, self.templates))
-
+            return None
         try:
             st = os.stat(template_path)
         except OSError:
-            return None, _PreparedTemplate(bgr=load_template(image, self.templates))
+            return None
+        return (template_path, st.st_mtime_ns, st.st_size)
 
-        key = (template_path, st.st_mtime_ns, st.st_size)
-        cached = self._template_cache.get(key)
-        if cached is not None:
+    def _get_prepared_template(self, image: str) -> _PreparedTemplate:
+        """Load ``image`` once per (path, mtime_ns, size) in a bounded LRU cache."""
+        key = self._template_cache_key(image)
+        if key is not None and key in self._template_cache:
             self._template_cache.move_to_end(key)
-            return key, cached
-
-        return key, _PreparedTemplate(bgr=load_template(image, self.templates))
+            return self._template_cache[key]
+        prepared = _PreparedTemplate(bgr=load_template(image, self.templates))
+        if key is not None and prepared.nbytes <= _TEMPLATE_CACHE_BYTES:
+            self._template_cache[key] = prepared
+            self._template_cache.move_to_end(key)
+            self._evict_template_cache()
+        return prepared
 
     def _match_template_fast(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
@@ -314,20 +303,13 @@ class TemplateMatchingHelper(ImageInterface):
         if th == 0 or tw == 0:
             return None
         frame_gray = _gray(frame)
-        template_gray = prepared.get_gray() if prepared is not None else _gray(template)
-        coarse_factor = prepared.get_coarse_factor() if prepared is not None else None
+        prepared = prepared or _PreparedTemplate(bgr=template)
         found = self._search(
-            frame_gray, template_gray, confidence_level, index, (1.0,), coarse_factor
+            frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), prepared.get_coarse_factor()
         )
         if found is None:
-            eq_template = (
-                prepared.get_equalized() if prepared is not None else _equalize(template_gray)
-            )
-            eq_factor = (
-                prepared.get_eq_coarse_factor() if prepared is not None else None
-            )
             found = self._search(
-                _equalize(frame_gray), eq_template, confidence_level, index, self._scales, eq_factor
+                _equalize(frame_gray), prepared.get_equalized(), confidence_level, index, self._scales, prepared.get_eq_coarse_factor()
             )
         return found
 
@@ -413,12 +395,7 @@ class TemplateMatchingHelper(ImageInterface):
 
         frame_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         kp_frame, des_frame = sift.detectAndCompute(frame_gray, None)
-        if prepared is not None:
-            kp_template, des_template = prepared.get_sift(sift)
-        else:
-            template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
-            kp_template, des_template = sift.detectAndCompute(template_gray, None)
-            del template_gray
+        kp_template, des_template = (prepared or _PreparedTemplate(bgr=template)).get_sift(sift)
         del frame_gray
 
         if des_template is None or des_frame is None:
@@ -499,37 +476,27 @@ class TemplateMatchingHelper(ImageInterface):
         """
         if input_data is None:
             raise ValueError("Input data is None.")
-        cache_key, prepared = self._get_prepared_template(image)
+        prepared = self._get_prepared_template(image)
         template = prepared.bgr
-        try:
-            fast = self._match_template_fast(
-                input_data, template, confidence_level, index, prepared=prepared
-            )
-            if fast is _INDEX_MISS:
-                # SIFT has no ``index`` notion; consulting it would return its
-                # single best match -- a false positive at the wrong location.
-                internal_logger.debug(
-                    "Template matches exist but index %s selects none; reporting not found.",
-                    index,
-                )
-                return None
-            if fast is not None:
-                return fast
 
-            center_x, center_y, top_left, bottom_right = self._sift_match(
-                input_data, template, confidence_level, min_inliers, prepared=prepared
+        fast = self._match_template_fast(
+            input_data, template, confidence_level, index, prepared=prepared
+        )
+        if fast is _INDEX_MISS:
+            # SIFT has no ``index`` notion; consulting it would return its
+            # single best match -- a false positive at the wrong location.
+            internal_logger.debug(
+                "Template matches exist but index %s selects none; reporting not found.",
+                index,
             )
-            return True, (center_x, center_y), (top_left, bottom_right)
-        finally:
-            if (
-                cache_key is not None
-                and prepared.nbytes <= self._template_cache_max_bytes
-            ):
-                self._template_cache[cache_key] = prepared
-                self._template_cache.move_to_end(cache_key)
-                self._evict_template_cache()
-            elif cache_key is not None and cache_key in self._template_cache:
-                del self._template_cache[cache_key]
+            return None
+        if fast is not None:
+            return fast
+
+        center_x, center_y, top_left, bottom_right = self._sift_match(
+            input_data, template, confidence_level, min_inliers, prepared=prepared
+        )
+        return True, (center_x, center_y), (top_left, bottom_right)
 
     def assert_elements(self, input_data, elements, rule="any"):
         """Locate each template in the frame per ``rule`` ("any"/"all").
