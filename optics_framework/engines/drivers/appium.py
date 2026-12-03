@@ -792,51 +792,97 @@ class Appium(DriverInterface):
         except Exception:
             return UiAutomator2Options()
 
+    _INVALID_GET_SESSION_CAPS_MSG = "Appium GET_SESSION returned non-mapping capabilities."
+
+    def _extract_attached_capabilities(self, resp: Any, *, strict: bool) -> Optional[Dict[str, Any]]:
+        if resp is None:
+            return None
+        if not isinstance(resp, dict):
+            if strict:
+                raise OpticsError(Code.E0102, message=self._INVALID_GET_SESSION_CAPS_MSG)
+            return None
+        raw_value = resp.get(self.RESPONSE_VALUE) if self.RESPONSE_VALUE in resp else resp
+        if not isinstance(raw_value, dict):
+            if strict:
+                raise OpticsError(Code.E0102, message=self._INVALID_GET_SESSION_CAPS_MSG)
+            return None
+        capabilities = raw_value.get(self.RESPONSE_CAPABILITIES, raw_value)
+        if not isinstance(capabilities, dict):
+            if strict:
+                raise OpticsError(Code.E0102, message=self._INVALID_GET_SESSION_CAPS_MSG)
+            return None
+        return capabilities
+
     def _populate_attached_driver_capabilities(self, driver: WebDriver, *, strict: bool = False) -> None:
         """Fetch capabilities from the attached session and set them on the driver if possible."""
         try:
             resp = driver.execute(MobileCommand.GET_SESSION, None)
-            if resp is None:
-                return
-            if not isinstance(resp, dict):
-                if strict:
-                    raise OpticsError(
-                        Code.E0102,
-                        message="Appium GET_SESSION returned non-mapping capabilities.",
-                    )
-                return
-            if self.RESPONSE_VALUE in resp:
-                raw_value = resp.get(self.RESPONSE_VALUE)
-                if not isinstance(raw_value, dict):
-                    if strict:
-                        raise OpticsError(
-                            Code.E0102,
-                            message="Appium GET_SESSION returned non-mapping capabilities.",
-                        )
-                    return
-            else:
-                raw_value = resp
-            capabilities = raw_value.get(self.RESPONSE_CAPABILITIES, raw_value)
-            if not isinstance(capabilities, dict):
-                if strict:
-                    raise OpticsError(
-                        Code.E0102,
-                        message="Appium GET_SESSION returned non-mapping capabilities.",
-                    )
+            capabilities = self._extract_attached_capabilities(resp, strict=strict)
+            if capabilities is None:
                 return
             live = {name.removeprefix("appium:") for name in capabilities}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
-            capabilities = {**configured, **capabilities}
+            merged = {**configured, **capabilities}
             if hasattr(driver, "caps"):
-                driver.caps = capabilities
+                driver.caps = merged
             else:
-                driver.capabilities = capabilities
+                driver.capabilities = merged
         except OpticsError:
             raise
         except Exception as e:
             if self.is_dead_session_error(e):
                 raise
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
+
+    @staticmethod
+    def _create_attached_webdriver(
+        command_executor: str | AppiumConnection,
+        options: Any,
+        session_id: str,
+        client_config: Optional[AppiumClientConfig],
+    ) -> WebDriver:
+        class SessionAttachmentWebDriver(webdriver.Remote):
+            def __init__(
+                self,
+                executor: str | AppiumConnection,
+                opts: Any,
+                target_session_id: str,
+                cfg: Optional[AppiumClientConfig] = None,
+            ) -> None:
+                self._target_session_id = target_session_id
+                super().__init__(command_executor=executor, options=opts, client_config=cfg)
+
+            def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                if command == Appium.COMMAND_NEW_SESSION:
+                    return {
+                        Appium.RESPONSE_VALUE: {
+                            Appium.CAP_SESSION_ID: self._target_session_id,
+                            Appium.RESPONSE_CAPABILITIES: {},
+                        },
+                    }
+                return super().execute(command, params)
+
+        attached_driver = SessionAttachmentWebDriver(command_executor, options, session_id, client_config)
+        attached_driver.session_id = session_id
+        return attached_driver
+
+    def _verify_attached_session_live(self, attached_driver: WebDriver, session_id: str) -> None:
+        try:
+            attached_driver.get_window_size()
+        except InvalidSessionIdException:
+            raise
+        except Exception as e:
+            has_live_caps = bool(
+                getattr(attached_driver, "caps", None) or getattr(attached_driver, "capabilities", None)
+            )
+            msg = str(e).lower()
+            is_unsupported_rect = not self.is_dead_session_error(e) and (
+                "unknown command" in msg or "unknown method" in msg or "not implemented" in msg
+            )
+            if not (has_live_caps and is_unsupported_rect):
+                raise WebDriverException(
+                    f"Appium session {session_id} could not be verified as active: {e}"
+                ) from e
 
     def attach_to_session(
         self,
@@ -876,63 +922,15 @@ class Appium(DriverInterface):
             self._cleanup_existing_driver()
 
         command_executor, client_config = _command_executor_and_config(executor, self.CONNECTION_TIMEOUT)
-
-        class SessionAttachmentWebDriver(webdriver.Remote):
-            def __init__(
-                self,
-                command_executor: str | AppiumConnection,
-                options: Any,
-                target_session_id: str,
-                client_config: Optional[AppiumClientConfig] = None,
-            ) -> None:
-                self._target_session_id = target_session_id
-                super().__init__(
-                    command_executor=command_executor,
-                    options=options,
-                    client_config=client_config,
-                )
-
-            def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-                if command == Appium.COMMAND_NEW_SESSION:
-                    return {
-                        Appium.RESPONSE_VALUE: {
-                            Appium.CAP_SESSION_ID: self._target_session_id,
-                            Appium.RESPONSE_CAPABILITIES: {},
-                        },
-                    }
-                return super().execute(command, params)
-
         attached_driver: Optional[WebDriver] = None
         try:
-            options = self._get_options_for_attach()
-            attached_driver = SessionAttachmentWebDriver(
-                command_executor=command_executor,
-                options=options,
-                target_session_id=session_id,
-                client_config=client_config,
+            attached_driver = self._create_attached_webdriver(
+                command_executor, self._get_options_for_attach(), session_id, client_config
             )
-            attached_driver.session_id = session_id
             self._populate_attached_driver_capabilities(attached_driver, strict=strict)
-
             self.driver = attached_driver
             if strict:
-                try:
-                    attached_driver.get_window_size()
-                except InvalidSessionIdException:
-                    raise
-                except Exception as e:
-                    has_live_caps = bool(
-                        getattr(attached_driver, "caps", None) or getattr(attached_driver, "capabilities", None)
-                    )
-                    msg = str(e).lower()
-                    is_unsupported_rect = (
-                        not self.is_dead_session_error(e)
-                        and ("unknown command" in msg or "unknown method" in msg or "not implemented" in msg)
-                    )
-                    if not (has_live_caps and is_unsupported_rect):
-                        raise WebDriverException(
-                            f"Appium session {session_id} could not be verified as active: {e}"
-                        ) from e
+                self._verify_attached_session_live(attached_driver, session_id)
             self.appium_server_url = str(executor)
             self.ui_helper = UIHelper(self)
             if event_name:

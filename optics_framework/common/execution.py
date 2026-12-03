@@ -176,6 +176,59 @@ class KeywordExecutor(Executor):
         self.event_manager = event_manager
         self.request_template_overrides = request_template_overrides
 
+    @staticmethod
+    def _swap_request_overrides(
+        session: Session, new_overrides: Optional[Dict[str, str]]
+    ) -> tuple[Optional[Dict[str, str]], Optional[Dict[str, str]]]:
+        overrides = getattr(session, "request_template_overrides", None)
+        if overrides is None:
+            return None, None
+        prev_overrides = dict(overrides)
+        if new_overrides:
+            overrides.clear()
+            overrides.update(new_overrides)
+        return overrides, prev_overrides
+
+    @staticmethod
+    def _restore_request_overrides(
+        runtime: Any,
+        thread_task: "asyncio.Future[Any]",
+        overrides: Optional[Dict[str, str]],
+        prev_overrides: Optional[Dict[str, str]],
+    ) -> None:
+        if runtime is not None and getattr(runtime, "inflight_keyword_task", None) is thread_task:
+            runtime.inflight_keyword_task = None
+        if overrides is not None and prev_overrides is not None:
+            overrides.clear()
+            overrides.update(prev_overrides)
+
+    async def _run_serialized_keyword(
+        self, session: Session, runner: Runner, method: Any, deserialized_params: Any
+    ) -> tuple[Any, Any]:
+        async with session.keyword_lock:
+            runtime = getattr(session, "runtime", None)
+            prev_inflight = getattr(runtime, "inflight_keyword_task", None) if runtime is not None else None
+            if prev_inflight is not None and not prev_inflight.done():
+                with contextlib.suppress(BaseException):
+                    await asyncio.shield(prev_inflight)
+            overrides, prev_overrides = self._swap_request_overrides(session, self.request_template_overrides)
+            thread_task = asyncio.ensure_future(asyncio.to_thread(method, *deserialized_params))
+            if runtime is not None:
+                runtime.inflight_keyword_task = thread_task
+            try:
+                result = await asyncio.shield(thread_task)
+                heal_info = pop_heal(runner.keyword_map)
+                return result, heal_info
+            finally:
+                if thread_task.done():
+                    self._restore_request_overrides(runtime, thread_task, overrides, prev_overrides)
+                else:
+                    thread_task.add_done_callback(
+                        lambda fut, rt=runtime, ov=overrides, prev=prev_overrides: self._restore_request_overrides(
+                            rt, fut, ov, prev
+                        )
+                    )
+
     async def execute(self, session: Session, runner: Runner) -> Any:
         """Run one keyword and return its result.
 
@@ -185,73 +238,7 @@ class KeywordExecutor(Executor):
         """
         event_manager = self.event_manager
         method = runner.keyword_map.get("_".join(self.keyword.split()).lower())
-        result = None
-        if method:
-            try:
-                # Deserialize parameters based on method signature
-                deserialized_params = _deserialize_params(method, self.params)
-                async with session.keyword_lock:
-                    runtime = getattr(session, "runtime", None)
-                    prev_inflight = getattr(runtime, "inflight_keyword_task", None) if runtime is not None else None
-                    if prev_inflight is not None and not prev_inflight.done():
-                        with contextlib.suppress(BaseException):
-                            await asyncio.shield(prev_inflight)
-                    overrides = getattr(session, "request_template_overrides", None)
-                    prev_overrides = dict(overrides) if overrides is not None else None
-                    if overrides is not None and self.request_template_overrides:
-                        overrides.clear()
-                        overrides.update(self.request_template_overrides)
-                    thread_task = asyncio.ensure_future(asyncio.to_thread(method, *deserialized_params))
-                    if runtime is not None:
-                        runtime.inflight_keyword_task = thread_task
-                    try:
-                        result = await asyncio.shield(thread_task)
-                        heal_info = pop_heal(runner.keyword_map)
-                    finally:
-                        if thread_task.done():
-                            if runtime is not None and runtime.inflight_keyword_task is thread_task:
-                                runtime.inflight_keyword_task = None
-                            if overrides is not None and prev_overrides is not None:
-                                overrides.clear()
-                                overrides.update(prev_overrides)
-                        elif overrides is not None and prev_overrides is not None:
-                            def _restore_overrides(_fut: asyncio.Future, target=overrides, prev=prev_overrides, rt=runtime, task=thread_task) -> None:
-                                if rt is not None and rt.inflight_keyword_task is task:
-                                    rt.inflight_keyword_task = None
-                                target.clear()
-                                target.update(prev)
-                            thread_task.add_done_callback(_restore_overrides)
-            except Exception as e:
-                await event_manager.publish_event(Event(
-                    entity_type=EntityType.KEYWORD,
-                    entity_id=session.session_id,
-                    name=self.keyword,
-                    status=EventStatus.FAIL,
-                    **_failure_fields(e, session.session_id, "Keyword execution failed"),
-                ))
-                if isinstance(e, OpticsError):
-                    raise
-                raise OpticsError(Code.E0401, message="Keyword execution failed", cause=e) from e
-            extra = {"session_id": session.session_id}
-            if heal_info:
-                extra.update(heal_extra(heal_info, heal_info.get("suggested_steps", [])))
-            await event_manager.publish_event(Event(
-                entity_type=EntityType.KEYWORD,
-                entity_id=session.session_id,
-                name=self.keyword,
-                status=EventStatus.PASS,
-                message="Keyword executed successfully",
-                extra=extra,
-            ))
-            if heal_info:
-                return {
-                    "result": result,
-                    "healed": True,
-                    "heal_summary": heal_info["summary"],
-                    "suggested_steps": heal_info.get("suggested_steps", []),
-                }
-            return result
-        else:
+        if not method:
             error = keyword_not_found(self.keyword, runner.keyword_map)
             await event_manager.publish_event(Event(
                 entity_type=EntityType.KEYWORD,
@@ -261,6 +248,39 @@ class KeywordExecutor(Executor):
                 **_failure_fields(error, session.session_id),
             ))
             raise error
+        try:
+            deserialized_params = _deserialize_params(method, self.params)
+            result, heal_info = await self._run_serialized_keyword(session, runner, method, deserialized_params)
+        except Exception as e:
+            await event_manager.publish_event(Event(
+                entity_type=EntityType.KEYWORD,
+                entity_id=session.session_id,
+                name=self.keyword,
+                status=EventStatus.FAIL,
+                **_failure_fields(e, session.session_id, "Keyword execution failed"),
+            ))
+            if isinstance(e, OpticsError):
+                raise
+            raise OpticsError(Code.E0401, message="Keyword execution failed", cause=e) from e
+        extra = {"session_id": session.session_id}
+        if heal_info:
+            extra.update(heal_extra(heal_info, heal_info.get("suggested_steps", [])))
+        await event_manager.publish_event(Event(
+            entity_type=EntityType.KEYWORD,
+            entity_id=session.session_id,
+            name=self.keyword,
+            status=EventStatus.PASS,
+            message="Keyword executed successfully",
+            extra=extra,
+        ))
+        if heal_info:
+            return {
+                "result": result,
+                "healed": True,
+                "heal_summary": heal_info["summary"],
+                "suggested_steps": heal_info.get("suggested_steps", []),
+            }
+        return result
 
 
 class RunnerFactory:

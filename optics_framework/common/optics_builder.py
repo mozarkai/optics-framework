@@ -179,45 +179,85 @@ class OpticsBuilder:
             self.instantiate_driver()
         return self._instances["driver"]
 
+    def _select_indexed_reattach_target(
+        self,
+        driver_fallback: InstanceFallback[DriverInterface],
+        instances: List[DriverInterface],
+        binding: DriverBinding,
+        *,
+        strict: bool,
+    ) -> Optional[DriverInterface]:
+        if binding.driver_index is None:
+            return None
+        pinned_idx = getattr(driver_fallback, "pinned_index", None)
+        if (
+            pinned_idx == binding.driver_index
+            and len(instances) == 1
+            and getattr(instances[0], "NAME", None) == binding.driver_type
+        ):
+            return instances[0]
+        indexed = instances[binding.driver_index] if 0 <= binding.driver_index < len(instances) else None
+        if indexed is not None and getattr(indexed, "NAME", None) == binding.driver_type:
+            return indexed
+        if strict:
+            raise OpticsError(
+                Code.E0102,
+                message=f"Configured driver entry #{binding.driver_index} does not match '{binding.driver_type}'.",
+            )
+        return None
+
     def _select_reattach_target(
         self, driver_fallback: InstanceFallback[DriverInterface], binding: DriverBinding, *, strict: bool
     ) -> DriverInterface:
         instances = getattr(driver_fallback, "instances", [])
+        indexed_target = self._select_indexed_reattach_target(driver_fallback, instances, binding, strict=strict)
+        if indexed_target is not None:
+            return indexed_target
         matching = [drv for drv in instances if getattr(drv, "NAME", None) == binding.driver_type]
-        if binding.driver_index is not None:
-            pinned_idx = getattr(driver_fallback, "pinned_index", None)
-            if (
-                pinned_idx == binding.driver_index
-                and len(instances) == 1
-                and getattr(instances[0], "NAME", None) == binding.driver_type
-            ):
-                return instances[0]
-            indexed = (
-                instances[binding.driver_index]
-                if 0 <= binding.driver_index < len(instances)
-                else None
-            )
-            if indexed is not None and getattr(indexed, "NAME", None) == binding.driver_type:
-                return indexed
-            if strict:
-                raise OpticsError(
-                    Code.E0102,
-                    message=f"Configured driver entry #{binding.driver_index} does not match '{binding.driver_type}'.",
-                )
         if strict and len(matching) > 1:
             raise OpticsError(
                 Code.E0102,
                 message=f"Ambiguous '{binding.driver_type}' driver entries for strict reattachment without driver_index.",
             )
-        if matching:
-            target = matching[0]
-        elif strict:
-            target = None
-        else:
-            target = driver_fallback.active_instance
+        target = matching[0] if matching else (None if strict else driver_fallback.active_instance)
         if target is None:
             raise OpticsError(Code.E0102, message=f"No driver instance matches '{binding.driver_type}' for reattachment.")
         return target
+
+    @staticmethod
+    def _prune_non_target_drivers(instances: List[DriverInterface], target: DriverInterface) -> None:
+        for cand in instances:
+            if cand is target:
+                continue
+            try:
+                cand.terminate()
+            except Exception as exc:
+                internal_logger.debug(
+                    f"Ignoring driver terminate error while pruning non-target driver: {exc}"
+                )
+
+    @staticmethod
+    def _finalize_reattached_fallback(
+        driver_fallback: InstanceFallback[DriverInterface],
+        target: DriverInterface,
+        *,
+        strict: bool,
+    ) -> None:
+        if not hasattr(driver_fallback, "instances"):
+            driver_fallback.current_instance = target
+            return
+        instances = list(getattr(driver_fallback, "instances", []))
+        orig_idx = next((idx for idx, cand in enumerate(instances) if cand is target), None)
+        if orig_idx is None:
+            orig_idx = getattr(driver_fallback, "pinned_index", None)
+        if strict:
+            OpticsBuilder._prune_non_target_drivers(instances, target)
+            driver_fallback.instances = [target]
+            if hasattr(driver_fallback, "pinned_index"):
+                driver_fallback.pinned_index = orig_idx
+        else:
+            driver_fallback.instances = [target, *[cand for cand in instances if cand is not target]]
+        driver_fallback.current_instance = target
 
     def reattach_driver(self, binding: DriverBinding, *, strict: bool = True) -> InstanceFallback[DriverInterface]:
         """Instantiate configured drivers and strictly reattach to an existing backend session."""
@@ -237,27 +277,7 @@ class OpticsBuilder:
             if strict and exc.code == Code.E0105:
                 raise OpticsError(Code.E0102, message=exc.message, cause=exc) from exc
             raise
-        if hasattr(driver_fallback, "instances"):
-            instances = list(getattr(driver_fallback, "instances", []))
-            orig_idx = next((idx for idx, cand in enumerate(instances) if cand is target), None)
-            if orig_idx is None:
-                orig_idx = getattr(driver_fallback, "pinned_index", None)
-            if strict:
-                for cand in instances:
-                    if cand is not target:
-                        try:
-                            cand.terminate()
-                        except Exception as exc:
-                            internal_logger.debug(
-                                f"Ignoring driver terminate error while pruning non-target driver: {exc}"
-                            )
-                # Pin strict rehydration to the reattached driver so fallback calls never launch a secondary driver.
-                driver_fallback.instances = [target]
-                if hasattr(driver_fallback, "pinned_index"):
-                    driver_fallback.pinned_index = orig_idx
-            else:
-                driver_fallback.instances = [target, *[cand for cand in instances if cand is not target]]
-        driver_fallback.current_instance = target
+        self._finalize_reattached_fallback(driver_fallback, target, strict=strict)
         return driver_fallback
 
     def get_element_source(self) -> InstanceFallback[ElementSourceInterface]:

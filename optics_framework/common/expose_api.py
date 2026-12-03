@@ -24,7 +24,6 @@ from optics_framework.common.session_manager import (
     Session,
     SessionConflictError,
     SessionManager,
-    SessionOwnedElsewhere,
     create_session_store,
     reregister_element_secrets,
     safe_template_filename,
@@ -802,6 +801,36 @@ def _mask_with_known_tokens(value: Any, known_tokens: Any) -> Any:
     return value
 
 
+def _collect_known_tokens(elements: Optional[ElementData]) -> set[str]:
+    if elements is None:
+        return set()
+    known = set(elements.secrets)
+    for k, vals in elements.elements.items():
+        if is_secret_name(k):
+            known.update(val for val in vals if isinstance(val, str) and len(val) >= MIN_SECRET_LENGTH)
+    return known
+
+
+def _redact_exported_elements(elements: ElementData, known_tokens: set[str]) -> None:
+    elements.elements = {
+        k: (
+            [_REDACTED_MARKER for _ in v]
+            if is_secret_name(k)
+            else mask_secret_values(_mask_with_known_tokens(v, known_tokens))
+        )
+        for k, v in elements.elements.items()
+    }
+    elements.secrets = set()
+
+
+def _redact_exported_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = redact_secret_values(config)
+    for field_name in (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, "llm_models"):
+        if field_name in cfg:
+            cfg[field_name] = _redact_source_list(cfg[field_name])
+    return mask_secret_values(cfg)
+
+
 def _sanitize_exported_state(state: SessionState, authorized: bool) -> SessionState:
     """Strip internal metadata and redact credentials unless caller proved secret authorization."""
     exported = state.model_copy(deep=True)
@@ -810,28 +839,10 @@ def _sanitize_exported_state(state: SessionState, authorized: bool) -> SessionSt
         return exported
     if exported.driver_binding is not None:
         exported.driver_binding = _redact_driver_binding(exported.driver_binding)
-    cfg = redact_secret_values(exported.config)
-    for field_name in (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, "llm_models"):
-        if field_name in cfg:
-            cfg[field_name] = _redact_source_list(cfg[field_name])
-    exported.config = mask_secret_values(cfg)
-    known_tokens: set[str] = set()
+    exported.config = _redact_exported_config(exported.config)
+    known_tokens = _collect_known_tokens(exported.elements)
     if exported.elements is not None:
-        known_tokens = set(exported.elements.secrets)
-        for k, vals in exported.elements.elements.items():
-            if is_secret_name(k):
-                for val in vals:
-                    if isinstance(val, str) and len(val) >= MIN_SECRET_LENGTH:
-                        known_tokens.add(val)
-        exported.elements.elements = {
-            k: (
-                [_REDACTED_MARKER for _ in v]
-                if is_secret_name(k)
-                else mask_secret_values(_mask_with_known_tokens(v, known_tokens))
-            )
-            for k, v in exported.elements.elements.items()
-        }
-        exported.elements.secrets = set()
+        _redact_exported_elements(exported.elements, known_tokens)
     if exported.modules is not None:
         exported.modules.modules = {
             mod_name: [
@@ -1318,6 +1329,9 @@ async def _sync_session_after_keyword(
         )
 
 
+_DEFERRED_CLEANUP_TASKS: set["asyncio.Task[Any]"] = set()
+
+
 def _schedule_deferred_keyword_cleanup(
     session_id: str,
     session: Session,
@@ -1328,18 +1342,24 @@ def _schedule_deferred_keyword_cleanup(
     async def _finish() -> None:
         try:
             await asyncio.shield(inflight)
-        except BaseException:
-            pass
+        except asyncio.CancelledError:
+            internal_logger.debug("Deferred keyword cleanup shield cancelled for session %s", session_id)
+        except Exception as exc:
+            internal_logger.debug("In-flight keyword thread raised before cleanup for session %s: %s", session_id, exc)
         try:
             await _sync_session_after_keyword(session_id, session, execution_failed=True)
-        except BaseException:
-            pass
+        except HTTPException as exc:
+            internal_logger.debug("Deferred keyword state sync conflict for session %s: %s", session_id, exc.detail)
+        except Exception as exc:
+            internal_logger.debug("Deferred keyword state sync failed for session %s: %s", session_id, exc)
         try:
             await _release_busy(session_id, session)
         finally:
             _cleanup_temp_dirs(request_temp_dirs)
 
-    asyncio.ensure_future(_finish())
+    task = asyncio.create_task(_finish())
+    _DEFERRED_CLEANUP_TASKS.add(task)
+    task.add_done_callback(_DEFERRED_CLEANUP_TASKS.discard)
 
 
 async def _execute_keyword_for_session(
@@ -1744,16 +1764,15 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
     session = await _require_session(session_id)
-    async with _busy_session_guard(session_id, session):
-        async with session.keyword_lock:
-            driver = session.driver.active_instance if session.driver else None
-            update = getattr(driver, "update_appium_settings", None)
-            if update is None:
-                raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
-            try:
-                await asyncio.to_thread(update, body.settings)
-            except Exception as e:
-                raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
+    async with _busy_session_guard(session_id, session), session.keyword_lock:
+        driver = session.driver.active_instance if session.driver else None
+        update = getattr(driver, "update_appium_settings", None)
+        if update is None:
+            raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
+        try:
+            await asyncio.to_thread(update, body.settings)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
 
 
@@ -2109,6 +2128,65 @@ async def _emit_workspace_poll(
     return {}, last_heartbeat
 
 
+def _workspace_error_payload(err: Exception) -> Dict[str, str]:
+    return {
+        KEY_DATA: json.dumps({
+            KEY_TYPE: WORKSPACE_TYPE_ERROR,
+            KEY_MESSAGE: plain(err),
+            KEY_SCREENSHOT: "",
+            KEY_ELEMENTS: [],
+            KEY_SCREENSHOT_FAILED: True,
+        })
+    }
+
+
+def _event_payload(execution_id: str, event_status: str, message: str) -> Dict[str, str]:
+    return {
+        KEY_DATA: json.dumps(
+            ExecutionEvent(
+                execution_id=execution_id,
+                status=event_status,
+                message=message,
+            ).model_dump()
+        )
+    }
+
+
+async def _poll_workspace_once(
+    session: Session,
+    interval_seconds: float,
+    include_source: bool,
+    filter_config: Optional[List[str]],
+    last_heartbeat: float,
+    heartbeat_interval: float,
+) -> tuple[Optional[Dict[str, Any]], float, bool]:
+    """Run one workspace poll iteration returning ``(payload, last_heartbeat, should_continue)``."""
+    try:
+        if not await asyncio.to_thread(_session_still_owned, session):
+            internal_logger.warning(f"Session {session.session_id} no longer exists or lost lease, ending workspace stream")
+            return None, last_heartbeat, False
+        payload, next_heartbeat = await _emit_workspace_poll(
+            session, include_source, filter_config, last_heartbeat, heartbeat_interval
+        )
+        if payload is None:
+            return None, next_heartbeat, False
+        return (payload or None), next_heartbeat, True
+    except asyncio.CancelledError:
+        internal_logger.warning(f"Workspace stream cancelled for session {session.session_id}")
+        raise
+    except SessionConflictError as conflict_err:
+        internal_logger.warning(f"Session {session.session_id} ownership changed during workspace stream: {conflict_err}")
+        return _workspace_error_payload(conflict_err), last_heartbeat, False
+    except OpticsError as optics_err:
+        is_terminal = optics_err.code == Code.E0702 or optics_err.status_code == 409
+        log_fn = internal_logger.warning if is_terminal else internal_logger.error
+        log_fn(f"Error in workspace stream for session {session.session_id}: {optics_err}")
+        return _workspace_error_payload(optics_err), last_heartbeat, not is_terminal
+    except Exception as e:
+        internal_logger.error(f"Error in workspace stream for session {session.session_id}: {e}")
+        return _workspace_error_payload(e), last_heartbeat, True
+
+
 async def workspace_generator(
     session: Session,
     interval_seconds: float,
@@ -2124,71 +2202,42 @@ async def workspace_generator(
     try:
         await _acquire_busy(session.session_id, session)
     except OpticsError as e:
-        yield {KEY_DATA: json.dumps({KEY_TYPE: WORKSPACE_TYPE_ERROR, KEY_MESSAGE: plain(e), KEY_SCREENSHOT: "", KEY_ELEMENTS: [], KEY_SCREENSHOT_FAILED: True})}
+        yield _workspace_error_payload(e)
         return
 
     try:
         while True:
-            try:
-                if not await asyncio.to_thread(_session_still_owned, session):
-                    internal_logger.warning(f"Session {session.session_id} no longer exists or lost lease, ending workspace stream")
-                    break
-
-                payload, last_heartbeat = await _emit_workspace_poll(
-                    session, include_source, filter_config, last_heartbeat, HEARTBEAT_INTERVAL
-                )
-                if payload is None:
-                    break
-                if payload:
-                    yield payload
-
-                await asyncio.sleep(interval_seconds)
-
-            except asyncio.CancelledError:
-                internal_logger.warning(f"Workspace stream cancelled for session {session.session_id}")
-                raise
-            except (SessionConflictError, SessionOwnedElsewhere) as conflict_err:
-                internal_logger.warning(f"Session {session.session_id} ownership changed during workspace stream: {conflict_err}")
-                yield {KEY_DATA: json.dumps({
-                    KEY_TYPE: WORKSPACE_TYPE_ERROR,
-                    KEY_MESSAGE: plain(conflict_err),
-                    KEY_SCREENSHOT: "",
-                    KEY_ELEMENTS: [],
-                    KEY_SCREENSHOT_FAILED: True
-                })}
+            payload, last_heartbeat, should_continue = await _poll_workspace_once(
+                session, interval_seconds, include_source, filter_config, last_heartbeat, HEARTBEAT_INTERVAL
+            )
+            if payload is not None:
+                yield payload
+            if not should_continue:
                 break
-            except OpticsError as optics_err:
-                if optics_err.code == Code.E0702 or optics_err.status_code == 409:
-                    internal_logger.warning(f"Session {session.session_id} ended during workspace stream: {optics_err}")
-                    yield {KEY_DATA: json.dumps({
-                        KEY_TYPE: WORKSPACE_TYPE_ERROR,
-                        KEY_MESSAGE: plain(optics_err),
-                        KEY_SCREENSHOT: "",
-                        KEY_ELEMENTS: [],
-                        KEY_SCREENSHOT_FAILED: True
-                    })}
-                    break
-                internal_logger.error(f"Error in workspace stream for session {session.session_id}: {optics_err}")
-                yield {KEY_DATA: json.dumps({
-                    KEY_TYPE: WORKSPACE_TYPE_ERROR,
-                    KEY_MESSAGE: plain(optics_err),
-                    KEY_SCREENSHOT: "",
-                    KEY_ELEMENTS: [],
-                    KEY_SCREENSHOT_FAILED: True
-                })}
-                await asyncio.sleep(interval_seconds)
-            except Exception as e:
-                internal_logger.error(f"Error in workspace stream for session {session.session_id}: {e}")
-                yield {KEY_DATA: json.dumps({
-                    KEY_TYPE: WORKSPACE_TYPE_ERROR,
-                    KEY_MESSAGE: plain(e),
-                    KEY_SCREENSHOT: "",
-                    KEY_ELEMENTS: [],
-                    KEY_SCREENSHOT_FAILED: True
-                })}
-                await asyncio.sleep(interval_seconds)
+            await asyncio.sleep(interval_seconds)
     finally:
         await _release_busy(session.session_id, session)
+
+
+async def _poll_session_event_once(session: Session, heartbeat_interval: float) -> tuple[Optional[Dict[str, str]], bool]:
+    if not await asyncio.to_thread(_session_still_owned, session):
+        internal_logger.info(f"Session {session.session_id} ended or lost ownership, closing event stream")
+        return None, False
+    try:
+        event = await asyncio.wait_for(session.event_queue.get(), timeout=heartbeat_interval)
+        internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
+        return {KEY_DATA: json.dumps(event)}, True
+    except asyncio.TimeoutError:
+        if not await asyncio.to_thread(_session_still_owned, session):
+            internal_logger.info(f"Session {session.session_id} ended or lost ownership, closing event stream")
+            return None, False
+        internal_logger.debug(f"Heartbeat for session {session.session_id}")
+        return _event_payload(EXECUTION_ID_HEARTBEAT, STATUS_HEARTBEAT, "No new event, sending heartbeat"), True
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        internal_logger.error(f"Unexpected error while waiting for event: {exc}")
+        return _event_payload(EXECUTION_ID_UNKNOWN, STATUS_ERROR, f"Unexpected error while waiting for event: {exc}"), False
 
 
 async def event_generator(session: Session):
@@ -2200,59 +2249,22 @@ async def event_generator(session: Session):
     try:
         await _acquire_busy(session.session_id, session)
     except OpticsError as e:
-        yield {KEY_DATA: json.dumps(ExecutionEvent(
-            execution_id=EXECUTION_ID_UNKNOWN,
-            status=STATUS_ERROR,
-            message=plain(e),
-        ).model_dump())}
+        yield _event_payload(EXECUTION_ID_UNKNOWN, STATUS_ERROR, plain(e))
         return
     try:
         while True:
             try:
-                if not await asyncio.to_thread(_session_still_owned, session):
-                    internal_logger.info(f"Session {session.session_id} ended or lost ownership, closing event stream")
-                    break
-                try:
-                    event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
-                    internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
-                    yield {KEY_DATA: json.dumps(event)}
-                except asyncio.TimeoutError:
-                    if not await asyncio.to_thread(_session_still_owned, session):
-                        internal_logger.info(f"Session {session.session_id} ended or lost ownership, closing event stream")
-                        break
-                    # Send heartbeat if no event in interval
-                    internal_logger.debug(f"Heartbeat for session {session.session_id}")
-                    yield {KEY_DATA: json.dumps(ExecutionEvent(
-                        execution_id=EXECUTION_ID_HEARTBEAT,
-                        status=STATUS_HEARTBEAT,
-                        message="No new event, sending heartbeat"
-                    ).model_dump())}
-                except Exception as exc:
-                    internal_logger.error(f"Unexpected error while waiting for event: {exc}")
-                    yield {KEY_DATA: json.dumps(ExecutionEvent(
-                        execution_id=EXECUTION_ID_UNKNOWN,
-                        status=STATUS_ERROR,
-                        message=f"Unexpected error while waiting for event: {exc}"
-                    ).model_dump())}
-                    break
-            except AttributeError as attr_err:
-                internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_UNKNOWN,
-                    status=STATUS_ERROR,
-                    message=f"AttributeError: {attr_err}"
-                ).model_dump())}
-                break
+                payload, should_continue = await _poll_session_event_once(session, HEARTBEAT_INTERVAL)
             except asyncio.CancelledError as cancel_err:
                 internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
                 raise
-            except Exception as e:
-                internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_UNKNOWN,
-                    status=STATUS_ERROR,
-                    message=f"Event streaming failed: {e}"
-                ).model_dump())}
+            except (AttributeError, Exception) as e:
+                internal_logger.error(f"Error in event streaming for session {session.session_id}: {e}")
+                yield _event_payload(EXECUTION_ID_UNKNOWN, STATUS_ERROR, f"Event streaming failed: {e}")
+                break
+            if payload is not None:
+                yield payload
+            if not should_continue:
                 break
     finally:
         await _release_busy(session.session_id, session)

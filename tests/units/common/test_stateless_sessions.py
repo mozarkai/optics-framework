@@ -904,8 +904,9 @@ def test_store_reserve_sticky_foreign_and_failed_import_preserves_detached(monke
         reserved_a.lease_generation,
         detach=True,
     )
+    candidate_detached = detached_state.model_copy(deep=True)
     with pytest.raises(OpticsError):
-        mgr_b.create_session_from_state(detached_state.model_copy(deep=True), strict=True)
+        mgr_b.create_session_from_state(candidate_detached, strict=True)
     after = store.get_state("detached-keep")
     assert after is not None
     assert after.status == SessionStatus.DETACHED
