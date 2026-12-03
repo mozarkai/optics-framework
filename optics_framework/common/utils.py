@@ -19,7 +19,7 @@ import inspect
 from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
-    register_marked_secret,
+    mask_secret_values, register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
 
@@ -934,7 +934,7 @@ def without_prefix(element: str, prefix: str) -> str:
 
 def save_interactable_elements(elements, output_dir):
     """
-    Save interactable elements to JSON file.
+    Save interactable elements to JSON file, with the session's secrets masked as in every other artefact.
 
     Args:
         elements: The elements data to save
@@ -946,7 +946,7 @@ def save_interactable_elements(elements, output_dir):
     output_path = os.path.join(output_dir, "interactable_elements.json")
 
     with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(elements, f, indent=2, ensure_ascii=False)
+        json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
 def load_config(default_config: dict) -> dict:
     """Load config from environment variable and override the default config."""
