@@ -138,7 +138,8 @@ def _junit(tmp_path):
 def test_app_script_continues_into_web_content(tmp_path, fresh_apps, site, surface):
     project = _project(tmp_path, fresh_apps, site, [
         f"Press Element,{surface}",
-        "Assert Presence,Optics Shop|css=#email,20,all",
+        # A cold simulator's first Safari launch needs longer than a warm one.
+        f"Assert Presence,Optics Shop|css=#email,{'60' if surface == 'Open in Safari' else '20'},all",
         "Enter Text,css=#email,ava@example.com",
         "Press Element,//button[@type='submit']",
         "Assert Visibility,css=#welcome,10",

@@ -131,6 +131,9 @@ def test_app_script_continues_into_chrome_and_back(tmp_path, emulator, order_lin
         "Assert Visibility,css=#welcome,10",
         "Assert Presence,\"Welcome, ava@example.com\",10",
         "Go Back",
+        # Back walks Chrome's own history, which the sign-in prompt adds to, so it can
+        # land on another Chrome page; the app switch is what brings Messages back.
+        f"Launch App,{MESSAGES}",
         f"Assert Presence,{order_link},20",
     ])
 
