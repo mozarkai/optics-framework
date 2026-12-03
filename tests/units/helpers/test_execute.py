@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from xml.etree import ElementTree
 from unittest.mock import patch
 
 import pytest
@@ -123,6 +124,8 @@ class TestATestCaseNameInTwoFiles:
             "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
         )
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+        assert [module.get("name") for module in report.find(".//testcase").findall("kw")] == ["Check A", "Check B"]
 
 
 def _config_for(driver: str, **dep_kwargs) -> Config:
