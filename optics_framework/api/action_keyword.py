@@ -1349,17 +1349,27 @@ class ActionKeyword:
 
         def act(located: Any) -> None:
             # The drop was located before the source, and locating the source
-            # may have scrolled the page: measure the drop again against the
-            # page as it is now. The re-locate runs inside the source's
-            # routing, so its driver is not trusted; the guard still uses the
-            # driver the first locate found.
+            # may have scrolled the page: measure both ends again against the
+            # page as it is now, and the drop once more after that, so the
+            # drag uses the pair from the last scroll, not the first. A
+            # re-locate only scrolls when its element's centre is off screen,
+            # so once both ends are in view the last round leaves the page
+            # alone and both points agree. The re-locates run inside the
+            # source's routing, so their driver is not trusted; the guard
+            # still uses the driver the first locate found.
+            fresh_drop, _ = self._locate_and_act(
+                target_element, "drag_element", found_by, index=target_index, allow_covered=True
+            )
+            fresh_source, _ = self._locate_and_act(
+                element, "drag_element", found_by, index=index
+            )
             fresh_drop, _ = self._locate_and_act(
                 target_element, "drag_element", found_by, index=target_index, allow_covered=True
             )
             if drop_driver is not None and not any(d is drop_driver for d in self.driver.instances):
                 raise OpticsError(Code.E0401, message=f"{element_label(target_element)} was found by another driver than {element_label(element)}")
             with self.driver.routed_to(drop_driver):
-                self.driver.drag(located, fresh_drop, move_ms, event_name=event_name)
+                self.driver.drag(fresh_source, fresh_drop, move_ms, event_name=event_name)
 
         with self._without_self_heal():
             # The element being dragged may sit over the drop place, so the target is found even when covered.

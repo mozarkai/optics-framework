@@ -435,12 +435,30 @@ class SeleniumDriver(DriverInterface):
             # and move to the target in steps over the duration instead.
             start = _element_centre(source)
             end = _element_centre(target)
-            steps = max(1, int(duration_ms) // _DRAG_STEP_MS)
-            chain = ActionChains(self.driver)
+            total_ms = int(duration_ms)
+            steps = max(1, total_ms // _DRAG_STEP_MS)
+            # Selenium int-converts each relative offset, so fractional steps
+            # would round to zero and the drag would never arrive: send the
+            # difference between cumulative integer positions instead, so the
+            # last step lands exactly on the target.
+            dx = round(end[0] - start[0])
+            dy = round(end[1] - start[1])
+            # Each step holds for its share of the duration: the move carries
+            # half the step and the pause the rest, so the hold lasts the
+            # requested duration instead of the 250 ms default per move.
+            step_ms = total_ms // steps
+            move_ms = step_ms // 2
+            leftover_ms = total_ms - steps * step_ms
+            chain = ActionChains(self.driver, duration=move_ms)
             chain.click_and_hold(source)
-            for _ in range(steps):
-                chain.move_by_offset((end[0] - start[0]) / steps, (end[1] - start[1]) / steps)
-                chain.pause(int(duration_ms) / 1000 / steps)
+            prev_x = prev_y = 0
+            for step in range(1, steps + 1):
+                x = round(dx * step / steps)
+                y = round(dy * step / steps)
+                chain.move_by_offset(x - prev_x, y - prev_y)
+                pause_ms = step_ms - move_ms + (1 if step <= leftover_ms else 0)
+                chain.pause(pause_ms / 1000)
+                prev_x, prev_y = x, y
             chain.release().perform()
             internal_logger.debug(f"Dragged element onto target with event: {event_name}")
         except Exception as e:

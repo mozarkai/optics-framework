@@ -40,6 +40,10 @@ _FUNCTION_BODY_JS = "args => (function () {{\n{}\n}}).apply(null, args)"
 _FUNCTION_SOURCE_RE = re.compile(r"^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)")
 _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
+# The centre of an element in its own frame's coordinates: bounding_box is in
+# main-frame coordinates, but a locator's evaluate runs in the frame that owns
+# the element, so an iframe's hit test needs the frame-local point.
+_FRAME_RECT_JS = "el => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }"
 # Each root clips and covers in turn: the document's hit is a shadow host, whose own root says which of its nodes is hit.
 _HIT_AT_JS = """(el, [x, y]) => {
     let hit = document.elementFromPoint(x, y);
@@ -1084,7 +1088,12 @@ class Playwright(DriverInterface):
         # Unscrolled, a box inside the window can still be clipped by a scrolling parent, so ask what the point hits.
         # A target that may stay covered only needs to be on screen.
         if hit_test:
-            return await locator.evaluate(_HIT_AT_JS, [x, y])
+            # bounding_box is in main-frame coordinates, but evaluate runs in
+            # the frame that owns the element: ask the frame for its own
+            # centre, so an element inside an iframe is hit-tested at the
+            # point its document sees, not the main frame's.
+            local_x, local_y = await locator.evaluate(_FRAME_RECT_JS)
+            return await locator.evaluate(_HIT_AT_JS, [local_x, local_y])
         return 0 <= x < viewport["width"] and 0 <= y < viewport["height"]
 
     def _refuse_touch_gesture(self, capability: str) -> None:

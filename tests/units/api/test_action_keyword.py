@@ -102,6 +102,28 @@ class TestDragElement:
         action.drag_element("Milk", "Bread")
         assert phone.drags == [((10, 20), (80, 90))]
 
+    def test_a_drag_uses_the_source_point_measured_after_the_drop_lookup_scrolls(self, tmp_path, fake_time):
+        from tests.units.fakes import phone_keywords
+
+        class ScrollingPhone(Phone):
+            """A web page where locating the drop scrolls the page, so the source's point moves."""
+
+            def find(self, text, index=0):
+                node = super().find(text, index)
+                if node is not None and text == "Bread":
+                    for other in self.app:
+                        if other is not node:
+                            other.at = (other.at[0], other.at[1] - 40)
+                return node
+
+        phone = ScrollingPhone([Node("Milk", (10, 60), web=True), Node("Bread", (80, 90), web=True)])
+        action = phone_keywords(phone, tmp_path).action_keyword
+        action.drag_element("Milk", "Bread")
+        # Locating the drop scrolled the page after the source was first
+        # measured at (10, 20), so the drag starts from the fresh (10, -20)
+        # rather than the stale point.
+        assert phone.drags == [((10, -20), (80, 90))]
+
     def test_a_target_one_driver_found_never_reaches_another(self, tmp_path, fake_time):
         from optics_framework.api.action_keyword import ActionKeyword
         from optics_framework.common.config_handler import Config

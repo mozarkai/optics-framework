@@ -11,6 +11,11 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.elementsources.playwright_page_source import BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector
 
 _SCROLL_INTO_VIEW_JS = "arguments[0].scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
+# A locate must not move the page when its element is already visible: two
+# endpoints measured by two locates would otherwise end up against different
+# page positions, and a drag would start from a stale point. Only an element
+# out of view is scrolled, and only just into view.
+_SCROLL_MINIMAL_JS = "arguments[0].scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});"
 _IN_VIEWPORT_JS = (
     "const r = arguments[0].getBoundingClientRect(); const v = window.visualViewport;"
     "const left = v ? v.offsetLeft : 0; const top = v ? v.offsetTop : 0;"
@@ -115,7 +120,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
                 raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
             if self.driver.native_ui_platform() == "ios":
                 self._await_keyboard(driver, target)
-            driver.execute_script(_SCROLL_INTO_VIEW_JS, target)
+            driver.execute_script(_SCROLL_MINIMAL_JS, target)
             self._uncover(driver, target)
             rect = self._settled_rect(target)
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)

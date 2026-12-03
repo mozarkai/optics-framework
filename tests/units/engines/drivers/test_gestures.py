@@ -126,9 +126,15 @@ class FakePage:
 
 
 class FakeLocator:
-    def __init__(self, box, hit=True):
+    def __init__(self, box, hit=True, hit_at=None, frame_centre=None):
         self.box = box
         self.hit = hit
+        # The point the hit test passes at, when it depends on the point:
+        # an element inside an iframe is hit only at its frame-local centre.
+        self.hit_at = hit_at
+        # The centre its own frame's document sees, when that differs from
+        # the main frame's box (an iframe offset from the page origin).
+        self.frame_centre = frame_centre
         self.scrolled = []
 
     async def bounding_box(self, timeout=None):
@@ -138,6 +144,12 @@ class FakeLocator:
         self.scrolled.append(True)
 
     async def evaluate(self, script, *args):
+        if "getBoundingClientRect" in script:
+            if self.frame_centre is not None:
+                return list(self.frame_centre)
+            return [self.box["x"] + self.box["width"] / 2, self.box["y"] + self.box["height"] / 2]
+        if self.hit_at is not None:
+            return tuple(args[0]) == self.hit_at if args else self.hit
         return self.hit
 
 
@@ -223,52 +235,65 @@ def test_a_drag_may_still_drop_on_an_element_an_overlay_covers():
     assert (moves[-1][1], moves[-1][2]) == (80, 90)
 
 
-class FakeActionChains:
-    last = None
-
-    def __init__(self, driver):
-        self.calls = []
-        FakeActionChains.last = self
-
-    def click_and_hold(self, element=None):
-        self.calls.append(("click_and_hold", element))
-        return self
-
-    def move_by_offset(self, x, y):
-        self.calls.append(("move_by_offset", x, y))
-        return self
-
-    def pause(self, seconds):
-        self.calls.append(("pause", seconds))
-        return self
-
-    def release(self):
-        self.calls.append(("release",))
-        return self
-
-    def perform(self):
-        self.calls.append(("perform",))
-        return self
+def test_a_hit_test_in_an_iframe_uses_the_frames_own_coordinates():
+    # The main frame puts the element's centre at (350, 50): it sits in an
+    # iframe at x=300, whose own document sees the same element at (50, 50)
+    # and only hits it there. The drag goes ahead, and the mouse still uses
+    # the main-frame point.
+    boxes = {
+        "Milk": FakeLocator({"x": 340, "y": 40, "width": 20, "height": 20}, hit_at=(50, 50), frame_centre=(50, 50)),
+        "Bread": FakeLocator({"x": 70, "y": 80, "width": 20, "height": 20}),
+    }
+    driver = _playwright(boxes=boxes)
+    driver.drag("Milk", "Bread", 500)
+    moves = [entry for entry in driver.page.mouse.log if entry[0] == "move"]
+    assert (moves[0][1], moves[0][2]) == (350, 50)
+    assert (moves[-1][1], moves[-1][2]) == (80, 90)
 
 
-def test_a_selenium_drag_holds_and_moves_in_steps_over_the_duration(monkeypatch):
-    from types import SimpleNamespace
+class FakeSeleniumDriver:
+    """A driver that answers element rects and captures the W3C actions a real ActionChains encodes."""
 
-    monkeypatch.setattr("optics_framework.engines.drivers.selenium.ActionChains", FakeActionChains)
+    def __init__(self, rects):
+        self.rects = rects
+        self.actions = None
+
+    def execute(self, command, params=None):
+        from selenium.webdriver.remote.command import Command
+
+        if command == Command.GET_ELEMENT_RECT:
+            return {"value": self.rects[params["id"]]}
+        if command == Command.W3C_ACTIONS:
+            self.actions = params["actions"]
+            return {}
+        raise RuntimeError(command)
+
+
+def test_a_selenium_drag_holds_and_moves_in_steps_over_the_duration():
+    from selenium.webdriver.remote.webelement import WebElement
+
     driver = object.__new__(SeleniumDriver)
-    driver.driver = object()
-    source = SimpleNamespace(rect={"x": 10, "y": 20, "width": 20, "height": 20})
-    target = SimpleNamespace(rect={"x": 70, "y": 80, "width": 20, "height": 20})
-    driver.drag(source, target, 500)
-    calls = FakeActionChains.last.calls
-    assert calls[0] == ("click_and_hold", source)
-    assert calls[-2:] == [("release",), ("perform",)]
-    moves = [call for call in calls if call[0] == "move_by_offset"]
-    pauses = [call for call in calls if call[0] == "pause"]
-    assert len(moves) == 25
-    assert all(move == ("move_by_offset", 2.4, 2.4) for move in moves)
-    assert len(pauses) == 25
-    assert all(pause == ("pause", 0.02) for pause in pauses)
+    fake = FakeSeleniumDriver({
+        "source": {"x": 10, "y": 20, "width": 20, "height": 20},
+        "target": {"x": 70, "y": 80, "width": 20, "height": 20},
+    })
+    driver.driver = fake
+    driver.drag(WebElement(fake, "source"), WebElement(fake, "target"), 500)
+    pointer = next(source for source in fake.actions if source["type"] == "pointer")
+    moves = pointer["actions"]
+    down = next(i for i, action in enumerate(moves) if action["type"] == "pointerDown")
+    up = next(i for i, action in enumerate(moves) if action["type"] == "pointerUp")
+    held = moves[down:up + 1]
+    # The drag moves from the source centre (20, 30) to the target centre
+    # (80, 90) in 25 steps of whole pixels: no step is fractional, so the
+    # pointer ends exactly on the target instead of rounding short.
+    steps = [action for action in held if action["type"] == "pointerMove"]
+    assert len(steps) == 25
+    assert all(isinstance(action["x"], int) and isinstance(action["y"], int) for action in steps)
+    assert (sum(action["x"] for action in steps), sum(action["y"] for action in steps)) == (60, 60)
+    # The hold lasts the requested 500 ms: each step's move and pause share
+    # its 20 ms, instead of the 250 ms default per move.
+    assert sum(action.get("duration", 0) for action in held) == 500
 
 
 def test_a_selenium_drag_from_a_point_is_refused():
