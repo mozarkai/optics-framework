@@ -18,6 +18,7 @@ from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api, http_guard
 from optics_framework.common.agent_core import RESOURCE_KEYWORDS
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
     internal_logger,
     logging_manager,
@@ -125,6 +126,29 @@ def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authoriza
         assert client.post(path, json=_INITIALIZE, headers=headers).status_code == status
 
 
+@pytest.mark.parametrize(("authorization", "path", "status"), [
+    ("Bearer tok-alice-1", "/mcp", 200),
+    ("Bearer wrong", "/mcp", 401),
+    (None, "/", 401),
+    (None, "/health", 401),
+], ids=["a caller's token", "wrong token", "no credential at /", "no credential at /health"])
+def test_named_caller_tokens_guard_the_http_transport(monkeypatch, authorization, path, status):
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, "alice:tok-alice-1,bob:tok-bob-2")
+    monkeypatch.setattr(fastmcp.settings, "streamable_http_path", path)
+    headers = _MCP_ACCEPT | ({"Authorization": authorization} if authorization else {})
+    with _served_http_app(monkeypatch) as client:
+        assert client.post(path, json=_INITIALIZE, headers=headers).status_code == status
+
+
+def test_a_malformed_token_list_stops_the_http_transport_at_start(monkeypatch):
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, "alice:")
+    with pytest.raises(OpticsError) as err:
+        _served_http_app(monkeypatch)
+    assert err.value.code == Code.E0501
+
+
 @pytest.mark.parametrize(("origin", "allowed", "exposed"), [
     ("https://tester.example", "https://tester.example", "mcp-session-id"),
     ("https://evil.example", None, None),
@@ -154,13 +178,15 @@ def test_the_http_transport_answers_the_allowed_host_patterns(monkeypatch, allow
         assert client.post("/mcp", json=_INITIALIZE, headers=_MCP_ACCEPT | {"Host": host}).status_code == status
 
 
-@pytest.mark.parametrize(("token", "host", "warned"), [
-    ("", "127.0.0.1", None),
-    ("", "0.0.0.0", "with no authentication"),  # nosec B104 - a bind address under test, not a listener
-    ("s3cret", "0.0.0.0", "the API token travels in clear text"),  # nosec B104
-], ids=["loopback", "exposed_without_token", "exposed_with_token"])
-def test_a_server_bound_beyond_loopback_says_what_it_exposes(monkeypatch, internal_log, token, host, warned):
+@pytest.mark.parametrize(("token", "callers", "host", "warned"), [
+    ("", "", "127.0.0.1", None),
+    ("", "", "0.0.0.0", "with no authentication"),  # nosec B104 - a bind address under test, not a listener
+    ("s3cret", "", "0.0.0.0", "the API token travels in clear text"),  # nosec B104
+    ("", "alice:tok-alice-1", "0.0.0.0", "the API token travels in clear text"),  # nosec B104
+], ids=["loopback", "exposed_without_token", "exposed_with_token", "exposed_with_named_tokens"])
+def test_a_server_bound_beyond_loopback_says_what_it_exposes(monkeypatch, internal_log, token, callers, host, warned):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, callers)
     _served_http_app(monkeypatch, host)
     exposure = [text for _, text in internal_log if "listens on" in text]
     assert len(exposure) == (1 if warned else 0)
