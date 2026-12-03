@@ -591,13 +591,14 @@ def _keep_steps(sid: str, slot: _Slot, why: str) -> None:
 async def _end(sid: str, lost: bool = False, why: str = "") -> None:
     """Forget ``sid``, keep its steps and release its driver; a lost driver is released directly."""
     slot = _STATES.pop(sid, None)
+    started = slot.group if slot and slot.group else sid  # the start call that opened it, which owns it
     if slot is not None:
         _keep_steps(sid, slot, why or ("Its driver session ended." if lost else ""))
     try:
         if not lost:
             try:
                 # The idle sweep ends another caller's session from this caller's request, so end it as its owner.
-                with acting_as(session_owners.owner_of(sid)):
+                with acting_as(session_owners.owner_of(started)):
                     await expose_api.delete_session(sid)
                 return
             except HTTPException as exc:
@@ -605,8 +606,14 @@ async def _end(sid: str, lost: bool = False, why: str = "") -> None:
                     return
                 internal_logger.warning("Ending MCP session %s: %s", sid, exc.detail)
         await asyncio.to_thread(expose_api.session_manager.terminate_session, sid)
+    except asyncio.CancelledError:
+        # A cancelled call leaves the session open and its slot gone; end it anyway, then let the cancel go on.
+        await asyncio.shield(asyncio.to_thread(expose_api.session_manager.terminate_session, sid))
+        raise
     finally:
-        session_owners.release(sid)
+        # Its place frees only once the session has stopped.
+        if expose_api.session_manager.get_session(started) is None:
+            session_owners.release(started)
 
 
 async def _sweep() -> None:
@@ -1248,6 +1255,8 @@ async def _shown(sid: str, name: str, device: _Device) -> Any:
 
 async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
     """Create the session of each device, then open the app each gives; one that cannot start says where ``setup`` is."""
+    # Before the start: it frees an idle session's place for this start, and a cancel here leaves no session behind.
+    await _sweep()
     try:
         response = await expose_api.start_session(
             config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S),
@@ -1270,7 +1279,6 @@ async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfi
 async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionResponse) -> Any:
     """A slot for each session the start call made, then the first screen of each."""
     started = response.devices or {"": response}
-    await _sweep()
     try:
         for device in started.values():
             _STATES[device.session_id] = await _new_slot(device.session_id)
@@ -1637,7 +1645,8 @@ def run_mcp_server(
 ) -> None:
     """Build and run the Optics MCP server on stdio or http."""
     _require_fastmcp()
-    session_owners.max_sessions_per_caller()  # a bad limit stops the server at start, as it stops optics serve
+    if transport != "stdio":
+        session_owners.max_sessions_per_caller()  # a bad limit stops the http server at start, as it stops optics serve
     if transport == "stdio":
         # A stdio client may never read stderr; a full pipe must not block the logger.
         decouple_console_logs()
