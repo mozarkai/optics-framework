@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import json
 import re
 import subprocess  # nosec B404
@@ -112,6 +113,19 @@ def _logs(tmp_path):
 
 
 def test_the_pytest_runner_keeps_a_value_across_test_cases_too(run, device):
+    run({"Store": [("Get Text", "${price_label}", "store_as=price")],
+         "Use": [("Press Element", "${price}")]},
+        {"TC1": ["Store"], "TC2": ["Use"]}, runner="pytest")
+
+    assert device.calls[-1] == ("press_element", "$ 29.99")
+
+
+def test_the_pytest_runner_runs_where_pytest_cov_is_not_installed(run, device, monkeypatch):
+    # Blocking the plugin and hiding it from the lookup is what an environment without pytest-cov looks like.
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:cov")
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *rest: None if name == "pytest_cov" else find_spec(name, *rest))
+
     run({"Store": [("Get Text", "${price_label}", "store_as=price")],
          "Use": [("Press Element", "${price}")]},
         {"TC1": ["Store"], "TC2": ["Use"]}, runner="pytest")
