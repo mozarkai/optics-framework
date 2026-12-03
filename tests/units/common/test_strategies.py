@@ -2,10 +2,12 @@
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
+from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.strategies import StrategyManager
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
-from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
+from tests.units.fakes import Node, Phone, PhoneDriver, PhoneImages, PhoneSource, phone_screen
 
 import optics_framework.engines.drivers.appium  # noqa: F401
 
@@ -164,3 +166,35 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == code
+
+
+class _UnannotatedImages(PhoneImages):
+    def assert_elements(self, input_data, elements, rule="any"):
+        passed, _ = super().assert_elements(input_data, elements, rule=rule)
+        return passed, None
+
+
+class TestAnnotatedAssertionFrameReuse:
+    def test_assert_presence_reuses_round_frame_without_second_screenshot(self, fake_time):
+        phone = Phone([Node("", (50, 60), image="button.png")])
+        screen = StrategyManager(
+            InstanceFallback([source_of(phone)]),
+            None,
+            InstanceFallback([_UnannotatedImages(phone)]),
+        )
+
+        passed, _, frame = screen.assert_presence(["button.png"], "Image", timeout=1, rule="any")
+
+        assert passed is True
+        assert frame is not None
+        assert phone.captures == 1
+
+    def test_assert_presence_captures_screenshot_when_no_round_frame_exists(self, fake_time):
+        phone = Phone([Node("Submit", (50, 50))])
+        screen = phone_screen(phone)
+
+        passed, _, frame = screen.assert_presence(["Submit"], "Text", timeout=1, rule="any")
+
+        assert passed is True
+        assert frame is not None
+        assert phone.captures == 1

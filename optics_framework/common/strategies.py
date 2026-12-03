@@ -171,16 +171,17 @@ class LocatorStrategy(ABC):
         except (OSError, TypeError):
             return True
 
-    def _annotated_screen(self, elements: list[str]) -> np.ndarray | None:
+    def _annotated_screen(self, elements: list[str], frame: np.ndarray | None = None) -> np.ndarray | None:
         """The current screen with ``elements`` boxed, when captures are saved and a screenshot can be taken."""
-        strategy_manager = getattr(self, '_strategy_manager', None)
+        strategy_manager = getattr(self, "_strategy_manager", None) or getattr(self, "strategy_manager", None)
         if strategy_manager is None or not strategy_manager.annotate_assertions:
             return None
-        try:
-            frame = strategy_manager.capture_screenshot()
-        except Exception as e:
-            internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
-            frame = None
+        if frame is None:
+            try:
+                frame = strategy_manager.capture_screenshot()
+            except Exception as e:
+                internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
+                frame = None
         if frame is None:
             return None
         read = getattr(self.element_source, "get_element_bboxes", None)
@@ -1169,7 +1170,7 @@ class StrategyManager:
             return None
         execution_tracer.log_attempt(strategy, str(state.elements), "success")
         if annotated_frame is None:
-            annotated_frame = strategy._annotated_screen(hit_elements)
+            annotated_frame = strategy._annotated_screen(hit_elements, frame=state.frame)
         return True, timestamp, annotated_frame
 
     def _can_strategy_assert_elements(self, strategy, element_type: str, method_name: str = "assert_elements") -> bool:
