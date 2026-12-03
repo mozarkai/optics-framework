@@ -186,6 +186,24 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
         assert webkit_reason in failed_press.attrib["message"]
 
 
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path, cli, runner):
+    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
+
+    assert cli("execute", project, "--runner", runner, "--output", "none").returncode == 1
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    found, asserted, missing = [kw for kw in report.iter("kw") if kw.get("name") in ("Press Element", "Assert Presence")]
+    for kw in (found, asserted, missing):
+        lookups = {lookup.get("strategy"): float(lookup.get("time")) for lookup in kw.findall("lookup")}
+        assert "Text" in lookups
+        # The pytest runner gives a step no elapsed. Elapsed has 2 decimals and each lookup 3, so allow for rounding.
+        if kw.get("elapsed") is not None:
+            assert sum(lookups.values()) <= float(kw.get("elapsed")) + 0.005 + 0.0005 * len(lookups)
+    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
+    assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
+    assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+
+
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
