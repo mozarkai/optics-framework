@@ -361,7 +361,7 @@ class DriverInterface(ABC):
         self._unsupported("answer_alert")
 
     def select_option(self, element: Any, option: str, event_name: Optional[str] = None) -> bool:
-        """Choose ``option`` in a native list control; False when ``element`` is not one, so it is opened like a dropdown."""
+        """Choose ``option`` in a native list, or raise if selection fails. Return False for other controls."""
         return False
 
     def supports(self, capability: str) -> bool:

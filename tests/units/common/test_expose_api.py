@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 from appium import webdriver as appium_webdriver
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
@@ -127,6 +127,41 @@ def test_an_uploaded_template_is_stored_only_under_a_safe_name(client, session, 
     assert [(p.parent, p.read_bytes()) for p in stored] == expected
 
 
+def _png(value: int) -> bytes:
+    return cv2.imencode(".png", np.full((2, 2, 3), value, np.uint8))[1].tobytes()
+
+
+@pytest.mark.parametrize(("first", "second"), [("Pay Now!", "Pay Now?"), ("login button", "login_button"), ("_logo", "logo")])
+def test_two_uploaded_templates_whose_names_sanitize_alike_keep_their_own_images(client, session, first, second):
+    for name, value in ((first, 0), (second, 255)):
+        payload = {"name": name, "image_base64": base64.b64encode(_png(value)).decode("ascii")}
+        assert client.post(f"/v1/sessions/{session.session_id}/templates", json=payload).status_code == 200
+
+    assert pathlib.Path(session.inline_templates[first]).read_bytes() == _png(0)
+    assert pathlib.Path(session.inline_templates[second]).read_bytes() == _png(255)
+
+
+def test_uploading_a_template_again_under_the_same_name_replaces_it(client, session):
+    for value in (0, 255):
+        payload = {"name": "Pay Now!", "image_base64": base64.b64encode(_png(value)).decode("ascii")}
+        assert client.post(f"/v1/sessions/{session.session_id}/templates", json=payload).status_code == 200
+
+    assert len(list(pathlib.Path(session._session_dir).glob("*.png"))) == 1
+    assert pathlib.Path(session.inline_templates["Pay Now!"]).read_bytes() == _png(255)
+
+
+def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(session):
+    images = {"Pay Now!": base64.b64encode(_png(0)).decode("ascii"), "Pay Now?": base64.b64encode(_png(255)).decode("ascii")}
+
+    temp_dirs = asyncio.run(expose_api._setup_request_template_overrides(session, images))
+    try:
+        assert pathlib.Path(session.request_template_overrides["Pay Now!"]).read_bytes() == _png(0)
+        assert pathlib.Path(session.request_template_overrides["Pay Now?"]).read_bytes() == _png(255)
+    finally:
+        for temp_dir in temp_dirs:
+            expose_api.shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 @pytest.mark.parametrize(("token", "authorization", "path", "status"), [
     ("", None, "variables", 200),
     ("s3cret", None, "variables", 401),
@@ -144,6 +179,37 @@ def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, cl
     if status == 401:
         assert resp.headers["WWW-Authenticate"] == "Bearer"
 
+
+
+@pytest.mark.parametrize(("allowed", "host", "status"), [
+    ("api.example.com", "api.example.com:8000", 200),
+    ("*.example.com", "api.example.com", 200),
+    ("*.example.com", "example.org", 421),
+], ids=["exact_host", "wildcard_host", "other_host"])
+def test_the_server_answers_only_the_allowed_host_patterns(monkeypatch, client, allowed, host, status):
+    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    assert client.get("/health", headers={"Host": host}).status_code == status
+
+
+@pytest.mark.parametrize("allowed", ["*", "*.com", "*com", "api.example.com,*.org"])
+def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(monkeypatch, allowed):
+    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
+    app = FastAPI()
+    with pytest.raises(OpticsError) as err:
+        http_guard.add_http_guards(app)
+    assert err.value.code == Code.E0501
+
+
+def test_the_rest_guards_expose_no_response_header(monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_CORS_ORIGINS, "https://app.example.com")
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    app = FastAPI()
+    app.get("/health")(lambda: {})
+    http_guard.add_http_guards(app)
+    response = TestClient(app).get("/health", headers={"Origin": "https://app.example.com"})
+    assert response.headers["access-control-allow-origin"] == "https://app.example.com"
+    assert "access-control-expose-headers" not in response.headers
 
 def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
