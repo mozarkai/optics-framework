@@ -32,6 +32,7 @@ class KeywordResult(BaseModel):
     hint: str = ""
     # What store_as kept, masked, so reports show the value per step.
     stored: dict[str, str] = Field(default_factory=dict)
+    heal_summary: str = ""
 
 
 class ModuleResult(BaseModel):
@@ -140,6 +141,7 @@ class TreeResultPrinter(IResultPrinter):
         "NOT RUN": "grey50",
         "RUNNING": "yellow",
         "PASS": "green",
+        "HEALED": "yellow",
         "FAIL": "red",
         "RETRYING": "orange",
         "SKIPPED": "cyan",
@@ -212,22 +214,53 @@ class TreeResultPrinter(IResultPrinter):
                         failures.append((where, keyword.reason, keyword.hint))
         return [tuple(mask_secrets(part) for part in failure) for failure in failures]
 
-    def _failure_panel(self) -> Optional[Panel]:
-        failures = self._failures()
-        if not failures:
+    def _heals(self) -> List[tuple[str, str]]:
+        """``(where, heal_summary)`` per healed keyword, masked."""
+        heals: List[tuple[str, str]] = []
+        for tc_result in self.test_state.values():
+            for module in tc_result.modules:
+                for keyword in module.keywords:
+                    if keyword.heal_summary:
+                        where = f"{tc_result.name} › {module.name} › {keyword.resolved_name}"
+                        heals.append((where, keyword.heal_summary))
+        return [(mask_secrets(where), mask_secrets(summary)) for where, summary in heals]
+
+    @staticmethod
+    def _build_details_panel(
+        entries: List[tuple[str, List[tuple[str, str]]]],
+        title: str,
+        border_style: str,
+    ) -> Optional[Panel]:
+        if not entries:
             return None
         text = Text()
-        for i, (where, reason, hint) in enumerate(failures):
+        for i, (where, lines) in enumerate(entries):
             if i:
                 text.append("\n\n")
             text.append(where, style="bold")
-            if reason:
-                text.append(f"\n{reason}", style="red")
-            if hint:
-                text.append(f"\n{hint}", style="yellow")
-        return Panel(text, title="Failures", border_style="red")
+            for line, style in lines:
+                text.append(f"\n{line}", style=style)
+        return Panel(text, title=title, border_style=border_style)
 
-    def _render_tree(self) -> Group:
+    def _failure_panel(self) -> Optional[Panel]:
+        entries = [
+            (
+                where,
+                ([(reason, "red")] if reason else []) + ([(hint, "yellow")] if hint else []),
+            )
+            for where, reason, hint in self._failures()
+        ]
+        return self._build_details_panel(entries, title="Failures", border_style="red")
+
+    def _heal_panel(self) -> Optional[Panel]:
+        entries = [(where, [(summary, "yellow")]) for where, summary in self._heals()]
+        return self._build_details_panel(entries, title="Self-Healed", border_style="yellow")
+
+    @staticmethod
+    def _keyword_status(keyword: KeywordResult) -> str:
+        return "HEALED" if keyword.heal_summary and keyword.status == "PASS" else keyword.status
+
+    def _build_tree(self) -> Tree:
         tree = Tree("Test Suite", style="bold white")
         for tc_result in self.test_state.values():
             test_case_node = tree.add(self.create_label(
@@ -237,8 +270,11 @@ class TreeResultPrinter(IResultPrinter):
                     module.name, module.elapsed, module.status, 1))
                 for keyword in module.keywords:
                     module_node.add(self.create_label(
-                        keyword.resolved_name, keyword.elapsed, keyword.status, 2))
+                        keyword.resolved_name, keyword.elapsed, self._keyword_status(keyword), 2))
+        return tree
 
+    def _render_tree(self) -> Group:
+        tree = self._build_tree()
         completed = sum(1 for tc in self.test_state.values()
                         if tc.status in ["PASS", "FAIL", "SKIPPED"])
         if self.task_id is not None:
@@ -252,9 +288,9 @@ class TreeResultPrinter(IResultPrinter):
         summary_panel = Panel(
             summary_text, style="green" if failed == 0 else "red")
         renderables = [self.progress, tree, summary_panel]
-        failure_panel = self._failure_panel()
-        if failure_panel is not None:
-            renderables.append(failure_panel)
+        for panel in (self._failure_panel(), self._heal_panel()):
+            if panel is not None:
+                renderables.append(panel)
         return Group(*renderables)
 
     def print_tree_log(self, test_case_result: TestCaseResult) -> None:
