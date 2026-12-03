@@ -703,6 +703,8 @@ def test_a_hidden_iframe_holds_present_elements_that_never_count_as_visible():
         assert playwright_locator.is_present(driver, "Card number")
         assert playwright_locator.find(driver, "Card number") is None
         assert playwright_locator.count(driver, "Pay now") == 1
+        assert playwright_locator.is_present(driver, "frame=#checkout >> text=Card number")
+        assert playwright_locator.find(driver, "frame=#checkout >> text=Card number") is None
 
 
 def test_both_page_sources_hold_each_frame_as_elements_whose_markup_never_reads_as_text():
