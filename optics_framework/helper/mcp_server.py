@@ -52,7 +52,7 @@ from optics_framework.common.agent_core import (
     keyword_params,
     visible_params,
 )
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
 from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
@@ -139,10 +139,8 @@ _SETUP_SKILLS = {
     "ble": "set-up-bluetooth", "android": "set-up-android", "ios": "set-up-ios", "tizentv": "set-up-tv",
     "lgtv": "set-up-tv", "mac": "set-up-desktop", "windows": "set-up-desktop", "linux": "set-up-desktop",
 }
-# Where a stuck agent reads more, by error code, else by kind; only the failures a page helps with get a link.
+# Where a stuck agent reads more when its error code names no page; only the kinds a page helps with get a link.
 _DOCS_PAGES = {
-    "E0501": "docs/reference/config.md",
-    "E0503": "docs/reference/config.md",
     "invalid_params": "docs/reference/keywords/index.md",
     "unsupported": "docs/reference/keywords/index.md",
     "other": "docs/reference/errors.md",
@@ -403,7 +401,8 @@ def _keyword_page(keyword: str) -> str:
 
 
 def _docs_link(fail: Fail) -> str:
-    page = fail.docs or _DOCS_PAGES.get(fail.code or "") or _DOCS_PAGES.get(fail.kind)
+    spec = ERROR_REGISTRY.get(fail.code or "")
+    page = fail.docs or (spec and spec.docs) or _DOCS_PAGES.get(fail.kind)
     return f" Docs: {DOCS_URL}/{page}" if page else ""
 
 
