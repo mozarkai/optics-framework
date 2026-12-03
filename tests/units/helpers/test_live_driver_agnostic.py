@@ -1,3 +1,4 @@
+import asyncio
 import os
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import textwrap
 import pytest
 
 from optics_framework.helper import live as live_mod
+from optics_framework.helper.live_tui import LiveTUI
 from optics_framework.helper.live import LiveController
 from optics_framework.common.config_handler import Config, DependencyConfig
 from optics_framework.common.error import OpticsError, Code
@@ -132,6 +134,34 @@ def _fake_run(adb_out="", ios_out="", missing=()):
 
 
 class TestDeviceListing:
+    def test_picker_and_monitor_handle_duplicate_ids_and_interrupted_poll(self, monkeypatch):
+        ctrl = _shell("appium", {"platformName": "Android", "udid": "shared"})
+        manager = SessionManager()
+        session_id = manager.create_session(ctrl.config, None, None, None, None)
+        ctrl.session = manager.get_session(session_id)
+        tui = LiveTUI.__new__(LiveTUI)
+        tui.controller = ctrl
+        choices = []
+        monkeypatch.setattr(tui, "open_overlay", lambda title, items, callback: choices.extend(items))
+        listing = _fake_run("List of devices attached\nshared\tdevice\n", "shared\n")
+
+        def timeout(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, 10)
+
+        try:
+            monkeypatch.setattr(subprocess, "run", listing)
+            tui._cmd_device("")
+            assert choices == [("shared  (android)  (active)", "android:shared"), ("shared  (ios)", "ios:shared")]
+            known = asyncio.run(tui._check_hotplug(None))
+            monkeypatch.setattr(subprocess, "run", timeout)
+            assert asyncio.run(tui._check_hotplug(known)) == ["shared"]
+            monkeypatch.setattr(subprocess, "run", listing)
+            assert asyncio.run(tui._check_hotplug(known)) == ["shared"]
+            monkeypatch.setattr(subprocess, "run", _fake_run())
+            assert asyncio.run(tui._check_hotplug(known)) == []
+        finally:
+            manager.terminate_session(session_id)
+
     @pytest.mark.parametrize(
         ("adb_out", "ios_out", "missing", "expected"),
         [
@@ -227,6 +257,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
     ctrl = LiveController(str(tmp_path))
     try:
         ctrl.keyword_map["launch_app"]()
+        ctrl._focus.field = (None, None, ("old-field",))
         original = ctrl.session_id
         assert len(connected) == int(camera_enabled)
         if failure:
@@ -238,6 +269,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
                 error = r"Configure live_device_profiles\.ios"
             with pytest.raises(OpticsError, match=error):
                 ctrl.switch_device("00008030-001A2D3E1234567A")
+            assert ctrl._focus.field is not None
             assert ctrl.session_id == original
             assert ctrl.active_target_label == "emulator-5554"
             assert ctrl.keyword_map["get_driver_session_id"]() == "session-1"
@@ -247,6 +279,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
             return
 
         ctrl.switch_device("00008030-001A2D3E1234567A")
+        assert ctrl._focus.field is None
         android, ios, released = server.commands("new_session", "quit")
         assert android[1]["appium:appPackage"] == "example.android"
         assert ios[1]["platformName"].lower() == "ios"

@@ -1040,7 +1040,11 @@ class LiveController:
         """
         if self.driver_type != "appium":
             return False
-        return self._appium_platform(self.config) == "android"
+        return self.active_platform == "android"
+
+    @property
+    def active_platform(self) -> str:
+        return self._appium_platform(self.config)
 
     def list_android_devices(self) -> List[str]:
         """Available Android device serials for the hot-plug monitor."""
@@ -1136,6 +1140,7 @@ class LiveController:
 
         self.session, self.session_id, self.config = session, session_id, config
         self.keyword_map, self._action_keyword = keywords.keyword_map, keywords.action_keyword
+        self._focus = Focus()
         self.active_target_label = udid
         self._nl_agent = None
         self.manager.terminate_session(old.session_id)

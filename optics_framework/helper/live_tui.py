@@ -861,7 +861,7 @@ class LiveTUI:
         items: List[Tuple[str, str]] = []
         for udid, platform in devices:
             label = f"{udid}  ({platform})"
-            if active == udid:
+            if active == udid and platform == self.controller.active_platform:
                 label += "  (active)"
             items.append((label, f"{platform}:{udid}"))
         self.open_overlay("Select device", items, self._switch_device)
