@@ -20,7 +20,11 @@ _RECT_SCRIPT = """els => {
 
 class PlaywrightFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "playwright"
+    LOCATOR_PREFIXES = playwright_locator.LOCATOR_PREFIXES
     polls_for_element = True
+
+    def can_locate(self, element: str) -> bool:
+        return playwright_locator.owns_platform_locator(element)
 
     def __init__(self, driver: Optional[Any] = None):
         self.driver = driver
@@ -94,7 +98,7 @@ class PlaywrightFindElement(ElementSourceInterface):
     def locate(self, element: str, index: Optional[int] = None) -> Any:
         """Locate a visible element, waiting up to the driver's element timeout."""
         self._require_page()
-        if utils.determine_element_type(element) == "Image":
+        if not self.can_locate(element):
             return None
         try:
             return playwright_locator.find(

@@ -13,8 +13,18 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
 
 
+_PLATFORM_LOOKUPS: dict[str, tuple[str, frozenset[str] | None]] = {
+    "uiautomator=": (AppiumBy.ANDROID_UIAUTOMATOR, frozenset({"android"})),
+    "predicate=": (AppiumBy.IOS_PREDICATE, frozenset({"ios"})),
+    "classchain=": (AppiumBy.IOS_CLASS_CHAIN, frozenset({"ios"})),
+    "accessibility_id=": (AppiumBy.ACCESSIBILITY_ID, None),
+}
+APPIUM_LOCATOR_PREFIXES: tuple[str, ...] = tuple(_PLATFORM_LOOKUPS.keys())
+
+
 class AppiumFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
+    LOCATOR_PREFIXES = APPIUM_LOCATOR_PREFIXES
     """
     Appium Find Element Class
     """
@@ -90,10 +100,25 @@ class AppiumFindElement(ElementSourceInterface):
             'Appium Find Element does not support getting interactive elements. Please use AppiumPageSource for this functionality.'
         )
 
+    def _platform_supports(self, allowed: frozenset[str] | None) -> bool:
+        if allowed is None:
+            return True
+        if self.driver is None:
+            return False
+        platform_fn = getattr(self.driver, "native_ui_platform", None)
+        platform = platform_fn() if callable(platform_fn) else None
+        return platform in allowed
+
     def can_locate(self, element: str) -> bool:
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
+        if element_type == utils.PLATFORM_ELEMENT_TYPE:
+            parsed = utils.split_platform_prefix(element)
+            if parsed is None or parsed[0] not in _PLATFORM_LOOKUPS:
+                return False
+            _, allowed = _PLATFORM_LOOKUPS[parsed[0]]
+            return self._platform_supports(allowed)
         return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
 
     def _web_ui(self) -> bool:
@@ -101,6 +126,16 @@ class AppiumFindElement(ElementSourceInterface):
 
     def _query(self, element: str, element_type: str) -> tuple[str, str]:
         """How the driver looks ``element`` up; on a TV the app's DOM holds the text."""
+        if element_type == utils.PLATFORM_ELEMENT_TYPE:
+            parsed = utils.split_platform_prefix(element)
+            if parsed is None or parsed[0] not in _PLATFORM_LOOKUPS:
+                raise OpticsError(Code.E0201, message=f"Unsupported platform locator: {element}")
+            prefix, value = parsed
+            value = value.strip()
+            if not value:
+                raise OpticsError(Code.E0205, message=f"Empty selector after platform prefix '{prefix}'.")
+            by, _ = _PLATFORM_LOOKUPS[prefix]
+            return by, value
         if element_type == "CSS":
             return AppiumBy.CSS_SELECTOR, utils.without_prefix(element, "css=")
         if element_type == "Class":
@@ -127,7 +162,11 @@ class AppiumFindElement(ElementSourceInterface):
             return None
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
-        elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
+        elif (
+            (element_type == utils.PLATFORM_ELEMENT_TYPE and self.can_locate(element))
+            or element_type in ('Text', 'Class')
+            or (element_type == 'CSS' and self._web_ui())
+        ):
             by, value = self._query(element, element_type)
             position = 0 if index is None else index
             try:

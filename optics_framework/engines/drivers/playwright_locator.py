@@ -42,7 +42,24 @@ _FRAME_BOX_JS = """el => {
 # Other agent browsers' spellings of the same locators.
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
+LOCATOR_PREFIXES: tuple[str, ...] = (
+    *_ENGINE_PREFIXES,
+    FRAME_PREFIX,
+    "loc=href:",
+    *_ALIASES.keys(),
+    *(prefix for prefix in _SEMANTIC_PREFIXES if prefix != "text="),
+)
 _POLL_INTERVAL_S = 0.25
+
+
+def owns_platform_locator(element: str) -> bool:
+    """Whether ``element`` can be queried by Playwright, including Playwright platform prefixes."""
+    element_type = utils.determine_element_type(element)
+    if element_type in ("Image", "Class"):
+        return False
+    if element_type == utils.PLATFORM_ELEMENT_TYPE:
+        return element.strip().lower().startswith(LOCATOR_PREFIXES)
+    return True
 
 
 def _strip_prefix(element: str, prefix: str) -> str | None:

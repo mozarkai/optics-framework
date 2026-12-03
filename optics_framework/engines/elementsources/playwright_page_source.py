@@ -1055,6 +1055,30 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     Playwright Page Source Element Source
     """
     REQUIRED_DRIVER_TYPE = "playwright"
+    LOCATOR_PREFIXES: tuple[str, ...] = (
+        "role=",
+        "id=",
+        "data-testid=",
+        "data-test=",
+        "data-test-id=",
+        "frame=",
+        "loc=href:",
+        "loc=css:",
+        "loc=role:",
+        "testid=",
+        "label=",
+        "placeholder=",
+        "alt=",
+        "title=",
+    )
+
+    def can_locate(self, element: str) -> bool:
+        element_type = utils.determine_element_type(element)
+        if element_type in ("Image", "Class"):
+            return False
+        if element_type == utils.PLATFORM_ELEMENT_TYPE:
+            return element.strip().lower().startswith(self.LOCATOR_PREFIXES)
+        return True
 
     def __init__(self, driver: Optional[Any] = None):
         # 🔑 DO NOT validate here

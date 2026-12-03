@@ -3,6 +3,7 @@ from typing import Any, Optional, List, Tuple
 import numpy
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.utils import register_locator_prefixes
 
 class ScreenPoint(tuple):
     """An ``(x, y)`` point from :meth:`ElementSourceInterface.locate` with whatever the source read about the element there."""
@@ -38,6 +39,14 @@ class ElementSourceInterface(ABC):
 
     #: True when this source's elements sit inside another source's screen (a web page in an app) and add to it.
     SUPPLEMENTS_SCREEN_ELEMENTS: bool = False
+    #: Prefixes (e.g. ``("uiautomator=",)``) natively understood by this element source.
+    LOCATOR_PREFIXES: tuple[str, ...] = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        prefixes = getattr(cls, "LOCATOR_PREFIXES", ())
+        if prefixes:
+            register_locator_prefixes(prefixes)
 
     @abstractmethod
     def capture(self) -> numpy.ndarray:

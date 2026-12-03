@@ -8,6 +8,7 @@ from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.common.utils import register_locator_prefixes
 
 
 @functools.cache
@@ -383,3 +384,41 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    LOCATOR_PREFIXES: tuple[str, ...] = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        prefixes = getattr(cls, "LOCATOR_PREFIXES", ())
+        if prefixes:
+            register_locator_prefixes(prefixes)
+
+    def can_locate_platform(self, element: str) -> bool:
+        """Whether this driver handles ``element`` in the current session."""
+        if not self.supports("locate_platform"):
+            return False
+        if not self.LOCATOR_PREFIXES:
+            return True
+        lowered = element.strip().lower()
+        return any(lowered.startswith(p.lower()) for p in self.LOCATOR_PREFIXES)
+
+    def locate_platform(self, element: str, index: int = 0) -> Any:
+        """Locate an element using a driver-native platform locator string."""
+        raise NotImplementedError
+
+    def check_platform_elements(
+        self, elements: list[str], visible: bool = False
+    ) -> list[bool]:
+        """Check whether platform locators resolve in this driver; ``visible`` adds visibility filtering if supported."""
+        results: list[bool] = []
+        for el in elements:
+            if not self.can_locate_platform(el):
+                results.append(False)
+                continue
+            try:
+                found = self.locate_platform(el)
+            except Exception:
+                results.append(False)
+                continue
+            results.append(found is not None)
+        return results

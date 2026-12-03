@@ -11,7 +11,7 @@ import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
@@ -27,6 +27,56 @@ OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's ex
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
+PLATFORM_ELEMENT_TYPE = "Platform"
+_BUILTIN_PLATFORM_PREFIXES: tuple[str, ...] = (
+    # Appium native platform locators
+    "uiautomator=",
+    "predicate=",
+    "classchain=",
+    "accessibility_id=",
+    # Playwright locator prefixes and Optics aliases
+    "role=",
+    "label=",
+    "placeholder=",
+    "alt=",
+    "title=",
+    "id=",
+    "data-testid=",
+    "data-test=",
+    "data-test-id=",
+    "testid=",
+    "frame=",
+    "loc=css:",
+    "loc=role:",
+    "loc=href:",
+)
+_PLATFORM_PREFIX_SET: set[str] = set()
+_ORDERED_PLATFORM_PREFIXES: list[str] = []
+
+
+def register_locator_prefixes(prefixes: Iterable[str]) -> None:
+    """Register driver-native or source-native locator prefixes for classification."""
+    added = False
+    for raw in prefixes:
+        prefix = raw.strip().lower()
+        if prefix and prefix not in _PLATFORM_PREFIX_SET:
+            _PLATFORM_PREFIX_SET.add(prefix)
+            added = True
+    if added:
+        _ORDERED_PLATFORM_PREFIXES[:] = sorted(_PLATFORM_PREFIX_SET, key=len, reverse=True)
+
+
+register_locator_prefixes(_BUILTIN_PLATFORM_PREFIXES)
+
+
+def split_platform_prefix(element: str) -> tuple[str, str] | None:
+    """Return ``(lowercased_prefix, remainder)`` for a registered platform locator, else ``None``."""
+    stripped = element.strip()
+    lowered = stripped.lower()
+    for prefix in _ORDERED_PLATFORM_PREFIXES:
+        if lowered.startswith(prefix):
+            return prefix, stripped[len(prefix):]
+    return None
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
@@ -330,6 +380,8 @@ def determine_element_type(element):
         return "CSS"
     if el.startswith(XPATH_PREFIX) or element.startswith(("/", "//", "(")):
         return "XPath"
+    if split_platform_prefix(element) is not None:
+        return PLATFORM_ELEMENT_TYPE
     if el.startswith(("android.", "xcui")):
         return "Class"
 
@@ -1503,7 +1555,7 @@ def bboxes_from_webelements(
     return result
 
 
-_STRUCTURED = ("XPath", "CSS")
+_STRUCTURED = ("XPath", "CSS", PLATFORM_ELEMENT_TYPE)
 
 
 def split_locators(elements: str) -> list[str]:

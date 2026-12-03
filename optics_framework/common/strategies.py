@@ -188,8 +188,8 @@ class LocatorStrategy(ABC):
         return frame.copy() if boxed is None else boxed
 
 
-class XPathStrategy(LocatorStrategy):
-    """Strategy for locating elements via XPath."""
+class _DirectLocateStrategy(LocatorStrategy):
+    """Shared base for strategies delegating directly to ``element_source.locate``."""
 
     def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
         self._element_source = element_source
@@ -209,38 +209,38 @@ class XPathStrategy(LocatorStrategy):
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
         return self.element_source.check_elements(elements, visible), None
+
+
+class XPathStrategy(_DirectLocateStrategy):
+    """Strategy for locating elements via XPath."""
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
         return element_type == "XPath" and LocatorStrategy._is_method_implemented(element_source, "locate")
 
 
-class TextElementStrategy(LocatorStrategy):
+class TextElementStrategy(_DirectLocateStrategy):
     """Strategy for locating text elements directly via the element source."""
-
-    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
-        self._element_source = element_source
-        self._strategy_manager = strategy_manager
-
-    @property
-    def element_source(self) -> ElementSourceInterface:
-        return self._element_source
-
-    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
-        return self.element_source.locate(element, index)
-
-    def can_assert(self, element: str) -> bool:
-        return self.element_source.can_locate(element)
-
-    def check_elements(
-        self, elements: list[str], visible: bool, frame: np.ndarray | None
-    ) -> tuple[list[bool], np.ndarray | None]:
-        return self.element_source.check_elements(elements, visible), None
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
         # Supports Text, CSS and Class types since element sources handle CSS and Class selectors too
         return element_type in ("Text", "CSS", "Class") and LocatorStrategy._is_method_implemented(element_source, "locate")
+
+
+class PlatformStrategy(_DirectLocateStrategy):
+    """Strategy for locating elements via driver-native or source-native platform locators."""
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        has_platform_support = isinstance(element_source, _DriverPlatformSource) or bool(
+            getattr(type(element_source), "LOCATOR_PREFIXES", ())
+        )
+        return (
+            element_type == utils.PLATFORM_ELEMENT_TYPE
+            and has_platform_support
+            and LocatorStrategy._is_method_implemented(element_source, "locate")
+        )
 
 class TextDetectionStrategy(LocatorStrategy):
     """Strategy for locating text elements using text detection."""
@@ -367,8 +367,8 @@ class TextDetectionStrategy(LocatorStrategy):
             return False
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for a selector.
-        return utils.determine_element_type(element) != "CSS"
+        # The Verifier groups css= with text; OCR must not search the screen for a structured selector.
+        return utils.determine_element_type(element) not in ("CSS", utils.PLATFORM_ELEMENT_TYPE)
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
@@ -759,6 +759,46 @@ class ScreenshotStrategy:
     def supports(element_source: ElementSourceInterface) -> bool:
         return LocatorStrategy._is_method_implemented(element_source, "capture")
 
+class _DriverPlatformSource(ElementSourceInterface):
+    """Adapts a driver's optional ``locate_platform`` hook as an ``ElementSourceInterface``."""
+
+    def __init__(self, driver: Any):
+        self.driver = driver
+
+    def capture(self) -> np.ndarray:
+        raise NotImplementedError
+
+    def capture_screenshot(self, strategy: str = "default") -> Optional[np.ndarray]:
+        raise NotImplementedError
+
+    def get_page_source(self) -> Tuple[str, str]:
+        raise NotImplementedError
+
+    def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
+        raise NotImplementedError
+
+    def can_locate(self, element: str) -> bool:
+        return bool(self.driver.can_locate_platform(element))
+
+    def locate(self, element: str, index: Optional[int] = None) -> Any:
+        position = 0 if index is None else index
+        found = self.driver.locate_platform(element, position)
+        if found is None:
+            raise ElementNotFound(element)
+        return found
+
+    def assert_elements(self, elements: list, timeout: int = 3, rule: str = "any") -> None:
+        raise NotImplementedError
+
+    def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
+        return self.driver.check_platform_elements(elements, visible=visible)
+
+    def assert_elements_visible(
+        self, elements: list, timeout: int = 3, rule: str = "any"
+    ) -> tuple[bool, str]:
+        raise NotImplementedError
+
+
 class StrategyFactory:
     """Factory for creating locator strategies with priority ordering."""
     def __init__(self, text_detection, image_detection, strategy_manager):
@@ -767,6 +807,7 @@ class StrategyFactory:
         self.strategy_manager = strategy_manager
         self._registry = [
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
+            (PlatformStrategy, utils.PLATFORM_ELEMENT_TYPE, {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),
             (ImageDetectionStrategy, "Image", {"image_detection": self.image_detection, "strategy_manager": self.strategy_manager}, 4),
@@ -831,10 +872,34 @@ class StrategyManager:
         self.pagesource_strategies = self._build_pagesource_strategies()
         self.screen_element_supplements = self._build_screen_element_supplements()
 
+    def _build_driver_platform_sources(self) -> List[_DriverPlatformSource]:
+        """Wrap unique drivers from configured sources that implement ``locate_platform``."""
+        seen_drivers: dict[int, Any] = {}
+        for instance in self.element_source.instances:
+            driver = getattr(instance, "driver", None)
+            if driver is not None:
+                seen_drivers.setdefault(id(driver), driver)
+        sources: List[_DriverPlatformSource] = []
+        for driver in seen_drivers.values():
+            supports = getattr(driver, "supports", None)
+            if callable(supports) and supports("locate_platform"):
+                sources.append(_DriverPlatformSource(driver))
+        return sources
+
     def _build_locator_strategies(self) -> List[LocatorStrategy]:
         strategies = []
         for instance in self.element_source.instances:
             strategies.extend(self.locator_factory.create_strategies(instance))
+        driver_strategies = [
+            PlatformStrategy(source, strategy_manager=self)
+            for source in self._build_driver_platform_sources()
+        ]
+        if driver_strategies:
+            first_vision = next(
+                (i for i, s in enumerate(strategies) if isinstance(s, (TextDetectionStrategy, ImageDetectionStrategy))),
+                len(strategies),
+            )
+            strategies[first_vision:first_vision] = driver_strategies
         return strategies
 
     def _build_screenshot_strategies(self) -> Set[ScreenshotStrategy]:
@@ -1189,7 +1254,7 @@ class StrategyManager:
         """Check if strategy can assert elements for the given element type."""
         if not strategy.supports(element_type, strategy.element_source):
             return False
-        if method_name == "assert_elements_visible" and isinstance(strategy, (XPathStrategy, TextElementStrategy)):
+        if method_name == "assert_elements_visible" and isinstance(strategy, _DirectLocateStrategy):
             return LocatorStrategy._is_method_implemented(strategy.element_source, "assert_elements_visible")
         return True
 

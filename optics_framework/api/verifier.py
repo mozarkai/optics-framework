@@ -342,6 +342,7 @@ class Verifier:
         """Group elements by their type (Text, XPath, Image)."""
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
+            'Platform': [el for el in elements_list if types[el] == utils.PLATFORM_ELEMENT_TYPE],
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
