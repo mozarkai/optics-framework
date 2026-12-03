@@ -1952,7 +1952,8 @@ def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, s
     assert "streaming response" in failure
 
 
-def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, shop):
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, shop, engine):
     project = _project(tmp_path, [
         f"Launch App,{shop}/events.html",
         "Assert Presence,Stream ready,5",
@@ -1962,7 +1963,7 @@ def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, sh
         "Assert Equality,${named},True",
         "Wait For Response,/api/events,path=$.kind,condition=$ == 'progress'",
         "Wait For Response,/api/events,path=$.kind,condition=$ == 'done'",
-    ])
+    ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 
 
