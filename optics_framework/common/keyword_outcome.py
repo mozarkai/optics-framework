@@ -1,7 +1,7 @@
 """What a keyword run did: the winning locator strategy, the time each strategy spent looking and an error it logged without raising."""
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
@@ -94,3 +94,8 @@ def capture() -> Iterator[Outcome]:
         yield outcome
     finally:
         _outcome.reset(token)
+
+def joined() -> AbstractContextManager[Outcome]:
+    """The outcome a caller already collects, else a new one: an outer ``capture`` keeps seeing what runs inside."""
+    outcome = _outcome.get()
+    return capture() if outcome is None else nullcontext(outcome)

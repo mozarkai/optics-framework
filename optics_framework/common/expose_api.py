@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
@@ -28,7 +28,7 @@ from optics_framework.common.execution import (
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
 from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback
+from optics_framework.common import fallback, keyword_outcome
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import Config, DependencyConfig, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
@@ -201,6 +201,10 @@ class ExecutionResponse(BaseModel):
     execution_id: str
     status: str = STATUS_STARTED
     data: Optional[Dict[str, Any]] = None
+    lookup_times: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Seconds the keyword spent looking with each locate strategy, every fallback value included.",
+    )
 
 
 class TerminationResponse(BaseModel):
@@ -1083,9 +1087,10 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             raise keyword_not_found(request.keyword, keywords.keyword_map)
         _reject_server_env_read(keyword_slug, request.params)
 
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
+        with keyword_outcome.joined() as outcome:
+            result = await _execute_keyword_with_fallback(
+                engine, session_id, request.keyword, request.params, method
+            )
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
@@ -1096,7 +1101,8 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         return ExecutionResponse(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
+            data={KEY_RESULT: result} if not isinstance(result, dict) else result,
+            lookup_times=dict(outcome.lookup_s),
         )
 
     except Exception as e:
