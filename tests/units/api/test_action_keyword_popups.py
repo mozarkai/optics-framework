@@ -242,6 +242,21 @@ class TestAssertions:
         assert begins == ["is_element"]
         assert phone.taps == [MAYBE_LATER]
 
+    def test_invisible_on_multiple_locators_with_a_popup_stays_one_step(self, keywords, run):
+        phone = Phone(app(), rate_us())
+        built = keywords(phone, rule(), modules={"check": [("Is Element", ["${card}", "invisible", "0"])]})
+        for locator in ("Missing", "Balance card"):
+            built.flow_control.session.elements.add_element("card", locator)
+        guard = built.action_keyword._popup
+        begins = []
+        begin_step = guard.begin_step
+        guard.begin_step = lambda keyword, element: (begins.append(keyword), begin_step(keyword, element))[1]
+        with pytest.raises(OpticsError) as caught:
+            built.flow_control.execute_module("check")
+        assert caught.value.code == Code.E0401
+        assert begins == ["is_element"]
+        assert phone.taps == [MAYBE_LATER]
+
     @pytest.mark.parametrize(("call", "error"), BAD_ARGUMENTS)
     def test_arguments_it_cannot_run(self, keywords, run, call, error):
         phone = Phone(app(), rate_us())

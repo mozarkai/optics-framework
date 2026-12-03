@@ -25,6 +25,7 @@ from optics_framework.common.config_handler import (
     config_from,
     load_project_yaml,
     parse_yaml,
+    resolve_config_file,
 )
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import SessionManager
@@ -118,8 +119,11 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         }
         keys = list(fallback_lists.keys())
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
+        element_pool = fallback_lists.get("element")
 
         def attempt(combo: tuple[str, ...]) -> Any:
+            if element_pool and len(element_pool) > 1:
+                fallback.bind_alternatives("element", element_pool)
             return func(self, **{**call_args, **dict(zip(keys, combo)), **non_fallback})
 
         return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
@@ -353,7 +357,8 @@ class Optics:
             with open(config_file_path, "r", encoding="utf-8") as file:
                 config_content = file.read()
 
-            self.setup(config=self._parse_config_string(config_content))
+            config = self._parse_config_string(config_content)
+            self.setup(config=resolve_config_file(config, str(Path(config_file_path).absolute().parent)))
 
         except FileNotFoundError as exc:
             raise FileNotFoundError(
