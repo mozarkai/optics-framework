@@ -114,9 +114,10 @@ class Verifier:
         :param timeout: Seconds to wait for the element to show (visible) or to go (invisible).
         :param event_name: The name of the event associated with the check, if any.
         """
+        seconds = timeout_seconds(timeout)
         state = element_state.strip().lower()
         if state in ("visible", "invisible"):
-            self._check_visibility(element, state, timeout)
+            self._check_visibility(element, state, seconds)
         elif state in self._ELEMENT_STATES:
             self._popup_step("is_element", element, lambda: self._check_state(element, state))
         else:
@@ -139,8 +140,7 @@ class Verifier:
                 raise
             return False
 
-    def _check_visibility(self, element: str, state: str, timeout: int) -> None:
-        seconds = timeout_seconds(timeout)
+    def _check_visibility(self, element: str, state: str, seconds: int) -> None:
         if state == "visible":
             present = self._present(element, seconds, reraise_miss=True)
             if not present:

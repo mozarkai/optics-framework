@@ -44,11 +44,12 @@ class TestTimeoutParameter:
         assert refusal.value.code == Code.E0403
         assert "'timeout" in refusal.value.message
 
-    @pytest.mark.parametrize("state", ["visible", "invisible"])
-    def test_is_element_refuses_a_decimal_timeout(self, verifier, state):
+    @pytest.mark.parametrize("state", ["visible", "invisible", "enabled", "disabled", "checked", "unchecked"])
+    @pytest.mark.parametrize("timeout", ["2.5", "soon"])
+    def test_is_element_refuses_a_timeout_that_is_not_whole_seconds(self, verifier, state, timeout):
         is_element = verifier(Node("Login", SUBMIT)).is_element
         with pytest.raises(OpticsError) as refusal:
-            is_element("Login", state, "2.5")
+            is_element("Login", state, timeout)
         assert refusal.value.code == Code.E0403
 
 
@@ -296,6 +297,8 @@ class TestIsElement:
         optics.verifier = keywords.verifier
 
         assert optics.is_element(["Sign in", "Login"], "visible", "0") is None
+        expect_failure(lambda: optics.is_element("Login", "visible", "2.5"), Code.E0403,
+                       "'timeout' must be a whole number of seconds from 0 to 86400, got '2.5'")
         expect_failure(lambda: optics.is_element(timeout="0", element=["Sign in", "Login"], element_state="invisible"),
                        Code.E0401, "Element 'Login' is visible but expected invisible.")
 
