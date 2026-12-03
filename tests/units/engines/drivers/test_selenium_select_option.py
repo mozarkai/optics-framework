@@ -1,4 +1,3 @@
-import pytest
 from selenium.webdriver.common.by import By
 
 from optics_framework.engines.drivers.selenium import SeleniumDriver
@@ -80,16 +79,3 @@ def test_label_selection_keeps_the_matched_option_when_options_reorder():
     assert not other.selected
     assert element.reordered
     assert driver.event_sdk.events == [("select", "timestamp")]
-
-
-def test_disabled_labelled_option_is_not_selected_or_recorded():
-    disabled = _Option(None, "Unavailable", enabled=False)
-    element = _SelectElement([disabled])
-    disabled.parent = element
-    driver = _driver_with_event_sdk()
-
-    with pytest.raises(NotImplementedError, match="disabled option"):
-        driver.select_option(element, "Unavailable", event_name="select")
-
-    assert not disabled.selected
-    assert driver.event_sdk.events == []

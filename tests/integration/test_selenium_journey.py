@@ -6,13 +6,19 @@ import socket
 import subprocess
 import time
 import xml.etree.ElementTree as ET  # nosec B405
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("selenium")
 
+from selenium import webdriver  # noqa: E402
+from selenium.webdriver.chrome.options import Options as ChromeOptions  # noqa: E402
+from selenium.webdriver.common.by import By  # noqa: E402
 from selenium.webdriver.common.selenium_manager import SeleniumManager  # noqa: E402
+from selenium.webdriver.support.ui import Select  # noqa: E402
 
+from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -164,6 +170,41 @@ def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, se
     assert failure.get("code") == "E0201"
     failures = json.loads((output / "failed_steps_elements.json").read_text())
     assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
+
+
+def test_native_dropdown_rejects_disabled_labelled_option_without_success_event(server_url):
+    options = ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(command_executor=server_url, options=options)
+    captured_events = []
+
+    def capture_event(event_name, timestamp):
+        captured_events.append((event_name, timestamp))
+
+    event_sdk = SimpleNamespace(
+        get_current_time_for_events=lambda: "timestamp",
+        capture_event_with_time_input=capture_event,
+    )
+    selenium_driver = SeleniumDriver(
+        {"url": server_url, "capabilities": CAPABILITIES},
+        event_sdk=event_sdk,
+    )
+    selenium_driver.driver = browser
+
+    try:
+        browser.get((FIXTURE / "state.html").as_uri())
+        dropdown = browser.find_element(By.ID, "size")
+        unavailable = browser.find_element(By.CSS_SELECTOR, '#size option[label="Unavailable"]')
+
+        assert not unavailable.is_enabled()
+        with pytest.raises(NotImplementedError, match="You may not select a disabled option"):
+            selenium_driver.select_option(dropdown, "Unavailable", event_name="disabled-selection")
+
+        assert Select(dropdown).first_selected_option.text == "Small"
+        assert not unavailable.is_selected()
+        assert captured_events == []
+    finally:
+        browser.quit()
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
