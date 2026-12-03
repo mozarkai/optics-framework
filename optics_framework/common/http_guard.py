@@ -186,18 +186,47 @@ class TokenGuard:
         return found
 
 
-def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
-    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
-    # A bad value stops the server at startup, not at its first request.
+class CorsGuard:
+    """The ``OPTICS_CORS_ORIGINS`` allowlist, read at the app's first request, after its lifespan has checked it.
+
+    Starlette builds the middleware on the app's first call, the lifespan's. Reading the variable then would raise
+    before the lifespan runs, and uvicorn takes that for an app without a lifespan and serves on.
+    """
+
+    def __init__(self, app: Any, expose_headers: tuple[str, ...] = ()) -> None:
+        self.app = app
+        self.expose_headers = expose_headers
+        self.cors: Any = None
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if self.cors is None:
+            origins = cors_origins()
+            self.cors = CORSMiddleware(
+                self.app, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+                expose_headers=self.expose_headers,
+            ) if origins else self.app
+        await self.cors(scope, receive, send)
+
+
+def check_http_guards() -> None:
+    """Refuse a bad guard variable, so a server stops at startup, not at its first request."""
     allowed_hosts()
     api_callers()
-    origins = cors_origins()
-    cors = [Middleware(
-        CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
-        expose_headers=expose_headers,
-    )] if origins else []
+    cors_origins()
+
+
+def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
+    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app.
+
+    Building the list reads no variable: other commands import the app of ``optics serve``. The guards read them when
+    the app runs, and a server calls ``check_http_guards`` as it starts.
+    """
     # The token runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
-    return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths)]
+    return [Middleware(HostGuard), Middleware(CorsGuard, expose_headers=expose_headers),
+            Middleware(TokenGuard, open_paths=open_paths)]
 
 
 def add_http_guards(app: Any) -> None:

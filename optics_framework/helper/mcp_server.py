@@ -56,7 +56,7 @@ from optics_framework.common.agent_core import (
 from optics_framework.common.config_handler import DEVICE_IDENTIFIER
 from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
+from optics_framework.common.http_guard import allowed_hosts, check_http_guards, cors_origins, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -1584,6 +1584,7 @@ def run_mcp_server(
         if transport == "stdio":
             mcp.run(transport="stdio")
         else:
+            check_http_guards()
             warn_if_exposed("optics mcp", host)
             mcp.run(
                 transport=transport, host=host, port=port,
