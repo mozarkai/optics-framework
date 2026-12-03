@@ -1,4 +1,5 @@
 import time
+from collections.abc import Mapping
 from typing import Optional, Any, List, Tuple, Callable
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
@@ -11,13 +12,20 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.engines.drivers.appium_platforms import normalize_platform
 
 
-_PLATFORM_LOOKUPS: dict[str, tuple[str, frozenset[str] | None]] = {
-    "uiautomator=": (AppiumBy.ANDROID_UIAUTOMATOR, frozenset({"android"})),
-    "predicate=": (AppiumBy.IOS_PREDICATE, frozenset({"android", "ios"})),
-    "classchain=": (AppiumBy.IOS_CLASS_CHAIN, frozenset({"android", "ios"})),
-    "accessibility_id=": (AppiumBy.ACCESSIBILITY_ID, None),
+_PLATFORM_LOOKUPS: dict[str, dict[str, str] | str] = {
+    "uiautomator=": {"android": AppiumBy.ANDROID_UIAUTOMATOR},
+    "predicate=": {
+        "android": AppiumBy.ANDROID_PREDICATE,
+        "ios": AppiumBy.IOS_PREDICATE,
+    },
+    "classchain=": {
+        "android": AppiumBy.ANDROID_CLASS_CHAIN,
+        "ios": AppiumBy.IOS_CLASS_CHAIN,
+    },
+    "accessibility_id=": AppiumBy.ACCESSIBILITY_ID,
 }
 APPIUM_LOCATOR_PREFIXES: tuple[str, ...] = tuple(_PLATFORM_LOOKUPS.keys())
 
@@ -104,12 +112,25 @@ class AppiumFindElement(ElementSourceInterface):
         if self.driver is None:
             return None
         platform_fn = getattr(self.driver, "native_ui_platform", None)
-        return platform_fn() if callable(platform_fn) else None
+        if callable(platform_fn):
+            # Preserve wrapper judgment (including None on TVs and iOS webview/browser sessions).
+            return platform_fn()
+        caps = getattr(self.driver, "capabilities", None)
+        if not isinstance(caps, Mapping):
+            return None
+        for key, value in caps.items():
+            if str(key).lower() in ("platformname", "appium:platformname") and value:
+                return normalize_platform(value) or None
+        return None
 
-    def _platform_supports(self, allowed: frozenset[str] | None) -> bool:
-        if allowed is None:
-            return True
-        return self._platform_name() in allowed
+    def _resolve_platform_by(self, prefix: str) -> Optional[str]:
+        spec = _PLATFORM_LOOKUPS.get(prefix)
+        if spec is None:
+            return None
+        if isinstance(spec, str):
+            return spec
+        platform = self._platform_name()
+        return spec.get(platform) if platform else None
 
     @staticmethod
     def _owns_platform_prefix(element: str) -> bool:
@@ -129,10 +150,7 @@ class AppiumFindElement(ElementSourceInterface):
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
         if element_type == utils.PLATFORM_ELEMENT_TYPE:
             parsed = utils.split_platform_prefix(element)
-            if parsed is None or parsed[0] not in _PLATFORM_LOOKUPS:
-                return False
-            _, allowed = _PLATFORM_LOOKUPS[parsed[0]]
-            return self._platform_supports(allowed)
+            return parsed is not None and self._resolve_platform_by(parsed[0]) is not None
         return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
 
     def _web_ui(self) -> bool:
@@ -145,8 +163,8 @@ class AppiumFindElement(ElementSourceInterface):
             if parsed is None or parsed[0] not in _PLATFORM_LOOKUPS:
                 raise OpticsError(Code.E0201, message=f"Unsupported platform locator: {element}")
             prefix, value = parsed
-            by, allowed = _PLATFORM_LOOKUPS[prefix]
-            if not self._platform_supports(allowed):
+            by = self._resolve_platform_by(prefix)
+            if by is None:
                 raise self._unsupported_platform_error(prefix)
             value = value.strip()
             if not value:

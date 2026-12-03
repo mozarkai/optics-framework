@@ -27,6 +27,8 @@ class _NativeQueryServer(AppiumServer):
         self.queries.append((by, value))
         if by in (
             AppiumBy.ANDROID_UIAUTOMATOR,
+            AppiumBy.ANDROID_PREDICATE,
+            AppiumBy.ANDROID_CLASS_CHAIN,
             AppiumBy.IOS_PREDICATE,
             AppiumBy.IOS_CLASS_CHAIN,
         ):
@@ -93,14 +95,14 @@ def test_an_index_past_the_last_match_is_not_found(monkeypatch):
         pytest.param(
             ANDROID,
             "predicate=label == 'Continue' AND visible == 1",
-            AppiumBy.IOS_PREDICATE,
+            AppiumBy.ANDROID_PREDICATE,
             "label == 'Continue' AND visible == 1",
             id="android predicate",
         ),
         pytest.param(
             ANDROID,
             "classchain=**/XCUIElementTypeButton[`label == 'Continue'`]",
-            AppiumBy.IOS_CLASS_CHAIN,
+            AppiumBy.ANDROID_CLASS_CHAIN,
             "**/XCUIElementTypeButton[`label == 'Continue'`]",
             id="android classchain",
         ),
@@ -204,3 +206,43 @@ def test_verifier_assert_presence_with_uiautomator(monkeypatch):
 
     assert verifier.assert_presence('uiautomator=new UiSelector().text("Save")', timeout_str="1") is True
     assert server.queries == [(AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().text("Save")')]
+
+
+def test_raw_webdriver_derives_platform_from_capabilities_and_preserves_wrapper_none():
+    class _RawWebDriver:
+        def __init__(self, caps):
+            self.capabilities = caps
+            self.node = type("_Node", (), {"rect": {"x": 0, "y": 0, "width": 10, "height": 10}})()
+            self.calls = []
+
+        def find_element(self, by, value):
+            self.calls.append((by, value))
+            return self.node
+
+        def find_elements(self, by, value):
+            self.calls.append((by, value))
+            return [self.node]
+
+    raw_android = _RawWebDriver({"platformName": "Android"})
+    android_source = AppiumFindElement(raw_android)
+    assert android_source.can_locate('uiautomator=new UiSelector().text("Go")') is True
+    assert android_source.locate('uiautomator=new UiSelector().text("Go")') is raw_android.node
+    assert android_source.count('uiautomator=new UiSelector().text("Go")') == 1
+
+    raw_ios = _RawWebDriver({"appium:platformName": "iOS"})
+    ios_source = AppiumFindElement(raw_ios)
+    assert ios_source.can_locate('uiautomator=new UiSelector().text("Go")') is False
+    with pytest.raises(OpticsError) as caught:
+        ios_source.locate('uiautomator=new UiSelector().text("Go")')
+    assert caught.value.code == Code.E0201
+
+    wrapper_none = type(
+        "_NonNativeWrapper",
+        (),
+        {"driver": raw_android, "native_ui_platform": lambda self: None},
+    )()
+    wrapper_source = AppiumFindElement(wrapper_none)
+    assert wrapper_source.can_locate('uiautomator=new UiSelector().text("Go")') is False
+    with pytest.raises(OpticsError) as wrapper_caught:
+        wrapper_source.count('uiautomator=new UiSelector().text("Go")')
+    assert wrapper_caught.value.code == Code.E0201
