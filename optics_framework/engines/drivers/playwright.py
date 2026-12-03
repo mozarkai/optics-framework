@@ -129,6 +129,34 @@ class Playwright(DriverInterface):
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
+    _STREAM_BINDING = "__opticsStreamEvent"
+    # Runs before the page's own scripts in every frame. An EventSource reports each message, and
+    # each named event the page listens for; named events with no page listener are not seen.
+    _STREAM_RECORDER = """(() => {
+      const Native = window.EventSource;
+      if (!Native || Native.__opticsRecorded) return;
+      const report = (source, event) => {
+        try {
+          window.__opticsStreamEvent({url: source.url, event: event.type, data: String(event.data), id: event.lastEventId});
+        } catch (_) {}
+      };
+      class Recorded extends Native {
+        constructor(url, init) {
+          super(url, init);
+          this.__opticsTypes = new Set(['message']);
+          super.addEventListener('message', event => report(this, event));
+        }
+        addEventListener(type, listener, options) {
+          if (!['open', 'error'].includes(type) && !this.__opticsTypes.has(type)) {
+            this.__opticsTypes.add(type);
+            super.addEventListener(type, event => report(this, event));
+          }
+          return super.addEventListener(type, listener, options);
+        }
+      }
+      Recorded.__opticsRecorded = true;
+      window.EventSource = Recorded;
+    })();"""
     _CAN_GO_BACK_SCRIPT = "() => window.navigation && 'canGoBack' in navigation ? navigation.canGoBack : history.length > 1"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
@@ -380,6 +408,7 @@ class Playwright(DriverInterface):
             await self._open_new_context(unmask_headless=self._headless_chromium())
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         await self._allow_page_copies()
+        await self._record_streams()
         self._follow_pages()
         await self._start_failure_trace()
 
@@ -396,6 +425,23 @@ class Playwright(DriverInterface):
             await self._context.grant_permissions(["clipboard-write"])
         except PlaywrightError as e:
             internal_logger.warning("[Playwright] The browser kept pages from copying to the clipboard: %s", e)
+
+    async def _record_streams(self):
+        """Report server-sent events from pages that load from now on; an already-open page reports after its next navigation."""
+        try:
+            await self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event)
+            await self._context.add_init_script(self._STREAM_RECORDER)
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] Server-sent events are not recorded: %s", e)
+
+    async def _on_stream_event(self, source, event):
+        page = source.get("page") if isinstance(source, dict) else getattr(source, "page", None)
+        if page is None or not isinstance(event, dict):
+            return
+        await self._network.event_received(
+            page, str(event.get("url", "")), str(event.get("event", "message")),
+            str(event.get("data", "")), str(event.get("id", "")),
+        )
 
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
