@@ -325,7 +325,9 @@ class Appium(DriverInterface):
     CONFIG_URL = "url"
     CONFIG_CAPABILITIES = "capabilities"
     DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
-    CONNECTION_TIMEOUT = 300
+    # The first iOS session builds and installs WebDriverAgent on a cold device, which has taken over five
+    # minutes; a finished session still answers at once, so only a slow start waits longer for this.
+    CONNECTION_TIMEOUT = 600
     VERSION_NAME_PREFIX = "versionName="
     KEY_PLATFORMNAME = "platformname"
     CAP_UDID = "udid"
