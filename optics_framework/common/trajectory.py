@@ -1,0 +1,263 @@
+"""Recorded sessions as ATIF agent trajectories, for a person to export and study or train on.
+
+One place turns what each surface already records into an ATIF-v1.8 document
+(https://docs.harborframework.com/agents/atif): the steps of an ``AgentSession`` (the MCP server and
+``optics live`` natural-language runs), the keywords a person typed in ``optics live``, and every AI
+self-heal that ran inside any of them, embedded as a subagent trajectory under the step that healed.
+
+Nothing here writes on its own. A surface builds a document when a person asks for it, every text in
+it is passed through the log masking (``mask_secrets``) with the session's secret values, and screens
+are the text rows the agent read, never screenshots: a screenshot cannot be redacted.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Sequence
+
+from optics_framework.common import safe_fs
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
+from optics_framework.common.screen_snapshot import render_rows
+from optics_framework.helper.version import VERSION
+
+if TYPE_CHECKING:
+    from optics_framework.common.agent_core import Step
+
+SCHEMA_VERSION = "ATIF-v1.8"
+AGENT_NAME = "optics"
+HEAL_AGENT_NAME = "optics-self-heal"
+FILE_NAME = "trajectory.json"
+MASK = "****"
+# Root metadata a reader needs to trust the file: what was left out, and how secrets look.
+CONTENT_NOTE = {
+    "screens": "Each observation ends with the screen as text rows; screenshots are never kept.",
+    "secrets": f"Secret values are written as {MASK}.",
+}
+
+_heals: ContextVar[list[dict[str, Any]] | None] = ContextVar("trajectory_heals", default=None)
+
+
+@contextmanager
+def collecting_heals() -> Iterator[list[dict[str, Any]]]:
+    """Collect the self-heal trajectories of the keywords run inside; ``asyncio.to_thread`` carries the sink."""
+    sink: list[dict[str, Any]] = []
+    token = _heals.set(sink)
+    try:
+        yield sink
+    finally:
+        _heals.reset(token)
+
+
+def collecting() -> bool:
+    """Whether a surface collects heals here, so a heal builds its trajectory only when one will be kept."""
+    return _heals.get() is not None
+
+
+def report_heal(document: dict[str, Any]) -> None:
+    """Hand one self-heal trajectory to the surface that collects them; without one it is dropped."""
+    sink = _heals.get()
+    if sink is not None:
+        sink.append(document)
+
+
+def timestamp(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class HealTurn:
+    """One turn of a self-heal: what the model decided, the keyword it ran and what that did."""
+
+    reason: str
+    at: float
+    keyword: str = ""
+    params: tuple[str, ...] = ()
+    ok: bool | None = None
+    note: str = ""
+    screen: str = ""
+
+
+@dataclass
+class Builder:
+    """The steps of one trajectory and the heals embedded under them; ids are given in order."""
+
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    subagents: list[dict[str, Any]] = field(default_factory=list)
+
+    def _add(self, step: dict[str, Any]) -> None:
+        self.steps.append({"step_id": len(self.steps) + 1, **step})
+
+    def user(self, message: str, at: float) -> None:
+        self._add({"timestamp": timestamp(at), "source": "user", "message": message})
+
+    def agent(
+        self, message: str, calls: Sequence[tuple[str, Mapping[str, Any]]], outcome: str, at: float, *,
+        reasoning: str = "", deterministic: bool = False, heals: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """An agent step whose ``calls`` ran; ``outcome`` is what they did, the observation of the last one.
+
+        ``deterministic`` marks Optics running what a person typed: no model chose it (ATIF ``llm_call_count`` 0).
+        """
+        n = len(self.steps) + 1
+        tool_calls = [
+            {"tool_call_id": f"call-{n}-{i}", "function_name": name, "arguments": _jsonable(dict(arguments))}
+            for i, (name, arguments) in enumerate(calls, 1)
+        ]
+        result: dict[str, Any] = {"content": outcome}
+        if tool_calls:
+            result["source_call_id"] = tool_calls[-1]["tool_call_id"]
+        refs = [{"trajectory_id": self._embed(heal)} for heal in heals]
+        if refs:
+            result["subagent_trajectory_ref"] = refs
+        step: dict[str, Any] = {"timestamp": timestamp(at), "source": "agent", "message": message}
+        if reasoning and not deterministic:
+            step["reasoning_content"] = reasoning
+        if tool_calls:
+            step["tool_calls"] = tool_calls
+        step["observation"] = {"results": [result]}
+        if deterministic:
+            step["llm_call_count"] = 0
+        self._add(step)
+
+    def _embed(self, heal: dict[str, Any]) -> str:
+        trajectory_id = f"heal-{len(self.subagents) + 1}"
+        self.subagents.append({**heal, "trajectory_id": trajectory_id})
+        return trajectory_id
+
+    def document(
+        self, session_id: str, surface: str, *, model_name: str | None = None, secrets: Collection[str] = (),
+    ) -> dict[str, Any]:
+        """The ATIF document, every text in it masked with the log masking and ``secrets``."""
+        agent: dict[str, Any] = {"name": AGENT_NAME, "version": VERSION, "extra": {"surface": surface}}
+        if model_name:
+            agent["model_name"] = model_name
+        document: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "session_id": session_id,
+            "agent": agent,
+            "steps": self.steps,
+            "final_metrics": {"total_steps": len(self.steps)},
+            "extra": CONTENT_NOTE,
+        }
+        if self.subagents:
+            document["subagent_trajectories"] = self.subagents
+        return masked(document, secrets)
+
+
+def masked(value: Any, secrets: Collection[str] = ()) -> Any:
+    """``value`` with every text in it masked as a log line is, plus ``secrets``; ``@:`` values are masked whole."""
+    if isinstance(value, str):
+        return f"{SENSITIVE_PREFIX}{MASK}" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value, secrets)
+    if isinstance(value, dict):
+        return {key: masked(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [masked(item, secrets) for item in value]
+    return value
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value if isinstance(value, (str, int, float, bool)) or value is None else str(value)
+
+
+def describe(step: Step) -> str:
+    """The agent's action in a few words: its verb, the target it named and the text it typed."""
+    action = step.action
+    parts = [action.verb, action.keyword, action.direction, action.target]
+    if action.text:
+        parts.append(json.dumps(action.text, ensure_ascii=False))
+    if action.verb == "check":
+        parts += [f"present {list(action.present)}" if action.present else "", f"absent {list(action.absent)}" if action.absent else ""]
+    return " ".join(part for part in parts if part)
+
+
+def step_calls(step: Step) -> list[tuple[str, Mapping[str, Any]]]:
+    """The keyword calls a step ran; a check has none, so it is one ``check`` call with what it looked for."""
+    if step.prepared is not None:
+        return [(call.keyword, call.params) for call in step.prepared.calls]
+    return [("check", {"present": list(step.action.present), "absent": list(step.action.absent)})]
+
+
+def step_outcome(step: Step) -> str:
+    """What a step did: pass or fail, its verdict, its error and result, then the screen it left."""
+    lines = [f"{'ok' if step.ok else 'FAIL'} · verified: {step.verdict.verified}"]
+    lines += [f'check {c.expect} "{c.text}": {"met" if c.met else "not met"}' for c in step.verdict.checks]
+    if step.error is not None:
+        lines.append(f"error: {step.error.code + ' ' if step.error.code else ''}{step.error.message}")
+    if step.result is not None and step.ok:
+        lines.append(f"result: {step.result}")
+    lines.append(render_rows(step.after) if step.after is not None else "screen: unreadable")
+    return "\n".join(lines)
+
+
+def add_step(builder: Builder, step: Step, reasoning: str = "") -> None:
+    """One ``AgentSession`` step, with the heals that ran inside it."""
+    builder.agent(describe(step), step_calls(step), step_outcome(step), step.at, reasoning=reasoning, heals=step.heals)
+
+
+def session_document(
+    steps: Sequence[Step], session_id: str, surface: str, secrets: Collection[str] = (),
+) -> dict[str, Any]:
+    """An ``AgentSession``'s steps as one trajectory: each acting call or check is an agent step."""
+    builder = Builder()
+    for step in steps:
+        add_step(builder, step)
+    return builder.document(session_id, surface, secrets=secrets)
+
+
+def heal_document(intent: str, ok: bool, message: str, turns: Sequence[HealTurn], at: float) -> dict[str, Any]:
+    """One self-heal as a trajectory: the keyword it was asked to recover, then each turn of the model.
+
+    A turn holds the screen the model decided on, so a turn's observation is the next turn's screen.
+    """
+    builder = Builder()
+    first = turns[0].screen if turns else ""
+    builder.user("\n".join(part for part in (f"Recover the keyword that failed: {intent}", first) if part), at)
+    for turn, after in zip(turns, [*(t.screen for t in turns[1:]), ""]):
+        _add_turn(builder, turn, after)
+    builder.agent("healed" if ok else "not healed", [], message or ("Healed." if ok else "Not healed."), turn_at(turns, at))
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "agent": {"name": HEAL_AGENT_NAME, "version": VERSION},
+        "steps": builder.steps,
+        "final_metrics": {"total_steps": len(builder.steps)},
+        "extra": {"intent": intent, "healed": ok},
+    }
+
+
+def _add_turn(builder: Builder, turn: HealTurn, after: str) -> None:
+    """One turn of a heal: the keyword it ran, or why it stopped, and the screen that followed."""
+    calls = [(turn.keyword, {"params": list(turn.params)})] if turn.keyword else []
+    result = " ".join(part for part in (_status(turn.ok), turn.note) if part)
+    outcome = "\n".join(part for part in (result, after) if part) or "no result"
+    said = keyword_text(turn.keyword, turn.params) if turn.keyword else turn.note or "stopped"
+    builder.agent(said, calls, outcome, turn.at, reasoning=turn.reason)
+
+
+def _status(ok: bool | None) -> str:
+    if ok is None:
+        return ""
+    return "PASS" if ok else "FAIL"
+
+
+def turn_at(turns: Sequence[HealTurn], at: float) -> float:
+    return turns[-1].at if turns else at
+
+
+def keyword_text(keyword: str, params: Sequence[str]) -> str:
+    return " ".join([keyword, *params])
+
+
+def write(document: dict[str, Any], folder: str | os.PathLike, root: str | os.PathLike) -> Path:
+    """Write ``document`` as ``trajectory.json`` in ``folder``, never through a symlink out of ``root``."""
+    target = safe_fs.make_dirs(folder, root) / FILE_NAME
+    return safe_fs.write_text(target, json.dumps(document, indent=2, ensure_ascii=False) + "\n", root)

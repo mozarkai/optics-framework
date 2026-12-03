@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from optics_framework.common import utils
+from optics_framework.common import trajectory, utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
@@ -181,6 +181,8 @@ class Step:
     key: tuple[str, str, str] | None = None
     typed: str = ""
     secret: bool = False
+    at: float = field(default_factory=time.time)
+    heals: tuple[dict[str, Any], ...] = ()
 
     @property
     def unchanged(self) -> bool:
@@ -926,7 +928,8 @@ class AgentSession:
             named = (p.row, before, ("",) if p.row else p.tried)
         into = self._focus.into(named, lambda: before)
         secret = self._mask_if_secret(p, into)
-        result, strategy, error = await self._run_calls(p)
+        with trajectory.collecting_heals() as heals:
+            result, strategy, error = await self._run_calls(p)
         typed = _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 
@@ -934,7 +937,7 @@ class AgentSession:
             return verify(ok, before, snap, action.present, action.absent, typed=typed, strategy=strategy, exact=p.exact)
 
         after, verdict, error = await self._judged(action, p, typed, error, before, judge)
-        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret)
+        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret, heals=tuple(heals))
         if ok:
             self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
             self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
