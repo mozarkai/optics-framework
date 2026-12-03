@@ -21,7 +21,7 @@ from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, resolve_scalar_param, step_arguments, step_candidates,
+    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, step_arguments, step_candidates,
 )
 
 
@@ -99,10 +99,18 @@ def substitutes_own_vars(func: Callable[..., Any]) -> Callable[..., Any]:
     return func
 
 
-def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
-    """The first param names a variable the keyword sets, so a dry run can count it as defined."""
-    func._defines_variable = True  # pylint: disable=protected-access  # type: ignore[attr-defined]
-    return func
+def _variable_name(param: str) -> str:
+    return utils.whole_var_name(param) or param.strip()
+
+
+def _first_param_variable(params: list[str]) -> list[str]:
+    """The variable a keyword whose first param names it sets."""
+    return [_variable_name(params[0])] if params else []
+
+
+def _loop_variables(params: list[str]) -> list[str]:
+    """The variables ``Run Loop`` sets: the first of each variable-values pair after the module; a count sets none."""
+    return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -243,6 +251,7 @@ class FlowControl:
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
+    @defines_variables(_loop_variables)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
@@ -528,7 +537,7 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Condition '{cond}' has a ${{variable}} inside quotes. Write it without the quotes.")
         return resolved, values
 
-    @defines_variable
+    @defines_variables(_first_param_variable)
     @substitutes_own_vars
     @raw_params(0)
     def read_data(
@@ -897,7 +906,7 @@ class FlowControl:
             pass
         raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
 
-    @defines_variable
+    @defines_variables(_first_param_variable)
     @substitutes_own_vars
     @raw_params(0)
     def evaluate(self, param1: str, param2: str) -> Any:
@@ -970,7 +979,7 @@ class FlowControl:
                 continue
         raise OpticsError(Code.E0403, message=f"Unable to detect date format for input: {date_str}")
 
-    @defines_variable
+    @defines_variables(_first_param_variable)
     @raw_params(0)
     def date_evaluate(
         self, param1: str, param2: str, param3: str, param4: Optional[str] = "%d %B"
@@ -1096,7 +1105,9 @@ class FlowControl:
             raise OpticsError(Code.E0702, message="session instance does not have a valid 'apis' attribute.")
         collection = self.session.apis.collections.get(name)
         if not collection:
-            raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.{utils.did_you_mean(name, list(self.session.apis.collections))}")
+            collections = self.session.apis.collections
+            more = utils.did_you_mean(name, list(collections)) if collections else " The project defines no API collections."
+            raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.{more}")
         return collection
 
     def _get_api_definition(self, collection: ApiCollection, name: str, collection_key: str) -> ApiDefinition:

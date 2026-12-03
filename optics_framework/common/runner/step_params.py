@@ -1,6 +1,7 @@
 """How a step's written params become a keyword's arguments: ``${name}`` values, ``key=value`` params and ``store_as``."""
 import inspect
 import re
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -243,6 +244,14 @@ def resolve_scalar_param(session: Any, param: str) -> str:
     return str(value[0])
 
 
+def defines_variables(names: Callable[[list[str]], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``names(params)`` lists the variables a step with these written params sets, so a dry run counts them as defined."""
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._defined_variables = names  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator
+
+
 def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
@@ -266,22 +275,44 @@ def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
     )
 
 
-def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData) -> str | None:
+def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
+    """The names a step sets whatever its values: its ``store_as`` and the variables its keyword declares with ``defines_variables``."""
+    written, store_as = utils.split_store_as(params)
+    declared = getattr(method, "_defined_variables", None)
+    names = [name for name in declared(written) if name] if declared is not None else []
+    return [*names, store_as] if store_as else names
+
+
+def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
+    """Every name a step may define: ``defined_variables`` and what its ``checked_in_dry_run`` check returns when the value is unknown."""
+    _, defines = getattr(method, "_dry_run_defines", (None, None))
+    unknown = defines(method.__self__, None) if defines is not None else []  # type: ignore[union-attr]
+    return [*defined_variables(method, params), *unknown]
+
+
+def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
     """The value of the param a keyword checks in a dry run, read before the step defines its own names.
 
-    ``None`` when the keyword checks nothing, or only the run knows the value: it holds a dry run's placeholder.
+    ``None`` when the keyword checks nothing, or only the run knows the value: it names a variable that
+    another step of the project may define (``project_names`` counts what every step may define), or it
+    holds a dry run's placeholder.
     """
     param, _ = getattr(method, "_dry_run_defines", (None, None))
     signature = readable_signature(method) if param is not None else None
     if signature is None:
         return None
+    written, _ = utils.split_store_as(params)
     try:
-        positional, keywords = step_arguments(method, params, elements)
+        positional, keywords = split_params_by_signature(method, written)
+        raw = signature.bind(*positional, **keywords).arguments.get(param)
+        positional, keywords = step_arguments(method, written, elements)
         value = signature.bind(*positional, **keywords).arguments.get(param)
     except TypeError:
         # Params the keyword cannot take fail the step's own check, after it defines its names.
         return None
-    if not isinstance(value, str) or holds_dry_run_placeholder(value, elements):
+    others = project_names - Counter(names_a_step_may_define(method, params))
+    named = {ref.name.strip() for ref in utils.var_refs(raw) if not ref.escaped} if isinstance(raw, str) else set()
+    if not isinstance(value, str) or named & others.keys() or holds_dry_run_placeholder(value, elements):
         return None
     return value
 

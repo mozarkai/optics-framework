@@ -139,6 +139,26 @@ def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str =
         ("Press Seven,Invoke API,shop.discover", "Press Seven,Invoke API,${next_api}", "Press Seven,Enter Text Direct,${profile_id}"),
         id="chained_extracts",
     ),
+    pytest.param(
+        ("Discover,Invoke API,shop.discover", "Press Seven,Execute Module,Discover", "Press Seven,Invoke API,${next_api}"),
+        id="defined_in_a_module_execute_module_runs",
+    ),
+    pytest.param(
+        ("Discover,Invoke API,shop.discover", "Press Seven,Run Loop,Discover,1", "Press Seven,Invoke API,${next_api}"),
+        id="defined_in_a_module_run_loop_runs",
+    ),
+    pytest.param(
+        ("Call,Invoke API,${api}", "Press Seven,Run Loop,Call,${api},shop.login|shop.discover", "Press Seven,Invoke API,${api}"),
+        id="a_run_loop_variable",
+    ),
+    pytest.param(
+        ("Call,Invoke API,${loop_api}", "Press Seven,Run Loop,Call,${loop_api},shop.login|shop.discover", "Press Seven,Invoke API,${loop_api}"),
+        id="a_run_loop_variable_needs_no_elements_row",
+    ),
+    pytest.param(
+        ("Pick,Evaluate,${api},'shop.login'", "Press Seven,Condition,1 == 1,Pick", "Press Seven,Invoke API,${api}"),
+        id="defined_in_a_module_condition_runs",
+    ),
 ])
 def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     result, failures = _dry_run_api_steps(project, dry_run, steps)
@@ -153,7 +173,16 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
         ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
         id="stored_into_the_variable_it_reads",
     ),
+    pytest.param(
+        ("Discover,Invoke API,shop.discover", "Press Seven,Execute Module,Discover", "Press Seven,Invoke API,${typo_id}"),
+        API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
+        id="a_variable_no_step_defines_beside_a_nested_api_call",
+    ),
     pytest.param(("Press Seven,Invoke API,shopp.login",), API_FILE, "E0601", "API collection 'shopp' not found. Did you mean 'shop'?", id="unknown_collection"),
+    pytest.param(
+        ("Press Seven,Invoke API,shop.login",), "", "E0601", "API collection 'shop' not found. The project defines no API collections.",
+        id="no_api_file",
+    ),
     pytest.param(("Press Seven,Invoke API,shop",), API_FILE, "E0403", "Invalid API identifier format: 'shop'", id="no_dot"),
 ])
 def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, api_file, code, message):
