@@ -6,6 +6,7 @@ import pathlib
 import shutil
 import subprocess  # nosec
 import threading
+import time
 import urllib.request
 
 import pytest
@@ -30,6 +31,8 @@ driver_sources:
         appWaitActivity: .ui.ConversationListActivity,.main.MainActivity
         udid: {udid}
         deviceName: {udid}
+        # After a wipe, Messages opens its sign-in screen instead of its launcher activity.
+        appWaitActivity: "*"
 elements_sources:
   - appium_find_element:
       enabled: true
@@ -91,8 +94,20 @@ def order_link(emulator, site):
     # Chrome asks for notifications at a varying delay after a wipe, sometimes over the page.
     _adb(emulator, "shell", "pm", "grant", CHROME, "android.permission.POST_NOTIFICATIONS")
     link = f"{site}/"
+    received = _sms_count(emulator, link)
     _adb(emulator, "emu", "sms", "send", "5551234", link)
+    # A slow emulator stores the SMS after Messages has opened; it must already be in the inbox.
+    deadline = time.monotonic() + 60
+    while _sms_count(emulator, link) == received:
+        if time.monotonic() > deadline:
+            pytest.fail(f"The SMS with {link} did not reach the inbox within 60 s")
+        time.sleep(1)
     return link
+
+
+def _sms_count(serial, body):
+    rows = _adb(serial, "shell", "content", "query", "--uri", "content://sms/inbox", "--projection", "body")
+    return sum(line.endswith(f"body={body}") for line in rows.splitlines())
 
 
 def _project(tmp_path, emulator, link, steps):
