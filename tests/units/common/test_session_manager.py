@@ -2,6 +2,8 @@ import json
 import re
 import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -47,6 +49,8 @@ def test_an_older_store_keeps_its_events_and_releases_expired_holders(monkeypatc
     monkeypatch.setenv(session_store.ENV_SESSION_STORE, str(path))
     monkeypatch.setattr(session_store, "MAX_PENDING_EVENTS", 3)
     store = session_store.store_from_env()
+    assert store.belongs_to(sid, None)
+    assert not store.belongs_to(sid, "alice")
     snap = store.export(sid)
     assert snap.state.pending_events == [{"message": "old"}]
     assert re.fullmatch(r"hmac-sha256:[0-9a-f]{64}", snap.state.driver.endpoint)
@@ -75,3 +79,40 @@ def test_an_older_store_keeps_its_events_and_releases_expired_holders(monkeypatc
     ticket = store.depart(sid, move)
     assert store.depart(sid, move) == ticket
     assert not store.exists(sid)
+
+
+def test_two_workers_share_start_capacity_and_an_expired_start_cannot_take_it_back(tmp_path, monkeypatch):
+    a, b = (session_store.SessionStore(str(tmp_path / "sessions.db"), lease_s=30) for _ in range(2))
+    now = 100.0
+    monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: now))
+    both = Barrier(2)
+
+    def reserve(store, token):
+        both.wait(timeout=5)
+        try:
+            store.reserve_start(token, "alice", 1)
+        except TransferError as exc:
+            return exc.status
+        return token
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(reserve, [a, b], ["first", "second"]))
+    assert results.count(429) == 1
+    [winner] = [token for token in results if isinstance(token, str)]
+    now += 20
+    assert b.renew_start(winner)
+    now += 20
+    with pytest.raises(TransferError, match="already runs 1"):
+        a.reserve_start("retry", "alice", 1)
+    now += 11
+    b.reserve_start("retry", "alice", 1)
+    assert not a.renew_start(winner)
+    recipe = {"rest_caller": "alice"}
+    with pytest.raises(TransferError, match="expired"):
+        a.add("late", recipe, {}, start_slot=winner)
+    b.add("active", recipe, {}, start_slot="retry")
+    assert not a.exists("late")
+    assert a.belongs_to("active", "alice")
+    with pytest.raises(TransferError, match="already runs 1"):
+        a.reserve_start("next", "alice", 1)
+    a.reserve_start("independent", "bob", 1)

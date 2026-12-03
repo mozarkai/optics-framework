@@ -47,6 +47,8 @@ class Server:
             self.port = probe.getsockname()[1]
         env = {**os.environ, "OPTICS_SESSION_LEASE_S": str(LEASE_S)}
         env.pop("OPTICS_API_TOKEN", None)
+        env.pop("OPTICS_API_TOKENS", None)
+        env.pop("OPTICS_MAX_SESSIONS_PER_CALLER", None)
         env.pop("OPTICS_SESSION_TRANSFER_KEY", None)
         env.update(credentials)
         self.access_log = store.parent / f"serve-{self.port}-{secrets.token_hex(4)}.log"
@@ -129,8 +131,15 @@ class Server:
 def servers(tmp_path):
     credentials = {"OPTICS_API_TOKEN": secrets.token_hex(), "OPTICS_SESSION_TRANSFER_KEY": secrets.token_hex()}
     with ExitStack() as cleanup:
-        def serve(*extra: str, store: str = "sessions.db", transfers: bool = False) -> Server:
-            server = Server(tmp_path / store, *extra, credentials=credentials if transfers else {})
+        def serve(*extra: str, store: str = "sessions.db", transfers: bool = False, callers: dict | None = None) -> Server:
+            settings = credentials.copy() if transfers else {}
+            if callers:
+                settings.pop("OPTICS_API_TOKEN", None)
+                settings["OPTICS_API_TOKENS"] = ",".join(f"{name}:{token}" for name, token in callers.items())
+                settings["OPTICS_MAX_SESSIONS_PER_CALLER"] = "1"
+            server = Server(tmp_path / store, *extra, credentials=settings)
+            if callers:
+                server.http.headers["Authorization"] = f"Bearer {callers['alice']}"
             cleanup.callback(server.close)
             return server
 
@@ -286,6 +295,48 @@ def test_a_session_whose_browser_lives_in_its_server_stays_with_that_server(serv
 
     a.stop()
     assert b.http.get(f"/v1/sessions/{session}/variables").status_code == 404, "its server ends it on the way out"
+
+
+def test_a_named_session_keeps_its_owner_and_limit_across_workers_and_stores(servers, server_url, site):  # noqa: F811
+    callers = {name: secrets.token_hex() for name in ("alice", "bob")}
+    bob = {"Authorization": f"Bearer {callers['bob']}"}
+    a, b = (servers(transfers=True, callers=callers) for _ in range(2))
+    # The destination identifies the same caller using its own bearer tokens.
+    destination_callers = {name: secrets.token_hex() for name in callers}
+    destination = servers(store="destination.db", transfers=True, callers=destination_callers)
+    sid = a.start(server_url, f"{site}/fields.html")
+    path = f"/v1/sessions/{sid}"
+    a.stop()
+    assert b.http.post("/v1/sessions/start", json={}).status_code == 429
+    assert b.http.get(f"{path}/variables").status_code == 200
+    for method, suffix in (("GET", "variables"), ("GET", "events"), ("GET", "workspace/stream"),
+                           ("POST", "export"), ("POST", "migrate"), ("DELETE", "stop")):
+        with b.http.stream(method, f"{path}/{suffix}", headers=bob) as denied:
+            assert denied.status_code == 404
+    exported = b.http.post(f"{path}/export").raise_for_status().json()
+    assert exported["snapshot"]["recipe"]["rest_caller"] == "alice"
+    assert callers["alice"] not in str(exported["snapshot"])
+    move = {"destination": destination.http.get("/v1/sessions/store").json()["store_id"], "digest": exported["digest"]}
+    release = b.http.post(f"{path}/migrate", json=move).raise_for_status().json()
+    assert b.http.post(f"{path}/migrate", json=move, headers=bob).status_code == 404
+    assert b.http.post(f"{path}/migrate", json=move).json() == release
+
+    transfer = {"snapshot": exported["snapshot"], "release": release}
+    other = {"Authorization": f"Bearer {destination_callers['bob']}"}
+    entry = "/v1/sessions/import"
+    assert destination.http.post(entry, json=transfer, headers=other).status_code == 404
+    occupied = destination.start(server_url, f"{site}/fields.html")
+    assert destination.http.post(entry, json=transfer).status_code == 429
+    destination.http.delete(f"/v1/sessions/{occupied}/stop").raise_for_status()
+    opened = destination.http.post(entry, json=transfer).raise_for_status().json()
+    assert opened["session_id"] == sid
+    assert destination.http.post(entry, json=transfer).json() == opened
+    destination.stop()
+    restarted = servers(store="destination.db", transfers=True, callers=destination_callers)
+    assert restarted.http.delete(f"{path}/stop", headers=other).status_code == 404
+    assert restarted.http.post("/v1/sessions/start", json={}).status_code == 429
+    assert restarted.run(sid, "Get Driver Session Id").json()["data"]["result"] == opened["driver_id"]
+    restarted.http.delete(f"{path}/stop").raise_for_status()
 
 
 def test_an_idle_browser_moves_between_independent_stores_once(servers, server_url, site):  # noqa: F811

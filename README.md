@@ -263,7 +263,7 @@ On a single host, give every worker the same local SQLite file. An idle Appium o
 optics serve --workers 3 --session-store ./sessions.db
 ```
 
-For a move between hosts, each host keeps its own store. Both must reach the same driver endpoint and trust the same operator-provisioned `OPTICS_SESSION_TRANSFER_KEY`. Use a random secret for that key and set `OPTICS_API_TOKEN` for bearer authentication. The example uses Bash, `jq`, HTTPS server URLs in `SOURCE` and `TARGET`, the same API token on both hosts, and the Optics session ID in `SID`.
+For a move between hosts, each host keeps its own store. Both must reach the same driver endpoint and trust the same operator-provisioned `OPTICS_SESSION_TRANSFER_KEY`. Use a random secret for that key. Authenticate with a shared bearer token (`OPTICS_API_TOKEN`) or named tokens (`OPTICS_API_TOKENS`). With named tokens, use the same caller name on both hosts. The tokens themselves can differ. Each store enforces its own `OPTICS_MAX_SESSIONS_PER_CALLER` across all its workers. If import returns 429, free a slot for that caller on the destination and retry the same transfer. The Bash example uses `jq`, HTTPS server URLs in `SOURCE` and `TARGET`, the same bearer token on both hosts in `OPTICS_API_TOKEN`, and the Optics session ID in `SID`.
 
 ```bash
 (

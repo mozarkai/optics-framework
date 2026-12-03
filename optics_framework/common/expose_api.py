@@ -11,6 +11,7 @@ import inspect
 import asyncio
 import warnings
 import hashlib
+import threading
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -23,7 +24,9 @@ from anyio import CancelScope, create_task_group
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, SessionParts, Session
-from optics_framework.common.session_store import ENV_TRANSFER_KEY, LOCAL_ENDPOINT_PREFIX, InMemorySessionStore, SessionStore, store_from_env
+from optics_framework.common.session_store import (
+    ENV_MAX_SESSIONS, ENV_TRANSFER_KEY, LOCAL_ENDPOINT_PREFIX, InMemorySessionStore, SessionStore, require_capacity, store_from_env,
+)
 from optics_framework.common.session_transfer import ExportedSession, MoveSession, SessionTransfer, TransferError
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
@@ -31,7 +34,7 @@ from optics_framework.common.execution import (
     ExecutionParams,
 )
 from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards, api_token
+from optics_framework.common.http_guard import add_http_guards, api_token, current_caller
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -54,6 +57,7 @@ session_manager = SessionManager()
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Shares sessions through the store the operator named, and at shutdown releases remote browsers and
     devices now instead of at their provider's idle timeout; with a store, only those no other server can take up."""
+    _max_sessions_per_caller()
     store = store_from_env() or InMemorySessionStore()
     session_manager.share(store, _rebuild_session)
     try:
@@ -634,9 +638,89 @@ async def _finish_before_release[T](operation: Awaitable[T]) -> T:
         raise
 
 
+# The caller that started each session over HTTP, and the starts in flight per caller. A caller is None unless
+# OPTICS_API_TOKENS names callers, so without named callers every request owns every session, as before.
+_session_owners: Dict[str, Optional[str]] = {}
+_starting: Dict[Optional[str], int] = {}
+_owners_lock = threading.Lock()
+# Owners and the limit apply to requests to this app only. optics mcp calls the same functions in process, or behind
+# the token guard of its own HTTP app, and keeps its own sessions: one MCP client's idle sweep ends another's session.
+_REST_REQUEST: ContextVar[bool] = ContextVar("optics_rest_request", default=False)
+
+
+class _RestRequests:
+    """Marks the requests this app serves, for the owners and the limit."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        mark = _REST_REQUEST.set(True)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _REST_REQUEST.reset(mark)
+
+
+app.add_middleware(_RestRequests)
+
+
+def _max_sessions_per_caller() -> Optional[int]:
+    """How many sessions each caller may run at once, from ``OPTICS_MAX_SESSIONS_PER_CALLER``; no limit by default."""
+    raw = os.environ.get(ENV_MAX_SESSIONS, "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or int(raw) < 1:
+        raise OpticsError(Code.E0501, f"{ENV_MAX_SESSIONS} must be a whole number from 1 up, not {raw!r}")
+    return int(raw)
+
+
+def _reserve_session(caller: Optional[str], limit: Optional[int]) -> None:
+    """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why."""
+    with _owners_lock:
+        for ended in [sid for sid in _session_owners if session_manager.get_session(sid) is None]:
+            del _session_owners[ended]
+        running = sum(1 for owner in _session_owners.values() if owner == caller) + _starting.get(caller, 0)
+        require_capacity(caller, running, limit)
+        _starting[caller] = _starting.get(caller, 0) + 1
+
+
+def _settle_session(caller: Optional[str], session_id: Optional[str]) -> None:
+    """Turn the caller's reservation into the session it started, or drop it when the start failed."""
+    with _owners_lock:
+        _starting[caller] -= 1
+        if session_id:
+            _session_owners[session_id] = caller
+
+
+async def _require_caller(session_id: str) -> None:
+    if not _REST_REQUEST.get():
+        return
+    caller = current_caller()
+    shared = session_manager.shared
+    if shared is not None:
+        allowed = await asyncio.to_thread(shared.store.belongs_to, session_id, caller)
+    else:
+        allowed = _session_owners.get(session_id) == caller
+    if not allowed:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+
+
+def _caller_limit() -> int | None:
+    try:
+        return _max_sessions_per_caller()
+    except OpticsError as exc:
+        internal_logger.error("Refusing a session start: %s", exc)
+        raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from exc
+
+
 @asynccontextmanager
 async def _held(session_id: str, *, verify_driver: bool = False):
     """Keep the runtime leased until every thread this request started is finished."""
+    await _require_caller(session_id)
     manager = session_manager
     acquire = asyncio.create_task(manager.take(session_id, verify_driver=verify_driver))
     try:
@@ -670,6 +754,60 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     await session_manager.stop(session_id, wait=False)
 
 
+async def _open_runtime(parts: SessionParts, recipe: dict, slot: str | None = None) -> str:
+    return await asyncio.to_thread(
+        session_manager.create_session, parts.config, test_cases=None, modules=parts.modules,
+        elements=parts.elements, apis=parts.apis, templates=parts.templates, recipe=recipe,
+        start_slot=slot,
+    )
+
+
+async def _create_for_caller(parts: SessionParts, recipe: dict) -> str:
+    if not _REST_REQUEST.get():
+        recipe["rest_exempt"] = True
+        return await _open_runtime(parts, recipe)
+    caller, limit = current_caller(), _caller_limit()
+    shared = session_manager.shared
+    if shared is not None:
+        if caller is not None:
+            recipe["rest_caller"] = caller
+        if limit is None:
+            return await _open_runtime(parts, recipe)
+        async with _start_slot(shared.store, caller, limit) as slot:
+            return await _open_runtime(parts, recipe, slot)
+
+    _reserve_session(caller, limit)
+    session_id = None
+    try:
+        session_id = await _open_runtime(parts, recipe)
+        return session_id
+    finally:
+        _settle_session(caller, session_id)
+
+
+@asynccontextmanager
+async def _start_slot(store: SessionStore, caller: str | None, limit: int):
+    token = uuid.uuid4().hex
+
+    async def renew():
+        while True:
+            await asyncio.sleep(store.lease_s / 3)
+            if not await asyncio.to_thread(store.renew_start, token):
+                return
+
+    try:
+        await _finish_before_release(asyncio.to_thread(store.reserve_start, token, caller, limit))
+        renewal = asyncio.create_task(renew())
+        try:
+            yield token
+        finally:
+            renewal.cancel()
+            await asyncio.gather(renewal, return_exceptions=True)
+    finally:
+        with CancelScope(shield=True):
+            await asyncio.to_thread(store.release_start, token)
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
@@ -689,16 +827,8 @@ async def create_session(config: SessionConfig):
         _warn_on_start(config)
         defaults = _env_self_heal_defaults()
         parts, normalized = _session_parts(config, defaults)
-        creation = asyncio.create_task(asyncio.to_thread(
-            session_manager.create_session,
-            parts.config,
-            test_cases=None,
-            modules=parts.modules,
-            elements=parts.elements,
-            apis=parts.apis,
-            templates=parts.templates,
-            recipe={**config.model_dump(mode="json"), "self_heal_defaults": defaults},
-        ))
+        recipe = {**config.model_dump(mode="json"), "self_heal_defaults": defaults}
+        creation = asyncio.create_task(_create_for_caller(parts, recipe))
         try:
             session_id = await asyncio.shield(creation)
         except asyncio.CancelledError:
@@ -730,7 +860,7 @@ async def create_session(config: SessionConfig):
             session_id=session_id,
             driver_id=(driver_session.data or {}).get(KEY_RESULT)
         )
-    except HTTPException:
+    except (HTTPException, TransferError):
         raise
     except OpticsError as e:
         internal_logger.error(f"Failed to create session: {e}")
@@ -1375,6 +1505,7 @@ class SessionStream(Response):
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         sid = self.session_id
+        await _require_caller(sid)
         shared = session_manager.shared
         token = uuid.uuid4().hex
         response = EventSourceResponse(self.events(sid, token))
@@ -1617,12 +1748,15 @@ async def delete_session(session_id: str):
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
+    await _require_caller(session_id)
     try:
         stopped = await _finish_before_release(session_manager.stop(session_id))
     except OpticsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.to_payload(include_status=True)) from exc
     if not stopped:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    with _owners_lock:
+        _session_owners.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
 
@@ -1635,8 +1769,8 @@ def _transfer_store() -> SessionStore:
 
 def _transfer_key() -> bytes:
     key = os.environ.get(ENV_TRANSFER_KEY, "").encode()
-    if not api_token() or not key:
-        raise TransferError(403, "Cross-store transfers require OPTICS_API_TOKEN and OPTICS_SESSION_TRANSFER_KEY.")
+    if (not api_token() and current_caller() is None) or not key:
+        raise TransferError(403, "Cross-store transfers require bearer authentication and OPTICS_SESSION_TRANSFER_KEY.")
     return key
 
 
@@ -1650,6 +1784,7 @@ async def session_store_info():
 async def export_session(session_id: str, response: Response):
     """Snapshot an idle session. Its source still owns the session until migrate succeeds."""
     _transfer_key()
+    await _require_caller(session_id)
     store = _transfer_store()
     snapshot = await asyncio.to_thread(store.export, session_id)
     binding = snapshot.state.driver
@@ -1663,21 +1798,34 @@ async def export_session(session_id: str, response: Response):
     return ExportedSession(snapshot=snapshot, digest=await asyncio.to_thread(snapshot.digest))
 
 
-@app.post("/v1/sessions/{session_id}/migrate")
+@app.post("/v1/sessions/{session_id}/migrate", responses={
+    404: {"description": SESSION_NOT_FOUND},
+    409: {"description": "The session is busy or its snapshot changed"},
+})
 async def migrate_session(session_id: str, response: Response, move: MoveSession | None = None):
     """Detach within the store, or release an exported snapshot to one destination store."""
+    await _require_caller(session_id)
     key = _transfer_key() if move else b""
     release = await _finish_before_release(session_manager.detach(session_id, move, key))
     response.headers["Cache-Control"] = "no-store"
     return release or {"session_id": session_id, "status": "detached"}
 
 
-@app.post("/v1/sessions/import", response_model=SessionResponse, responses={404: {"description": SESSION_NOT_FOUND}})
+@app.post("/v1/sessions/import", response_model=SessionResponse, responses={
+    403: {"description": "The transfer could not be verified"},
+    404: {"description": SESSION_NOT_FOUND},
+    409: {"description": "The session is busy or the transfer already ended"},
+    429: {"description": "The caller has reached the destination's session limit"},
+    500: {"description": "The destination's session limit is misconfigured"},
+    502: {"description": "The driver could not be reached. Retry import."},
+})
 async def import_session(transfer: SessionTransfer, response: Response):
     """Verify the release, then use the same strict attachment as a load-balanced request."""
     store = _transfer_store()
     await asyncio.to_thread(transfer.verify, _transfer_key(), store.store_id)
-    await asyncio.to_thread(store.accept, transfer)
+    if _REST_REQUEST.get() and transfer.snapshot.recipe.get("rest_caller") != current_caller():
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    await asyncio.to_thread(store.accept, transfer, _caller_limit() if _REST_REQUEST.get() else None)
     sid = str(transfer.snapshot.session_id)
     async with _held(sid, verify_driver=True) as session:
         driver = session.driver.active_instance

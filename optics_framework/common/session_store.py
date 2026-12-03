@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.session_transfer import MoveSession, SessionSnapshot, SessionTransfer, TransferError
 
+ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS_PER_CALLER"
 ENV_SESSION_STORE = "OPTICS_SESSION_STORE"
 ENV_SESSION_LEASE_S = "OPTICS_SESSION_LEASE_S"
 DEFAULT_LEASE_S = 30.0
@@ -35,6 +36,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     lease_until REAL NOT NULL
 )
 """
+
+
+def require_capacity(caller: str | None, running: int, limit: int | None) -> None:
+    if limit is not None and running >= limit:
+        who = f"Caller '{caller}'" if caller else "This server"
+        raise TransferError(429, f"{who} already runs {running} of the {limit} sessions {ENV_MAX_SESSIONS} allows; "
+                                 "stop one with DELETE /v1/sessions/{session_id}/stop first")
 
 
 class Take(Enum):
@@ -84,6 +92,9 @@ class SessionStore:
         db.execute("INSERT OR IGNORE INTO store_identity VALUES (1, ?)", (str(uuid4()),))
         self.store_id = UUID(db.execute("SELECT id FROM store_identity WHERE singleton = 1").fetchone()[0])
         db.execute("CREATE TABLE IF NOT EXISTS departures (sid TEXT PRIMARY KEY, destination TEXT, digest TEXT, ticket TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS named_departures (sid TEXT PRIMARY KEY REFERENCES departures(sid) "
+                   "ON DELETE CASCADE, caller TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS session_starts (token TEXT PRIMARY KEY, caller TEXT, expires REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS arrivals (ticket TEXT PRIMARY KEY)")
         db.execute("CREATE TABLE IF NOT EXISTS endpoint_key (singleton INTEGER PRIMARY KEY, secret BLOB NOT NULL)")
         db.execute("INSERT OR IGNORE INTO endpoint_key VALUES (1, randomblob(32))")
@@ -143,8 +154,48 @@ class SessionStore:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
-    def add(self, session_id: str, recipe: dict[str, Any], state: dict[str, Any]) -> None:
+    def belongs_to(self, sid: str, caller: str | None) -> bool:
+        """Keep the caller of a released session for an idempotent migration retry."""
         with self._connect() as db:
+            row = db.execute(
+                "SELECT json_extract(recipe, '$.rest_caller') FROM sessions WHERE id = ? UNION ALL "
+                "SELECT n.caller FROM departures d LEFT JOIN named_departures n USING (sid) WHERE d.sid = ?",
+                (sid, sid),
+            ).fetchone()
+            return row is not None and row[0] == caller
+
+    @staticmethod
+    def _require_capacity(db: sqlite3.Connection, caller: str | None, limit: int) -> None:
+        db.execute("DELETE FROM session_starts WHERE expires < ?", (time.time(),))
+        running = db.execute(
+            "SELECT (SELECT count(*) FROM sessions WHERE json_extract(recipe, '$.rest_caller') IS ? "
+            "AND json_extract(recipe, '$.rest_exempt') IS NOT 1) + "
+            "(SELECT count(*) FROM session_starts WHERE caller IS ?)", (caller, caller),
+        ).fetchone()[0]
+        require_capacity(caller, running, limit)
+
+    def reserve_start(self, token: str, caller: str | None, limit: int) -> None:
+        with self._transaction() as db:
+            self._require_capacity(db, caller, limit)
+            db.execute("INSERT INTO session_starts VALUES (?, ?, ?)", (token, caller, time.time() + self.lease_s))
+
+    def renew_start(self, token: str) -> bool:
+        with self._transaction() as db:
+            now = time.time()
+            return db.execute("UPDATE session_starts SET expires = ? WHERE token = ? AND expires >= ?",
+                              (now + self.lease_s, token, now)).rowcount == 1
+
+    def release_start(self, token: str) -> None:
+        with self._connect() as db:
+            db.execute("DELETE FROM session_starts WHERE token = ?", (token,))
+
+    def add(self, session_id: str, recipe: dict[str, Any], state: dict[str, Any], *, start_slot: str | None = None) -> None:
+        with self._transaction() as db:
+            if start_slot is not None and not db.execute(
+                "DELETE FROM session_starts WHERE token = ? AND caller IS ? AND expires >= ?",
+                (start_slot, recipe.get("rest_caller"), time.time()),
+            ).rowcount:
+                raise TransferError(409, "The session start reservation expired. Retry the start.")
             db.execute(
                 "INSERT INTO sessions (id, recipe, state, version, owner, lease_until) VALUES (?, ?, ?, 1, NULL, 0)",
                 (session_id, json.dumps(recipe), json.dumps(state)),
@@ -319,10 +370,13 @@ class SessionStore:
                 raise TransferError(409, "Session state changed. Export it again before moving.")
             ticket = uuid4()
             db.execute("INSERT INTO departures VALUES (?, ?, ?, ?)", (sid, str(move.destination), move.digest, str(ticket)))
+            caller = snapshot.recipe.get("rest_caller")
+            if caller is not None:
+                db.execute("INSERT INTO named_departures VALUES (?, ?)", (sid, caller))
             db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
             return ticket
 
-    def accept(self, transfer: SessionTransfer) -> None:
+    def accept(self, transfer: SessionTransfer, limit: int | None = None) -> None:
         """Install a verified transfer exactly once, even if two destination workers import it."""
         snapshot = transfer.snapshot
         sid, ticket = str(snapshot.session_id), str(transfer.release.transfer_id)
@@ -332,6 +386,13 @@ class SessionStore:
                 return
             if current or db.execute("SELECT 1 FROM arrivals WHERE ticket = ?", (ticket,)).fetchone():
                 raise TransferError(409, "Session ID is in use or this transfer has already ended.")
+            caller = snapshot.recipe.get("rest_caller")
+            departure = db.execute("SELECT n.caller FROM departures d LEFT JOIN named_departures n USING (sid) WHERE d.sid = ?",
+                                   (sid,)).fetchone()
+            if departure and departure[0] != caller:
+                raise TransferError(409, "Session ID belongs to a different caller.")
+            if limit is not None:
+                self._require_capacity(db, caller, limit)
             state = snapshot.state.model_copy(update={"incarnation": ticket}).model_dump(mode="json")
             db.execute("INSERT INTO arrivals VALUES (?)", (ticket,))
             db.execute("DELETE FROM departures WHERE sid = ?", (sid,))

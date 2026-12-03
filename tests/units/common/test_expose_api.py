@@ -324,6 +324,7 @@ def test_handoff_requires_the_backend_to_confirm_its_original_device(monkeypatch
 async def test_cancelling_start_during_storage_leaves_no_orphan(monkeypatch, tmp_path):
     monkeypatch.delenv("OPTICS_API_TOKEN", raising=False)
     monkeypatch.setenv("OPTICS_SESSION_STORE", str(tmp_path / "sessions.db"))
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS_PER_CALLER", "1")
     storing, finish = threading.Event(), threading.Event()
     created = []
     async with expose_api.app.router.lifespan_context(expose_api.app), httpx.AsyncClient(
@@ -332,12 +333,12 @@ async def test_cancelling_start_during_storage_leaves_no_orphan(monkeypatch, tmp
         store = expose_api.session_manager.shared.store
         add = store.add
 
-        def delayed_add(sid, recipe, state):
+        def delayed_add(sid, recipe, state, **kwargs):
             created.append(sid)
             storing.set()
             if not finish.wait(10):
                 raise TimeoutError("insertion was never released")
-            add(sid, recipe, state)
+            add(sid, recipe, state, **kwargs)
 
         monkeypatch.setattr(store, "add", delayed_add)
         config = {"driver_sources": [{"appium": {"capabilities": {"platformName": "Android"}}}]}

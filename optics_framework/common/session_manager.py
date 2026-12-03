@@ -331,7 +331,8 @@ class SessionManager(SessionHandler):
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
                        error_definitions: Optional[ErrorDefinitions] = None,
-                       recipe: Optional[dict[str, Any]] = None) -> str:
+                       recipe: Optional[dict[str, Any]] = None,
+                       start_slot: str | None = None) -> str:
         """Creates a new session with a unique ID; with a store, ``recipe`` is the request that other servers rebuild it from."""
         session_id = str(uuid.uuid4())
         session = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
@@ -339,7 +340,7 @@ class SessionManager(SessionHandler):
         if self.shared is not None and recipe is not None:
             try:
                 state = _state(session, self.server_id, self.shared.store)
-                self.shared.store.add(session_id, recipe, state)
+                self.shared.store.add(session_id, recipe, state, start_slot=start_slot)
             except BaseException:
                 self._close_runtime(session_id, detach=False)
                 raise
