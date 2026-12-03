@@ -793,7 +793,7 @@ class BaseRunner:
 
     def _exit_duplicate_test_case(self, name: str, first: str, second: str) -> NoReturn:
         """One of the two would silently not run, and which one depends on the order the files are read in."""
-        first, second = sorted(os.path.relpath(path, self.folder_path) for path in (first, second))
+        first, second = sorted(Path(os.path.relpath(path, self.folder_path)).as_posix() for path in (first, second))
         error = OpticsError(Code.E0503, message=(
             f"Test case '{name}' is defined in {first} and {second}.\n"
             "Rename one, or move its steps into the other."
