@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.flow_control import raw_params
-from optics_framework.common import test_context
+from optics_framework.common import test_context, trajectory
 from optics_framework.common.agent_core import Focus
 from optics_framework.common.error import Code
 from optics_framework.common.models import ElementData
@@ -32,6 +32,7 @@ def _controller(keyword_map):
     ctrl._action_keyword = None
     ctrl.recorded = []
     ctrl.saved = True
+    ctrl.trace = trajectory.Builder()
     ctrl._focus = Focus()
     ctrl._elements_loaded = True
     ctrl.session = SimpleNamespace(elements=ElementData())

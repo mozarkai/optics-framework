@@ -10,6 +10,7 @@ The full-screen terminal UI lives in :mod:`optics_framework.helper.live_tui`.
 """
 
 import os
+from pathlib import Path
 import re
 import csv
 import sys
@@ -30,7 +31,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, trajectory, utils
 from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, resolve_config_file
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.agent_core import (
@@ -371,6 +372,8 @@ class LiveController:
         self._elements_loaded = False
         self.recorded: List[Tuple[str, List[str]]] = []
         self.saved = True  # nothing recorded yet -> considered "saved"
+        # Every keyword and instruction of the session, passed or failed, for /export; nothing is written until then.
+        self.trace = trajectory.Builder()
         # The single enabled driver name (e.g. "appium", "selenium", "playwright"),
         # used to drive UI labels and gate device-discovery features.
         self.driver_type: str = self._enabled_driver_name()
@@ -586,7 +589,9 @@ class LiveController:
         secret = self._typed_secret(func_name, typing)
         if secret:
             mask_typed_secret(secret)
-        result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
+        with trajectory.collecting_heals() as heals:
+            result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
+        self._trace_typed(raw, func_name, params, result, heals, start)
         if result.status is ActionStatus.PASS:
             self.recorded.append((func_name, self._redact_typed_secret(method, func_name, params, typing, secret)))
             self.saved = False
@@ -1307,6 +1312,7 @@ class LiveController:
                 should_abort=should_abort,
             )
         except Exception as exc:  # noqa: BLE001 - never crash the controller
+            self._trace_instruction(instruction, start, [], f"failed: {type(exc).__name__}: {exc}")
             return NLSummary(
                 instruction, NLRunStatus.FAIL, 0, time.time() - start, f"{type(exc).__name__}: {exc}"
             )
@@ -1314,6 +1320,7 @@ class LiveController:
             self._action_keyword.ai_self_heal_enabled = heal
             self._focus = Focus()
 
+        self._trace_instruction(instruction, start, result.steps, f"{result.status}: {result.message or ''}".strip(": "))
         if result.status in ("done", "done_unverified"):
             self._commit(result)
 
@@ -1341,6 +1348,47 @@ class LiveController:
         if steps:
             self.recorded.extend(steps)
             self.saved = False
+
+    # -- Trajectory export --------------------------------------------------------
+
+    def _trace_typed(
+        self, raw: str, keyword: str, params: List[str], result: ActionResult, heals: List[dict], start: float,
+    ) -> None:
+        """A typed keyword as the person's request, then Optics running it: no model chose it."""
+        ok = result.status is ActionStatus.PASS
+        lines = ["ok" if ok else "FAIL"]
+        if result.strategy:
+            lines[0] += f" ({result.strategy})"
+        if not ok and result.message:
+            lines.append(f"error: {result.message}")
+        if ok and result.value is not None:
+            lines.append(f"result: {result.value}")
+        self.trace.user(raw, start)
+        self.trace.agent(raw, [(keyword, {"params": params})], "\n".join(lines), time.time(), deterministic=True, heals=heals)
+
+    def _trace_instruction(self, instruction: str, start: float, steps: List[AgentStep], outcome: str) -> None:
+        """An instruction, each step its agent ran with the thought before it, then how the run ended."""
+        self.trace.user(instruction, start)
+        for step in steps:
+            if step.ran is not None:
+                trajectory.add_step(self.trace, step.ran, reasoning=step.thought)
+        self.trace.agent(outcome or "ended", [], outcome or "ended", time.time())
+
+    def _secret_values(self) -> set[str]:
+        """The secret values this session holds: its secret elements' and those marked secret in the project."""
+        elements = self._session_elements()
+        named = {value for name in self._secret_names for value in elements.elements.get(name, ())}
+        return named | set(elements.secrets)
+
+    def export(self, folder: str = "") -> str:
+        """Write the session so far as ``trajectory.json`` (ATIF), by default in ``traces/session_<time>/``."""
+        if not self.trace.steps:
+            raise OpticsError(Code.E0501, message="Nothing to export yet: run a keyword or an instruction first.")
+        default = os.path.join(self.folder_path, "traces", f"session_{self._session_stamp}")
+        target = os.path.abspath(os.path.join(self.folder_path, folder) if folder else default)
+        root = self.folder_path if Path(target).is_relative_to(self.folder_path) else target
+        document = self.trace.document(self.session_id, "live", secrets=self._secret_values())
+        return str(trajectory.write(document, target, root))
 
     def _elements_to_save(self, present: set[str], only: set[str] | None = None) -> Iterator[tuple[str, str]]:
         """Session element rows not in ``present`` (and in ``only`` when given), with secrets redacted."""
