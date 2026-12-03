@@ -2,11 +2,13 @@
 
 W3C servers write ``{"value": {"error": ...}}``. JSON Wire hubs, BrowserStack's among them, write a numeric ``status`` and
 the ``sessionId`` the reply is for, and no ``error``. Whatever the form and the keyword:
-- a reply for a session the hub no longer has errors the step, so the run reports a lost device;
+- a reply for a session the hub no longer has errors the step, whichever of its commands meets it, so the run reports
+  a lost device;
 - any other failed reply fails the step; no failed reply passes one.
 """
 import itertools
 import json
+import math
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -21,7 +23,6 @@ pytestmark = pytest.mark.black_box
 PAGE = ('<hierarchy rotation="0"><android.widget.EditText class="android.widget.EditText" text="Search Wikipedia" '
         'content-desc="" resource-id="in.app:id/search" bounds="[0,0][200,80]"/></hierarchy>')
 
-# The first command of each keyword is answered with the reply under test.
 STEPS = {
     "tap": "Press By Coordinates,5,5",
     "swipe": "Swipe,100,100,up,50",
@@ -63,11 +64,26 @@ SESSION_KEPT = {
 }
 
 
-def _hub(reply):
-    """A hub that answers every command of its first session with ``reply`` (an HTTP status and a body), and the
-    commands of a session started after it as a live session does. ``Hub.sessions`` counts the sessions started."""
+_ELEMENT = {"element-6066-11e4-a52e-4f735466cecf": "e1"}
+_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAAFElEQVR4nGP8//8/AwwwwVlU5wAANIUDDTHR7/kAAAAASUVORK5CYII="
+
+
+def _live(path):
+    """What a live session answers to ``path``: one text field, the PAGE's, on a 1080 x 2340 screen."""
+    answers = {"/window/rect": {"x": 0, "y": 0, "width": 1080, "height": 2340}, "/source": PAGE, "/screenshot": _PNG,
+               "/element": _ELEMENT, "/elements": [_ELEMENT], "/rect": {"x": 0, "y": 0, "width": 200, "height": 80},
+               "/text": "Search Wikipedia", "/attribute/text": "Search Wikipedia",
+               "/attribute/className": "android.widget.EditText", "/attribute/editable": "true"}
+    return next((value for end, value in answers.items() if path.endswith(end)), None)
+
+
+def _hub(reply, live_for=0):
+    """A hub whose first session answers ``live_for`` commands as a live session does and every later one with
+    ``reply`` (an HTTP status and a body); a session started after it stays live. ``Hub.sessions`` counts the sessions
+    started, and ``Hub.commands`` lists the first session's commands."""
     class Hub(BaseHTTPRequestHandler):
         sessions = 0
+        commands = []
 
         def _answer(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -77,13 +93,10 @@ def _hub(reply):
             elif self.command == "DELETE":
                 status, body = 200, {"value": None}
             elif self.path.startswith("/session/s1/"):
-                status, body = reply
-            elif self.path.endswith("/window/rect"):
-                status, body = 200, {"value": {"x": 0, "y": 0, "width": 1080, "height": 2340}}
-            elif self.path.endswith("/source"):
-                status, body = 200, {"value": PAGE}
+                Hub.commands.append(f"{self.command} {self.path.removeprefix('/session/s1')}")
+                status, body = (200, {"value": _live(self.path)}) if len(Hub.commands) <= live_for else reply
             else:
-                status, body = 200, {"value": None}
+                status, body = 200, {"value": _live(self.path)}
             payload = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -100,17 +113,19 @@ def _hub(reply):
 
 @pytest.fixture
 def step_on_hub(tmp_path, monkeypatch):
-    """Runs ``step`` on PH1 behind a ``_hub`` that answers with ``reply``; gives back whether the run passed, the status
-    of its test case and how many sessions the hub started."""
+    """Runs ``step`` on PH1 behind a ``_hub(reply, live_for)``; gives back whether the run passed, the status of its
+    test case, how many sessions the hub started and the commands of the first session. With ``captures`` off the run
+    takes no screenshot or page source around the step, so the commands are the step's and the end-of-run read."""
     monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
     # A screenshot that failed is tried again after a pause, for hubs that send a cut payload; no pause is needed here.
     monkeypatch.setattr(utils, "BASE64_SCREENSHOT_RETRY_BACKOFF_S", 0)
 
-    def run(step, reply):
-        hub = _hub(reply)
+    def run(step, reply, live_for=0, captures=True):
+        hub = _hub(reply, live_for)
         server = ThreadingHTTPServer(("127.0.0.1", 0), hub)
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         (tmp_path / "config.yaml").write_text(
+            f"save_captures: {str(captures).lower()}\n"
             "elements_sources:\n  - appium_find_element: {enabled: true}\n  - appium_page_source: {enabled: true}\n"
             "  - appium_screenshot: {enabled: true}\ndevices:\n  PH1:\n    driver_sources:\n"
             f"      - appium: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
@@ -122,7 +137,7 @@ def step_on_hub(tmp_path, monkeypatch):
         finally:
             server.shutdown()
         case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase")
-        return passed, case.get("status"), hub.sessions
+        return passed, case.get("status"), hub.sessions, hub.commands
     return run
 
 
@@ -131,17 +146,37 @@ def _rows(replies, steps=STEPS):
             for step, reply in itertools.product(steps, replies)]
 
 
+# Reads a keyword goes on without whatever the error, so a session dropped there passes the step and errors the next.
+# Get Screen Elements keeps its boxes unscaled when the window size read fails (`utils._window_size_from_source`); utils
+# sits below `session_liveness` in the layer order, so it cannot tell a dropped session from a read the server refused.
+SURVIVES_A_DROP = {STEPS["screen elements"]: {"GET /window/rect"}}
+
+
+# The hub drops the session at the run's first command, for most keywords the screenshot taken before the step.
 @pytest.mark.parametrize(("step", "reply"), _rows(SESSION_GONE))
 def test_a_step_on_a_session_the_hub_no_longer_has_errors_as_a_lost_device(step_on_hub, step, reply):
-    assert step_on_hub(step, reply) == (False, "ERROR", 1)
+    assert step_on_hub(step, reply)[:3] == (False, "ERROR", 1)
+
+
+@pytest.mark.parametrize(("step", "reply"), _rows(SESSION_GONE))
+def test_a_step_errors_as_a_lost_device_whichever_of_its_commands_the_hub_drops_the_session_at(
+        step_on_hub, step, reply):
+    *live, commands = step_on_hub(step, reply, live_for=math.inf, captures=False)
+    assert live == [True, "PASS", 1], "the step passes on a live session"
+    # The last command is the page source the run reads once its test cases are done, to look for known errors.
+    outcomes = {(n + 1, command): step_on_hub(step, reply, live_for=n, captures=False)[:3]
+                for n, command in enumerate(commands[:-1])}
+    survives = SURVIVES_A_DROP.get(step, set())
+    assert outcomes == {(n, command): (True, "PASS", 1) if command in survives else (False, "ERROR", 1)
+                        for n, command in outcomes}
 
 
 @pytest.mark.parametrize("reply", SESSION_GONE.values(), ids=SESSION_GONE)
 def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hub, reply):
-    assert step_on_hub("Launch App", reply) == (True, "PASS", 2)
+    assert step_on_hub("Launch App", reply)[:3] == (True, "PASS", 2)
 
 
 # A swipe that the server refuses passes today, as the keyword says it does whether or not anything moved.
 @pytest.mark.parametrize(("step", "reply"), _rows(SESSION_KEPT, {k: v for k, v in STEPS.items() if "swipe" not in k}))
 def test_a_step_the_hub_fails_for_a_session_it_still_has_fails(step_on_hub, step, reply):
-    assert step_on_hub(step, reply) == (False, "FAIL", 1)
+    assert step_on_hub(step, reply)[:3] == (False, "FAIL", 1)
