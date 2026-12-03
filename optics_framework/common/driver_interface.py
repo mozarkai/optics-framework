@@ -4,10 +4,16 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import Any, NoReturn, Optional
+from typing import Any, NamedTuple, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+
+
+class StepObservation(NamedTuple):
+    source_kind: str
+    source: str | None
+    pending_requests: dict[str, int] | None = None
 
 
 @functools.cache
@@ -350,6 +356,13 @@ class DriverInterface(ABC):
 
     def keep_alive(self) -> None:
         """Send the session's server one cheap command, so it does not end a session that waits for its turn."""
+
+    def enable_repeat_observation(self) -> None:
+        """Start collecting optional browser signals before the first repeat step."""
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        """Look at a running session without starting it or waiting for its screen to settle."""
+        return None
 
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         """Hands the driver a reader of the session's screen rows, or None when nothing reads the screen."""

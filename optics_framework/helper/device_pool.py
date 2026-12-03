@@ -27,6 +27,7 @@ from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_pl
 from optics_framework.common.logging_config import console_logs_to_stderr
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
+from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import BaseRunner, RunnerArgs, ignore_stops, stops
@@ -95,10 +96,13 @@ class _Pool:
     def __init__(self, project: _Project, split: bool):
         self.project, self.split = project, split
         self.output_dir = Path(project.config.execution_output_path or Path(project.folder_path) / "execution_output")
+        self.trace = RepeatTrace(self.output_dir) if project.repeat > 1 else None
         self.plan = run_plan(project.execution_queue)
         tests = [case.name for case in self.plan if case.kind == CaseKind.TEST.value]
         # Shared when the devices split the suite; each device's own, in file order, when each runs it all.
-        self.queue: deque[str] = deque(_longest_first(tests, _times(self.output_dir / "junit_output.xml")) if split else ())
+        if split and self.trace is None:
+            tests = _longest_first(tests, _times(self.output_dir / "junit_output.xml"))
+        self.queue: deque[str] = deque(tests if split else ())
         self.own = {device: deque(tests) for device in ([] if split else project.devices)}
         self.report = JUnitEventHandler(self.output_dir / "junit_output.xml", suite_name=suite_name(project.config), per_device=True)
         self.view = _view(project.output, [case.name for case in self.plan if case.kind not in _WRAPPED], project.devices)
@@ -145,14 +149,19 @@ class _Pool:
                         self.notes[name].append(phone)
                 self._leftovers()
                 self.report.close()
+                if self.trace is not None:
+                    self.trace.publish(self.report.testsuites)
                 elapsed = time.monotonic() - started
                 page = write_report(PoolRun(
                     project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
                     split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
-                    output_dir=self.output_dir))
+                    output_dir=self.output_dir, repeat=self.project.repeat,
+                    case_order=tuple(case.name for case in self.plan) if self.trace is not None else ()))
                 self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
             finally:
                 self.loop.close()
+                if self.trace is not None:
+                    self.trace.close()
         if self.stopping:
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
@@ -210,8 +219,9 @@ class _Pool:
         stop_read, stop_write = context.Pipe(duplex=False)
         entry = project.entries[name]
         leased = project.config.devices[entry].lease is not None
+        trace_target = self.trace.target() if self.trace is not None else None
         assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split,
-                                entry, capabilities, leased=leased)
+                                entry, capabilities, leased=leased, repeat=project.repeat, trace=trace_target)
         process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
         process.start()
         theirs.close()
@@ -538,6 +548,8 @@ def run_pool(
     output: Optional[OutputMode] = None,
     use_printer: bool = True,
     runner: str = "test_runner",
+    *,
+    repeat: int = 1,
 ) -> bool:
     """Run the project on each device of its devices block that ``on`` names, at once; True when nothing failed.
 
@@ -545,8 +557,9 @@ def run_pool(
     ``execution_output/junit_output.xml`` holds one test suite for each device."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer, output=output, include=include, exclude=exclude,
+        repeat=repeat,
     )
-    return _Pool(_Project(args, on), split).run()
+    return _Pool(_Project(args, on), split or repeat > 1).run()
 
 
 def pool_main(
@@ -557,13 +570,15 @@ def pool_main(
     exclude: Optional[list[str]] = None,
     output: Optional[OutputMode] = None,
     runner: str = "test_runner",
+    *,
+    repeat: int = 1,
 ) -> None:
     """Entry point for ``optics execute --on``."""
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
     try:
-        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner)
+        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner, repeat=repeat)
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped, its report written: one more stop would only cut its exit short, on Windows
         # with 0xC000013A.

@@ -217,6 +217,9 @@ class Runner:
 
 async def queue_event(event: Event, event_manager) -> None:
     """Queue an event for async processing."""
+    recorder = test_context.repeat_recorder.get()
+    if recorder is not None:
+        recorder.event(event)
     internal_logger.debug(f"Queueing event: {event.model_dump()}")
     await event_manager.publish_event(event)
 
@@ -227,6 +230,9 @@ _STOPS = (KeyboardInterrupt, SystemExit)
 
 def queue_event_sync(event: Event, event_manager) -> None:
     """Queue an event synchronously for pytest."""
+    recorder = test_context.repeat_recorder.get()
+    if recorder is not None:
+        recorder.event(event)
     event = redact_event(event)
     internal_logger.debug(f"Queueing event (sync): {event.model_dump()}")
     for _, subscriber in event_manager.subscribers.items():
@@ -542,7 +548,7 @@ class TestRunner(Runner):
             code=code,
             parent_id=parent_id,
             extra={
-                **({"session_id": self.session_id, "kind": node.kind.value} if isinstance(node, TestCaseNode)
+                **({"session_id": self.session_id, "kind": node.kind.value, **node.repeat_attributes()} if isinstance(node, TestCaseNode)
                    else self._step_extra(self.session_id)),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
@@ -971,6 +977,8 @@ class TestRunner(Runner):
             )
             return test_case_result
 
+        if current.logical_case is not None and current.kind is CaseKind.TEST:
+            test_context.current_test_case.set(current.logical_case)
         current.id = testcase_id
         test_case_result = TestCaseResult(
             id=testcase_id,
@@ -1416,13 +1424,18 @@ class PytestRunner(Runner):
         result = TestCaseResult(
             id=testcase_id, name=test_case, elapsed="0.00s", status="NOT_RUN"
         )
+        if test_context.repeat_recorder.get() is not None:
+            self.result_printer.test_state[test_case] = result
         node = next((case for case in self._iter_test_cases() if case.name == test_case), None)
         kind = node.kind if node else CaseKind.TEST
+        repeat = node.repeat_attributes() if node else {}
+        if repeat and kind is CaseKind.TEST:
+            test_context.current_test_case.set(repeat["logical_case"])
         skip = None if dry_run else self._guard.reason(kind)
         if skip is not None:
-            self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.NOT_RUN, skip)
+            self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.NOT_RUN, skip, repeat=repeat)
             pytest.skip(skip)
-        self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.RUNNING)
+        self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.RUNNING, repeat=repeat)
         self._clear_failure()
         passed = stopped = False
         try:
@@ -1436,10 +1449,10 @@ class PytestRunner(Runner):
             raise
         finally:
             if not stopped:
-                self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, start_time)
+                self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat)
         return result
 
-    def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time):
+    def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat):
         if not dry_run:
             self._guard.record(kind, passed, self._last_failure_reason)
         # A project with no devices block keeps the files that this runner gave it: none.
@@ -1447,7 +1460,7 @@ class PytestRunner(Runner):
             self._capture_failure_artifacts(test_case)
         status = EventStatus.PASS if passed else EventStatus.FAIL
         self._queue_test_case_event(
-            testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code
+            testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code, repeat=repeat,
         )
         if self.popup_run.stop:
             self._guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
@@ -1465,7 +1478,7 @@ class PytestRunner(Runner):
             module = module.next
         return True
 
-    def _queue_test_case_event(self, testcase_id, name, kind, status, message=None, code=None):
+    def _queue_test_case_event(self, testcase_id, name, kind, status, message=None, code=None, *, repeat=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.TEST_CASE,
@@ -1474,7 +1487,8 @@ class PytestRunner(Runner):
                 status=status,
                 message=message or "",
                 code=code,
-                extra={"session_id": self.session.session_id, "kind": kind.value, **self._failure_extra(status, message)},
+                extra={"session_id": self.session.session_id, "kind": kind.value, **(repeat or {}),
+                       **self._failure_extra(status, message)},
             ),
             self.event_manager
         )
@@ -1490,7 +1504,8 @@ class PytestRunner(Runner):
             raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
         test_cases = [node.name for node in self._iter_test_cases()]
         result = self._run_pytest(test_cases, dry_run=False)
-        if not result:
+        reported_failure = any(case.status != "PASS" for case in self.result_printer.test_state.values())
+        if not result and not reported_failure:
             raise RuntimeError("Pytest execution failed")
 
     async def dry_run_all(self) -> None:
