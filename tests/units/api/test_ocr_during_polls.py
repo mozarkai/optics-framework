@@ -86,6 +86,18 @@ def test_text_only_ocr_sees_is_pressed_without_waiting_out_the_lookup(web, busy)
     assert web.clock.now < ocr_probe.HEAD_START_S + 1
 
 
+def test_whole_word_in_an_ocr_line_is_pressed_before_the_web_lookup_times_out(web):
+    label = Node("Save 20%", (60, 80), ocr=True)
+    phone, action = web.build(label)
+
+    action.press_element("Save")
+
+    [(x, y)] = phone.taps
+    assert 55 <= x <= 65
+    assert y == 80
+    assert web.clock.now < ocr_probe.HEAD_START_S + 1
+
+
 @pytest.mark.parametrize("late_button", [False, True], ids=["OCR fallback", "late web button"])
 def test_partial_word_ocr_match_waits_for_the_web_lookup(web, monkeypatch, late_button):
     banner = Node("Payment history", (60, 30), ocr=True)
@@ -101,10 +113,10 @@ def test_partial_word_ocr_match_waits_for_the_web_lookup(web, monkeypatch, late_
 
     action.press_element("Pay")
 
-    [(x, y)] = phone.taps
     if late_button:
-        assert (x, y) == PAY
+        assert phone.taps == [PAY]
     else:
+        [(_, y)] = phone.taps
         assert y == banner.at[1]
         assert web.clock.now >= TIMEOUT_S
 
