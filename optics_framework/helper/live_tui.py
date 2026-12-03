@@ -1,62 +1,43 @@
 """Full-screen interactive terminal UI for ``optics live``.
 
-Built on ``prompt_toolkit``'s full-screen :class:`Application` (alternate screen
+Built on Textual's full-screen :class:`~textual.app.App` (alternate screen
 buffer, redrawn in place) — like Claude Code, vim or lazygit, not a scrolling REPL.
 A persistent input box and status bar are pinned at the bottom; executed actions
 accumulate in a scrollable history pane above that auto-scrolls to the newest entry.
 """
 
+from __future__ import annotations
+
 import asyncio
-import functools
 import os
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-from prompt_toolkit.application import Application, get_app
-from prompt_toolkit.buffer import Buffer
-from prompt_toolkit.completion import Completer, Completion
-from prompt_toolkit.data_structures import Point
-from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import StyleAndTextTuples
-from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.layout import Layout
-from prompt_toolkit.layout.containers import (
-    ConditionalContainer,
-    Float,
-    FloatContainer,
-    HSplit,
-    Window,
-    WindowAlign,
-)
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
-from prompt_toolkit.layout.dimension import Dimension
-from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.layout.processors import AfterInput
-from prompt_toolkit.styles import Style
-from prompt_toolkit.utils import get_cwidth
-from prompt_toolkit.widgets import Frame
+from rich.text import Text
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.events import Key
+from textual.screen import ModalScreen
+from textual.suggester import Suggester
+from textual.widgets import Input, Label, OptionList, Static
+from textual.widgets.option_list import Option
 
 from optics_framework.helper.live import (
-    LiveController, ActionResult, NLStep, NLSummary,
-    ActionStatus, NLRunStatus, NLStepKind, SaveConflictError,
+    ActionResult,
+    ActionStatus,
+    LiveController,
+    NLRunStatus,
+    NLStep,
+    NLStepKind,
+    NLSummary,
+    SaveConflictError,
 )
 
 
 _STATUS_HINT = "/help · /quit · Tab complete · Ctrl-K keywords · Ctrl-N AI mode"
-
-# Style class for secondary / muted text, reused across history and overlays.
-_META = "class:meta"
-
-# Style class for in-progress / AI-mode indicators, reused across history and overlays.
-_RUNNING = "class:running"
-
-# Popup body bounds; the terminal is the real bound, these only cap it.
-_POPUP_MAX_ROWS = 30
-_POPUP_MAX_COLS = 72
-# Rows/columns the surrounding Frame's border takes off the popup body.
-_FRAME_BORDER = 2
+_BUSY_MESSAGE = "Busy — wait for the current action to finish."
 
 _HELP_TEXT = """\
 Optics Live — command reference
@@ -102,228 +83,502 @@ Keys
 Press Esc to close this help.
 """
 
-_STYLE = Style.from_dict(
-    {
-        "pass": "#00cc66",
-        "fail": "#ff5555",
-        "running": "#ffcc00",
-        "warn": "#ffaa00",
-        "info": "#55ccff",
-        "cmd": "bold",
-        "ghost": "#777777 italic",
-        "meta": "#999999",
-        "sep": "#444444",
-        "status": "#888888",
-        "status.rec": "fg:#ff5555 bold",
-        "status.device": "fg:#cccccc bold",
-        "status.sep": "fg:#444444",
-        "overlay.title": "bold",
-        "overlay.sel": "reverse",
-        "frame.border": "#5588cc",
-    }
-)
-
-
-def _wrap_to_width(text: str, width: int) -> list[str]:
-    """Split ``text`` into the display rows it occupies, measured in terminal
-    cells (wide characters count double) so the count matches what is drawn."""
-    rows: list[str] = []
-    for line in text.split("\n"):
-        if get_cwidth(line) <= width or not line.strip():
-            rows.append(line)
-            continue
-        indent = " " * (len(line) - len(line.lstrip()))
-        rows.extend(_wrap_line(line.strip(), width, indent))
-    return rows
-
-
-def _wrap_line(text: str, width: int, indent: str) -> list[str]:
-    """Greedily fill rows of at most ``width`` cells, each starting with ``indent``."""
-    indent_width = get_cwidth(indent)
-    rows: list[str] = []
-    current = ""
-    current_width = indent_width
-    for char in text:
-        char_width = get_cwidth(char)
-        if current and current_width + char_width > width:
-            rows.append(indent + current)
-            current = ""
-            current_width = indent_width
-        current += char
-        current_width += char_width
-    if current:
-        rows.append(indent + current)
-    return rows
-
-
-def _clamp(value: int, maximum: int) -> int:
-    """Clamp ``value`` to ``[0, maximum]`` — scroll offsets never go negative."""
-    return max(0, min(value, maximum))
+_STATUS_ICONS: Dict[str, Tuple[str, str]] = {
+    "PASS": ("#00cc66", "✓"),
+    "FAIL": ("#ff5555", "✗"),
+    "WARN": ("#ffaa00", "!"),
+    "RUNNING": ("#ffcc00", "⋯"),
+    "INFO": ("#55ccff", "•"),
+}
 
 
 @dataclass(frozen=True)
-class _PopupLayout:
-    """The wrapped popup text plus the viewport arithmetic that scrolls it.
+class CompletionCandidate:
+    """Single completion suggestion for keyword or ``${element}`` input."""
 
-    ``visible`` is the number of content rows shown per page — the whole text
-    when it fits, otherwise one row is reserved so the scroll indicator stays
-    visible. ``max_scroll`` is the furthest the scroll offset can go (0 when
-    nothing is cut off).
-    """
-
-    lines: list[str]
-    visible: int
-    max_scroll: int
+    insert_text: str
+    replace_start: int
+    display: str
+    meta: str = ""
 
 
-class LiveCompleter(Completer):
+class LiveCompleter:
     """Completes keyword names (first token) and element names (inside ``${...}``)."""
 
-    def __init__(self, controller: LiveController, is_nl_mode: Optional[Callable[[], bool]] = None):
+    def __init__(
+        self,
+        controller: LiveController,
+        is_nl_mode: Optional[Callable[[], bool]] = None,
+    ) -> None:
         self.controller = controller
         self.is_nl_mode = is_nl_mode
 
-    def _element_completions(self, prefix: str) -> Iterable[Completion]:
+    def _element_completions(self, prefix: str, replace_start: int) -> List[CompletionCandidate]:
         """Element names matching ``prefix`` (cursor sits inside an unclosed ``${...}``)."""
+        out: List[CompletionCandidate] = []
+        lowered = prefix.lower()
         for name in self.controller.element_names():
-            if name.lower().startswith(prefix.lower()):
+            if name.lower().startswith(lowered):
                 locator = self.controller.element_first_locator(name) or ""
-                yield Completion(
-                    name + "}",
-                    start_position=-len(prefix),
-                    display=name,
-                    display_meta=(locator[:60] if locator else ""),
+                out.append(
+                    CompletionCandidate(
+                        insert_text=name + "}",
+                        replace_start=replace_start,
+                        display=name,
+                        meta=locator[:60] if locator else "",
+                    )
                 )
+        return out
 
-    def _keyword_completions(self, before: str) -> Iterable[Completion]:
+    def _keyword_completions(self, before: str) -> List[CompletionCandidate]:
         """Keyword names — only while typing the first token, never after a slash command."""
         if before.startswith("/"):
-            return
+            return []
         parts = before.split()
         typing_first = len(parts) == 0 or (len(parts) == 1 and not before.endswith(" "))
         if not typing_first:
-            return
+            return []
         word = parts[0] if parts else ""
+        replace_start = len(before) - len(word)
+        lowered = word.lower()
+        out: List[CompletionCandidate] = []
         for keyword in self.controller.keyword_names():
-            if keyword.startswith(word.lower()):
+            if keyword.startswith(lowered):
                 signature = self.controller.keyword_signature(keyword) or ""
-                yield Completion(
-                    keyword,
-                    start_position=-len(word),
-                    display=keyword,
-                    display_meta=signature,
+                out.append(
+                    CompletionCandidate(
+                        insert_text=keyword,
+                        replace_start=replace_start,
+                        display=keyword,
+                        meta=signature,
+                    )
                 )
+        return out
 
-    def get_completions(self, document: Document, complete_event) -> Iterable[Completion]:
-        # In natural-language mode the input is English prose; keyword/${} completion
-        # would only get in the way, so suppress it entirely.
+    def get_completions(self, before_cursor: str) -> List[CompletionCandidate]:
+        """Return matching completion candidates for ``before_cursor``."""
         if self.is_nl_mode is not None and self.is_nl_mode():
+            return []
+        marker = before_cursor.rfind("${")
+        if marker != -1 and "}" not in before_cursor[marker:]:
+            return self._element_completions(before_cursor[marker + 2:], marker + 2)
+        return self._keyword_completions(before_cursor)
+
+
+class _SignatureSuggester(Suggester):
+    """Provides inline parameter signature ghost hints after a recognized keyword."""
+
+    def __init__(self, ghost_fn: Callable[[str], str]) -> None:
+        super().__init__(use_cache=False, case_sensitive=True)
+        self._ghost_fn = ghost_fn
+
+    async def get_suggestion(self, value: str) -> Optional[str]:
+        hint = self._ghost_fn(value)
+        return (value + hint) if hint else None
+
+
+class _CommandInput(Input):
+    """Single-line prompt input that keeps focus pinned and routes navigation keys."""
+
+    def __init__(self, tui: LiveTUI, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._tui = tui
+
+    def action_cursor_right(self) -> None:
+        # Never accept the ghost signature hint into input.value via Right arrow.
+        if self.cursor_position >= len(self.value):
             return
-        before = document.text_before_cursor
-        marker = before.rfind("${")
-        if marker != -1 and "}" not in before[marker:]:
-            yield from self._element_completions(before[marker + 2:])
+        super().action_cursor_right()
+
+    def on_key(self, event: Key) -> None:
+        if event.key == "right" and self.cursor_position >= len(self.value):
+            event.prevent_default()
+            event.stop()
             return
-        yield from self._keyword_completions(before)
+        if event.key == "tab":
+            event.prevent_default()
+            event.stop()
+            self._tui._on_tab()
+        elif event.key == "shift+tab":
+            event.prevent_default()
+            event.stop()
+            self._tui._on_shift_tab()
+        elif event.key == "up":
+            event.prevent_default()
+            event.stop()
+            self._tui._recall_history(backward=True)
+        elif event.key == "down":
+            event.prevent_default()
+            event.stop()
+            self._tui._recall_history(backward=False)
+        elif event.key == "escape":
+            event.prevent_default()
+            event.stop()
+            self._tui._hide_completions()
+        elif event.key == "enter" and self._tui._accept_completion():
+            event.prevent_default()
+            event.stop()
 
 
-class LiveTUI:
-    """Wires the controller to a full-screen prompt_toolkit application."""
+class _SelectionModal(ModalScreen[Optional[str]]):
+    """Navigable list dialog for keyword browsing and device switching."""
 
-    def __init__(self, controller: LiveController):
+    BINDINGS = [
+        Binding("escape", "cancel", "Close"),
+    ]
+
+    DEFAULT_CSS = """
+    _SelectionModal {
+        align: center middle;
+        background: $background 60%;
+    }
+    _SelectionModal > Vertical {
+        width: 56;
+        max-width: 90%;
+        height: auto;
+        max-height: 22;
+        background: $panel;
+        border: round #5588cc;
+        padding: 0 1;
+    }
+    _SelectionModal #modal-title {
+        width: 100%;
+        text-style: bold;
+        padding: 0 1;
+        border-bottom: solid #444444;
+    }
+    _SelectionModal OptionList {
+        height: auto;
+        max-height: 18;
+        border: none;
+        background: $panel;
+    }
+    _SelectionModal #modal-empty {
+        color: #999999;
+        padding: 1;
+    }
+    """
+
+    def __init__(self, title: str, items: List[Tuple[str, str]]) -> None:
+        super().__init__()
+        self._title = title
+        self._items = items
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self._title, id="modal-title", markup=False)
+            if self._items:
+                yield OptionList(
+                    *[Option(label, id=str(i)) for i, (label, _val) in enumerate(self._items)],
+                    id="selection-list",
+                )
+            else:
+                yield Static("(none)", id="modal-empty", markup=False)
+
+    def on_mount(self) -> None:
+        if self._items:
+            self.query_one("#selection-list", OptionList).focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        idx = event.option_index
+        if 0 <= idx < len(self._items):
+            self.dismiss(self._items[idx][1])
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class _TextPopupModal(ModalScreen[None]):
+    """Scrollable read-only modal dialog for ``/help`` and ``/elements``."""
+
+    BINDINGS = [
+        Binding("escape", "close_popup", "Close"),
+        Binding("up", "scroll_up", "Up", show=False),
+        Binding("down", "scroll_down", "Down", show=False),
+        Binding("pageup", "page_up", "Page Up", show=False),
+        Binding("pagedown", "page_down", "Page Down", show=False),
+    ]
+
+    DEFAULT_CSS = """
+    _TextPopupModal {
+        align: center middle;
+        background: $background 60%;
+    }
+    _TextPopupModal > Vertical {
+        width: 78;
+        max-width: 95%;
+        height: auto;
+        max-height: 90%;
+        background: $panel;
+        border: round #5588cc;
+        padding: 0 1;
+    }
+    _TextPopupModal #popup-title {
+        width: 100%;
+        text-style: bold;
+        padding: 0 1;
+        border-bottom: solid #444444;
+    }
+    _TextPopupModal #popup-scroll {
+        height: auto;
+        max-height: 30;
+    }
+    _TextPopupModal #popup-body {
+        width: 100%;
+    }
+    _TextPopupModal #popup-footer {
+        color: #999999;
+        height: 1;
+        display: none;
+    }
+    """
+
+    def __init__(self, title: str, text: str) -> None:
+        super().__init__()
+        self._title = title
+        self._text = text
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self._title, id="popup-title", markup=False)
+            with VerticalScroll(id="popup-scroll"):
+                yield Static(self._text, id="popup-body", markup=False)
+            yield Static("", id="popup-footer", markup=False)
+
+    def on_mount(self) -> None:
+        scroll = self.query_one("#popup-scroll", VerticalScroll)
+        scroll.focus()
+        self.call_after_refresh(self._update_scroll_footer)
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self._update_scroll_footer)
+
+    def _update_scroll_footer(self) -> None:
+        if not self.is_mounted:
+            return
+        scroll = self.query_one("#popup-scroll", VerticalScroll)
+        footer = self.query_one("#popup-footer", Static)
+        max_y = int(scroll.max_scroll_y)
+        if max_y <= 0:
+            footer.display = False
+            return
+        current = int(scroll.scroll_y)
+        footer.update(f" ↑/↓ PgUp/PgDn scroll · {current}/{max_y} ")
+        footer.display = True
+
+    def action_scroll_up(self) -> None:
+        scroll = self.query_one("#popup-scroll", VerticalScroll)
+        scroll.scroll_up(animate=False)
+        self._update_scroll_footer()
+
+    def action_scroll_down(self) -> None:
+        scroll = self.query_one("#popup-scroll", VerticalScroll)
+        scroll.scroll_down(animate=False)
+        self._update_scroll_footer()
+
+    def action_page_up(self) -> None:
+        scroll = self.query_one("#popup-scroll", VerticalScroll)
+        scroll.scroll_page_up(animate=False)
+        self._update_scroll_footer()
+
+    def action_page_down(self) -> None:
+        scroll = self.query_one("#popup-scroll", VerticalScroll)
+        scroll.scroll_page_down(animate=False)
+        self._update_scroll_footer()
+
+    def action_close_popup(self) -> None:
+        self.dismiss(None)
+
+
+def _format_entry(result: ActionResult) -> Text:
+    """Format an :class:`ActionResult` as styled Rich text."""
+    if result.nl_thinking:
+        return Text(f"     thinking: {result.raw}", style="italic #777777")
+
+    color, icon = _STATUS_ICONS.get(result.status, ("#55ccff", "•"))
+    icon_lead = "   " if result.nl_child else " "
+    detail_lead = "       " if result.nl_child else "     "
+    out = Text()
+    out.append(f" {icon_lead}{icon} ", style=color)
+    out.append(result.raw, style="bold")
+
+    if result.status == ActionStatus.RUNNING:
+        out.append("\n")
+        out.append(f"{detail_lead}running…", style="#ffcc00")
+        return out
+
+    if result.status == ActionStatus.INFO:
+        if result.message:
+            out.append("\n")
+            out.append(f"{detail_lead}{result.message}", style="#999999")
+        return out
+
+    detail = f"{detail_lead}{result.elapsed:.2f}s"
+    if result.status == ActionStatus.PASS and result.strategy:
+        detail += f"  [{result.strategy}]"
+    out.append("\n")
+    out.append(detail, style="#999999")
+    if result.message:
+        msg_color = {
+            ActionStatus.FAIL: "#ff5555",
+            ActionStatus.WARN: "#ffaa00",
+        }.get(result.status, "#999999")
+        out.append(f"  {result.message}", style=msg_color)
+    return out
+
+
+class LiveTUI(App[None]):
+    """Full-screen Textual terminal UI wired to :class:`LiveController`."""
+
+    TITLE = "optics live"
+
+    BINDINGS = [
+        Binding("ctrl+c", "request_quit", "Quit", priority=True, show=False),
+        Binding("ctrl+d", "request_quit", "Quit", priority=True, show=False),
+        Binding("ctrl+k", "keyword_browser", "Keywords", priority=True, show=False),
+        Binding("ctrl+n", "toggle_nl", "AI mode", priority=True, show=False),
+        Binding("ctrl+x", "abort_nl", "Abort AI", priority=True, show=False),
+    ]
+
+    CSS = """
+    Screen {
+        layers: base overlay;
+        layout: vertical;
+        background: $background;
+    }
+    #history {
+        layer: base;
+        height: 1fr;
+        padding: 0 1;
+    }
+    #empty-history {
+        color: #999999;
+    }
+    .history-entry {
+        width: 100%;
+    }
+    .sep {
+        layer: base;
+        height: 1;
+        color: #444444;
+    }
+    #input-bar {
+        layer: base;
+        height: 1;
+        width: 100%;
+    }
+    #input-prefix {
+        width: auto;
+        height: 1;
+        padding: 0;
+        text-style: bold;
+    }
+    #input-prefix.nl-active {
+        color: #ffcc00;
+    }
+    #command-input {
+        width: 1fr;
+        height: 1;
+        border: none;
+        padding: 0;
+        background: $background;
+    }
+    #command-input:focus {
+        border: none;
+    }
+    #command-input > .input--suggestion {
+        color: #777777;
+        text-style: italic;
+    }
+    #status-bar {
+        layer: base;
+        height: 1;
+        width: 100%;
+        padding: 0 1;
+    }
+    #completions {
+        layer: overlay;
+        dock: bottom;
+        margin-bottom: 3;
+        margin-left: 2;
+        width: auto;
+        min-width: 36;
+        max-width: 80;
+        height: auto;
+        max-height: 12;
+        border: round #5588cc;
+        background: $panel;
+        display: none;
+    }
+    """
+
+    def __init__(self, controller: LiveController) -> None:
+        super().__init__()
         self.controller = controller
         self.entries: List[ActionResult] = []
         self._busy = False
         self._quit_armed = False
-        # Set to the (test_case, module_name) of the last /save that hit a name
-        # conflict; re-running the identical /save then confirms the append.
+        # Set to (test_case, module_name) on /save name conflict; repeating confirms append.
         self._save_armed: Optional[Tuple[str, str]] = None
         self._known_devices: List[str] = []
 
-        # Natural-language mode: when on, the whole input box is treated as English and
-        # routed through the LLM agent. Off by default — keyword-first flow is unchanged.
         self._nl_mode = False
         self._nl_running = False
         self._nl_abort = False
 
-        # Overlay = navigable selection list (keyword browser / device picker).
-        self.overlay_title = ""
-        self.overlay_items: List[Tuple[str, str]] = []
-        self.overlay_index = 0
-        self.overlay_on_select: Optional[Callable[[str], None]] = None
-        self.overlay_active = False
+        self._completer = LiveCompleter(controller, is_nl_mode=lambda: self._nl_mode)
+        self._completions: List[CompletionCandidate] = []
+        self._suppress_next_complete = False
 
-        # Popup = static read-only text (help / elements), scrolled by row offset.
-        self.popup_title = ""
-        self.popup_text = ""
-        self.popup_active = False
-        self.popup_scroll = 0
+        self._history_cmds: List[str] = []
+        self._history_index: Optional[int] = None
+        self._history_draft = ""
 
-        self.input_buffer = Buffer(
-            completer=LiveCompleter(controller, is_nl_mode=lambda: self._nl_mode),
-            complete_while_typing=True,
-            multiline=False,
-            history=InMemoryHistory(),
-        )
-        self.app = self._build_application()
+        # Cached main-screen widget references (safe while ModalScreens are pushed).
+        self._history_scroll: Optional[VerticalScroll] = None
+        self._empty_placeholder: Optional[Static] = None
+        self._prefix_label: Optional[Label] = None
+        self._input: Optional[_CommandInput] = None
+        self._status_bar: Optional[Static] = None
+        self._completions_list: Optional[OptionList] = None
+        self._entry_widgets: Dict[int, Static] = {}
 
-    # -- History rendering --------------------------------------------------------
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="history") as history:
+            history.can_focus = False
+            yield Static(
+                "  No actions yet. Type a keyword and press Enter, or /help.",
+                id="empty-history",
+                markup=False,
+            )
+        yield Static("─" * 240, classes="sep", markup=False)
+        with Horizontal(id="input-bar"):
+            yield Label("› ", id="input-prefix", markup=False)
+            yield _CommandInput(
+                self,
+                id="command-input",
+                suggester=_SignatureSuggester(self._ghost_text),
+            )
+        yield Static("─" * 240, classes="sep", markup=False)
+        yield Static(self._render_status(), id="status-bar")
+        completions = OptionList(id="completions")
+        completions.can_focus = False
+        yield completions
 
-    def _render_history(self) -> StyleAndTextTuples:
-        fragments: StyleAndTextTuples = []
-        if not self.entries:
-            fragments.append((_META, "  No actions yet. Type a keyword and press Enter, or /help.\n"))
-        for result in self.entries:
-            fragments.extend(self._render_entry(result))
-        return fragments
+    def on_mount(self) -> None:
+        base = self.screen_stack[0]
+        self._history_scroll = base.query_one("#history", VerticalScroll)
+        self._empty_placeholder = base.query_one("#empty-history", Static)
+        self._prefix_label = base.query_one("#input-prefix", Label)
+        self._input = base.query_one("#command-input", _CommandInput)
+        self._status_bar = base.query_one("#status-bar", Static)
+        self._completions_list = base.query_one("#completions", OptionList)
+        self._input.focus()
+        self._on_startup()
 
-    @staticmethod
-    def _render_entry(result: ActionResult) -> StyleAndTextTuples:
-        # Muted "thinking" line emitted between agent steps.
-        if result.nl_thinking:
-            return [("class:ghost", f"     thinking: {result.raw}\n")]
+    # -- Status & ghost hints -----------------------------------------------------
 
-        icon_map = {
-            "PASS": ("class:pass", "✓"),
-            "FAIL": ("class:fail", "✗"),
-            "WARN": ("class:warn", "!"),
-            "RUNNING": (_RUNNING, "⋯"),
-            "INFO": ("class:info", "•"),
-        }
-        style, icon = icon_map.get(result.status, ("class:info", "•"))
-        # Agent-driven keyword results are indented as children under their instruction.
-        icon_lead = "   " if result.nl_child else " "
-        detail_lead = "       " if result.nl_child else "     "
-        out: StyleAndTextTuples = [
-            (style, f" {icon_lead}{icon} "),
-            ("class:cmd", result.raw),
-            ("", "\n"),
-        ]
-        if result.status == ActionStatus.RUNNING:
-            out.append((_RUNNING, f"{detail_lead}running…\n"))
-            return out
-        if result.status == ActionStatus.INFO:
-            if result.message:
-                out.append((_META, f"{detail_lead}{result.message}\n"))
-            return out
-        detail = f"{detail_lead}{result.elapsed:.2f}s"
-        if result.status == ActionStatus.PASS and result.strategy:
-            detail += f"  [{result.strategy}]"
-        out.append((_META, detail))
-        if result.message:
-            msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: "class:warn"}.get(result.status, _META)
-            out.append((msg_style, f"  {result.message}"))
-        out.append(("", "\n"))
-        return out
-
-    def _history_cursor(self) -> Point:
-        text = "".join(t for _s, t in self._render_history())
-        return Point(x=0, y=max(0, text.count("\n")))
-
-    # -- Ghost text ---------------------------------------------------------------
-
-    def _ghost_text(self) -> str:
-        text = self.input_buffer.text
+    def _ghost_text(self, text: str) -> str:
         if not text or text.startswith("/") or self._nl_mode:
             return ""
         parts = text.split()
@@ -332,332 +587,273 @@ class LiveTUI:
         signature = self.controller.keyword_signature(parts[0].lower())
         if signature is None:
             return ""
-        hint_tokens = signature.split(" ")[1:]  # drop the keyword name itself
-        typed_params = len(parts) - 1
-        remaining = hint_tokens[typed_params:]
+        hint_tokens = signature.split(" ")[1:]
+        remaining = hint_tokens[len(parts) - 1:]
         if not remaining:
             return ""
         lead = "" if text.endswith(" ") else " "
         return lead + " ".join(remaining)
 
-    # -- Status bar ---------------------------------------------------------------
-
-    def _render_status(self) -> StyleAndTextTuples:
+    def _render_status(self) -> Text:
         device = self.controller.active_target()
+        out = Text()
+        out.append(device, style="bold #cccccc")
+        out.append("  ·  ", style="#444444")
         if self._nl_mode:
-            mode = (_RUNNING, "AI …" if self._nl_running else "AI ●")
+            out.append("AI …" if self._nl_running else "AI ●", style="#ffcc00")
         else:
-            mode = ("class:status.rec", "rec ●")
-        return [
-            ("class:status.device", device),
-            ("class:status.sep", "  ·  "),
-            mode,
-            ("class:status.sep", "  ·  "),
-            ("class:status", _STATUS_HINT),
-        ]
+            out.append("rec ●", style="bold #ff5555")
+        out.append("  ·  ", style="#444444")
+        out.append(_STATUS_HINT, style="#888888")
+        return out
 
-    # -- Overlay (selection list) -------------------------------------------------
+    def _refresh_status(self) -> None:
+        if self._status_bar is not None and self._status_bar.is_mounted:
+            self._status_bar.update(self._render_status())
 
-    def _render_overlay(self) -> StyleAndTextTuples:
-        fragments: StyleAndTextTuples = []
-        for i, (label, _value) in enumerate(self.overlay_items):
-            if i == self.overlay_index:
-                fragments.append(("class:overlay.sel", f" {label} \n"))
-            else:
-                fragments.append(("", f" {label} \n"))
-        if not self.overlay_items:
-            fragments.append((_META, " (none) \n"))
-        return fragments
-
-    def _overlay_cursor(self) -> Point:
-        return Point(x=0, y=self.overlay_index)
-
-    def open_overlay(self, title: str, items: List[Tuple[str, str]], on_select: Callable[[str], None]) -> None:
-        self.overlay_title = title
-        self.overlay_items = items
-        self.overlay_index = 0
-        self.overlay_on_select = on_select
-        self.overlay_active = True
-        self.popup_active = False
-
-    def close_overlays(self) -> None:
-        self.overlay_active = False
-        self.popup_active = False
-        get_app().invalidate()
-
-    def open_popup(self, title: str, text: str) -> None:
-        self.popup_title = title
-        self.popup_text = text
-        self.popup_scroll = 0
-        self.popup_active = True
-        self.overlay_active = False
-
-    # -- Popup (scrollable static text) -------------------------------------------
-
-    def _popup_viewport(self) -> tuple[int, int]:
-        """Rows/columns of popup body the current terminal can actually show."""
-        size = get_app().output.get_size()
-        rows = max(2, min(_POPUP_MAX_ROWS, size.rows - _FRAME_BORDER))
-        cols = max(1, min(_POPUP_MAX_COLS, size.columns - _FRAME_BORDER))
-        return rows, cols
-
-    def _popup_layout(self) -> _PopupLayout:
-        """Wrap the popup text and compute the scrolling viewport over it."""
-        rows, cols = self._popup_viewport()
-        lines = _wrap_to_width(self.popup_text, cols)
-        scrollable = len(lines) > rows
-        visible = rows - 1 if scrollable else len(lines)
-        max_scroll = len(lines) - visible if scrollable else 0
-        return _PopupLayout(lines, visible, max_scroll)
-
-    def _render_popup(self) -> StyleAndTextTuples:
-        layout = self._popup_layout()
-        top = _clamp(self.popup_scroll, layout.max_scroll)
-        self.popup_scroll = top
-        if not layout.max_scroll:
-            return [("", "\n".join(layout.lines))]
-        shown = layout.lines[top:top + layout.visible]
-        return [
-            ("", "\n".join(shown) + "\n"),
-            (_META, f" ↑/↓ PgUp/PgDn scroll · {top + 1}-{top + len(shown)}/{len(layout.lines)} "),
-        ]
-
-    def _scroll_popup(self, delta: int) -> None:
-        """Scroll the popup by ``delta`` rows, clamped to the content."""
-        layout = self._popup_layout()
-        self.popup_scroll = _clamp(self.popup_scroll + delta, layout.max_scroll)
-
-    def _scroll_popup_page(self, direction: int) -> None:
-        """Scroll the popup by one viewport in ``direction`` (-1 up, 1 down)."""
-        self._scroll_popup(direction * self._popup_layout().visible)
-
-    # -- Layout / application -----------------------------------------------------
-
-    def _build_application(self) -> Application:
-        history_window = Window(
-            content=FormattedTextControl(
-                text=self._render_history,
-                focusable=False,
-                get_cursor_position=self._history_cursor,
-            ),
-            wrap_lines=True,
-            always_hide_cursor=True,
-        )
-
-        input_control = BufferControl(
-            buffer=self.input_buffer,
-            input_processors=[AfterInput(self._ghost_text, style="class:ghost")],
-        )
-        input_window = Window(
-            content=input_control,
-            height=1,
-            get_line_prefix=self._input_prefix,
-        )
-
-        status_window = Window(
-            content=FormattedTextControl(self._render_status),
-            height=1,
-            align=WindowAlign.LEFT,
-        )
-
-        body = HSplit(
-            [
-                history_window,
-                Window(height=1, char="─", style="class:sep"),
-                input_window,
-                Window(height=1, char="─", style="class:sep"),
-                status_window,
-            ]
-        )
-
-        overlay_float = Float(
-            content=ConditionalContainer(
-                content=Frame(
-                    body=Window(
-                        content=FormattedTextControl(
-                            text=self._render_overlay,
-                            focusable=False,
-                            get_cursor_position=self._overlay_cursor,
-                        ),
-                        width=Dimension(min=30, preferred=50),
-                        height=Dimension(min=1, max=18),
-                        always_hide_cursor=True,
-                    ),
-                    title=lambda: self.overlay_title,
-                ),
-                filter=Condition(lambda: self.overlay_active),
-            ),
-            top=2,
-        )
-
-        popup_float = Float(
-            content=ConditionalContainer(
-                content=Frame(
-                    body=Window(
-                        content=FormattedTextControl(text=self._render_popup),
-                        width=Dimension(min=1, preferred=_POPUP_MAX_COLS),
-                        height=Dimension(min=1, max=_POPUP_MAX_ROWS),
-                        wrap_lines=True,
-                    ),
-                    title=lambda: self.popup_title,
-                ),
-                filter=Condition(lambda: self.popup_active),
-            ),
-        )
-
-        completions_float = Float(
-            xcursor=True,
-            ycursor=True,
-            content=CompletionsMenu(max_height=12, scroll_offset=1),
-        )
-
-        root = FloatContainer(
-            content=body,
-            floats=[completions_float, overlay_float, popup_float],
-        )
-
-        return Application(
-            layout=Layout(root, focused_element=input_window),
-            key_bindings=self._build_key_bindings(),
-            style=_STYLE,
-            full_screen=True,
-            mouse_support=True,
-        )
-
-    def _input_prefix(self, _lineno, _wrap_count):
-        if self._nl_mode:
-            return [(_RUNNING, "ai › ")]
-        return [("class:cmd", "› ")]
-
-    # -- Key bindings -------------------------------------------------------------
-
-    def _on_enter(self) -> None:
-        buf = self.input_buffer
-        if buf.complete_state and buf.complete_state.current_completion:
-            buf.apply_completion(buf.complete_state.current_completion)
-            return
-        text = buf.text
-        if text.strip():
-            buf.append_to_history()
-        buf.reset()
-        self._submit(text)
-
-    def _on_tab(self) -> None:
-        buf = self.input_buffer
-        if buf.complete_state:
-            buf.complete_next()
-        else:
-            buf.start_completion(select_first=False)
-
-    def _on_shift_tab(self) -> None:
-        buf = self.input_buffer
-        if buf.complete_state:
-            buf.complete_previous()
-
-    def _move_overlay(self, delta: int) -> None:
-        if self.overlay_items:
-            self.overlay_index = (self.overlay_index + delta) % len(self.overlay_items)
-
-    def _recall_history(self, backward: bool) -> None:
-        buf = self.input_buffer
-        buf.cancel_completion()
-        if backward:
-            buf.history_backward(count=1)
-        else:
-            buf.history_forward(count=1)
-
-    def _on_overlay_enter(self) -> None:
-        if self.overlay_items and self.overlay_on_select:
-            _label, value = self.overlay_items[self.overlay_index]
-            callback = self.overlay_on_select
-            self.close_overlays()
-            callback(value)
-
-    def _build_key_bindings(self) -> KeyBindings:
-        kb = KeyBindings()
-        blocking = Condition(lambda: self.overlay_active or self.popup_active)
-        overlay_on = Condition(lambda: self.overlay_active)
-        popup_on = Condition(lambda: self.popup_active)
-        not_blocking = ~blocking
-
-        @kb.add("enter", filter=~blocking)
-        def _(event):
-            self._on_enter()
-
-        @kb.add("tab", filter=~blocking)
-        def _(event):
-            self._on_tab()
-
-        @kb.add("s-tab", filter=~blocking)
-        def _(event):
-            self._on_shift_tab()
-
-        @kb.add("c-k", filter=~blocking)
-        def _(event):
-            self._open_keyword_browser()
-
-        @kb.add("c-n", filter=~blocking)
-        def _(event):
-            self._toggle_nl_mode()
-
-        @kb.add("c-x", filter=Condition(lambda: self._nl_running))
-        def _(event):
-            self._abort_nl()
-
-        @kb.add("up", filter=overlay_on)
-        def _(event):
-            self._move_overlay(-1)
-
-        @kb.add("down", filter=overlay_on)
-        def _(event):
-            self._move_overlay(1)
-
-        for key, scroll in (
-            ("up", lambda event: self._scroll_popup(-1)),
-            ("down", lambda event: self._scroll_popup(1)),
-            ("pageup", lambda event: self._scroll_popup_page(-1)),
-            ("pagedown", lambda event: self._scroll_popup_page(1)),
-        ):
-            kb.add(key, filter=popup_on)(scroll)
-
-        @kb.add("up", filter=not_blocking & ~overlay_on)
-        def _(event):
-            self._recall_history(backward=True)
-
-        @kb.add("down", filter=not_blocking & ~overlay_on)
-        def _(event):
-            self._recall_history(backward=False)
-
-        @kb.add("enter", filter=overlay_on)
-        def _(event):
-            self._on_overlay_enter()
-
-        @kb.add("escape", filter=blocking)
-        def _(event):
-            self.close_overlays()
-
-        @kb.add("c-c")
-        @kb.add("c-d")
-        def _(event):
-            self._request_quit()
-
-        return kb
-
-    # -- Command handling ---------------------------------------------------------
+    # -- History rendering --------------------------------------------------------
 
     def _append(self, result: ActionResult) -> None:
         self.entries.append(result)
-        get_app().invalidate()
+        if self._history_scroll is None or not self._history_scroll.is_mounted:
+            return
+        if self._empty_placeholder is not None and self._empty_placeholder.is_mounted:
+            self._empty_placeholder.display = False
+        widget = Static(_format_entry(result), classes="history-entry")
+        self._entry_widgets[id(result)] = widget
+        self._history_scroll.mount(widget)
+        self._history_scroll.scroll_end(animate=False)
+
+    def _update_entry(self, result: ActionResult) -> None:
+        widget = self._entry_widgets.get(id(result))
+        if widget is not None and widget.is_mounted:
+            widget.update(_format_entry(result))
+        if self._history_scroll is not None and self._history_scroll.is_mounted:
+            self._history_scroll.scroll_end(animate=False)
 
     def _info(self, message: str, raw: str = "") -> None:
-        self._append(ActionResult(raw=raw or message, status=ActionStatus.INFO, message=message if raw else None))
+        self._append(
+            ActionResult(
+                raw=raw or message,
+                status=ActionStatus.INFO,
+                message=message if raw else None,
+            )
+        )
+
+    # -- Completions & command history --------------------------------------------
+
+    def _show_completions(
+        self,
+        candidates: List[CompletionCandidate],
+        *,
+        select_first: bool = False,
+    ) -> None:
+        self._completions = candidates
+        menu = self._completions_list
+        if menu is None or not menu.is_mounted:
+            return
+        if not candidates:
+            self._hide_completions()
+            return
+        menu.clear_options()
+        for item in candidates:
+            label = Text()
+            label.append(item.display, style="bold")
+            if item.meta:
+                label.append(f"  {item.meta}", style="#999999")
+            menu.add_option(Option(label))
+        menu.highlighted = 0 if select_first else None
+        menu.display = True
+
+    def _hide_completions(self) -> None:
+        self._completions = []
+        if self._completions_list is not None and self._completions_list.is_mounted:
+            self._completions_list.highlighted = None
+            self._completions_list.display = False
+
+    def _refresh_completions(self, value: str, *, select_first: bool = False) -> None:
+        if self._nl_mode or not value:
+            self._hide_completions()
+            return
+        cursor = self._input.cursor_position if self._input is not None else len(value)
+        before = value[:cursor]
+        candidates = self._completer.get_completions(before)
+        if not candidates:
+            self._hide_completions()
+            return
+        # Avoid re-showing an exact single keyword match that is already typed.
+        if (
+            len(candidates) == 1
+            and before[candidates[0].replace_start:] == candidates[0].insert_text
+        ):
+            self._hide_completions()
+            return
+        self._show_completions(candidates, select_first=select_first)
+
+    def _accept_completion(self) -> bool:
+        menu = self._completions_list
+        inp = self._input
+        if menu is None or inp is None or not menu.display:
+            return False
+        idx = menu.highlighted
+        if idx is None or not (0 <= idx < len(self._completions)):
+            return False
+        choice = self._completions[idx]
+        cursor = inp.cursor_position
+        before = inp.value[:cursor]
+        after = inp.value[cursor:]
+        new_before = before[:choice.replace_start] + choice.insert_text
+        self._suppress_next_complete = True
+        inp.value = new_before + after
+        inp.cursor_position = len(new_before)
+        self._hide_completions()
+        return True
+
+    def _on_tab(self) -> None:
+        menu = self._completions_list
+        inp = self._input
+        if menu is None or inp is None or self._nl_mode:
+            return
+        if not menu.display:
+            before = inp.value[:inp.cursor_position]
+            candidates = self._completer.get_completions(before)
+            self._show_completions(candidates, select_first=True)
+            return
+        if not self._completions:
+            return
+        cur = menu.highlighted
+        menu.highlighted = 0 if cur is None else (cur + 1) % len(self._completions)
+
+    def _on_shift_tab(self) -> None:
+        menu = self._completions_list
+        if menu is None or not menu.display or not self._completions:
+            return
+        cur = menu.highlighted
+        menu.highlighted = (
+            len(self._completions) - 1
+            if cur is None
+            else (cur - 1) % len(self._completions)
+        )
+
+    def _recall_history(self, backward: bool) -> None:
+        self._hide_completions()
+        inp = self._input
+        if inp is None or not self._history_cmds:
+            return
+        if backward:
+            if self._history_index is None:
+                self._history_draft = inp.value
+                self._history_index = len(self._history_cmds) - 1
+            elif self._history_index > 0:
+                self._history_index -= 1
+            next_val = self._history_cmds[self._history_index]
+        else:
+            if self._history_index is None:
+                return
+            if self._history_index < len(self._history_cmds) - 1:
+                self._history_index += 1
+                next_val = self._history_cmds[self._history_index]
+            else:
+                self._history_index = None
+                next_val = self._history_draft
+        self._suppress_next_complete = True
+        inp.value = next_val
+        inp.cursor_position = len(next_val)
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "command-input":
+            return
+        if self._suppress_next_complete:
+            self._suppress_next_complete = False
+            return
+        self._history_index = None
+        self._refresh_completions(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "command-input":
+            return
+        self._submit_current_input()
+
+    def _submit_current_input(self) -> None:
+        inp = self._input
+        if inp is None:
+            return
+        text = inp.value
+        if text.strip():
+            self._history_cmds.append(text)
+        self._history_index = None
+        self._history_draft = ""
+        self._hide_completions()
+        self._suppress_next_complete = True
+        inp.value = ""
+        self._submit(text)
+
+    # -- Overlays / popups --------------------------------------------------------
+
+    def _has_modal(self) -> bool:
+        return len(self.screen_stack) > 1
+
+    def open_overlay(
+        self,
+        title: str,
+        items: List[Tuple[str, str]],
+        on_select: Callable[[str], None],
+    ) -> None:
+        if not self.is_mounted:
+            return
+        self.close_overlays()
+        self._hide_completions()
+
+        def _after(value: Optional[str]) -> None:
+            if self._input is not None and self._input.is_mounted:
+                self._input.focus()
+            if value is not None:
+                on_select(value)
+
+        self.push_screen(_SelectionModal(title, items), _after)
+
+    def open_popup(self, title: str, text: str) -> None:
+        if not self.is_mounted:
+            return
+        self.close_overlays()
+        self._hide_completions()
+
+        def _after(_: None) -> None:
+            if self._input is not None and self._input.is_mounted:
+                self._input.focus()
+
+        self.push_screen(_TextPopupModal(title, text), _after)
+
+    def close_overlays(self) -> None:
+        if not self.is_mounted:
+            return
+        while len(self.screen_stack) > 1:
+            self.pop_screen()
+
+    # -- App actions / bindings ---------------------------------------------------
+
+    def action_request_quit(self) -> None:
+        self._request_quit()
+
+    def action_keyword_browser(self) -> None:
+        if not self._has_modal():
+            self._open_keyword_browser()
+
+    def action_toggle_nl(self) -> None:
+        if not self._has_modal():
+            self._toggle_nl_mode()
+
+    def action_abort_nl(self) -> None:
+        self._abort_nl()
+
+    # -- Command handling ---------------------------------------------------------
 
     def _submit(self, text: str) -> None:
         text = text.strip()
         if not text:
             return
         if self._busy:
-            self._info("Busy — wait for the current action to finish.")
+            self._info(_BUSY_MESSAGE)
             return
         if text.startswith("/"):
             self._handle_command(text)
@@ -670,38 +866,53 @@ class LiveTUI:
 
     def _run_keyword_async(self, text: str) -> None:
         pending = ActionResult(raw=text, status=ActionStatus.RUNNING)
-        self.entries.append(pending)
+        self._append(pending)
         self._busy = True
-        app = get_app()
+        self._keyword_worker(text, pending)
 
-        async def task() -> None:
-            loop = asyncio.get_event_loop()
-            try:
-                result = await loop.run_in_executor(None, self.controller.run_keyword, text)
-                pending.status = result.status
-                pending.keyword = result.keyword
-                pending.params = result.params
-                pending.elapsed = result.elapsed
-                pending.strategy = result.strategy
-                pending.message = result.message
-            except Exception as exc:  # noqa: BLE001 - never crash the UI
-                pending.status = ActionStatus.FAIL
-                pending.message = f"{type(exc).__name__}: {exc}"
-            finally:
-                self._busy = False
-                app.invalidate()
+    @work(thread=True)
+    def _keyword_worker(self, text: str, pending: ActionResult) -> None:
+        result: Optional[ActionResult] = None
+        exc: Optional[Exception] = None
+        try:
+            result = self.controller.run_keyword(text)
+        except Exception as err:  # noqa: BLE001 - never crash the UI
+            exc = err
+        if self.is_running:
+            self.call_from_thread(self._finish_keyword, pending, result, exc)
 
-        app.create_background_task(task())
-        app.invalidate()
+    def _finish_keyword(
+        self,
+        pending: ActionResult,
+        result: Optional[ActionResult],
+        exc: Optional[Exception],
+    ) -> None:
+        if exc is not None:
+            pending.status = ActionStatus.FAIL
+            pending.message = f"{type(exc).__name__}: {exc}"
+        elif result is not None:
+            pending.status = result.status
+            pending.keyword = result.keyword
+            pending.params = result.params
+            pending.elapsed = result.elapsed
+            pending.strategy = result.strategy
+            pending.message = result.message
+        self._busy = False
+        self._update_entry(pending)
 
     # -- Natural-language mode ----------------------------------------------------
 
     def _toggle_nl_mode(self) -> None:
         if self._nl_running:
-            self._info("Can't switch modes while a natural-language run is active (Ctrl-X to abort).")
+            self._info(
+                "Can't switch modes while a natural-language run is active (Ctrl-X to abort)."
+            )
             return
         self._nl_mode = not self._nl_mode
-        self.input_buffer.cancel_completion()
+        self._hide_completions()
+        if self._prefix_label is not None and self._prefix_label.is_mounted:
+            self._prefix_label.update("ai › " if self._nl_mode else "› ")
+            self._prefix_label.set_class(self._nl_mode, "nl-active")
         if self._nl_mode:
             self._info("Natural-language mode ON — describe an action in English. Ctrl-N to exit.")
             if not self.controller.natural_language_available():
@@ -711,27 +922,23 @@ class LiveTUI:
                 )
         else:
             self._info("Natural-language mode OFF — back to keyword input.")
-        get_app().invalidate()
+        self._refresh_status()
 
     def _abort_nl(self) -> None:
         if not self._nl_running:
             return
         self._nl_abort = True
         self._info("Aborting natural-language run — stopping at the next step…")
-        get_app().invalidate()
 
     @staticmethod
     def _nl_summary_message(summary: NLSummary) -> str:
-        if summary.status == NLRunStatus.PASS:
-            label = "done"
-        elif summary.status == NLRunStatus.UNVERIFIED:
-            label = "PASS (unverified)"
-        elif summary.status == NLRunStatus.ABORTED:
-            label = "aborted"
-        elif summary.status == NLRunStatus.MAX_STEPS:
-            label = "stopped (max steps)"
-        else:
-            label = "failed"
+        status_labels = {
+            NLRunStatus.PASS: "done",
+            NLRunStatus.UNVERIFIED: "PASS (unverified)",
+            NLRunStatus.ABORTED: "aborted",
+            NLRunStatus.MAX_STEPS: "stopped (max steps)",
+        }
+        label = status_labels.get(summary.status, "failed")
         parts = [f"{label} · {summary.steps} step(s) · {summary.elapsed:.1f}s"]
         done = summary.status in (NLRunStatus.PASS, NLRunStatus.UNVERIFIED)
         if done and summary.steps:
@@ -742,54 +949,57 @@ class LiveTUI:
 
     def _run_nl_async(self, instruction: str) -> None:
         header = ActionResult(raw=f"[ai] {instruction}", status=ActionStatus.RUNNING)
-        self.entries.append(header)
+        self._append(header)
         self._busy = True
         self._nl_running = True
         self._nl_abort = False
-        app = get_app()
-        loop = asyncio.get_event_loop()
+        self._refresh_status()
+        self._nl_worker(instruction, header)
 
+    @work(thread=True)
+    def _nl_worker(self, instruction: str, header: ActionResult) -> None:
         def on_step(step: NLStep) -> None:
-            # Runs on the executor thread — build the entry here, but schedule the list
-            # mutation + redraw on the event-loop thread to avoid a render-race.
             if step.kind == NLStepKind.KEYWORD and step.result is not None:
                 entry = step.result
                 entry.nl_child = True
-            else:  # thinking / note
+            else:
                 entry = ActionResult(raw=step.text, status=ActionStatus.INFO, nl_thinking=True)
+            if self.is_running:
+                self.call_from_thread(self._append, entry)
 
-            def _apply() -> None:
-                self.entries.append(entry)
-                app.invalidate()
+        summary: Optional[NLSummary] = None
+        exc: Optional[Exception] = None
+        try:
+            summary = self.controller.run_natural_language(
+                instruction,
+                on_step,
+                lambda: self._nl_abort,
+            )
+        except Exception as err:  # noqa: BLE001 - never crash the UI
+            exc = err
+        if self.is_running:
+            self.call_from_thread(self._finish_nl, header, summary, exc)
 
-            loop.call_soon_threadsafe(_apply)
-
-        async def task() -> None:
-            try:
-                summary = await loop.run_in_executor(
-                    None,
-                    functools.partial(
-                        self.controller.run_natural_language,
-                        instruction,
-                        on_step,
-                        lambda: self._nl_abort,
-                    ),
-                )
-                header.status = {NLRunStatus.PASS: ActionStatus.PASS, NLRunStatus.UNVERIFIED: ActionStatus.WARN}.get(
-                    summary.status, ActionStatus.FAIL
-                )
-                header.elapsed = summary.elapsed
-                header.message = self._nl_summary_message(summary)
-            except Exception as exc:  # noqa: BLE001 - never crash the UI
-                header.status = ActionStatus.FAIL
-                header.message = f"{type(exc).__name__}: {exc}"
-            finally:
-                self._busy = False
-                self._nl_running = False
-                app.invalidate()
-
-        app.create_background_task(task())
-        app.invalidate()
+    def _finish_nl(
+        self,
+        header: ActionResult,
+        summary: Optional[NLSummary],
+        exc: Optional[Exception],
+    ) -> None:
+        if exc is not None:
+            header.status = ActionStatus.FAIL
+            header.message = f"{type(exc).__name__}: {exc}"
+        elif summary is not None:
+            header.status = {
+                NLRunStatus.PASS: ActionStatus.PASS,
+                NLRunStatus.UNVERIFIED: ActionStatus.WARN,
+            }.get(summary.status, ActionStatus.FAIL)
+            header.elapsed = summary.elapsed
+            header.message = self._nl_summary_message(summary)
+        self._busy = False
+        self._nl_running = False
+        self._update_entry(header)
+        self._refresh_status()
 
     def _handle_command(self, text: str) -> None:
         parts = text.split(maxsplit=1)
@@ -853,7 +1063,7 @@ class LiveTUI:
         if arg:
             self._switch_device(arg)
             return
-        devices = self.controller.list_devices()  # list of (udid, platform)
+        devices = self.controller.list_devices()
         if not devices:
             self._info("No connected devices found (adb / idevice_id).")
             return
@@ -865,7 +1075,6 @@ class LiveTUI:
                 label += "  (active)"
             items.append((label, udid))
         self.open_overlay("Select device", items, self._switch_device)
-        get_app().invalidate()
 
     def _switch_device(self, serial: str) -> None:
         self._info(f"Switching to device {serial}…")
@@ -875,12 +1084,12 @@ class LiveTUI:
             self._info(f"Device switch failed: {exc}")
             return
         self._info(f"Active device is now {serial}")
+        self._refresh_status()
 
     def _cmd_elements(self, _arg: str) -> None:
         names = self.controller.element_names()
         if not names:
             self.open_popup("Elements", " No named elements found in this project. ")
-            get_app().invalidate()
             return
         lines = ["Named elements (read-only):", ""]
         for name in names:
@@ -891,36 +1100,44 @@ class LiveTUI:
         lines.append("")
         lines.append("Press Esc to close.")
         self.open_popup("Elements", "\n".join(lines))
-        get_app().invalidate()
 
     def _cmd_screenshot(self, _arg: str) -> None:
         if self._busy:
-            self._info("Busy — wait for the current action to finish.")
+            self._info(_BUSY_MESSAGE)
             return
         self._busy = True
-        app = get_app()
         pending = ActionResult(raw="/screenshot", status=ActionStatus.RUNNING)
-        self.entries.append(pending)
+        self._append(pending)
+        self._screenshot_worker(pending)
 
-        async def task() -> None:
-            loop = asyncio.get_event_loop()
-            try:
-                path = await loop.run_in_executor(None, self.controller.capture_screenshot)
-                pending.status = ActionStatus.INFO
-                pending.message = f"Screenshot saved → {path}"
-            except Exception as exc:  # noqa: BLE001
-                pending.status = ActionStatus.FAIL
-                pending.message = f"Screenshot failed: {exc}"
-            finally:
-                self._busy = False
-                app.invalidate()
+    @work(thread=True)
+    def _screenshot_worker(self, pending: ActionResult) -> None:
+        path: Optional[str] = None
+        exc: Optional[Exception] = None
+        try:
+            path = self.controller.capture_screenshot()
+        except Exception as err:  # noqa: BLE001
+            exc = err
+        if self.is_running:
+            self.call_from_thread(self._finish_screenshot, pending, path, exc)
 
-        app.create_background_task(task())
-        app.invalidate()
+    def _finish_screenshot(
+        self,
+        pending: ActionResult,
+        path: Optional[str],
+        exc: Optional[Exception],
+    ) -> None:
+        if exc is not None:
+            pending.status = ActionStatus.FAIL
+            pending.message = f"Screenshot failed: {exc}"
+        else:
+            pending.status = ActionStatus.INFO
+            pending.message = f"Screenshot saved → {path}"
+        self._busy = False
+        self._update_entry(pending)
 
     def _cmd_help(self, _arg: str) -> None:
         self.open_popup("Help", _HELP_TEXT)
-        get_app().invalidate()
 
     def _cmd_quit(self, _arg: str) -> None:
         self._request_quit()
@@ -934,63 +1151,69 @@ class LiveTUI:
                 "discard and exit."
             )
             return
-        get_app().exit()
+        self.exit()
 
     # -- Keyword browser ----------------------------------------------------------
 
     def _open_keyword_browser(self) -> None:
         items = [(kw, kw) for kw in self.controller.keyword_names()]
         self.open_overlay("Keywords (Enter to pick)", items, self._pick_keyword)
-        get_app().invalidate()
 
     def _pick_keyword(self, keyword: str) -> None:
-        self.input_buffer.text = keyword + " "
-        self.input_buffer.cursor_position = len(self.input_buffer.text)
+        inp = self._input
+        if inp is None or not inp.is_mounted:
+            return
+        self._suppress_next_complete = True
+        inp.value = keyword + " "
+        inp.cursor_position = len(inp.value)
 
-    # -- Run ----------------------------------------------------------------------
+    # -- Startup & device monitor -------------------------------------------------
 
-    async def _auto_init_device(self, serial: str, loop, app) -> None:
-        """Switch to a freshly connected device and launch the app (best effort)."""
+    def _handle_new_device(self, serial: str) -> None:
         if self._busy:
-            self._info(
-                f"New device detected: {serial} — run /device to switch when ready"
-            )
-            app.invalidate()
+            self._info(f"New device detected: {serial} — run /device to switch when ready")
             return
         self._info(f"New device connected: {serial} — initializing…")
-        app.invalidate()
+        self._auto_init_worker(serial)
+
+    @work(thread=True)
+    def _auto_init_worker(self, serial: str) -> None:
+        exc: Optional[Exception] = None
         try:
-            await loop.run_in_executor(None, self.controller.switch_device, serial)
-            self._info(f"Active device: {serial}")
-            self._run_keyword_async("launch_app")
-        except Exception as exc:  # noqa: BLE001 - reported to the user and never crashes
+            self.controller.switch_device(serial)
+        except Exception as err:  # noqa: BLE001 - reported to the user and never crashes
+            exc = err
+        if self.is_running:
+            self.call_from_thread(self._finish_auto_init, serial, exc)
+
+    def _finish_auto_init(self, serial: str, exc: Optional[Exception]) -> None:
+        if exc is not None:
             self._info(f"Auto-init for {serial} failed: {exc}")
-        app.invalidate()
+            return
+        self._info(f"Active device: {serial}")
+        self._refresh_status()
+        self._run_keyword_async("launch_app")
 
-    def _start_device_monitor(self) -> None:
+    @work(exclusive=True)
+    async def _start_device_monitor(self) -> None:
         """Poll adb every 3 s; auto-initialize any newly connected device."""
-        app = get_app()
 
-        async def _poll_devices(loop) -> Optional[List[str]]:
+        async def _poll_devices() -> Optional[List[str]]:
             try:
-                return await loop.run_in_executor(None, self.controller.list_android_devices)
+                return await asyncio.to_thread(self.controller.list_android_devices)
             except Exception:  # noqa: BLE001 - transient adb hiccup retried next tick
                 return None
 
-        async def _monitor() -> None:
-            loop = asyncio.get_running_loop()
-            self._known_devices = await _poll_devices(loop) or []
-            while True:
-                await asyncio.sleep(3)
-                devices = await _poll_devices(loop)
-                if devices is None:
-                    continue
-                new_serials = [d for d in devices if d not in self._known_devices]
-                self._known_devices = list(devices)
-                for serial in new_serials:
-                    await self._auto_init_device(serial, loop, app)
-
-        app.create_background_task(_monitor())
+        self._known_devices = await _poll_devices() or []
+        while self.is_running:
+            await asyncio.sleep(3)
+            devices = await _poll_devices()
+            if devices is None:
+                continue
+            new_serials = [d for d in devices if d not in self._known_devices]
+            self._known_devices = list(devices)
+            for serial in new_serials:
+                self._handle_new_device(serial)
 
     def _on_startup(self) -> None:
         """Show where the session log is going, then open the configured session."""
@@ -1002,6 +1225,3 @@ class LiveTUI:
         # are still listed/switchable via /device.
         if self.controller.supports_adb_hotplug():
             self._start_device_monitor()
-
-    def run(self) -> None:
-        self.app.run(pre_run=self._on_startup)

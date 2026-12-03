@@ -1458,7 +1458,7 @@ def _silence_console_logging() -> Iterator[None]:
 def _redirect_stderr_fd(target_path: str) -> Iterator[None]:
     """Redirect fd 2 (stderr) to a file so nothing can corrupt the full-screen UI.
 
-    Why this is the right hammer: prompt_toolkit owns stdout (the alternate screen
+    Why this is the right hammer: Textual owns stdout (the alternate screen
     buffer) and renders incrementally — it assumes the cursor is where it left it.
     Any rogue byte written to the terminal between renders desynchronises that
     model, leaving half-erased entries and a status bar that drifts offscreen.
