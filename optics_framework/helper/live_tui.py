@@ -1076,6 +1076,9 @@ class LiveTUI:
         try:
             devices = await asyncio.get_running_loop().run_in_executor(None, self.controller.list_android_devices)
         except Exception:  # noqa: BLE001 - retry a transient adb error next tick
+            if known_devices is None:
+                active = self.controller.active_target_label
+                return [active] if active else []
             return known_devices
         if known_devices is not None and self.controller.supports_adb_hotplug():
             self._known_devices = known_devices.copy()
