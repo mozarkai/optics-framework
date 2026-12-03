@@ -18,6 +18,7 @@ from optics_framework.common.config_handler import Config, DependencyConfig, con
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
+    NO_ELEMENT_ID_COLUMN,
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
@@ -244,9 +245,7 @@ def _identify_csv_content(headers: Optional[Set[str]]) -> Set[str]:
         if is_elements_header(headers):
             content_types.add("elements")
         elif _misnamed_elements_header(headers):
-            raise OpticsError(Code.E0503, message=(
-                "The elements file has Element_Name but no Element_ID column, so no element has a locator. "
-                "Use the header Element_Name,Element_ID; more locators go in Element_ID_2, Element_ID_3, ..."))
+            raise OpticsError(Code.E0503, message=NO_ELEMENT_ID_COLUMN)
         if {"error_code", "match_string"}.issubset(headers):
             content_types.add("error_definitions")
     return content_types

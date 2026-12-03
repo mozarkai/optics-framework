@@ -134,6 +134,20 @@ def test_the_modules_of_a_running_session_are_replaced_and_its_elements_added_to
     assert session.modules is None, "empty text removes the modules"
 
 
+def test_an_elements_csv_without_a_locator_column_is_refused_as_the_runner_refuses_it(monkeypatch):
+    session = SimpleNamespace(modules=None, elements=ElementData(elements={"kept": ["Kept"]}))
+    _running(monkeypatch, session)
+    call = expose_api.replace_session_modules(
+        "s1", SessionModulesUpdate(modules_csv=MODULES_CSV, elements_csv="Element_Name,Locator\nmaybe_later,Maybe Later\n"))
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(call)
+    assert caught.value.status_code == 400
+    assert caught.value.detail["code"] == "E0503"
+    assert "no Element_ID column" in caught.value.detail["message"]
+    assert session.modules is None
+    assert session.elements.elements == {"kept": ["Kept"]}
+
+
 def test_an_unknown_session_is_a_404_for_the_modules_route(monkeypatch):
     monkeypatch.setattr(expose_api.session_manager, "get_session", lambda session_id: None)
     call = expose_api.replace_session_modules("nope", SessionModulesUpdate())
