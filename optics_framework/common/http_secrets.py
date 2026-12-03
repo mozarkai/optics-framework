@@ -40,27 +40,30 @@ def secret_texts(value: Any, secret: bool = False) -> set[str]:
 
 
 def _under_secret_keys(value: Any) -> list[Any]:
-    """What the outermost secret-looking keys in ``value`` hold, at any depth."""
+    """What the outermost secret-looking keys in ``value`` hold, at any depth, and each item of a list whose items name
+    secrets, since such an item that names none is one whole."""
     if isinstance(value, dict):
         return [found for key, item in value.items() for found in ([item] if is_secret_name(str(key)) else _under_secret_keys(item))]
     if isinstance(value, list):
-        return [found for item in value for found in _under_secret_keys(item)]
+        return list(value) if any(_under_secret_keys(item) for item in value) else []
     return []
 
 
 def named_texts(value: Any) -> set[str]:
     """Every text and number in a value the test stores under a secret name.
 
-    An object that names its secrets gives only what its secret-looking keys hold, so ``{"token": ..., "expires_in": 3600}``
-    leaves ``3600`` readable; one that names none, such as ``{"value": ...}``, is a secret whole.
+    Each item of a list, as each match of an extract, is a value of its own. An object that names its secrets gives only
+    what its secret-looking keys hold, so ``{"token": ..., "expires_in": 3600}`` leaves ``3600`` readable; one that names
+    none, such as ``{"value": ...}``, is a secret whole. Inside an object, a list counts as a list of secrets when one of
+    its items names one, and each of its items is then judged the same way.
     """
+    if isinstance(value, list):
+        return {text for item in value for text in named_texts(item)}
     keyed = _under_secret_keys(value)
     if keyed:
         return {text for item in keyed for text in named_texts(item)}
     if isinstance(value, dict):
-        value = list(value.values())
-    if isinstance(value, list):
-        return {text for item in value for text in named_texts(item)}
+        return {text for item in value.values() for text in named_texts(item)}
     text = scalar_text(value)
     return set() if text is None else {text}
 
