@@ -173,6 +173,39 @@ def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     assert after == [caller] * len(stops)
 
 
+class TestATestCaseNameInTwoFiles:
+
+    @pytest.mark.parametrize("second_file, second_text", [
+        ("b_regression.csv", "test_case,test_step\nLogin,Check B\n"),
+        ("b_regression.yaml", "Test Cases:\n  - Login:\n      - Check B\n"),
+    ], ids=["csv and csv", "csv and yaml"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_both_files(self, tmp_path, monkeypatch, capsys, entry, second_file, second_text):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").unlink()
+        (tmp_path / "test_cases" / "a_smoke.csv").write_text("test_case,test_step\nLogin,Check A\n")
+        (tmp_path / "test_cases" / second_file).write_text(second_text)
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0503" in shown
+        assert f"Test case 'Login' is defined in test_cases/a_smoke.csv and test_cases/{second_file}." in shown
+
+    def test_rows_of_one_file_with_the_same_name_still_run(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nLogin,Check A\nLogin,Check B\n")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+
+
 def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp_path, monkeypatch):
     monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
     bad = tmp_path / "bad"
