@@ -1,0 +1,82 @@
+name: Android emulator journey
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-emulator-journey.yml'
+      - 'optics_framework/**'
+      - 'tests/integration/test_appium_app_to_browser.py'
+      - 'tests/integration/mobile_web_fixture/**'
+      - 'poetry.lock'
+      - 'pyproject.toml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-emulator-journey.yml'
+      - 'optics_framework/**'
+      - 'tests/integration/test_appium_app_to_browser.py'
+      - 'tests/integration/mobile_web_fixture/**'
+      - 'poetry.lock'
+      - 'pyproject.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPTICS_E2E_APPIUM_URL: http://127.0.0.1:4723
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Optics and Appium
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ':all:'
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry install --with test --extras appium
+          npm install --global appium
+          appium driver install uiautomator2
+      - name: Start Appium
+        run: |
+          appium --address 127.0.0.1 --port 4723 > appium.log 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent "$OPTICS_E2E_APPIUM_URL/status" > /dev/null; then exit 0; fi
+            sleep 2
+          done
+          cat appium.log
+          exit 1
+      - name: Run the Messages to Chrome journey
+        uses: reactivecircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2.35.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis_playstore
+          script: |
+            adb -s "$ANDROID_SERIAL" wait-for-device
+            curl --fail --silent "$OPTICS_E2E_APPIUM_URL/status" > /dev/null
+            adb -s "$ANDROID_SERIAL" shell pm path com.google.android.apps.messaging | grep -q '^package:'
+            adb -s "$ANDROID_SERIAL" shell pm path com.android.chrome | grep -q '^package:'
+            OPTICS_E2E_EMULATOR="$ANDROID_SERIAL" poetry run pytest -c pytest.toml --no-cov -q -rs tests/integration/test_appium_app_to_browser.py::test_app_script_continues_into_chrome_and_back
+      - name: Keep Appium log on failure
+        if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: android-emulator-appium-log
+          path: appium.log
+          if-no-files-found: ignore
