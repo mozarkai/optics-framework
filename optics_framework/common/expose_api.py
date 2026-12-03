@@ -1146,6 +1146,7 @@ def _restore_session_state(session: Session, prev_state: Optional[SessionState])
 
 
 async def _mutate_and_sync_session(
+    session_id: str,
     session: Session,
     apply_fn: Callable[[], Any],
     rollback: Callable[[], None],
@@ -1161,7 +1162,7 @@ async def _mutate_and_sync_session(
         maybe_coro = apply_fn()
         if inspect.isawaitable(maybe_coro):
             await maybe_coro
-        await asyncio.to_thread(_sync_session_state, session.session_id)
+        await asyncio.to_thread(_sync_session_state, session_id)
     except Exception as e:
         rollback()
         _restore_session_state(session, prev_state)
@@ -1333,7 +1334,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
             if os.path.exists(new_path):
                 os.remove(new_path)
 
-        await _mutate_and_sync_session(session, _apply_upload, _rollback_upload)
+        await _mutate_and_sync_session(session_id, session, _apply_upload, _rollback_upload)
         if prev_path and prev_path != new_path and prev_path not in session.inline_templates.values():
             if os.path.dirname(prev_path) == base_dir and os.path.exists(prev_path):
                 os.remove(prev_path)
@@ -1403,7 +1404,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
             if prev_elements is not None and isinstance(session.elements, ElementData):
                 session.elements.elements = prev_elements
 
-        await _mutate_and_sync_session(session, _apply_modules, _rollback_modules)
+        await _mutate_and_sync_session(session_id, session, _apply_modules, _rollback_modules)
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
@@ -1437,7 +1438,7 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
         def _rollback_rules() -> None:
             session.config.popup_rules = prev_rules
 
-        await _mutate_and_sync_session(session, _apply_rules, _rollback_rules)
+        await _mutate_and_sync_session(session_id, session, _apply_rules, _rollback_rules)
     return {"popup_rules": len(new_rules)}
 
 
@@ -1503,7 +1504,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
         def _rollback_apis() -> None:
             session.apis = prev_apis
 
-        await _mutate_and_sync_session(session, _apply_apis, _rollback_apis)
+        await _mutate_and_sync_session(session_id, session, _apply_apis, _rollback_apis)
 
 
 # Helper for DRY keyword execution endpoints
