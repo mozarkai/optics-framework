@@ -1,5 +1,4 @@
 import logging
-import sys
 import uvicorn
 
 from optics_framework.common.http_guard import warn_if_exposed
@@ -105,7 +104,5 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
         log_level="debug",
         access_log=True,
         workers=workers,
-        # Spawned Windows workers can miss the default five-second ping during cold startup.
-        timeout_worker_healthcheck=30 if sys.platform == "win32" else 5,
         log_config=log_config,
     )

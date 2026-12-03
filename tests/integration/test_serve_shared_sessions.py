@@ -26,26 +26,6 @@ pytestmark = pytest.mark.black_box
 
 OPTICS = shutil.which("optics", path=str(Path(sys.executable).parent))
 LEASE_S = 2
-# A Windows console script can launch another process. Keep the whole server in its
-# own console and request shutdown from inside it, without signalling pytest's console.
-WINDOWS_SERVE = """
-import os, signal, sys, threading
-from optics_framework.helper.cli import main
-
-# Only this supervisor reads the control pipe. Spawned Windows workers cannot
-# reopen its CRT file descriptor, which Uvicorn otherwise tries to pass to them.
-control, sys.stdin = sys.stdin, None
-
-def stop_on_input():
-    if control.buffer.read(1):
-        if "--workers" in sys.argv:
-            os.kill(0, signal.CTRL_BREAK_EVENT)
-        else:
-            signal.raise_signal(signal.SIGTERM)
-
-threading.Thread(target=stop_on_input, daemon=True).start()
-main()
-"""
 
 
 @pytest.fixture(scope="module")
@@ -69,12 +49,15 @@ class Server:
         env.pop("OPTICS_API_TOKEN", None)
         env.pop("OPTICS_SESSION_TRANSFER_KEY", None)
         env.update(credentials)
-        self.access_log = store.parent / f"serve-{self.port}.log"
-        command = [sys.executable, "-c", WINDOWS_SERVE] if sys.platform == "win32" else [OPTICS]
-        with self.access_log.open("w") as log:
+        self.access_log = store.parent / f"serve-{self.port}-{secrets.token_hex(4)}.log"
+        command = [OPTICS]
+        if sys.platform == "win32":
+            command = [sys.executable, str(Path(__file__).with_name("windows_serve.py"))]
+            env["OPTICS_TEST_SERVE_LOG"] = str(self.access_log)
+        with self.access_log.open("a") as log:
             self.process = subprocess.Popen(
                 [*command, "serve", "--port", str(self.port), "--session-store", str(store), *extra],
-                env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.PIPE if sys.platform == "win32" else None,
+                env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0,
             )
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60)
@@ -82,9 +65,12 @@ class Server:
             self.http.headers["Authorization"] = f"Bearer {credentials['OPTICS_API_TOKEN']}"
         try:
             self.wait_until_ready()
-        except BaseException:
+        except BaseException as startup_error:
             self.http.close()
-            self.kill()
+            try:
+                self.kill()
+            except (OSError, subprocess.SubprocessError) as cleanup_error:
+                startup_error.add_note(f"Server cleanup also failed: {cleanup_error}")
             raise
 
     def wait_until_ready(self):
@@ -92,7 +78,7 @@ class Server:
         while time.monotonic() < deadline:
             assert self.process.poll() is None, self.access_log.read_text(errors="replace")[-4000:]
             try:
-                if self.http.get("/health").status_code == 200:
+                if self.http.get("/health", timeout=2).status_code == 200:
                     return
             except httpx.TransportError:
                 pass
@@ -114,11 +100,11 @@ class Server:
 
     def stop(self) -> None:
         """Stop as an orchestrator stops a server: ask it to shut down, then wait until it has."""
-        if self.process.stdin is not None:
-            self.process.communicate(input=b"q", timeout=30)
+        if sys.platform == "win32":
+            self.access_log.with_suffix(".stop").touch()
         else:
             self.process.send_signal(signal.SIGTERM)
-            self.process.wait(timeout=30)
+        self.process.wait(timeout=30)
 
     def kill(self) -> None:
         if self.process.poll() is not None:
@@ -126,7 +112,6 @@ class Server:
         if sys.platform == "win32":
             # Terminate the interpreter too when the virtual environment uses an exe launcher.
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.process.pid)], check=True, timeout=30)
-            self.process.stdin.close()
         else:
             self.process.kill()
         self.process.wait(timeout=30)
