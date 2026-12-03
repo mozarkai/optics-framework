@@ -25,7 +25,7 @@ from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
-from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
+from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, session_logging_context, use_secrets
 from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
@@ -740,12 +740,13 @@ async def create_session(config: SessionConfig):
         _settle_session(caller, session_id)
         launch: Optional[asyncio.Future] = None
         try:
-            reconfigure_logging(session_config)
-            internal_logger.info(
-                "Created session %s with sources: %s",
-                session_id,
-                _loggable(normalized)
-            )
+            with session_logging_context(session_id):
+                reconfigure_logging(session_config)
+                internal_logger.info(
+                    "Created session %s with sources: %s",
+                    session_id,
+                    _loggable(normalized)
+                )
 
             launch_request = ExecuteRequest(
                 mode=MODE_KEYWORD,
@@ -1067,37 +1068,38 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
     try:
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_RUNNING,
-            message=f"Starting keyword: {request.keyword}"
-        ).model_dump())
+        with session_logging_context(session_id):
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_RUNNING,
+                message=f"Starting keyword: {request.keyword}"
+            ).model_dump())
 
-        keywords = build_keywords(session)
-        keywords.action_keyword._start_popup_run()
+            keywords = build_keywords(session)
+            keywords.action_keyword._start_popup_run()
 
-        keyword_slug = "_".join(request.keyword.split()).lower()
-        method = keywords.keyword_map.get(keyword_slug)
+            keyword_slug = "_".join(request.keyword.split()).lower()
+            method = keywords.keyword_map.get(keyword_slug)
 
-        if not method:
-            raise keyword_not_found(request.keyword, keywords.keyword_map)
-        _reject_server_env_read(keyword_slug, request.params)
+            if not method:
+                raise keyword_not_found(request.keyword, keywords.keyword_map)
+            _reject_server_env_read(keyword_slug, request.params)
 
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
+            result = await _execute_keyword_with_fallback(
+                engine, session_id, request.keyword, request.params, method
+            )
 
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            message=f"Keyword {request.keyword} executed successfully"
-        ).model_dump())
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_SUCCESS,
+                message=f"Keyword {request.keyword} executed successfully"
+            ).model_dump())
 
-        return ExecutionResponse(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
-        )
+            return ExecutionResponse(
+                execution_id=execution_id,
+                status=STATUS_SUCCESS,
+                data={KEY_RESULT: result} if not isinstance(result, dict) else result
+            )
 
     except Exception as e:
         await _handle_execution_failure(e, session, execution_id, request.keyword)

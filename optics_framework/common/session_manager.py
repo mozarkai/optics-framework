@@ -12,7 +12,7 @@ from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import cleanup_session_logging, internal_logger, session_logging_context
 
 
 def _to_dict_list(configs: list) -> list:
@@ -53,8 +53,9 @@ def _maybe_setup_junit(
 
 
 def _release(session_id: str, session_dir: Optional[str]) -> None:
-    """Drop what a session holds outside itself: its JUnit handler, its temp folder and its event manager."""
+    """Drop what a session holds outside itself: its JUnit handler, its file loggers, its temp folder and its event manager."""
     cleanup_junit(session_id)
+    cleanup_session_logging(session_id)
     if session_dir:
         try:
             shutil.rmtree(session_dir)
@@ -122,7 +123,8 @@ class Session:
         self.session_id = session_id
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
-            self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
+            with session_logging_context(session_id):
+                self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
         except BaseException:
             _release(session_id, self._session_dir)
             raise
@@ -198,17 +200,18 @@ class SessionManager(SessionHandler):
         """Terminates a session and cleans up resources."""
         session: Session | None = self.sessions.pop(session_id, None)
         if session:
-            # Every fallback driver, not just the first that answers: a later one may have a browser open.
-            for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+            with session_logging_context(session_id):
+                # Every fallback driver, not just the first that answers: a later one may have a browser open.
+                for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+                    try:
+                        driver.terminate()
+                    except Exception as e:
+                        internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
                 try:
-                    driver.terminate()
+                    session.optics.close_element_sources()
                 except Exception as e:
-                    internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
-            try:
-                session.optics.close_element_sources()
-            except Exception as e:
-                internal_logger.warning("Failed to close the element sources: %s", e)
-            session.inline_templates.clear()
+                    internal_logger.warning("Failed to close the element sources: %s", e)
+                session.inline_templates.clear()
         _release(session_id, getattr(session, "_session_dir", None))
 
     def terminate_all(self) -> None:
