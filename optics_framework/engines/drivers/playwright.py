@@ -690,7 +690,10 @@ class Playwright(DriverInterface):
         locator = self._as_locator(element)
         if await locator.evaluate("el => el.tagName") != "SELECT":
             return False
-        await locator.select_option(label=option, timeout=self.element_timeout_s() * 1000)
+        try:
+            await locator.select_option(label=option, timeout=self.element_timeout_s() * 1000)
+        except PlaywrightTimeoutError as exc:
+            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
         return True
@@ -873,8 +876,16 @@ class Playwright(DriverInterface):
         if control:
             return control
         text = (await locator.inner_text()).strip()
+        document = self.page
+        if text:
+            handle = await locator.element_handle()
+            if handle is not None:
+                try:
+                    document = await handle.owner_frame() or self.page  # the caption's own frame
+                finally:
+                    await handle.dispose()
         for exact in (True, False) if text else ():
-            labelled = self.page.get_by_label(text, exact=exact)
+            labelled = document.get_by_label(text, exact=exact)
             if await labelled.count() == 1:
                 internal_logger.info(f"'{text}' is not a text field; using the field it labels.")
                 return labelled

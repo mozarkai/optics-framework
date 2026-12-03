@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -73,7 +74,8 @@ def safe_template_filename(name: str) -> str:
         raise ValueError("Template name is invalid or reserved")
     if len(stem) > 200:
         raise ValueError("Template name is too long")
-    return stem
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+    return f"{stem}-{digest}"
 
 
 def _to_dict_list(configs: list) -> list:

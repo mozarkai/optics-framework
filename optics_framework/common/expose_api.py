@@ -10,9 +10,11 @@ import os
 import secrets
 import shutil
 import tempfile
+import threading
 import uuid
 import warnings
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Header, Query, Body
@@ -43,7 +45,7 @@ from optics_framework.common.logging_config import (
     redact_secret_values,
     use_secrets,
 )
-from optics_framework.common.http_guard import add_http_guards, api_token
+from optics_framework.common.http_guard import add_http_guards, api_token, current_caller
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -65,6 +67,7 @@ session_manager = SessionManager(store=create_session_store())
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
     try:
         yield
     finally:
@@ -411,6 +414,7 @@ class SessionConfig(BaseModel):
     appium_url: Optional[str] = None
     appium_config: Optional[Dict[str, Any]] = None
     strict_element_match: Optional[bool] = None
+    ocr_while_waiting: Optional[bool] = None
     popup_rules: List[Dict[str, Any]] = []
     modules_csv: str = ""  # module_name,module_step,param_n rows, for a popup rule that runs a module
     elements_csv: str = ""  # Element_Name,Element_ID rows those modules name
@@ -593,21 +597,142 @@ def _session_apis(config: SessionConfig) -> Optional[ApiData]:
         raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
 
 
+ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS_PER_CALLER"
+# The caller that started each session over HTTP, and the starts in flight per caller. A caller is None unless
+# OPTICS_API_TOKENS names callers, so without named callers every request owns every session, as before.
+_session_owners: Dict[str, Optional[str]] = {}
+_starting: Dict[Optional[str], int] = {}
+_owners_lock = threading.Lock()
+# Owners and the limit apply to requests to this app only. optics mcp calls the same functions in process, or behind
+# the token guard of its own HTTP app, and keeps its own sessions: one MCP client's idle sweep ends another's session.
+_REST_REQUEST: ContextVar[bool] = ContextVar("optics_rest_request", default=False)
+
+
+class _RestRequests:
+    """Marks the requests this app serves, for the owners and the limit."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        mark = _REST_REQUEST.set(True)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _REST_REQUEST.reset(mark)
+
+
+app.add_middleware(_RestRequests)
+
+
+def _max_sessions_per_caller() -> Optional[int]:
+    """How many sessions each caller may run at once, from ``OPTICS_MAX_SESSIONS_PER_CALLER``; no limit by default."""
+    raw = os.environ.get(ENV_MAX_SESSIONS, "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or int(raw) < 1:
+        raise OpticsError(Code.E0501, f"{ENV_MAX_SESSIONS} must be a whole number from 1 up, not {raw!r}")
+    return int(raw)
+
+
+_CALLER_OWNER_META_KEY = "_caller_owner"
+
+
+def _caller_allowed_for_state(session_id: str, state: Optional[SessionState]) -> bool:
+    """Return True unless REST caller isolation hides this session from the current caller."""
+    if not _REST_REQUEST.get():
+        return True
+    caller = current_caller()
+    with _owners_lock:
+        if session_id in _session_owners:
+            return _session_owners[session_id] == caller
+    if state is not None and _CALLER_OWNER_META_KEY in state.metadata:
+        return state.metadata.get(_CALLER_OWNER_META_KEY) == caller
+    return caller is None
+
+
+def _caller_allowed_for_session(session_id: str, session: Optional[Session]) -> bool:
+    return _caller_allowed_for_state(session_id, getattr(session, "state", None))
+
+
+def _record_caller_owner(session_id: str, session: Optional[Session], caller: Optional[str]) -> None:
+    if not _REST_REQUEST.get():
+        return
+    state = getattr(session, "state", None)
+    if state is not None:
+        state.metadata[_CALLER_OWNER_META_KEY] = caller
+    with _owners_lock:
+        _session_owners[session_id] = caller
+
+
+def _drop_caller_owner(session_id: str) -> None:
+    with _owners_lock:
+        _session_owners.pop(session_id, None)
+
+
+def _reserve_session(caller: Optional[str]) -> Optional[str]:
+    """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why."""
+    if not _REST_REQUEST.get():
+        return None
+    limit = _max_sessions_per_caller()
+    with _owners_lock:
+        for ended in [sid for sid in _session_owners if session_manager.get_session(sid) is None]:
+            del _session_owners[ended]
+        running = sum(1 for owner in _session_owners.values() if owner == caller) + _starting.get(caller, 0)
+        if limit is not None and running >= limit:
+            who = f"Caller '{caller}'" if caller else "This server"
+            return (f"{who} already runs {running} of the {limit} sessions {ENV_MAX_SESSIONS} allows; "
+                    "stop one with DELETE /v1/sessions/{session_id}/stop first")
+        _starting[caller] = _starting.get(caller, 0) + 1
+    return None
+
+
+def _settle_session(caller: Optional[str], session_id: Optional[str]) -> None:
+    """Turn the caller's reservation into the session it started, or drop it when the start failed."""
+    if not _REST_REQUEST.get():
+        return
+    with _owners_lock:
+        _starting[caller] -= 1
+        if session_id:
+            _session_owners[session_id] = caller
+
+
+async def _abandon_start(creating: asyncio.Future, caller: Optional[str]) -> None:
+    """End the session a start opens after its request is gone, then give the caller's place back."""
+    try:
+        late = (await asyncio.gather(creating, return_exceptions=True))[0]
+        if isinstance(late, str):
+            await asyncio.to_thread(session_manager.terminate_session, late)
+    finally:
+        _settle_session(caller, None)
+
+
 async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     """End the session when its launch is over: a launch that a cancelled request left running opens the driver late."""
     if launch:
         await asyncio.gather(launch, return_exceptions=True)
     await asyncio.to_thread(session_manager.terminate_session, session_id)
+    _drop_caller_owner(session_id)
 
 
 async def _require_session(session_id: str) -> Session:
-    """Return a local or rehydrated session, mapping missing or conflicted ownership to HTTP errors."""
+    """Return a local or rehydrated session, mapping missing, cross-caller, or conflicted ownership."""
+    if not _caller_allowed_for_state(session_id, None):
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
         session = await asyncio.to_thread(session_manager.get_or_rehydrate, session_id)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    if not session:
+    if not session or not _caller_allowed_for_session(session_id, session):
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    if _REST_REQUEST.get():
+        state = getattr(session, "state", None)
+        owner = state.metadata.get(_CALLER_OWNER_META_KEY, current_caller()) if state is not None else current_caller()
+        with _owners_lock:
+            _session_owners.setdefault(session_id, owner)
     return session
 
 
@@ -835,6 +960,7 @@ def _sanitize_exported_state(state: SessionState, authorized: bool) -> SessionSt
     """Strip internal metadata and redact credentials unless caller proved secret authorization."""
     exported = state.model_copy(deep=True)
     exported.metadata.pop(_OWNER_TOKEN_META_KEY, None)
+    exported.metadata.pop(_CALLER_OWNER_META_KEY, None)
     if authorized:
         return exported
     if exported.driver_binding is not None:
@@ -962,6 +1088,7 @@ def _validate_imported_state(state: SessionState) -> SessionState:
     responses={
         400: {"description": "Invalid API data in session config"},
         404: {"description": "Session ended before the app launched"},
+        429: {"description": "The caller already runs the sessions OPTICS_MAX_SESSIONS_PER_CALLER allows"},
         500: {"description": "Session creation or app launch failed"},
     },
 )
@@ -994,6 +1121,7 @@ async def create_session(config: SessionConfig):
             log_level=LOG_LEVEL_DEBUG,
             save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
             strict_element_match=bool(config.strict_element_match),
+            ocr_while_waiting=config.ocr_while_waiting is not False,
             popup_rules=parse_popup_rules(config.popup_rules),
             permissions=config.permissions,
         )
@@ -1002,22 +1130,35 @@ async def create_session(config: SessionConfig):
         )
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
-        session_id: Optional[str] = None
-        session_token: Optional[str] = None
+        caller = current_caller()
+        try:
+            refused = _reserve_session(caller)
+        except OpticsError as e:
+            internal_logger.error("Refusing a session start: %s", e)
+            raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
+        if refused:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
+        creating = asyncio.ensure_future(asyncio.to_thread(
+            session_manager.create_session,
+            session_config,
+            test_cases=None,
+            modules=modules,
+            elements=elements,
+            apis=apis,
+            templates=templates,
+        ))
+        try:
+            session_id = await asyncio.shield(creating)
+        except BaseException:
+            # A cancelled request leaves the thread opening the session, so its place stays taken until that ends.
+            await asyncio.shield(asyncio.ensure_future(_abandon_start(creating, caller)))
+            raise
+        created_session = session_manager.get_session(session_id)
+        if _REST_REQUEST.get():
+            _record_caller_owner(session_id, created_session, caller)
+        _settle_session(caller, session_id)
         launch: Optional[asyncio.Future] = None
         try:
-            session_id = await _await_shielded(
-                asyncio.to_thread(
-                    session_manager.create_session,
-                    session_config,
-                    test_cases=None,
-                    modules=modules,
-                    elements=elements,
-                    apis=apis,
-                    templates=templates,
-                )
-            )
-            created_session = session_manager.get_session(session_id)
             session_token = _issue_session_token(created_session) if created_session is not None else None
             reconfigure_logging(session_config)
             internal_logger.info(
@@ -1036,8 +1177,7 @@ async def create_session(config: SessionConfig):
             await _sync_session_state(session_id)
         except BaseException:
             # The caller never gets this id, so nothing else can end the session.
-            if session_id is not None:
-                await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
+            await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
             raise
         return SessionResponse(
             session_id=session_id,
@@ -1205,7 +1345,11 @@ async def _try_combos_named(
     request_template_overrides: Optional[Dict[str, str]] = None,
 ) -> Any:
     """Try the named-param combos in order; return the first success."""
+    element_pool = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists)).get("element", ())
+
     async def attempt(combo: tuple) -> Any:
+        if len(element_pool) > 1:
+            fallback.bind_alternatives("element", element_pool)
         args = _combo_to_positional_named(combo, ctx)
         return await engine.execute(
             _keyword_execution_params(session_id, keyword, args, request_template_overrides)
@@ -1220,9 +1364,20 @@ async def _try_combos_positional(
     keyword: str,
     normalized_param_lists: List[List[str]],
     request_template_overrides: Optional[Dict[str, str]] = None,
+    method: Callable[..., Any] | None = None,
 ) -> Any:
     """Try the positional combos in order; return the first success."""
+    first_param = (
+        next((p.name for p in inspect.signature(method).parameters.values() if p.name != "self"), None)
+        if method
+        else None
+    )
+    first_pool = next(iter(normalized_param_lists), ())
+    element_pool = first_pool if first_param == "element" and len(first_pool) > 1 else ()
+
     async def attempt(combo: tuple) -> Any:
+        if element_pool:
+            fallback.bind_alternatives("element", element_pool)
         return await engine.execute(
             _keyword_execution_params(session_id, keyword, list(combo), request_template_overrides)
         )
@@ -1262,7 +1417,7 @@ async def _execute_keyword_with_fallback(
         params = []
     fallback.check_arity(method, len(params), keyword)
     return await _try_combos_positional(
-        engine, session_id, keyword, _build_positional_normalized(params), request_template_overrides
+        engine, session_id, keyword, _build_positional_normalized(params), request_template_overrides, method
     )
 
 
@@ -2284,11 +2439,13 @@ async def export_session(
     x_optics_session_token: Annotated[Optional[str], Header(alias="X-Optics-Session-Token")] = None,
 ):
     """Export the serializable ``SessionState`` snapshot of a session."""
+    if not _caller_allowed_for_state(session_id, None):
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
         state = await asyncio.to_thread(session_manager.export_state, session_id)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    if state is None:
+    if state is None or not _caller_allowed_for_state(session_id, state):
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     authorized = _caller_authorized_for_secrets(x_optics_session_token, state)
     return _sanitize_exported_state(state, authorized)
@@ -2305,46 +2462,72 @@ async def _rollback_incomplete_import(session_id: str, expected_session: Optiona
         internal_logger.warning("Failed to clean up cancelled import %s: %s", session_id, exc)
 
 
+def _reserve_caller_slot(caller: Optional[str]) -> None:
+    try:
+        refused = _reserve_session(caller)
+    except OpticsError as e:
+        internal_logger.error("Refusing a session start: %s", e)
+        raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
+    if refused:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
+
+
+async def _execute_import(sanitized: SessionState, caller: Optional[str]) -> tuple[str, Optional[str]]:
+    session_token = secrets.token_urlsafe(24)
+    sanitized.metadata[_OWNER_TOKEN_META_KEY] = hashlib.sha256(session_token.encode()).hexdigest()
+    if _REST_REQUEST.get():
+        sanitized.metadata[_CALLER_OWNER_META_KEY] = caller
+    project_path = sanitized.config.get("project_path")
+    templates = discover_templates(project_path) if (server_reads_allowed and project_path) else None
+    build_task = asyncio.ensure_future(
+        asyncio.to_thread(
+            session_manager.create_session_from_state,
+            sanitized,
+            templates=templates,
+        )
+    )
+    try:
+        session_id = await _await_shielded(build_task)
+    except asyncio.CancelledError:
+        if build_task.done() and not build_task.cancelled() and build_task.exception() is None:
+            built_id = build_task.result()
+            await _rollback_incomplete_import(built_id, session_manager.get_session(built_id))
+        raise
+    session = session_manager.get_session(session_id)
+    try:
+        if session is not None:
+            reconfigure_logging(session.config)
+        else:
+            session_token = None
+    except BaseException:
+        await _rollback_incomplete_import(session_id, session)
+        raise
+    return session_id, session_token
+
+
 @app.post(
     "/v1/sessions/import",
     response_model=SessionResponse,
     responses={
         400: {"description": "Invalid session state or forbidden server-side configuration"},
         409: {"description": "Session is already active or owned elsewhere"},
+        429: {"description": "Caller already runs the maximum number of sessions"},
         500: {"description": "Strict session reattachment failed"},
     },
 )
 async def import_session(state: SessionState):
     """Rehydrate a session on this instance from an exported ``SessionState``."""
+    caller = current_caller()
+    reserved = False
     try:
         sanitized = _validate_imported_state(state)
-        session_token = secrets.token_urlsafe(24)
-        sanitized.metadata[_OWNER_TOKEN_META_KEY] = hashlib.sha256(session_token.encode()).hexdigest()
-        project_path = sanitized.config.get("project_path")
-        templates = discover_templates(project_path) if (server_reads_allowed and project_path) else None
-        build_task = asyncio.ensure_future(
-            asyncio.to_thread(
-                session_manager.create_session_from_state,
-                sanitized,
-                templates=templates,
-            )
-        )
-        try:
-            session_id = await _await_shielded(build_task)
-        except asyncio.CancelledError:
-            if build_task.done() and not build_task.cancelled() and build_task.exception() is None:
-                built_id = build_task.result()
-                await _rollback_incomplete_import(built_id, session_manager.get_session(built_id))
-            raise
+        sanitized.metadata.pop(_CALLER_OWNER_META_KEY, None)
+        _reserve_caller_slot(caller)
+        reserved = True
+        session_id, session_token = await _execute_import(sanitized, caller)
+        _settle_session(caller, session_id)
+        reserved = False
         session = session_manager.get_session(session_id)
-        try:
-            if session is not None:
-                reconfigure_logging(session.config)
-            else:
-                session_token = None
-        except BaseException:
-            await _rollback_incomplete_import(session_id, session)
-            raise
         binding = session.state.driver_binding if session is not None else None
         driver_id = binding.reattach_handle if binding is not None else None
         return SessionResponse(session_id=session_id, driver_id=driver_id, session_token=session_token)
@@ -2354,16 +2537,23 @@ async def import_session(state: SessionState):
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
+    finally:
+        if reserved:
+            _settle_session(caller, None)
 
 
 def _ensure_migrate_authorized(session_id: str, session_token: Optional[str]) -> None:
-    """Require the session owner token before migrating when one was issued and API auth is disabled."""
-    if api_token():
-        return
+    """Enforce caller visibility and session owner token before migrating."""
+    if not _caller_allowed_for_state(session_id, None):
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     cached = session_manager.get_session(session_id)
     state = getattr(cached, "state", None)
     if state is None:
         state = session_manager.store.get_state(session_id)
+    if state is not None and not _caller_allowed_for_state(session_id, state):
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    if api_token():
+        return
     if state is not None and _OWNER_TOKEN_META_KEY in state.metadata:
         if not _caller_authorized_for_secrets(session_token, state):
             raise HTTPException(status_code=403, detail="Invalid or missing session token.")
@@ -2428,6 +2618,15 @@ def _invoke_terminate_session(session_id: str, expected_session: Session) -> Non
 
 
 async def _prepare_session_for_stop(session_id: str) -> Optional[Session]:
+    if not _caller_allowed_for_state(session_id, None):
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    if _REST_REQUEST.get():
+        cached = session_manager.get_session(session_id)
+        state = getattr(cached, "state", None)
+        if state is None and hasattr(session_manager, "store"):
+            state = await asyncio.to_thread(session_manager.store.get_state, session_id)
+        if state is not None and not _caller_allowed_for_state(session_id, state):
+            raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     prepare = getattr(session_manager, "prepare_stop_or_cleanup_dead", None)
     if not callable(prepare):
         return await _require_session(session_id)
@@ -2455,6 +2654,7 @@ async def delete_session(session_id: str):
     """
     prepared = await _prepare_session_for_stop(session_id)
     if prepared is None:
+        _drop_caller_owner(session_id)
         internal_logger.info("Cleaned up detached session %s with confirmed dead backend", session_id)
         return TerminationResponse()
 
@@ -2481,5 +2681,6 @@ async def delete_session(session_id: str):
         await asyncio.to_thread(_invoke_terminate_session, session_id, prepared)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    _drop_caller_owner(session_id)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
