@@ -11,6 +11,7 @@ from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import PopupGuard, PopupIO, PopupRun, Verdict
@@ -224,3 +225,16 @@ def test_failed_ocr_during_checked_launch_tries_the_next_method(rig, fake_time, 
     device.driver.launch_app("Settings")
     assert device.driver._opens_with == "home_icon"
     device.dongle.tap.assert_called_once()
+
+
+@pytest.mark.parametrize(("x", "width"), [(351, 150), (100, 0)])
+def test_rejected_popup_bounds_explain_an_unreadable_screen(rig, caplog, monkeypatch, x, width):
+    device = rig([*BANNER, text("Private body", x, 500, width=width)])
+    monkeypatch.setattr(internal_logger, "propagate", True)
+    with caplog.at_level("DEBUG", logger="optics.internal"):
+        screen = device.driver.popup_screen(None)
+    assert screen.readable is False
+    assert "BLE popup OCR bounds" in caplog.text
+    assert f"({x}, 500, {x + width}, 520)" in caplog.text
+    assert "500x1000" in caplog.text
+    assert "Private body" not in caplog.text

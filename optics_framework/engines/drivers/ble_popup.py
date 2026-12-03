@@ -2,6 +2,7 @@
 import json
 
 from optics_framework.common import utils
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.popup_screen import BlankScreen
 from optics_framework.common.text_match import TextMatch, find_text
@@ -53,6 +54,10 @@ class OCRPopupScreen(BlankScreen):
             if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height:
                 self._detections.append(([(x1, y1), (x2, y1), (x2, y2), (x1, y2)], text, None))
             else:
+                internal_logger.debug(
+                    "BLE popup OCR bounds %s outside a usable box in frame %sx%s; popup read is unreadable",
+                    (x1, y1, x2, y2), width, height,
+                )
                 self.readable = False
         self._detections.sort(key=lambda row: (row[0][0][1], row[0][0][0]))
         self.readable = self.readable and (not rows or bool(self._detections))
