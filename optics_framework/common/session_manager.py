@@ -4,7 +4,9 @@ import tempfile
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Dict, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Dict, Iterator, Optional
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
@@ -96,7 +98,7 @@ class SessionTemplateResolver:
 
     def get_template_path(self, name: str) -> Optional[str]:
         """Return path for a template name; checks request overrides, then inline, then project."""
-        overrides = getattr(self._session, "request_template_overrides", None) or {}
+        overrides = {**(getattr(self._session, "request_template_overrides", None) or {}), **(_request_template_overrides.get() or {})}
         path = overrides.get(name)
         if path is not None:
             return path
@@ -218,3 +220,16 @@ class SessionManager(SessionHandler):
                 self.terminate_session(session_id)
             except Exception as e:
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+
+
+_request_template_overrides: ContextVar[Optional[Dict[str, str]]] = ContextVar("_request_template_overrides", default=None)
+
+
+@contextmanager
+def request_template_overrides_context(overrides: Optional[Dict[str, str]]) -> Iterator[None]:
+    """Bind per-request template overrides to the current async/thread context."""
+    token = _request_template_overrides.set(overrides)
+    try:
+        yield
+    finally:
+        _request_template_overrides.reset(token)

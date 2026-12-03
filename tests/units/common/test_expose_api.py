@@ -11,9 +11,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
-from optics_framework.common import expose_api, http_guard
+from optics_framework.common import execution, expose_api, http_guard
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.models import TemplateData
 from tests.units.fake_appium import AppiumServer
 
 
@@ -215,3 +216,219 @@ def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
     assert resp.status_code == 200
     assert resp.json()["variables"] == {}
+
+
+class _StubActionKeyword:
+    def _start_popup_run(self):
+        pass
+
+
+class _StubKeywords:
+    action_keyword = _StubActionKeyword()
+
+    def __init__(self, kw_map):
+        self.keyword_map = kw_map
+
+
+def _b64_png(value: int) -> str:
+    return base64.b64encode(_png(value)).decode("ascii")
+
+
+def _install_stub_keywords(monkeypatch, factory):
+    monkeypatch.setattr(expose_api, "build_keywords", factory)
+    monkeypatch.setattr(execution, "build_keywords", factory)
+
+
+def test_concurrent_execute_keyword_with_distinct_template_names_stays_isolated(monkeypatch, session):
+    async def _run():
+        a_paused = asyncio.Event()
+        a_resume = asyncio.Event()
+        resolved = {}
+        orig_put = session.event_queue.put
+
+        async def pause_on_a_start(item):
+            await orig_put(item)
+            if item.get("message") == "Starting keyword: kw_a" and not a_paused.is_set():
+                a_paused.set()
+                await a_resume.wait()
+
+        monkeypatch.setattr(session.event_queue, "put", pause_on_a_start)
+
+        def factory(sess, **_kwargs):
+            def kw_a():
+                path = sess._template_resolver.get_template_path("tpl_a")
+                resolved["bytes"] = pathlib.Path(path).read_bytes() if path else None
+                return "a_ok"
+
+            return _StubKeywords({"kw_a": kw_a, "kw_b": lambda: "b_ok"})
+
+        _install_stub_keywords(monkeypatch, factory)
+
+        req_a = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"tpl_a": _b64_png(10)},
+        )
+        req_b = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images={"tpl_b": _b64_png(200)},
+        )
+
+        task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
+        await a_paused.wait()
+        resp_b = await expose_api.execute_keyword(session.session_id, req_b)
+        assert resp_b.status == expose_api.STATUS_SUCCESS
+        a_resume.set()
+        resp_a = await task_a
+        assert resp_a.status == expose_api.STATUS_SUCCESS
+        assert resolved["bytes"] == _png(10)
+
+    asyncio.run(_run())
+
+
+def test_concurrent_execute_keyword_with_same_template_name_keeps_each_requests_image(monkeypatch, session):
+    async def _run():
+        loop = asyncio.get_running_loop()
+        a_entered_worker = asyncio.Event()
+        a_release_worker = threading.Event()
+        b_started = asyncio.Event()
+        resolved = {}
+        orig_put = session.event_queue.put
+
+        async def signal_on_b_start(item):
+            await orig_put(item)
+            if item.get("message") == "Starting keyword: kw_b":
+                b_started.set()
+
+        monkeypatch.setattr(session.event_queue, "put", signal_on_b_start)
+
+        def factory(sess, **_kwargs):
+            def kw_a():
+                loop.call_soon_threadsafe(a_entered_worker.set)
+                assert a_release_worker.wait(timeout=5)
+                path = sess._template_resolver.get_template_path("shared_tpl")
+                resolved["a_bytes"] = pathlib.Path(path).read_bytes() if path else None
+                return "a_ok"
+
+            def kw_b():
+                path = sess._template_resolver.get_template_path("shared_tpl")
+                resolved["b_bytes"] = pathlib.Path(path).read_bytes() if path else None
+                return "b_ok"
+
+            return _StubKeywords({"kw_a": kw_a, "kw_b": kw_b})
+
+        _install_stub_keywords(monkeypatch, factory)
+
+        req_a = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"shared_tpl": _b64_png(15)},
+        )
+        req_b = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images={"shared_tpl": _b64_png(240)},
+        )
+
+        task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
+        await a_entered_worker.wait()
+        task_b = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_b))
+        await b_started.wait()
+        a_release_worker.set()
+        await asyncio.gather(task_a, task_b)
+
+        assert resolved["a_bytes"] == _png(15)
+        assert resolved["b_bytes"] == _png(240)
+
+    asyncio.run(_run())
+
+
+def test_concurrent_execute_keyword_without_template_images_does_not_clear_active_override(monkeypatch, session):
+    async def _run():
+        a_paused = asyncio.Event()
+        a_resume = asyncio.Event()
+        resolved = {}
+        orig_put = session.event_queue.put
+
+        async def pause_on_a_start(item):
+            await orig_put(item)
+            if item.get("message") == "Starting keyword: kw_a" and not a_paused.is_set():
+                a_paused.set()
+                await a_resume.wait()
+
+        monkeypatch.setattr(session.event_queue, "put", pause_on_a_start)
+
+        def factory(sess, **_kwargs):
+            def kw_a():
+                path = sess._template_resolver.get_template_path("tpl_a")
+                resolved["bytes"] = pathlib.Path(path).read_bytes() if path else None
+                return "a_ok"
+
+            return _StubKeywords({"kw_a": kw_a, "kw_b": lambda: "b_ok"})
+
+        _install_stub_keywords(monkeypatch, factory)
+
+        req_a = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"tpl_a": _b64_png(33)},
+        )
+        req_b = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images=None,
+        )
+
+        task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
+        await a_paused.wait()
+        resp_b = await expose_api.execute_keyword(session.session_id, req_b)
+        assert resp_b.status == expose_api.STATUS_SUCCESS
+        a_resume.set()
+        await task_a
+        assert resolved["bytes"] == _png(33)
+
+    asyncio.run(_run())
+
+
+def test_early_http_failure_in_concurrent_request_does_not_clear_active_override(monkeypatch, session):
+    async def _run():
+        loop = asyncio.get_running_loop()
+        a_entered_worker = asyncio.Event()
+        a_release_worker = threading.Event()
+        resolved = {}
+
+        def factory(sess, **_kwargs):
+            def kw_a():
+                loop.call_soon_threadsafe(a_entered_worker.set)
+                assert a_release_worker.wait(timeout=5)
+                path = sess._template_resolver.get_template_path("tpl_a")
+                resolved["bytes"] = pathlib.Path(path).read_bytes() if path else None
+                return "a_ok"
+
+            return _StubKeywords({"kw_a": kw_a})
+
+        _install_stub_keywords(monkeypatch, factory)
+
+        req_a = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"tpl_a": _b64_png(77)},
+        )
+        req_b = expose_api.ExecuteRequest(
+            mode=expose_api.MODE_KEYWORD, keyword="nonexistent_kw", params=[], template_images={"tpl_b": _b64_png(88)},
+        )
+
+        task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
+        await a_entered_worker.wait()
+        with pytest.raises(HTTPException) as exc:
+            await expose_api.execute_keyword(session.session_id, req_b)
+        assert exc.value.status_code == 404
+        a_release_worker.set()
+        await task_a
+        assert resolved["bytes"] == _png(77)
+
+    asyncio.run(_run())
+
+
+def test_session_template_resolver_preserves_session_override_inline_and_project_fallback(tmp_path, session):
+    project_img = tmp_path / "project.png"
+    inline_img = tmp_path / "inline.png"
+    session_override_img = tmp_path / "session_override.png"
+    session.templates = TemplateData()
+    session.templates.add_template("shared", str(project_img))
+    session.templates.add_template("project_only", str(project_img))
+    session.inline_templates["shared"] = str(inline_img)
+    session.inline_templates["inline_only"] = str(inline_img)
+    session.request_template_overrides["shared"] = str(session_override_img)
+
+    assert session._template_resolver.get_template_path("shared") == str(session_override_img)
+    assert session._template_resolver.get_template_path("inline_only") == str(inline_img)
+    assert session._template_resolver.get_template_path("project_only") == str(project_img)
+    assert session._template_resolver.get_template_path("missing") is None

@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_manager import SessionManager, Session, request_template_overrides_context
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
@@ -1001,11 +1001,14 @@ async def _execute_keyword_with_fallback(
 
 
 async def _setup_request_template_overrides(
-    session: Session, template_images: Optional[Dict[str, str]]
+    session: Session,
+    template_images: Optional[Dict[str, str]],
+    target: Optional[Dict[str, str]] = None,
 ) -> List[str]:
-    """Write template images to a temp dir and update session.request_template_overrides. Returns temp dirs for cleanup."""
+    """Write template images to a temp dir and populate ``target`` (or ``session.request_template_overrides``). Returns temp dirs for cleanup."""
     if not template_images:
         return []
+    overrides = session.request_template_overrides if target is None else target
     temp_dir = tempfile.mkdtemp(prefix=TEMP_DIR_PREFIX)
     for name, b64_value in template_images.items():
         try:
@@ -1020,7 +1023,7 @@ async def _setup_request_template_overrides(
             raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e  # NOSONAR delete_session turns this into a 500
         path = os.path.join(temp_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
         await asyncio.to_thread(_write_bytes_to_path, path, raw)
-        session.request_template_overrides[name] = path
+        overrides[name] = path
     return [temp_dir]
 
 
@@ -1064,45 +1067,48 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
     engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
-    request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
+    request_overrides: Dict[str, str] = {}
+    request_temp_dirs = await _setup_request_template_overrides(
+        session, request.template_images, target=request_overrides
+    )
 
     try:
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_RUNNING,
-            message=f"Starting keyword: {request.keyword}"
-        ).model_dump())
+        with request_template_overrides_context(request_overrides):
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_RUNNING,
+                message=f"Starting keyword: {request.keyword}"
+            ).model_dump())
 
-        keywords = build_keywords(session)
-        keywords.action_keyword._start_popup_run()
+            keywords = build_keywords(session)
+            keywords.action_keyword._start_popup_run()
 
-        keyword_slug = "_".join(request.keyword.split()).lower()
-        method = keywords.keyword_map.get(keyword_slug)
+            keyword_slug = "_".join(request.keyword.split()).lower()
+            method = keywords.keyword_map.get(keyword_slug)
 
-        if not method:
-            raise keyword_not_found(request.keyword, keywords.keyword_map)
-        _reject_server_env_read(keyword_slug, request.params)
+            if not method:
+                raise keyword_not_found(request.keyword, keywords.keyword_map)
+            _reject_server_env_read(keyword_slug, request.params)
 
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
+            result = await _execute_keyword_with_fallback(
+                engine, session_id, request.keyword, request.params, method
+            )
 
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            message=f"Keyword {request.keyword} executed successfully"
-        ).model_dump())
+            await session.event_queue.put(ExecutionEvent(
+                execution_id=execution_id,
+                status=STATUS_SUCCESS,
+                message=f"Keyword {request.keyword} executed successfully"
+            ).model_dump())
 
-        return ExecutionResponse(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
-        )
+            return ExecutionResponse(
+                execution_id=execution_id,
+                status=STATUS_SUCCESS,
+                data={KEY_RESULT: result} if not isinstance(result, dict) else result
+            )
 
     except Exception as e:
         await _handle_execution_failure(e, session, execution_id, request.keyword)
     finally:
-        session.request_template_overrides.clear()
         for dir_path in request_temp_dirs:
             try:
                 shutil.rmtree(dir_path, ignore_errors=True)
