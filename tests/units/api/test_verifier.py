@@ -32,6 +32,44 @@ def expect_failure(check, code, message):
     assert (failure.value.code, failure.value.message) == (code, message)
 
 
+SHOWN_LAST, SHOWN_FIRST, BLANK_FIRST, NONE_SHOWN = ["Sign in", "Login"], ["Login", "Sign in"], ["   ", "Login"], ["Sign in", "Log on"]
+
+
+def _step_fails(message):
+    return Code.E0401, f"check › {message}"
+
+
+@pytest.mark.parametrize(("step", "locators", "outcome", "taps"), [
+    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_LAST, [True], [], id="Assert Visibility fail=false, a later value shown"),
+    pytest.param(("Assert Visibility", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], [], id="Assert Visibility fail=false, none shown"),
+    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), SHOWN_LAST, [True], [], id="Assert Presence fail=false, a later value shown"),
+    pytest.param(("Assert Presence", ["${login}", "timeout_str=0", "fail=false"]), NONE_SHOWN, [False], [], id="Assert Presence fail=false, none shown"),
+    pytest.param(("Is Element", ["${login}", "visible", "0"]), SHOWN_LAST, [None], [], id="Is Element visible, a later value shown"),
+    pytest.param(("Is Element", ["${login}", "visible", "0"]), NONE_SHOWN, _step_fails("Is Element: Element 'Log on' is not visible."), [], id="Is Element visible, none shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), SHOWN_LAST, _step_fails("Is Element: Element 'Login' is visible but expected invisible."), [], id="Is Element invisible, a later value shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), SHOWN_FIRST, _step_fails("Is Element: Element 'Login' is visible but expected invisible."), [], id="Is Element invisible, the first value shown"),
+    pytest.param(("Is Element", ["${login}", "invisible", "0"]), NONE_SHOWN, [None], [], id="Is Element invisible, none shown"),
+    pytest.param(("Validate Screen", ["${login}", "0"]), SHOWN_LAST, [True], [], id="Validate Screen, a later value shown"),
+    pytest.param(("Validate Screen", ["${login}", "0"]), BLANK_FIRST, [True], [], id="Validate Screen, after a blank value"),
+    pytest.param(("Validate Screen", ["${login}", "0"]), NONE_SHOWN, [False], [], id="Validate Screen, none shown"),
+    pytest.param(("Validate Screen", ["elements=${login}", "timeout=0"]), SHOWN_LAST, [True], [], id="Validate Screen named, a later value shown"),
+    pytest.param(("Validate Screen", ["elements=${login}", "timeout=0"]), BLANK_FIRST, [True], [], id="Validate Screen named, after a blank value"),
+    pytest.param(("Validate Screen", ["elements=${login}", "timeout=0"]), NONE_SHOWN, [False], [], id="Validate Screen named, none shown"),
+    pytest.param(("Detect And Press", ["${login}", "0"]), SHOWN_LAST, [None], [SUBMIT], id="Detect And Press, a later value shown"),
+    pytest.param(("Detect And Press", ["${login}", "0"]), NONE_SHOWN, [None], [], id="Detect And Press, none shown"),
+])
+def test_a_keyword_tries_every_value_of_an_element(tmp_path, step, locators, outcome, taps):
+    phone = Phone([Node("Login", SUBMIT)])
+    keywords = phone_keywords(phone, tmp_path, modules={"check": [step]})
+    for locator in locators:
+        keywords.flow_control.session.elements.add_element("login", locator)
+    if isinstance(outcome, tuple):
+        expect_failure(lambda: keywords.flow_control.execute_module("check"), *outcome)
+    else:
+        assert keywords.flow_control.execute_module("check") == outcome
+    assert phone.taps == taps
+
+
 class TestAssertVisibility:
     def test_an_element_not_shown(self, verifier):
         expect_failure(lambda: verifier().assert_visibility("Option 47", "0"), Code.E0201, "'Option 47' is not on the screen.")
@@ -40,15 +78,6 @@ class TestAssertVisibility:
     @pytest.mark.parametrize("fail", [False, "false", " FALSE "])
     def test_an_element_not_shown_with_fail_off_returns_false(self, verifier, check, fail):
         assert getattr(verifier(), check)("Option 47", "0", fail=fail) is False
-
-    @pytest.mark.parametrize("check", ["Assert Visibility", "Assert Presence"])
-    @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
-    def test_fail_off_tries_every_locator_of_an_element(self, tmp_path, check, locators, found):
-        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
-                                  modules={"check": [(check, ["${login}", "timeout_str=0", "fail=false"])]})
-        for locator in locators:
-            keywords.flow_control.session.elements.add_element("login", locator)
-        assert keywords.flow_control.execute_module("check") == [found]
 
     @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
     @pytest.mark.parametrize("elements", ["Option 47|button.png", "Submit|missing.png"])
@@ -103,34 +132,6 @@ class TestIsElement:
     def test_an_element_only_ocr_reads(self, verifier):
         expect_failure(lambda: verifier(Node("Submit", SUBMIT, ocr=True), ocr=True).is_element("Submit", "enabled", 0), Code.E0401,
               "Cannot check the enabled state of 'Submit': it was found only by OCR or image.")
-
-    @pytest.mark.parametrize(("locators", "passes"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
-    def test_visible_tries_every_locator_of_an_element(self, tmp_path, locators, passes):
-        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
-                                  modules={"check": [("Is Element", ["${login}", "visible", "0"])]})
-        for locator in locators:
-            keywords.flow_control.session.elements.add_element("login", locator)
-        if passes:
-            assert keywords.flow_control.execute_module("check") == [None]
-        else:
-            expect_failure(lambda: keywords.flow_control.execute_module("check"),
-                           Code.E0401, f"check › Is Element: Element '{locators[-1]}' is not visible.")
-
-    @pytest.mark.parametrize(("locators", "visible_locator"), [
-        (["Sign in", "Login"], "Login"),
-        (["Login", "Sign in"], "Login"),
-        (["Sign in", "Log on"], None),
-    ])
-    def test_invisible_checks_every_locator_of_an_element(self, tmp_path, locators, visible_locator):
-        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
-                                  modules={"check": [("Is Element", ["${login}", "invisible", "0"])]})
-        for locator in locators:
-            keywords.flow_control.session.elements.add_element("login", locator)
-        if visible_locator is None:
-            assert keywords.flow_control.execute_module("check") == [None]
-        else:
-            expect_failure(lambda: keywords.flow_control.execute_module("check"),
-                           Code.E0401, f"check › Is Element: Element '{visible_locator}' is visible but expected invisible.")
 
     def test_invisible_waits_for_a_later_locator_to_disappear(self, tmp_path, fake_time):
         phone = Phone([Node("Login", SUBMIT)])
@@ -330,29 +331,11 @@ class TestIsElement:
 
 
 class TestValidateScreen:
-    @pytest.mark.parametrize("params", [["${login}", "0"], ["elements=${login}", "timeout=0"]])
-    @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["   ", "Login"], True), (["Sign in", "Log on"], False)])
-    def test_tries_every_locator_of_an_element(self, tmp_path, params, locators, found):
-        keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
-                                  modules={"check": [("Validate Screen", params)]})
-        for locator in locators:
-            keywords.flow_control.session.elements.add_element("login", locator)
-        assert keywords.flow_control.execute_module("check") == [found]
-
     def test_substitutes_own_vars_does_not_expand_named_param(self, tmp_path):
         keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
                                   modules={"hit": [("Validate Screen", ["Login", "0"])],
                                            "branch": [("Condition", ["True", "hit", "element=${missing}"])]})
         assert keywords.flow_control.execute_module("branch") == [[True]]
-
-    def test_detect_and_press_tries_every_locator_of_an_element(self, tmp_path):
-        phone = Phone([Node("Login", SUBMIT)])
-        keywords = phone_keywords(phone, tmp_path,
-                                  modules={"tap_login": [("Detect And Press", ["${login}", "0"])]})
-        for locator in ("Sign in", "Login"):
-            keywords.flow_control.session.elements.add_element("login", locator)
-        keywords.flow_control.execute_module("tap_login")
-        assert phone.taps == [SUBMIT]
 
 
 class TestAssertText:
