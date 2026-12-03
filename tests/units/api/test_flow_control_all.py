@@ -141,12 +141,12 @@ class TestReadData:
         assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
-def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
+def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, max_ms=None, resp):
     api_def = ApiDefinition(
         name="bar",
         endpoint="/foo",
         request=RequestDefinition(method="GET"),
-        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath),
+        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath, max_ms=max_ms),
     )
     collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
     flow_control.session.apis.collections["testcol"] = collection
@@ -160,6 +160,24 @@ class TestInvokeApi:
              resp=fake_response(json_data={"data": {"value": "42"}}))
         with pytest.raises(AssertionError):
             flow_control.invoke_api("testcol.bar")
+
+    @pytest.mark.parametrize("max_ms, failure, stored", [
+        (50, None, ["42"]),
+        (10, None, ["42"]),
+        (5, "API 'bar' answered in 10 ms, over its max_ms of 5 ms.", None),
+    ])
+    def test_a_response_slower_than_max_ms_fails_before_extract(
+        self, flow_control, monkeypatch, fake_response, max_ms, failure, stored,
+    ):
+        _api(flow_control, monkeypatch, fake_response,
+             extract={"value": "data.value"}, max_ms=max_ms,
+             resp=fake_response(json_data={"data": {"value": "42"}}))
+        try:
+            flow_control.invoke_api("testcol.bar")
+            raised = None
+        except AssertionError as e:
+            raised = str(e)
+        assert (raised, flow_control.session.elements.get_element("value")) == (failure, stored)
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
         _api(flow_control, monkeypatch, fake_response,

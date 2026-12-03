@@ -19,6 +19,15 @@ def _write(tmp_path, name, content):
     return str(path)
 
 
+def _with_expected_result(field: str) -> str:
+    """One API collection whose only API has ``field``, one YAML line, as its expected_result."""
+    return (
+        "    c1:\n      name: C1\n      base_url: http://x\n      apis:\n        a1:\n          name: A1\n"
+        "          endpoint: /a\n          request:\n            method: GET\n          expected_result:\n"
+        f"            {field}\n"
+    )
+
+
 class TestCSVDataReader:
     reader = CSVDataReader()
 
@@ -94,10 +103,19 @@ class TestYAMLDataReader:
             "fallback": ["//a", "//b"],
         }
 
-    def test_read_api_data_invalid_structure_raises(self, tmp_path):
-        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n    col1:\n      missing: required\n")
-        with pytest.raises(ValueError, match="Invalid API data structure"):
+    @pytest.mark.parametrize("collection, reason", [
+        ("    col1:\n      missing: required\n", "col1.name"),
+        (_with_expected_result("max_ms: 0"), "Input should be greater than 0"),
+        (_with_expected_result("max_ms: .nan"), "Input should be a finite number"),
+        (_with_expected_result("max_ms: .inf"), "Input should be a finite number"),
+        (_with_expected_result('max_ms: "800"'), "Input should be a valid number"),
+        (_with_expected_result("max_ms: true"), "Input should be a valid number"),
+    ])
+    def test_read_api_data_invalid_structure_raises(self, tmp_path, collection, reason):
+        path = _write(tmp_path, "api.yaml", "api:\n  collections:\n" + collection)
+        with pytest.raises(ValueError, match="Invalid API data structure") as caught:
             self.reader.read_api_data(path)
+        assert reason in str(caught.value)
 
     def test_read_api_data_merges_into_existing(self, tmp_path):
         first = _write(
