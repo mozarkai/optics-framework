@@ -57,6 +57,9 @@ SESSION_KEPT = {
     "JSON Wire 13 for this session": (500, _json_wire(13, "s1", "An unknown server-side error occurred")),
     "W3C unknown error": (500, {"value": {"error": "unknown error", "message": "boom", "stacktrace": ""}}),
     "not JSON (a proxy's 502)": (502, "<html><body>Bad Gateway</body></html>"),
+    # A JSON Wire code that names an error, here "no such element", says the command ran, so the session is there even
+    # when the hub leaves sessionId out; a lookup that misses must stay a miss for the fallback ladder.
+    "JSON Wire 7, no session named": (404, _json_wire(7, None, "An element could not be located on the page")),
 }
 
 
