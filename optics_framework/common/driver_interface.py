@@ -8,6 +8,7 @@ from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.utils import register_locator_prefixes
 
 
@@ -417,7 +418,8 @@ class DriverInterface(ABC):
                 continue
             try:
                 found = self.locate_platform(el)
-            except Exception:
+            except Exception as e:
+                raise_if_session_dead(e)
                 results.append(False)
                 continue
             results.append(found is not None)

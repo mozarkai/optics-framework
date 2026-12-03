@@ -341,3 +341,24 @@ def test_keyword_outcome_labels_platform_strategy():
     with keyword_outcome.capture() as out:
         keyword_outcome.looked(PlatformStrategy(_CustomElementSource()), True)
     assert out.strategy == "Platform"
+
+
+class _SessionDeadError(RuntimeError):
+    """Sentinel error simulating a terminated driver session."""
+
+
+def test_check_platform_elements_reraises_dead_session_error():
+    class _DeadSessionDriver(_CustomNativeDriver):
+        LOCATOR_PREFIXES = ("deadcheck=",)
+
+        @classmethod
+        def is_dead_session_error(cls, exc: BaseException) -> bool:
+            return isinstance(exc, _SessionDeadError)
+
+        def locate_platform(self, element: str, index: int = 0) -> Any:
+            raise _SessionDeadError("session terminated")
+
+    driver = _DeadSessionDriver()
+    with pytest.raises(OpticsError) as caught:
+        driver.check_platform_elements(["deadcheck=submit"])
+    assert caught.value.code == Code.E0106
