@@ -21,6 +21,7 @@ from optics_framework.common.driver_interface import StepObservation
 from optics_framework.common.error import Code, explain
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.logging_config import internal_logger, mask_secrets
+from optics_framework.common.runner.flaky_runs import write_flaky_runs
 from optics_framework.common.session_manager import Session
 
 
@@ -65,7 +66,10 @@ class RepeatTrace:
                     row = aliases.get(case.get('id')) or _reported_case(suite, case, self.invocation, self._key)
                     if row is not None:
                         stream.write(_jsonl({**row, 'reported': True}))
+        analysis = destination.with_name('flaky.json')
+        write_flaky_runs(destination, analysis)
         destination.replace(self.output / destination.name)
+        analysis.replace(self.output / analysis.name)
 
     def close(self) -> None:
         self.parts.cleanup()
