@@ -16,6 +16,12 @@ TOKEN = "the-access-token"
 SHORT_OTP = "482913"
 NESTED = "the-nested\\refresh-value"
 SESSION_TOKEN = "the-session-token-6"
+# Two matches of one extract: the first names no secret, so it is one whole.
+FALLBACK_TOKEN = "the-fallback-renewal-8"
+KEYED_TOKEN = "the-keyed-renewal-9"
+# The same two in a list inside the one object an extract matches: each item is still judged on its own.
+LISTED_FALLBACK = "the-listed-fallback-10"
+LISTED_TOKEN = "the-listed-renewal-11"
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
 CLIENT_SECRET = "cs-written-in-the-file-3"
@@ -32,8 +38,11 @@ COOKIE = "the-session-cookie"
 REFUSED_COOKIE = "sid-from-another-domain"
 QUOTED_COOKIE = "the-quoted-cookie"
 FOLDED_COOKIE = "the-second-folded-cookie"
-SECRETS = (PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP),
-           FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE)
+SECRETS = (
+    PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, FALLBACK_TOKEN, KEYED_TOKEN, LISTED_FALLBACK, LISTED_TOKEN,
+    API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN,
+    COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE,
+)
 
 _CONFIG = """\
 driver_sources:
@@ -74,6 +83,8 @@ class _Backend(BaseHTTPRequestHandler):
             "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"id_token": JWT, "issued_at": "2026-12-02T10:00:00Z"}, "code": SHORT_OTP, "user": {"id": 7},
             "seen": BEARER, "renewal": {"value": NESTED}, "echo": QUOTED_COOKIE, "otp": OTP,
             "items": [{"key": "environment", "value": "production"}], "session": {"token": SESSION_TOKEN, "expires_in": 86400},
+            "renewals": [{"value": FALLBACK_TOKEN}, {"token": KEYED_TOKEN, "expires_in": 7200}],
+            "bundle": {"renewals": [{"value": LISTED_FALLBACK}, {"token": LISTED_TOKEN, "expires_in": 1800}]},
         }
         self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/',
                                                        f"fold=the-first-folded-cookie; Expires=Wed, 21 Oct 2037 07:28:00 GMT, refold={FOLDED_COOKIE}; Path=/"))
@@ -107,10 +118,12 @@ def _project(tmp_path, port: int) -> None:
             },
             "expected_result": {
                 "expected_status": 200,
-                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session"},
+                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle"},
             },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
+        # A stored response holds each secret JSON-escaped, and the request log prints the body escaped once more.
+        "replay": {"name": "Replay", "endpoint": "/replay", "request": {"method": "POST", "body": {"previous": "${login_response}"}}},
     }
     collection = {"name": "Demo", "base_url": f"http://127.0.0.1:{port}", "apis": apis}
     # A call that cannot connect: its error names the URL as requests encoded it.
@@ -125,6 +138,7 @@ def _project(tmp_path, port: int) -> None:
         "module_name,module_step,param_1,param_2\n"
         "Sign In,Invoke API,demo.login,store_as=login_response\n"
         "Sign In,Invoke API,demo.oauth,store_as=oauth_response\n"
+        "Sign In,Invoke API,demo.replay\n"
         "Read Profile,Invoke API,gone.profile\n"
     )
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nSign in,Sign In\nOld host,Read Profile\n")
@@ -146,10 +160,11 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     failures = {case.get("name"): case.find("failure") for case in suite.findall("testcase")}
     assert {name: None if failure is None else failure.get("code") for name, failure in failures.items()} == {"Sign in": None, "Old host": "E0401"}
 
-    (login_path, login_headers, login_body), (oauth_path, oauth_headers, _) = backend.received
+    (login_path, login_headers, login_body), (oauth_path, oauth_headers, _), (replay_path, _, replay_body) = backend.received
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
         "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token"})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
+    assert (replay_path, json.loads(replay_body["previous"])["body"]["renewal"]) == ("/replay", {"value": NESTED})
     # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
     written = {
         path.name: path.read_text(errors="replace")
@@ -159,7 +174,7 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert {"internal_logs.log", "junit_output.xml"} <= written.keys()
     # A log line or an event may print a secret escaped, once or more, so each part between backslashes counts.
     parts = {part for secret in SECRETS for part in secret.split("\\")}
-    assert {name: part for name, text in written.items() for part in parts if part in text} == {}
+    assert {(name, part) for name, text in written.items() for part in parts if part in text} == set()
     logs = written["internal_logs.log"].replace("\\", "")
     assert '"grant": "****", "token_type": "Bearer", "remember": "true"' in logs
     # Words under a secret-looking key, and a value under a secret-looking parent, stay readable.
@@ -168,3 +183,5 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert '"issued_at": "2026-12-02T10:00:00Z"' in logs
     # An object under a secret-named extract that names its secrets: only those are, the rest stays readable.
     assert '"expires_in": 86400' in logs
+    assert '"expires_in": 7200' in logs
+    assert '"expires_in": 1800' in logs
