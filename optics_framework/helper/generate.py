@@ -808,37 +808,10 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
         "elements": [],
         "config": [],
     }
-
-    # First pass: collect all files by type
-    all_files_by_type: dict[str, dict[str, list[str]]] = {
-        "test_cases": {"csv": [], "yaml": []},
-        "modules": {"csv": [], "yaml": []},
-        "elements": {"csv": [], "yaml": []},
-        "config": {"csv": [], "yaml": []},
-    }
-
+    # In walk order whatever the format, as optics execute reads them; a config is YAML only.
     for file_path, file_format, content_type in _iter_project_files(folder_path):
-        if content_type in all_files_by_type:
-            all_files_by_type[content_type][file_format].append(file_path)
-
-    # Apply merging rules:
-    # - test_cases: Merge all files, raise error on conflicts
-    # - modules: Merge all files, raise error on conflicts
-    # - elements: Merge all files, raise error on conflicts
-    # - config: Always YAML only
-
-    # Test cases: Merge all with conflict detection
-    files["test_cases"] = all_files_by_type["test_cases"]["csv"] + all_files_by_type["test_cases"]["yaml"]
-
-    # Modules: Merge both CSV and YAML with conflict detection
-    files["modules"] = all_files_by_type["modules"]["csv"] + all_files_by_type["modules"]["yaml"]
-
-    # Elements: Merge both CSV and YAML with conflict detection
-    files["elements"] = all_files_by_type["elements"]["csv"] + all_files_by_type["elements"]["yaml"]
-
-    # Config: YAML only
-    files["config"] = all_files_by_type["config"]["yaml"]
-
+        if content_type in files and (content_type != "config" or file_format == "yaml"):
+            files[content_type].append(file_path)
     return files
 
 

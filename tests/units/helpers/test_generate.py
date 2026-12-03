@@ -131,6 +131,17 @@ class TestGenerateTestFile:
         code = _generated_output(yaml_project, framework)
         assert "Verify Module" in code or "verify_module" in code
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_test_cases_follow_file_name_order_across_formats(self, tmp_path, framework):
+        _write(tmp_path, "modules.csv", CSV_MODULES)
+        _write(tmp_path, "elements.csv", CSV_ELEMENTS)
+        _write(tmp_path, "config.yaml", CONFIG_YAML)
+        _write(tmp_path, "a_cases.yaml", "Test Cases:\n  - Alpha Test:\n      - Verify Module\n")
+        _write(tmp_path, "z_cases.csv", "test_case,test_step\nZulu Test,Login Module\n")
+        generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework).lower()
+        assert code.index("alpha") < code.index("zulu")
+
 
     def test_copies_input_templates(self, csv_project):
         templates = csv_project / "input_templates"
