@@ -106,9 +106,9 @@ API_FILE = """api:
     ("Invoke API,${good_id}", set(), ""),
     ("Evaluate,${picked},'shop.login'\nPress Seven,Invoke API,${picked}", set(), ""),
     ("Evaluate,${name},'login'\nPress Seven,Invoke API,shop.${name}", set(), ""),
-    ("Invoke API,shop.logn", {"E0601"}, "API 'logn' not found in collection 'Shop'. Did you mean 'login'?"),
-    ("Invoke API,${bad_id}", {"E0601"}, "API 'logn' not found in collection 'Shop'. Did you mean 'login'?"),
-    ("Invoke API,${bad_id},store_as=bad_id", {"E0601"}, "API 'logn' not found in collection 'Shop'. Did you mean 'login'?"),
+    ("Invoke API,shop.logn", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
+    ("Invoke API,${bad_id}", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
+    ("Invoke API,${bad_id},store_as=bad_id", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
     ("Invoke API,shopp.login", {"E0601"}, "API collection 'shopp' not found. Did you mean 'shop'?"),
     ("Invoke API,shop", {"E0403"}, "Invalid API identifier format: 'shop'"),
 ], ids=["known", "variable", "defined_during_the_run", "built_from_a_name_defined_during_the_run", "unknown_api", "variable_naming_unknown_api", "stored_into_the_variable_it_reads", "unknown_collection", "no_dot"])

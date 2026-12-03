@@ -1047,7 +1047,7 @@ class FlowControl:
         internal_logger.debug(f"[INVOKE_API] Parsed collection_name={collection_name}, api_name={api_name}")
         collection = self._get_api_collection(collection_name)
         internal_logger.debug(f"[INVOKE_API] Retrieved API collection: {collection_name}")
-        api_def = self._get_api_definition(collection, api_name)
+        api_def = self._get_api_definition(collection, api_name, collection_name)
         internal_logger.debug(f"[INVOKE_API] Retrieved API definition: {api_name}")
 
         url, headers, body = self._prepare_request_details(collection, api_def)
@@ -1074,7 +1074,7 @@ class FlowControl:
         """The collection and the definition ``collection.api_name`` names; raises as ``invoke_api`` would."""
         collection_name, api_name = self._parse_api_identifier(identifier)
         collection = self._get_api_collection(collection_name)
-        return collection, self._get_api_definition(collection, api_name)
+        return collection, self._get_api_definition(collection, api_name, collection_name)
 
     def _parse_api_identifier(self, identifier: str) -> Tuple[str, str]:
         """Parses 'collection.api' into a tuple."""
@@ -1094,11 +1094,11 @@ class FlowControl:
             raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.{utils.did_you_mean(name, self.session.apis.collections)}")
         return collection
 
-    def _get_api_definition(self, collection, name: str):
+    def _get_api_definition(self, collection, name: str, collection_key: str):
         """Retrieves a specific API definition from a collection."""
         api_def = collection.apis.get(name)
         if not api_def:
-            raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection.name}'.{utils.did_you_mean(name, collection.apis)}")
+            raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection_key}'.{utils.did_you_mean(name, collection.apis)}")
         return api_def
 
     def _prepare_request_details(
