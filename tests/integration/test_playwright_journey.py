@@ -1829,10 +1829,13 @@ def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, sh
         f"Launch App,{shop}/events.html",
         "Assert Presence,Stream ready,5",
         "Press Element,Send updates",
-        "Wait For Response,/api/events,path=$.n,condition=$ == 1,store_as=first",
-        """Evaluate,${named},'"event": "order"' in '${first}'""",
-        "Assert Equality,${named},True",
-        "Wait For Response,/api/events,path=$.kind,condition=$ == 'progress'",
+        # URL-only waits: the hello event arrived before the press, so the first claim is n=1.
+        "Wait For Response,/api/events,store_as=first",
+        """Evaluate,${first_ok},'"event": "order"' in '${first}' and '"n": 1' in '${first}'""",
+        "Assert Equality,${first_ok},True",
+        "Wait For Response,/api/events,store_as=second",
+        """Evaluate,${second_ok},'"n": 2' in '${second}'""",
+        "Assert Equality,${second_ok},True",
         "Wait For Response,/api/events,path=$.kind,condition=$ == 'done'",
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
