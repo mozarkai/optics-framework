@@ -1383,7 +1383,7 @@ class PytestRunner(Runner):
                     message=reason,
                     code=Code.E0402,
                     parent_id=testcase_id,
-                    extra={"session_id": self.session.session_id},
+                    extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, reason)},
                 ),
                 self.event_manager
             )
