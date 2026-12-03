@@ -1707,8 +1707,13 @@ def skip_scan_dir(name: str) -> bool:
     return name in SKIP_SCAN_DIRS or name.startswith(".")
 
 
-def walk_project(folder_path: str):
-    """``os.walk`` over a project, without its hidden folders, caches, virtualenvs or run output."""
+def walk_project(folder_path: str) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` over a project, without its hidden folders, caches, virtualenvs or run output,
+    in name order: a folder's files by name, then its subfolders by name.
+
+    The order decides which test case runs first and which of two definitions wins, so it
+    must not depend on the file system, which lists a folder in its own order.
+    """
     for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
-        yield root, dirs, files
+        dirs[:] = sorted(d for d in dirs if not skip_scan_dir(d))
+        yield root, dirs, sorted(files)
