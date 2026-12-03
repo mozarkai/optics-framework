@@ -1640,6 +1640,7 @@ def test_greptile_p1_step_secrets_disabled_driver_index_state_rollback_and_busy_
     with TestClient(expose_api.app) as client:
         assert client.post(f"/v1/sessions/{sid_secret}/export").status_code == 401
 
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
     monkeypatch.setattr(
         DeviceFactory,
         "get_driver",
@@ -1649,8 +1650,8 @@ def test_greptile_p1_step_secrets_disabled_driver_index_state_rollback_and_busy_
         Config(
             driver_sources=[
                 {"selenium": {"enabled": False}},
-                {"appium": {"enabled": True, "url": "http://appium-a.test:4723"}},
-                {"appium": {"enabled": True, "url": "http://appium-b.test:4724"}},
+                {"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}},
+                {"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}},
             ],
             execution_output_path=str(tmp_path / "out-dis"),
         ),
@@ -1664,7 +1665,8 @@ def test_greptile_p1_step_secrets_disabled_driver_index_state_rollback_and_busy_
         assert exp_resp.status_code == 200
         snapshot_json = exp_resp.json()
         assert [d["index"] for d in snapshot_json["driver_binding"]["reattach_params"]["__drivers__"]] == [0, 1]
-        assert client.post("/v1/sessions/import", json=snapshot_json).status_code == 200
+        imp_resp = client.post("/v1/sessions/import", json=snapshot_json)
+        assert imp_resp.status_code == 200, imp_resp.text
 
     sid_rb = manager.create_session(
         Config(driver_sources=[], execution_output_path=str(tmp_path / "out-rb")),
@@ -1685,22 +1687,21 @@ def test_greptile_p1_step_secrets_disabled_driver_index_state_rollback_and_busy_
             f"/v1/sessions/{sid_rb}/modules",
             json={"modules_csv": "module_name,module_step\nm1,Wait 1\n", "elements_csv": ""},
         ).status_code == 500
-    assert sess_rb.modules is None
-    assert sess_rb.state.modules is None
-    assert not sess_rb.is_busy()
+        assert sess_rb.modules is None
+        assert sess_rb.state.modules is None
+        assert not sess_rb.is_busy()
 
-    raw_png = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()
-    png_b64 = base64.b64encode(raw_png).decode("ascii")
-    snap_rb = manager.export_state(sid_rb)
+        raw_png = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()
+        png_b64 = base64.b64encode(raw_png).decode("ascii")
+        snap_rb = manager.export_state(sid_rb)
 
-    def _sync_checking_busy(_sid: str):
-        assert sess_rb.is_busy()
-        with pytest.raises(OpticsError):
-            manager.create_session_from_state(snap_rb)
-        return None
+        def _sync_checking_busy(_sid: str):
+            assert sess_rb.is_busy()
+            with pytest.raises(OpticsError):
+                manager.create_session_from_state(snap_rb)
+            return None
 
-    monkeypatch.setattr(expose_api, "_sync_session_state", _sync_checking_busy)
-    with TestClient(expose_api.app) as client:
+        monkeypatch.setattr(expose_api, "_sync_session_state", _sync_checking_busy)
         up_resp = client.post(
             f"/v1/sessions/{sid_rb}/templates",
             json={"name": "btn", "image_base64": png_b64},
