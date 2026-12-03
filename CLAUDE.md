@@ -75,7 +75,7 @@ Evidence (`popup_<run id>_<n>_before.png`, `_after.png`, `_source.xml`) is writt
 
 `optics live` runs keywords against a running target without a test folder. It is a **separate path from execute** (no `ExecutionEngine`, `EventManager` or JUnit) but reuses the keyword and element machinery.
 
-1. `cli.py:528` `LiveCommand` → `live_main(folder_path)` (`helper/live.py:1512`); `LiveArgs` (`cli.py:558`) is the args model.
+1. `cli.py:528` `LiveCommand` → `live_main(folder_path)` (`helper/live.py:1517`); `LiveArgs` (`cli.py:558`) is the args model.
 2. `_compose_config` (`live.py:266`) builds a `Config` from the project folder (`_config_from_yaml` / `_load_partial_config`, `:209`/`:238`). Whichever single driver is enabled wins (`_enabled_drivers`, `:254`); no driver is hard-coded.
 3. `LiveController.__init__` (`live.py:316`) creates a `Session` via `SessionManager` with the project's modules and APIs (`load_modules`, `read_api_files`), and `_build_registry` (`:448`) calls `build_keywords`, as `RunnerFactory.create_runner` does. Live executes through the API layer, so it gets self-healing, AOI and screenshots for free.
 4. `run_keyword` (`live.py:542`). Live builds its candidates and args with the runner's `step_candidates` and `step_arguments`, passing `_undefined_element` (`live.py:305`) so an undefined `${name}` fails as `E0901`, and runs them through the shared `fallback.run` in `_attempt_combos` (`:645`), so level 1 behaves as in the runner. `_run_single_combo` runs under `keyword_outcome.capture()`, so an error the keyword logs without raising fails it as `E0401`.

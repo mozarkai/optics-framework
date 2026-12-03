@@ -1350,9 +1350,14 @@ class LiveController:
         masked = self.session.elements.secrets
         for name, values in self.session.elements.elements.items():
             if name.strip().lower() not in present and (only is None or name in only):
-                # An API call can store a token under a secret name, or one the session already masks.
-                secret = name in self._secret_names or is_secret_name(name)
+                # A secret-looking name counts only for what an API call extracts, so auth_button keeps its locator.
+                secret = name in self._secret_names or (is_secret_name(name) and name in self._extract_names())
                 yield from ((name, REDACTED if secret or str(value) in masked else value) for value in values)
+
+    def _extract_names(self) -> set[str]:
+        """The variable names the project's API files extract."""
+        return {name for collection in self.session.apis.collections.values() for api in collection.apis.values()
+                for name in ((api.expected_result.extract or {}) if api.expected_result else {})}
 
     # -- Teardown -----------------------------------------------------------------
 

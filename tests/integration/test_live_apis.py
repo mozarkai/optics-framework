@@ -44,6 +44,8 @@ def controller(tmp_path):
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     (tmp_path / "config.yaml").write_text(CONFIG)
     (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nshop_user,asha\n")
+    (tmp_path / "more").mkdir()
+    (tmp_path / "more" / "elements.csv").write_text("Element_Name,Element_ID\nauth_button,//button[@id='auth']\n")
     (tmp_path / "api.yaml").write_text(
         "api:\n  collections:\n    shop:\n      name: Shop\n"
         f"      base_url: http://127.0.0.1:{server.server_port}\n"
@@ -68,5 +70,6 @@ def test_live_calls_a_project_api_and_keeps_its_extract(controller, tmp_path):
 
     controller.save("Order ships", "Check Order")
     saved = "".join(path.read_text() for path in tmp_path.rglob("*.csv"))
-    # /save keeps the recorded step but never writes a token the call returned.
-    assert ("Check Order" in saved, "shipped" in saved, TOKEN in saved) == (True, True, False)
+    elements = (tmp_path / "elements.csv").read_text()
+    # /save keeps the recorded step and another file's element locator, but never writes a token the call returned.
+    assert ("Check Order" in saved, "shipped" in elements, "auth_button,//button[@id='auth']" in elements, TOKEN in saved) == (True, True, True, False)
