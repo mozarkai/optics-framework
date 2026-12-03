@@ -3,6 +3,9 @@ name: merge-queue
 on:
   merge_group:
 
+permissions:
+  contents: read
+
 jobs:
   sonar:
     name: SonarCloud Code Analysis
