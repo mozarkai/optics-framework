@@ -185,6 +185,34 @@ class TestDetect:
         assert owned_env.manager == "poetry"
         assert stranger_env.manager is None
 
+    def test_poetry_virtualenvs_path_expands_cache_dir_placeholder(
+        self, interpreter, tmp_path
+    ):
+        cache = tmp_path / "cache"
+        venv = _write_venv(cache / "venvs" / "demo-py3.12", _VIRTUALENV_CFG)
+        env = interpreter(
+            venv, base=tmp_path / "base",
+            environ={
+                "POETRY_CACHE_DIR": str(cache),
+                "POETRY_VIRTUALENVS_PATH": "{cache-dir}/venvs",
+            },
+        )
+        assert env.manager == "poetry"
+        assert plan_install(env, [SPEC]).command is None
+
+    def test_a_resolve_runtime_error_still_allows_lockfile_detection(
+        self, interpreter, tmp_path, monkeypatch
+    ):
+        venv = _project_venv(tmp_path, _STDLIB_CFG, "uv.lock")
+
+        def boom(self, *args, **kwargs):
+            raise RuntimeError("Symlink loop from ...")
+
+        monkeypatch.setattr(environment.Path, "resolve", boom)
+        env = interpreter(venv, base=tmp_path / "base")
+        assert env.manager == "uv"
+        assert plan_install(env, [SPEC]).command is None
+
 
 class TestPlanInstall:
     def test_venv_without_pip_installs_through_uv(self):

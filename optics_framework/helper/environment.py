@@ -147,7 +147,8 @@ def _same_path(left: Path, right: Path) -> bool:
     """True when both paths name the same place, whether or not it exists."""
     try:
         return left.expanduser().resolve() == right.expanduser().resolve()
-    except OSError:
+    except (OSError, RuntimeError):
+        # resolve() raises RuntimeError for a symlink loop on some platforms.
         return False
 
 
@@ -169,12 +170,28 @@ def _default_poetry_cache_dir() -> Path:
     return base / "pypoetry"
 
 
+def _poetry_cache_dir() -> Path:
+    if cache := os.environ.get("POETRY_CACHE_DIR"):
+        return Path(cache).expanduser()
+    return _default_poetry_cache_dir()
+
+
+def _expand_poetry_path(value: str) -> Path:
+    """Expand Poetry path placeholders the way ``Config.process`` does.
+
+    Poetry substitutes ``{cache-dir}`` in environment-provided values such as
+    ``POETRY_VIRTUALENVS_PATH={cache-dir}/virtualenvs``. Only that placeholder
+    appears in Poetry's path settings; any other braces are left alone so a
+    bad value fails the later path comparison instead of raising."""
+    if "{cache-dir}" in value:
+        value = value.replace("{cache-dir}", str(_poetry_cache_dir()))
+    return Path(value).expanduser()
+
+
 def _poetry_virtualenvs_dir() -> Path:
     if explicit := os.environ.get("POETRY_VIRTUALENVS_PATH"):
-        return Path(explicit)
-    if cache := os.environ.get("POETRY_CACHE_DIR"):
-        return Path(cache) / "virtualenvs"
-    return _default_poetry_cache_dir() / "virtualenvs"
+        return _expand_poetry_path(explicit)
+    return _poetry_cache_dir() / "virtualenvs"
 
 
 def _in_poetry_virtualenvs(prefix: Path) -> bool:
@@ -188,7 +205,7 @@ def _in_poetry_virtualenvs(prefix: Path) -> bool:
     distinguishes it from a pip environment beside ``poetry.lock``."""
     try:
         parent = prefix.expanduser().resolve().parent
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     return _same_path(parent, _poetry_virtualenvs_dir())
 
