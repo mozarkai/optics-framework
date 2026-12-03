@@ -37,6 +37,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
+from optics_framework.helper.abort import cv2_builds, opencv_fix
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
@@ -119,8 +120,20 @@ def check_core() -> list[Check]:
     row = describe_environment(detect_environment())
     if row:
         rows.append(Check("environment", *row))
+    rows.extend(check_opencv())
     rows.extend(check_release())
     return rows
+
+
+def check_opencv() -> list[Check]:
+    """A row only when more than one OpenCV build is installed and the one that loads works.
+
+    Where it does not, the CLI stops at startup and its panel gives the same fix."""
+    builds = cv2_builds()
+    if len(builds) < 2:
+        return []
+    return [Check("opencv", "warn", f"{len(builds)} builds share the cv2 module: {', '.join(builds)}",
+                  opencv_fix(detect_environment(), builds))]
 
 
 def check_release() -> list[Check]:

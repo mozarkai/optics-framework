@@ -8,8 +8,9 @@ from importlib.metadata import PackageNotFoundError
 import pytest
 from rich.console import Console
 
-from optics_framework.helper import doctor, project_config
+from optics_framework.helper import abort, doctor, project_config
 from optics_framework.helper.doctor import Check
+from optics_framework.helper.environment import EnvKind, Environment
 from tests.conftest import set_home
 
 # The real header `adb devices` prints. Tests must quote adb verbatim —
@@ -122,6 +123,24 @@ class TestCheckWeb:
         pw = next(r for r in doctor.check_web() if r.name == "playwright browser")
         assert pw.status == "warn"
         assert "playwright install chromium" in pw.hint
+
+
+class TestCheckCore:
+    @pytest.mark.parametrize(("builds", "warned"), [
+        ({"opencv-python-headless": "5.0.0.93"}, False),
+        ({"opencv-python-headless": "5.0.0.93", "opencv-python": "4.11.0.86"}, True),
+    ])
+    def test_a_second_opencv_build_warns_with_the_fix_that_removes_it(self, monkeypatch, builds, warned):
+        def installed(package):
+            if package not in builds:
+                raise PackageNotFoundError(package)
+            return builds[package]
+        monkeypatch.setattr(abort, "version", installed)
+        monkeypatch.setattr(doctor, "detect_environment", lambda: Environment(
+            kind=EnvKind.VENV, python="/py", prefix="/prefix", has_pip=True, writable=True))
+        opencv = [row for row in doctor.check_core() if row.name == "opencv"]
+        assert [(row.status, row.hint.startswith("pip uninstall -y opencv-python,")) for row in opencv] == (
+            [("warn", True)] if warned else [])
 
 
 XA11Y_INSTALL = "appium driver install --source=npm appium-xa11y-driver"
