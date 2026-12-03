@@ -94,13 +94,14 @@ class Code(StrEnum):
 
 
 class ErrorSpec(BaseModel):
-    """A known code: its default message, category, HTTP status and the next step a person can take."""
+    """A known code: its default message, category, HTTP status, the next step a person can take and the site page about it."""
 
     code: Code
     default_message: str
     category: Category
     default_status: int = 500
     hint: Optional[str] = None
+    docs: Optional[str] = None
     meta: Optional[Dict[str, Any]] = None
 
     model_config = {
@@ -179,8 +180,12 @@ _SPECS = (
      "Add the element to the elements file of the project."),
 )
 
+_DOCS = {Code.E0501: "docs/reference/config.md", Code.E0503: "docs/reference/config.md"}
+
 ERROR_REGISTRY: Dict[str, ErrorSpec] = {
-    code: ErrorSpec(code=code, category=category, default_status=status, default_message=message, hint=hint)
+    code: ErrorSpec(
+        code=code, category=category, default_status=status, default_message=message, hint=hint, docs=_DOCS.get(code),
+    )
     for code, category, status, message, hint in _SPECS
 }
 
