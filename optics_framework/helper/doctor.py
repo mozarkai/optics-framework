@@ -490,6 +490,9 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
     caps = cfg.get("capabilities") or {}
+    if not isinstance(caps, dict):
+        return Check(name, "fail", f"capabilities must be a mapping, not {caps!r}",
+                     "Set capabilities to keys such as browser: or remove them.")
     problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
     if driver in ("appium", "selenium") and not cfg.get("url"):
         problems, fatal = ["url is missing", *problems], True
