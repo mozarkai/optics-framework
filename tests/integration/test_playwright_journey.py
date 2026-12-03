@@ -669,6 +669,15 @@ async def test_mcp_filters_elements_by_types_named_in_one_string():
             assert await tags("buttons, inputs") == sorted(buttons + await tags("inputs"))
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_one_scroll_moves_the_page_one_screen(tmp_path, engine):
+    # Rows are 100 px tall in an 800 px window, so Row 10 is on the second screen only.
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'screen_rows.html').as_uri()}",
+        "Scroll,down",
+        "Assert Visibility,Row 10,2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():
