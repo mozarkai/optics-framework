@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -471,6 +472,20 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
     assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+
+
+def test_jsonl_and_plain_output_show_how_long_a_step_looked(tmp_path, cli):
+    project = _project(tmp_path, ["Press Element,${sign_in}"])
+
+    jsonl = cli("execute", project, "--output", "jsonl")
+    assert jsonl.returncode == 0
+    events = [json.loads(line) for line in jsonl.stdout.splitlines() if line.startswith("{")]
+    keyword = next(e for e in events if e["entity_type"] == "keyword" and e["name"] == "Press Element" and e["status"] == "PASS")
+    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
+    assert json.loads(keyword["extra"]["lookup_times"])["Text"] >= 3.0
+
+    plain = cli("execute", project, "--output", "plain")
+    assert re.search(r'keyword "Press Element" \(\d+\.\ds\) lookup Text \d+\.\d{3}s', plain.stdout)
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):

@@ -813,7 +813,14 @@ def _row_notes(step: Step, row: Row) -> list[str]:
     return lines
 
 
-def _step_notes(step: Step, keyword: str) -> list[str]:
+async def _timed_act(slot: _Slot, action: Action) -> tuple[Step, dict[str, float]]:
+    """``slot.session.act``, with the seconds each strategy spent looking for the keywords it ran."""
+    with keyword_outcome.capture() as outcome:
+        step = await slot.session.act(action)
+    return step, outcome.lookup_s
+
+
+def _step_notes(step: Step, keyword: str, lookup_s: dict[str, float]) -> list[str]:
     """Check lines and notes on how the step found its target."""
     verdict, row, cur = step.verdict, step.prepared.row, step.after
     lines = [f'check {c.expect} "{c.text}": {"met" if c.met else "not met"}' for c in verdict.checks]
@@ -826,6 +833,8 @@ def _step_notes(step: Step, keyword: str) -> list[str]:
     if verdict.vision:
         named = step.action.target or step.action.until or next(iter(step.prepared.tried), "")
         lines.append(f'note: "{named}" was found by {step.strategy}, not by an exact locator')
+    if lookup_s:
+        lines.append(f"lookup: {keyword_outcome.lookup_text(lookup_s)}")
     if step.result is not None and step.ok and step.action.verb == "keyword":
         lines += _result_lines(step.result, keyword)
     return lines
@@ -864,9 +873,9 @@ def _log_rows(records: list[Any]) -> list[str]:
     return [head, *reversed(shown)]
 
 
-def _step_reply(step: Step, screen: str) -> Any:
+def _step_reply(step: Step, lookup_s: dict[str, float], screen: str) -> Any:
     """The reply of one acting call: head, checks, notes, error and screen."""
-    lines = [_step_head(step), *_step_notes(step, step.prepared.calls[-1].keyword)]
+    lines = [_step_head(step), *_step_notes(step, step.prepared.calls[-1].keyword, lookup_s)]
     if step.error is not None:
         lines += _fail_lines(_with_hints(step.error, step.action))
     return _reply([*lines, *_screen_text(step, screen)], is_error=not step.ok)
@@ -889,13 +898,13 @@ async def _act(action: Action, screen: str, session_id: str) -> Any:
         if action.keyword in slot.unsupported:
             raise Fail("unsupported", f"{action.keyword} is not supported in this session.")
         try:
-            step = await slot.session.act(action)
+            step, lookup_s = await _timed_act(slot, action)
         except Fail as fail:
             if fail.kind == "loop":
                 row = slot.session.refs.resolve(action.target)
                 raise Fail("loop", f"{_head(action, row)} {fail}") from fail
             raise _with_hints(fail, action)
-        return _step_reply(step, screen)
+        return _step_reply(step, lookup_s, screen)
 
     return await _guarded(session_id, work)
 
@@ -950,14 +959,14 @@ async def _run_steps(
         action = item.action(present if last else (), absent if last else ())
         call.step = n
         try:
-            step = await slot.session.act(action)
+            step, lookup_s = await _timed_act(slot, action)
         except Fail as fail:
             if fail.kind == "session_lost":
                 raise  # _guarded ends a lost session
             failure = _with_hints(fail, action)
             return ran, [*lines, f"{_head(action, None)} -> FAIL", *_fail_lines(failure)], failure
         ran.append(step)
-        lines += [_step_head(step), *_step_notes(step, step.prepared.calls[-1].keyword)]
+        lines += [_step_head(step), *_step_notes(step, step.prepared.calls[-1].keyword, lookup_s)]
         if step.error is not None:
             failure = _with_hints(step.error, action)
             return ran, [*lines, *_fail_lines(failure)], failure

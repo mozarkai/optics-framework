@@ -6,6 +6,7 @@ from enum import Enum
 from typing import TextIO
 
 from optics_framework.common.events import EntityType, Event, EventStatus, EventSubscriber
+from optics_framework.common.keyword_outcome import lookup_text
 
 EVENT_STREAM_SUBSCRIBER_ID = "event_stream_printer"
 
@@ -32,6 +33,10 @@ def _on_device(event: Event, case_on_device: bool) -> str:
     """The device of a step's event. A test case can run on several devices, so its line names one only in a pool run."""
     device = event.extra.get("device")
     return f" on {device}" if device and (case_on_device or event.entity_type != EntityType.TEST_CASE) else ""
+
+
+def _lookups(event: Event) -> dict[str, float]:
+    return json.loads(event.extra["lookup_times"]) if event.extra and "lookup_times" in event.extra else {}
 
 
 class OutputMode(str, Enum):
@@ -108,6 +113,8 @@ class EventStreamPrinter(EventSubscriber):
             line += f" {popup.get('verdict')}"
         if event.elapsed is not None and event.status is not EventStatus.RUNNING:
             line += f" ({event.elapsed:.1f}s)"
+        if lookups := _lookups(event):
+            line += f" lookup {lookup_text(lookups)}"
         if healed and event.extra.get("heal_summary"):
             return line + ": " + event.extra["heal_summary"]
         if event.status in _PROBLEMS:

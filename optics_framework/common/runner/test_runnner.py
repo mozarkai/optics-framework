@@ -742,6 +742,7 @@ class TestRunner(Runner):
             )
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         keyword_result.stored = stored
+        keyword_result.lookup_s = outcome.lookup_s
         keyword_node.state = State.COMPLETED_PASSED
         await self._send_event(
             EntityType.KEYWORD,
@@ -771,6 +772,7 @@ class TestRunner(Runner):
         execution_logger.debug("Failure detail for %s: %s", keyword_node.name, " <- ".join(explanation.detail))
         keyword_result.reason = reason
         keyword_result.hint = self._last_failure_hint or ""
+        keyword_result.lookup_s = lookups or {}
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
