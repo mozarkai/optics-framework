@@ -13,6 +13,7 @@ from optics_framework.helper.live import LiveController
 from optics_framework.common.config_handler import Config, DependencyConfig
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.session_manager import SessionManager
+from optics_framework.common.screen_snapshot import Row, Snapshot
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
 
@@ -260,9 +261,28 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
         ))
 
     ctrl = LiveController(str(tmp_path))
+    field = Row("1", "Password", "EditText", ("input",), secret=True)
+    monkeypatch.setattr(ctrl, "_screen", lambda: Snapshot((field,), "", (field,)))
+
+    def focus_ordinary_field():
+        ctrl._session_elements().add_element("ordinary", "old-field")
+        ctrl.keyword_map["press_element"] = lambda element: None
+        assert ctrl.run_keyword("press_element ${ordinary}").recorded
+
+    def check_recording(masked):
+        ctrl.keyword_map["enter_text"] = lambda text: None
+        assert ctrl.run_keyword("enter_text sample-value").recorded
+        recorded = ctrl.recorded[-1][1]
+        if masked:
+            assert len(recorded) == 1
+            assert "${" in recorded[0]
+            assert "sample-value" not in recorded[0]
+        else:
+            assert recorded == ["sample-value"]
+
     try:
         ctrl.keyword_map["launch_app"]()
-        ctrl._focus.field = (None, None, ("old-field",))
+        focus_ordinary_field()
         original = ctrl.session_id
         assert len(connected) == int(camera_enabled)
         if failure:
@@ -274,7 +294,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
                 error = r"Configure live_device_profiles\.ios"
             with pytest.raises(OpticsError, match=error):
                 ctrl.switch_device("00008030-001A2D3E1234567A")
-            assert ctrl._focus.field is not None
+            check_recording(masked=False)
             assert ctrl.session_id == original
             assert ctrl.active_target_label == "emulator-5554"
             assert ctrl.keyword_map["get_driver_session_id"]() == "session-1"
@@ -284,7 +304,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
             return
 
         ctrl.switch_device("00008030-001A2D3E1234567A")
-        assert ctrl._focus.field is None
+        check_recording(masked=True)
         android, ios, released = server.commands("new_session", "quit")
         assert android[1]["appium:appPackage"] == "example.android"
         assert ios[1]["platformName"].lower() == "ios"
@@ -316,12 +336,12 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
 
         server.answers["new_session"] = reject_once
         previous = ctrl.session_id
-        ctrl._focus.field = (None, None, ("old-field",))
+        focus_ordinary_field()
         with pytest.raises(OpticsError, match="device disconnected"):
             ctrl.switch_device("ABCD1234", "android")
         assert list(ctrl.manager.sessions) == [previous]
         assert ctrl.active_target_label == "emulator-5554"
-        assert ctrl._focus.field is None
+        check_recording(masked=True)
         assert server.commands("new_session")[-1][1]["appium:udid"] == "emulator-5554"
         assert ctrl.keyword_map["get_driver_session_id"]()
         assert len(connected) == int(camera_enabled)

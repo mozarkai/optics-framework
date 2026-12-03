@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout</title></head>
+<body>
+  <span>Card number</span>
+  <input aria-label="Card number">
+  <button onclick="pay()">Pay now</button>
+  <p id="status"></p>
+  <iframe title="Terms &gt;&gt; conditions" src="frame_terms.html" width="300" height="100"></iframe>
+  <script>
+    function pay() {
+      document.getElementById('status').textContent = 'Paid with ' + document.querySelector('input').value;
+    }
+  </script>
+</body>
+</html>
