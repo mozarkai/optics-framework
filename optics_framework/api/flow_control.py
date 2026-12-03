@@ -38,6 +38,10 @@ ENV_MAX_LOOP_ITERATIONS = "OPTICS_MAX_LOOP_ITERATIONS"
 DEFAULT_MAX_LOOP_ITERATIONS = 1000
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
+# Subtypes that hold several JSON texts, one per line or record, so the body as a whole is not one JSON text.
+JSON_SEQUENCE_SUBTYPES = frozenset({"x-ndjson", "ndjson", "jsonl", "json-seq"})
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
 _SENSITIVE_API_HEADERS = frozenset({
     "authorization",
     "proxy-authorization",
@@ -55,21 +59,6 @@ def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
         k: ("***" if k.lower() in _SENSITIVE_API_HEADERS else v)
         for k, v in headers.items()
     }
-
-
-def _explicit_content_type(headers: Mapping[str, str]) -> str:
-    return next((v for k, v in headers.items() if k.lower() == "content-type"), "")
-
-
-def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
-    """True when string ``body`` has an explicit non-JSON ``Content-Type`` header."""
-    if not isinstance(body, str):
-        return False
-    ct = _explicit_content_type(headers)
-    if not ct:
-        return False
-    mime = ct.split(";", 1)[0].strip().lower()
-    return mime != "application/json" and not mime.endswith("+json")
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1246,13 +1235,10 @@ class FlowControl:
         collection, api_def = self._api_named(api_identifier)
 
         try:
-            url, headers, body = self._prepare_request_details(collection, api_def)
+            url, headers, payload = self._prepare_request_details(collection, api_def)
         finally:
             self._forget_extracts(api_def)
-        internal_logger.debug(
-            f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
-        )
-        response, elapsed_ms = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
+        response, elapsed_ms = self._execute_request(url, headers, payload, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
             self._process_response(response, api_def, elapsed_ms)
@@ -1308,19 +1294,138 @@ class FlowControl:
             raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection_key}'.{utils.did_you_mean(name, list(collection.apis))}")
         return api_def
 
-    def _prepare_request_details(
-        self, collection, api_def
-    ) -> Tuple[str, dict[str, str], Optional[Any]]:
-        """Constructs the full request URL, headers, and body."""
+    def _prepare_request_details(self, collection, api_def) -> Tuple[str, dict[str, str], Optional[bytes]]:
+        """Constructs the full request URL, the headers and the body's bytes as sent."""
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
 
-        headers = {name: self._header_text(value) for name, value in {**collection.global_headers, **api_def.request.headers}.items()}
-        resolved_headers = self._resolve_placeholders(headers)
+        headers = self._resolve_placeholders(self._merged_headers(collection.global_headers, api_def.request.headers))
+        held, payload = self._request_body(api_def.name, api_def.request.body, headers)
+        if payload is not None and self._media_type(headers) is None:
+            headers[self._content_type_name(headers) or "Content-Type"] = "application/json"
+        self._remember_secrets(self._sent_secrets(headers, held), self.LEARNED_SECRET_MIN_LENGTH)
+        # What the body holds rather than its text, so a secret written with an escape such as \/ is masked here too.
+        internal_logger.debug(f"[INVOKE_API] Prepared request details: url={full_url}, headers={_redact_headers(headers)}, body={held}, method={api_def.request.method}")
+        return full_url, headers, payload
 
-        body = self._json_text(self._resolve_placeholders(api_def.request.body))
-        self._remember_secrets(self._sent_secrets(resolved_headers, body), self.LEARNED_SECRET_MIN_LENGTH)
-        return full_url, resolved_headers, body
+    @staticmethod
+    def _merged_headers(*layers: Mapping[str, str | int | float | bool]) -> dict[str, str]:
+        """One header per name in any case, a later layer's replacing an earlier one's, as the server receives them."""
+        merged: dict[str, str] = {}
+        for layer in layers:
+            for name, value in layer.items():
+                for same in [key for key in merged if key.lower() == name.lower()]:
+                    del merged[same]
+                merged[name] = FlowControl._header_text(value)
+        return merged
+
+    @staticmethod
+    def _header_text(value: str | int | float | bool) -> str:
+        """YAML reads ``2`` and ``true`` as a number and a boolean, and a header is text."""
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return str(value)
+
+    @staticmethod
+    def _content_type_name(headers: Mapping[str, str]) -> Optional[str]:
+        return next((name for name in headers if name.lower() == "content-type"), None)
+
+    @staticmethod
+    def _media_type(headers: Mapping[str, str]) -> Optional[str]:
+        """The Content-Type's type/subtype in lower case without its parameters; None when it is absent or blank."""
+        name = FlowControl._content_type_name(headers)
+        return (headers[name] if name else "").split(";", 1)[0].strip().lower() or None
+
+    def _request_body(self, api_name: str, written: Any, headers: Mapping[str, str]) -> Tuple[Any, Optional[bytes]]:
+        """Decides the bytes a request sends, the one place that does, and returns what they hold (their JSON, else their text).
+
+        An omitted body sends no bytes. A YAML mapping or list is sent as JSON. Text under a JSON Content-Type, or none, is
+        filled with each value escaped inside a JSON string and as it is outside one; text that is still not JSON goes as one
+        JSON string, unless the type holds a JSON text per line or record. Text under any other Content-Type is filled and sent as written.
+        """
+        if written is None:
+            return None, None
+        subtype = (self._media_type(headers) or "application/json").partition("/")[2]
+        if not isinstance(written, str):
+            try:
+                text = json.dumps(self._iso_dates(self._resolve_placeholders(written)), allow_nan=False)
+            except (TypeError, ValueError) as e:
+                raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not JSON", cause=e)
+        elif subtype.endswith("json") or subtype in JSON_SEQUENCE_SUBTYPES:
+            text = self._json_body_text(written)
+            if subtype not in JSON_SEQUENCE_SUBTYPES and not self._is_json(text):
+                text = json.dumps(self._resolve_placeholders(written))
+        else:
+            text = self._resolve_placeholders(written)
+        try:
+            payload = text.encode("utf-8")
+        except UnicodeEncodeError as e:
+            raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not UTF-8 text", cause=e)
+        try:
+            return json.loads(text), payload
+        except ValueError:
+            return text, payload
+
+    @staticmethod
+    def _iso_dates(value: Any) -> Any:
+        """YAML reads an unquoted 2026-12-24 as a date, which JSON has no type for, so it is sent as ISO 8601 text."""
+        if isinstance(value, date):
+            return value.isoformat()
+        if isinstance(value, dict):
+            return {key: FlowControl._iso_dates(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [FlowControl._iso_dates(item) for item in value]
+        return value
+
+    def _json_body_text(self, written: str) -> str:
+        """The text with each value escaped as a JSON string's content inside a string literal, and as it is outside one."""
+        pos, quoted = 0, False
+
+        def fill(ref: utils.VarRef) -> str:
+            nonlocal pos, quoted
+            quoted = self._ends_in_json_string(written[pos:ref.start], quoted)
+            pos = ref.end
+            value = self._placeholder_value(ref)
+            return self._json_string_content(value) if quoted else value
+
+        return utils.substitute_vars(written, fill)
+
+    @staticmethod
+    def _json_string_content(value: str) -> str:
+        """``value`` as the content of a JSON string: escaped, kept as UTF-8, and a lone surrogate (a cut-off emoji from
+        an earlier response) as ``\\uXXXX``, since UTF-8 cannot hold it."""
+        return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", json.dumps(value, ensure_ascii=False)[1:-1])
+
+    @staticmethod
+    def _ends_in_json_string(text: str, quoted: bool) -> bool:
+        """Whether JSON text that starts inside a string literal when ``quoted`` ends inside one."""
+        escaped = False
+        for char in text:
+            if escaped:
+                escaped = False
+            elif quoted and char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = not quoted
+        return quoted
+
+    @staticmethod
+    def _is_json(text: str) -> bool:
+        try:
+            json.loads(text)
+        except ValueError:
+            return False
+        return True
+
+    @staticmethod
+    def _secret_view(body: Any, headers: Mapping[str, str]) -> Any:
+        """A form body's fields, each value as sent and decoded; any other body as it is."""
+        if not isinstance(body, str) or FlowControl._media_type(headers) != FORM_MEDIA_TYPE:
+            return body
+        fields: dict[str, list[str]] = {}
+        for name, _, value in (pair.partition("=") for pair in body.split("&")):
+            fields.setdefault(unquote_plus(name), []).extend({value, unquote_plus(value)})
+        return fields
 
     def _resolve_placeholders(self, data: Any) -> Any:
         """Recursively resolves ${...} placeholders in strings, dicts, or lists."""
@@ -1340,7 +1445,7 @@ class FlowControl:
         return value
 
     def _execute_request(
-        self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None = None,
+        self, url: str, headers: Mapping[str, str], payload: Optional[bytes], method: str, timeout: int | None = None,
     ) -> tuple[requests.Response, float]:
         """Executes the HTTP request and returns the response with the milliseconds it took (``_answer_ms``)."""
         if timeout is not None and timeout <= 0:
@@ -1359,15 +1464,14 @@ class FlowControl:
 
             start_time = datetime.now(timezone.utc)
             response = _send_api_request(
-                config_handler.config, method, url, headers, body, 30 if timeout is None else timeout
+                config_handler.config, method, url, headers, payload, 30 if timeout is None else timeout
             )
             time_taken = _answer_ms(response)
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
 
             if api_log_dir and api_log_file_path is not None:
-                self._write_api_log(
-                    api_log_file_path, method, url, headers, body, response, time_taken
-                )
+                body = None if payload is None else payload.decode("utf-8")
+                self._write_api_log(api_log_file_path, method, url, headers, body, response, time_taken)
                 self._write_api_har(
                     api_har_file_path,
                     start_time,
@@ -1425,12 +1529,12 @@ class FlowControl:
         return set() if text is None else {text}
 
     @staticmethod
-    def _sent_secrets(headers: dict, body: Any) -> set[str]:
+    def _sent_secrets(headers: Mapping[str, str], body: Any) -> set[str]:
         """What a request sends under a secret-looking key, and its cookies."""
-        found = {*FlowControl._secret_texts(headers), *FlowControl._secret_texts(body)}
+        found = {*FlowControl._secret_texts(headers), *FlowControl._secret_texts(FlowControl._secret_view(body, headers))}
         for name, value in headers.items():
             if name.lower() == "cookie":
-                for pair in str(value).split(";"):
+                for pair in value.split(";"):
                     found |= FlowControl._cookie_value(pair)
         return found
 
@@ -1442,13 +1546,7 @@ class FlowControl:
 
     def _received_secrets(self, response: requests.Response) -> set[str]:
         """What a response holds under a secret-looking key, and each cookie it sets."""
-        body = self._response_body(response)
-        if isinstance(body, str) and "x-www-form-urlencoded" in response.headers.get("Content-Type", "").lower():
-            fields: dict[str, list[str]] = {}
-            # As sent and decoded, since the returned body keeps the encoded text.
-            for name, _, value in (pair.partition("=") for pair in body.split("&")):
-                fields.setdefault(unquote_plus(name), []).extend({value, unquote_plus(value)})
-            body = fields
+        body = self._secret_view(self._response_body(response), response.headers)
         found = {*self._secret_texts(dict(response.headers)), *self._secret_texts(body)}
         # The raw headers, since the cookie jar drops a cookie it refuses while its header still reaches the logs.
         for answer in (*getattr(response, "history", ()), response):
@@ -1501,23 +1599,15 @@ class FlowControl:
         body,
         response,
     ):
-        """Writes API request/response details to a HAR file."""
+        """Writes API request/response details to a HAR file, with the body as sent."""
         parsed_url = urlparse(url)
         query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
         safe_req_headers = _redact_headers(headers)
         safe_resp_headers = _redact_headers(response.headers)
 
         post_data = None
-        request_body_size = 0
-        if body:
-            if _is_raw_text_request(body, headers):
-                request_body_text = body
-                mime_type = _explicit_content_type(headers) or "text/plain"
-            else:
-                request_body_text = json.dumps(body)
-                mime_type = "application/json"
-            request_body_size = len(request_body_text.encode("utf-8"))
-            post_data = {"mimeType": mime_type, "text": request_body_text}
+        if body is not None:
+            post_data = {"mimeType": headers[self._content_type_name(headers)], "text": body}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
@@ -1531,7 +1621,7 @@ class FlowControl:
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
-                "bodySize": request_body_size,
+                "bodySize": 0 if body is None else len(body.encode("utf-8")),
             },
             "response": {
                 "status": response.status_code,
@@ -1596,34 +1686,6 @@ class FlowControl:
             self._evaluate_jsonpath_assertions(
                 response_data, api_def.expected_result.jsonpath_assertions
             )
-
-    @staticmethod
-    def _header_text(value: Any) -> Any:
-        """YAML reads ``2`` and ``true`` as a number and a boolean, and a header is text."""
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        return str(value) if isinstance(value, (int, float)) else value
-
-    @staticmethod
-    def _json_text(body: Any) -> Any:
-        """A body written as JSON text is sent as the JSON it holds, not as one JSON string."""
-        if not isinstance(body, str):
-            return FlowControl._iso_dates(body)
-        try:
-            return json.loads(body)
-        except ValueError:
-            return body
-
-    @staticmethod
-    def _iso_dates(value: Any) -> Any:
-        """YAML reads an unquoted 2026-12-24 as a date, which JSON has no type for, so it is sent as ISO 8601 text."""
-        if isinstance(value, date):
-            return value.isoformat()
-        if isinstance(value, dict):
-            return {key: FlowControl._iso_dates(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [FlowControl._iso_dates(item) for item in value]
-        return value
 
     def _parse_response_json(self, response: requests.Response):
         """Parses the JSON response or raises OpticsError if it is invalid."""
@@ -1763,28 +1825,21 @@ def _changes_to_get(status_code: int, method: str) -> bool:
 
 
 def _next_redirect_request(
-    status_code: int, method: str, current_url: str, next_url: str, headers: dict, body: Any,
-) -> tuple[str, dict, Any, bool]:
+    status_code: int, method: str, current_url: str, next_url: str, headers: dict, payload: bytes | None,
+) -> tuple[str, dict, bytes | None, bool]:
     next_method = method.upper()
     # Match requests.Session.resolve_redirects: drop explicit Cookie so updated jar cookies are sent.
     next_headers = _strip_headers(headers, _REDIRECT_DROP_HEADERS)
-    next_body = body
+    next_payload = payload
     if _changes_to_get(status_code, next_method):
         next_method = "GET"
-        next_body = None
+        next_payload = None
         next_headers = _strip_headers(next_headers, _BODY_HEADERS)
     origin_before, origin_after = url_origin(current_url), url_origin(next_url)
     cross_origin = origin_before is None or origin_before != origin_after
     if cross_origin:
         next_headers = _strip_headers(next_headers, _CROSS_ORIGIN_STRIP_HEADERS, drop_secrets=True)
-    return next_method, next_headers, next_body, cross_origin
-
-
-def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
-    """How the request carries ``body``: text with a Content-Type that is not JSON goes as written, anything else as JSON."""
-    if _is_raw_text_request(body, headers):
-        return {"data": body.encode("utf-8")}
-    return {"json": body}
+    return next_method, next_headers, next_payload, cross_origin
 
 
 def _answer_ms(response: requests.Response) -> float:
@@ -1794,10 +1849,10 @@ def _answer_ms(response: requests.Response) -> float:
 
 
 def _send_api_request(
-    config: Any, method: str, url: str, headers: dict, body: Any, timeout: int,
+    config: Any, method: str, url: str, headers: Mapping[str, str], payload: bytes | None, timeout: int,
 ) -> requests.Response:
     """Execute an HTTP request, checking every redirect hop against caller policy and stripping cross-origin credentials."""
-    current_url, current_method, current_headers, current_body = url, method, dict(headers), body
+    current_url, current_method, current_headers, current_payload = url, method, dict(headers), payload
     cookies = requests.cookies.RequestsCookieJar()
     history: list[requests.Response] = []
     deadline = time.monotonic() + timeout
@@ -1811,9 +1866,9 @@ def _send_api_request(
                 current_method,
                 current_url,
                 headers=current_headers,
+                data=current_payload,
                 timeout=hop_timeout,
                 allow_redirects=False,
-                **_sent_body(current_body, current_headers),
             )
             cookies = session.cookies
         location = _redirect_location(response)
@@ -1827,8 +1882,8 @@ def _send_api_request(
             raise OpticsError(Code.E0401, message=f"API request to {url} exceeded {_MAX_API_REDIRECTS} redirects")
         next_url = urljoin(current_url, location)
         addresses = refuse_private_target(config, next_url)
-        current_method, current_headers, current_body, cross_origin = _next_redirect_request(
-            response.status_code, current_method, current_url, next_url, current_headers, current_body,
+        current_method, current_headers, current_payload, cross_origin = _next_redirect_request(
+            response.status_code, current_method, current_url, next_url, current_headers, current_payload,
         )
         if cross_origin:
             cookies = requests.cookies.RequestsCookieJar()
