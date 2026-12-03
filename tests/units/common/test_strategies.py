@@ -16,9 +16,10 @@ def source_of(phone):
 
 
 class TestLocate:
-    def test_an_image_is_found_by_template_matching(self):
-        screen = phone_screen(Phone([Node("", (50, 60), image="button.png")]), images=True)
-        assert [(type(r.strategy).__name__, r.value) for r in screen.locate("button.png")] == [
+    @pytest.mark.parametrize("image", ["button.png", "button.tiff", "button.TIF"])
+    def test_an_image_is_found_by_template_matching(self, image):
+        screen = phone_screen(Phone([Node("", (50, 60), image=image)]), images=True)
+        assert [(type(r.strategy).__name__, r.value) for r in screen.locate(image)] == [
             ("ImageDetectionStrategy", (50, 60))]
 
     def test_a_source_whose_code_cannot_be_read_is_still_asked(self):

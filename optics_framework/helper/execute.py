@@ -25,6 +25,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.utils import IMAGE_EXTENSIONS
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
@@ -99,12 +100,8 @@ def discover_templates(project_path: str) -> TemplateData:
     template_data = TemplateData()
     project_dir = Path(project_path)
 
-    # Common image extensions
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
-
-    # Recursively find all image files
     for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions:
+        if image_file.is_file() and image_file.suffix.lower() in IMAGE_EXTENSIONS:
             template_data.add_template(image_file.name, str(image_file))
     return template_data
 
