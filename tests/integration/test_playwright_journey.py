@@ -1648,8 +1648,8 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route == "/network.html":
-            self._send(200, "text/html", (FIXTURE / "network.html").read_bytes())
+        if route in ("/network.html", "/events.html", "/api/events", "/api/press"):
+            self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
         elif route == "/api/fail":
@@ -1714,6 +1714,37 @@ class _Shop(BaseHTTPRequestHandler):
             self._send(200, "text/event-stream", b"data: ready\n\n", length=False)
             self.server.release.wait(10)
 
+    def _send_page_or_updates(self, route):
+        if route == "/api/events":
+            self._send_events()
+        elif route == "/api/press":
+            self.server.pressed.set()
+            self._send_json(200, {})
+        else:
+            self._send(200, "text/html", (FIXTURE / route.lstrip("/")).read_bytes())
+
+    def _send_events(self):
+        # EventSource needs HTTP/1.1 to keep the stream open between events.
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        events = [
+            (None, {"n": 0, "kind": "hello"}),
+            ("order", {"n": 1, "kind": "progress"}),
+            (None, {"n": 2, "kind": "progress"}),
+            (None, {"n": 3, "kind": "done"}),
+        ]
+        for index, (name, data) in enumerate(events):
+            if index == 1:
+                self.server.pressed.wait(10)
+            head = f"event: {name}\n" if name else ""
+            self.wfile.write(f"{head}id: {data['n']}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+        self.server.release.wait(10)
+
     def _send_json(self, status, body):
         self._send(status, "application/json", json.dumps(body).encode())
 
@@ -1735,6 +1766,7 @@ def shop():
     server.orders = itertools.count(1)
     server.held = threading.Event()
     server.release = threading.Event()
+    server.pressed = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}"
@@ -1918,6 +1950,20 @@ def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, s
     failure = _failure(project)
     assert "No response to '/api/stream' came within 1s" in failure
     assert "streaming response" in failure
+
+
+def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,path=$.n,condition=$ == 1,store_as=first",
+        """Evaluate,${named},'"event": "order"' in '${first}'""",
+        "Assert Equality,${named},True",
+        "Wait For Response,/api/events,path=$.kind,condition=$ == 'progress'",
+        "Wait For Response,/api/events,path=$.kind,condition=$ == 'done'",
+    ])
+    assert run_project(project, use_printer=False) is True
 
 
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
