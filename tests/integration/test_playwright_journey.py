@@ -511,7 +511,7 @@ async def test_mcp_lists_and_acts_on_elements_inside_shadow_roots():
             xpaths = {el["text"]: el["xpath"] for el in full}
             assert xpaths["Save draft"] == 'css=save-bar [data-testid="save"]'
             assert xpaths["Save"] == '//button[@data-testid="save"]'
-            assert not [xpath for xpath in xpaths.values() if "/template/" in xpath and "name=" not in xpath]
+            assert not [el["xpath"] for el in full if "/template/" in el["xpath"] and "name=" not in el["xpath"]]
             # An xpath reads only light text, so a host's xpath leaves out its root's text.
             assert "Details" not in xpaths["Summary"]
             # A host's light text still counts, so the plain div with the same text is numbered after it.
