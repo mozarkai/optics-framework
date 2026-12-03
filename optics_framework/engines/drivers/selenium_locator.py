@@ -6,7 +6,7 @@ from typing import Any
 from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
 
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
 _ON_SCREEN_FLAGS = f"return ({utils.VISIBLE_FLAGS_JS})(arguments[0], true);"
@@ -25,7 +25,7 @@ def find(
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
     webdriver = driver.require_webdriver()
     queries = _queries(element, _strict_element_match(driver))
-    deadline = time.monotonic() + timeout_s
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         for query in queries:
             matches = _matches(webdriver, query, visible)
@@ -33,9 +33,8 @@ def find(
                 if warn_if_ambiguous:
                     utils.warn_if_ambiguous(element, len(matches), index)
                 return matches[index]
-        if time.monotonic() >= deadline:
+        if looks.over():
             return None
-        time.sleep(_POLL_INTERVAL_S)
 
 
 def count(driver: Any, element: str) -> int:
