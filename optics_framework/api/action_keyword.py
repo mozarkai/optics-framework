@@ -928,7 +928,7 @@ class ActionKeyword:
         try:
             self.press_element(target, event_name=event_name)
         except OpticsError as e:
-            if not is_element_not_found(e.code) or e.code in (Code.X0201, Code.E0205, *_POPUP_STOPS):
+            if not is_element_not_found(e.code) or e.code in (Code.X0201, Code.E0205, *_POPUP_STOPS) or fallback.more_to_try():
                 raise
             internal_logger.info(f'Element {target} went before the press. Press is not performed.')
 

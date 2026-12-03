@@ -52,6 +52,7 @@ class TestPressElement:
 
 class TestDetectAndPress:
     PAY, CANCEL = Node("Pay", (60, 80)), Node("Cancel", (20, 80))
+    LOGO = Node("", (40, 40), image="logo.png")
 
     @pytest.mark.parametrize(("shown", "element", "taps"), [
         pytest.param([PAY], "Pay", [(60, 80)], id="one locator, shown"),
@@ -60,9 +61,12 @@ class TestDetectAndPress:
         pytest.param([PAY], "Cancel|Back", [], id="none of a list shown"),
         pytest.param([PAY, CANCEL], "Pay|Cancel", [(60, 80)], id="both shown, the first listed pressed"),
         pytest.param([PAY, CANCEL], "Cancel|Pay", [(20, 80)], id="both shown, the other order"),
+        pytest.param([PAY, LOGO], "logo.png|Pay", [(40, 40)], id="both shown, an image listed before a text"),
+        pytest.param([PAY, LOGO], "Pay|logo.png", [(60, 80)], id="both shown, a text listed before an image"),
+        pytest.param([PAY], "logo.png|Pay", [(60, 80)], id="an image listed first, only the text shown"),
     ])
     def test_it_presses_the_locator_on_the_screen_or_nothing(self, keywords, shown, element, taps):
-        phone, action = keywords(*shown)
+        phone, action = keywords(*shown, images=True)
         action.detect_and_press(element, "0")
         assert phone.taps == taps
 

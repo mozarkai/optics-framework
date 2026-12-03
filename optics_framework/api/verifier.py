@@ -329,7 +329,9 @@ class Verifier:
 
         grouped_elements = self._group_elements_by_type(elements_list)
         result_parts, timestamps = self._process_element_groups(
-            grouped_elements, timeout, rule, method_name, [] if found is None else found)
+            grouped_elements, timeout, rule, method_name, found, elements_list)
+        if found is not None:
+            found.sort(key=elements_list.index)
 
         if not result_parts:
             internal_logger.warning("No valid elements provided for assertion.")
@@ -348,36 +350,43 @@ class Verifier:
             'Image': [el for el in elements_list if types[el] == 'Image'],
         }
 
-    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str, found: list) -> tuple:
+    def _process_element_groups(
+        self, grouped_elements: dict, timeout: int, rule: str, method_name: str, found: Optional[list], order: list,
+    ) -> tuple:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look.
-        The locators each passing look saw go into ``found``."""
+        With ``found``, the locators each passing look saw go into it, and after an ``any`` hit a later group that
+        lists a locator before the hit (in ``order``) gets one look, so the first listed locator on screen is found."""
         result_parts, timestamps, misses = [], [], []
         deadline = time.monotonic() + timeout
 
         for elem_type, elem_group in grouped_elements.items():
             if not elem_group:
                 continue
+            hit = rule == "any" and any(result_parts)
+            if hit and (found is None or min(map(order.index, elem_group)) > min(map(order.index, found))):
+                continue
             try:
-                status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps, found)
+                status = self._look_for_group(
+                    elem_group, elem_type, time.monotonic() if hit else deadline, rule, method_name, timestamps, found)
             except OpticsError as e:
                 if rule != "any" or not _is_miss(e):
                     raise
                 misses.append(e)
                 continue
             result_parts.append(status)
-            if rule == "any" and status:
-                break
 
         if misses and not any(result_parts):
             raise misses[0]
         return result_parts, timestamps
 
     def _look_for_group(
-        self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list, found: list,
+        self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list,
+        found: Optional[list],
     ) -> bool:
         (status, timestamp, annotated_frame), seen = self.strategy_manager.look(
             elements, element_type, max(0.0, deadline - time.monotonic()), rule, visible=method_name == "assert_visibility")
-        found.extend(seen)
+        if found is not None:
+            found.extend(seen)
         if timestamp:
             timestamps.append(timestamp)
         if annotated_frame is not None:
