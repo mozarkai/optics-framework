@@ -639,14 +639,31 @@ def test_a_keyword_tool_that_loses_the_driver_closes_only_that_session_and_keeps
 
 
 @pytest.fixture
-def debug_log(internal_log, request):
-    request.addfinalizer(lambda level=internal_logger.level: internal_logger.setLevel(level))
+def debug_log(internal_log):
+    level = internal_logger.level
     internal_logger.setLevel(logging.DEBUG)
-    return internal_log
+    yield internal_log
+    internal_logger.setLevel(level)
+
+
+def _watch_leaving(monkeypatch):
+    """How each call under ``_within_ceiling`` ended for its caller, by exception name: ``Fail`` past the ceiling,
+    ``CancelledError`` when the caller cancelled."""
+    within_ceiling, gone = mcp_server._within_ceiling, []
+
+    async def watched(slot, locked):
+        try:
+            return await within_ceiling(slot, locked)
+        except BaseException as exc:
+            gone.append(type(exc).__name__)
+            raise
+
+    monkeypatch.setattr(mcp_server, "_within_ceiling", watched)
+    return gone
 
 
 @pytest.mark.parametrize("left_by", ["timeout", "cancel"])
-def test_a_keyword_call_its_caller_left_keeps_the_lock_until_it_ends_and_logs_its_late_failure_masked(
+def test_a_keyword_call_its_caller_left_keeps_the_session_busy_until_it_ends_and_logs_its_late_failure_masked(
     keyword, monkeypatch, debug_log, left_by,
 ):
     slot = mcp_server._STATES[S1]
@@ -654,16 +671,7 @@ def test_a_keyword_call_its_caller_left_keeps_the_lock_until_it_ends_and_logs_it
     keyword.outcome = _http_error(Code.E0201, "Cannot find hunter2-secret")
     if left_by == "cancel":
         monkeypatch.setenv(mcp_server.ENV_CALL_TIMEOUT_S, "60")
-    within_ceiling, gone = mcp_server._within_ceiling, []
-
-    async def watched(slot_, locked):
-        try:
-            return await within_ceiling(slot_, locked)
-        except BaseException as exc:
-            gone.append(type(exc).__name__)
-            raise
-
-    monkeypatch.setattr(mcp_server, "_within_ceiling", watched)
+    gone = _watch_leaving(monkeypatch)
 
     async def go():
         keyword.hold()
@@ -674,7 +682,10 @@ def test_a_keyword_call_its_caller_left_keeps_the_lock_until_it_ends_and_logs_it
                 call.cancel()
             while not gone:
                 await asyncio.sleep(0)
-            assert (slot.lock.locked(), slot.running) == (True, 1)
+            assert (slot.lock.locked(), slot.running, slot.busy) == (True, 1, True)
+            with pytest.raises(ToolError, match=f"Session {S1} is busy"):
+                await _answer(client, "go_back")
+            assert keyword.ran == ["press_element"]
             keyword.release.set()
             while slot.running:
                 await asyncio.sleep(0)
@@ -721,6 +732,72 @@ def test_a_core_action_past_the_call_ceiling_replies_timeout_and_keeps_the_sessi
     assert settled == (False, 0, False)
     assert not again.is_error
     assert len(desktop.ran) == 2
+
+
+def test_a_core_action_its_caller_cancelled_keeps_the_session_busy_until_it_ends(desktop, monkeypatch):
+    monkeypatch.setenv(mcp_server.ENV_CALL_TIMEOUT_S, "60")
+    slot = mcp_server._STATES[S1]
+    gone = _watch_leaving(monkeypatch)
+
+    async def go():
+        desktop.gate = asyncio.Event()
+        async with Client(mcp_server.build_server("core")) as client:
+            call = asyncio.ensure_future(client.call_tool("tap", {"target": "Add Event"}, raise_on_error=False))
+            while not desktop.ran:
+                await asyncio.sleep(0)
+            call.cancel()
+            while not gone:
+                await asyncio.sleep(0)
+            held = (slot.busy, slot.running, slot.lock.locked())
+            busy = await client.call_tool("tap", {"target": "Add Event"}, raise_on_error=False)
+            desktop.gate.set()
+            while slot.running:
+                await asyncio.sleep(0)
+            settled = (slot.busy, slot.running, slot.lock.locked())
+            with contextlib.suppress(asyncio.CancelledError):
+                await call
+            return held, busy, settled, await client.call_tool("tap", {"target": "Add Event"}, raise_on_error=False)
+
+    held, busy, settled, again = _scenario(go)
+
+    assert gone == ["CancelledError"]
+    assert held == (True, 1, True)
+    assert busy.is_error
+    assert _shown(busy).startswith(f"Session {S1} is busy.")
+    assert settled == (False, 0, False)
+    assert not again.is_error
+    assert len(desktop.ran) == 2
+
+
+def test_a_cancel_that_reaches_a_call_after_it_ended_leaves_the_session_free(desktop):
+    slot = mcp_server._STATES[S1]
+    seen = []
+
+    async def go():
+        gate, inner = asyncio.Event(), []
+
+        async def locked():
+            inner.append(asyncio.current_task())
+            await gate.wait()
+            return "done"
+
+        outer = asyncio.ensure_future(mcp_server._within_ceiling(slot, locked))
+        while not inner:
+            await asyncio.sleep(0)
+
+        def cancel_once_settled(_):
+            seen.append((slot.running, slot.busy))
+            outer.cancel()
+
+        inner[0].add_done_callback(cancel_once_settled)  # after settle and after the wait has seen the call end
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+
+    _scenario(go)
+
+    assert seen == [(0, False)]
+    assert (slot.busy, slot.running, slot.lock.locked()) == (False, 0, False)
 
 
 def test_a_core_action_that_loses_the_driver_ends_the_session(desktop, monkeypatch):

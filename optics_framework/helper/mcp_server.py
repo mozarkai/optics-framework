@@ -667,7 +667,7 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
 
 
 async def _within_ceiling(slot: _Slot, locked: Callable[[], Awaitable[Any]]) -> Any:
-    """Run ``locked`` under the call ceiling; past it, raise a timeout and keep the session busy until the call ends."""
+    """Run ``locked`` under the call ceiling; past it, or when its caller cancels, keep the session busy until the call ends."""
 
     def settle(_: asyncio.Future) -> None:
         slot.running -= 1
@@ -689,6 +689,7 @@ async def _within_ceiling(slot: _Slot, locked: Callable[[], Awaitable[Any]]) -> 
         finished, _ = await asyncio.wait({task}, timeout=timeout)
     except asyncio.CancelledError:
         task.add_done_callback(unheard, context=task.get_context())
+        slot.busy = slot.busy or not task.done()  # busy only while the call still runs; settle clears it
         raise
     if not finished:
         task.add_done_callback(unheard, context=task.get_context())
