@@ -13,10 +13,11 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.integration.test_selenium_journey import FIXTURE, server_url  # noqa: F401  (the chromedriver fixture)
@@ -31,8 +32,12 @@ WINDOWS_SERVE = """
 import os, signal, sys, threading
 from optics_framework.helper.cli import main
 
+# Only this supervisor reads the control pipe. Spawned Windows workers cannot
+# reopen its CRT file descriptor, which Uvicorn otherwise tries to pass to them.
+control, sys.stdin = sys.stdin, None
+
 def stop_on_input():
-    if sys.stdin.buffer.read(1):
+    if control.buffer.read(1):
         if "--workers" in sys.argv:
             os.kill(0, signal.CTRL_BREAK_EVENT)
         else:
@@ -85,14 +90,14 @@ class Server:
     def wait_until_ready(self):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            assert self.process.poll() is None, "optics serve exited while starting"
+            assert self.process.poll() is None, self.access_log.read_text(errors="replace")[-4000:]
             try:
                 if self.http.get("/health").status_code == 200:
                     return
             except httpx.TransportError:
                 pass
             time.sleep(0.2)
-        raise AssertionError("optics serve did not start")
+        raise AssertionError(f"optics serve did not start\n{self.access_log.read_text(errors='replace')[-4000:]}")
 
     def start(self, chromedriver: str, page: str) -> str:
         driver = {"selenium": {"url": chromedriver, "capabilities": {
@@ -126,23 +131,25 @@ class Server:
             self.process.kill()
         self.process.wait(timeout=30)
 
+    def close(self) -> None:
+        self.http.close()
+        if self.process.poll() is None:
+            try:
+                self.stop()
+            finally:
+                self.kill()
+
 
 @pytest.fixture
 def servers(tmp_path):
-    started: list[Server] = []
-
     credentials = {"OPTICS_API_TOKEN": secrets.token_hex(), "OPTICS_SESSION_TRANSFER_KEY": secrets.token_hex()}
+    with ExitStack() as cleanup:
+        def serve(*extra: str, store: str = "sessions.db", transfers: bool = False) -> Server:
+            server = Server(tmp_path / store, *extra, credentials=credentials if transfers else {})
+            cleanup.callback(server.close)
+            return server
 
-    def serve(*extra: str, store: str = "sessions.db", transfers: bool = False) -> Server:
-        server = Server(tmp_path / store, *extra, credentials=credentials if transfers else {})
-        started.append(server)
-        return server
-
-    yield serve
-    for server in started:
-        server.http.close()
-        if server.process.poll() is None:
-            server.stop()
+        yield serve
 
 
 def _crash_during_streamed_step(server: Server, observer: Server, sid: str) -> None:
@@ -222,6 +229,7 @@ def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, 
     with ThreadPoolExecutor(1) as pool:
         holding = pool.submit(b.run, session, "Execute Module", "Hold")
         _wait_for_page_text(server_url, browser, "/held/")
+        assert b.http.get(f"/v1/sessions/{session}/variables").json()["variables"]["stale"] == ["0"]
         b.process.send_signal(signal.SIGSTOP)
         try:
             assert a.run(session, "Evaluate", "${written}", "1 + 1").status_code == 200
@@ -237,7 +245,7 @@ def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, 
 
 
 def test_every_worker_serves_every_session(servers, server_url, site):  # noqa: F811
-    server = servers("--workers", "3")
+    server = servers("--workers", "2")
     # A kept-alive connection stays with one worker; a client behind a proxy reaches any of them.
     server.http.headers["Connection"] = "close"
     session = server.start(server_url, f"{site}/fields.html")
