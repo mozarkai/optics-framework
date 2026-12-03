@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Annotated, Any, Literal
@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from optics_framework import api
 from optics_framework.api.action_keyword import ActionKeyword
-from optics_framework.common import expose_api, keyword_outcome
+from optics_framework.common import expose_api, keyword_outcome, trajectory
 from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
     ADVICE,
@@ -326,6 +326,8 @@ class _Ended:
     steps: dict[str, Any]
     why: str
     secrets: frozenset[str] = frozenset()
+    # Kept in memory only, like a remote caller's steps: it holds the screens the agent read.
+    trajectory: dict[str, Any] | None = None
 
 
 _STATES: dict[str, _Slot] = {}
@@ -537,10 +539,16 @@ def _caller_secrets() -> set[str]:
     return known
 
 
+def _trajectory(sid: str, slot: _Slot, secrets: Collection[str]) -> dict[str, Any]:
+    """The session's steps as an ATIF trajectory, with the heals inside them and its secrets masked."""
+    return trajectory.session_document(slot.session.steps, sid, "mcp", secrets)
+
+
 def _keep_steps(sid: str, slot: _Slot, why: str) -> None:
     """Keep the steps of an ended session for its owner: a suite is often written after the app is closed."""
     kept = _ENDED[sid].secrets if sid in _ENDED else frozenset()
-    _ENDED[sid] = _Ended(slot.owner, _steps(slot.session), why, kept | _slot_secrets(sid, slot))
+    secrets = kept | _slot_secrets(sid, slot)
+    _ENDED[sid] = _Ended(slot.owner, _steps(slot.session), why, secrets, _trajectory(sid, slot, secrets))
     if len(_ENDED) > _ENDED_KEPT:
         del _ENDED[next(iter(_ENDED))]
     _save(sid, slot, why)
@@ -1170,6 +1178,19 @@ def _add_resources(mcp: "FastMCP") -> None:
             return _steps(slot.session)
         if ended is not None:
             return ended.steps
+        raise ToolError(str(_unknown_session(session_id)))
+
+    @mcp.resource("optics://session/{session_id}/trajectory", mime_type="application/json")
+    def session_trajectory(session_id: str) -> dict[str, Any]:
+        """Every step this session ran, passed or failed, as an ATIF agent trajectory with its screens as text
+        rows and each AI self-heal embedded; secret values masked. Kept after it ends, until the server stops."""
+        slot, ended = _owned(session_id), _ended_for_caller(session_id)
+        if slot is not None:
+            return _trajectory(session_id, slot, _slot_secrets(session_id, slot))
+        if ended is not None and ended.trajectory is not None:
+            return ended.trajectory
+        if ended is not None:
+            raise ToolError(f"Session '{session_id}' ended before this server started; only its steps were kept.")
         raise ToolError(str(_unknown_session(session_id)))
 
 
