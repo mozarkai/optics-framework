@@ -2293,19 +2293,23 @@ class Appium(DriverInterface):
 
 
     @staticmethod
-    def _device_listing(command: list[str]) -> list[str]:
+    def _device_listing(command: list[str], *, polling: bool = False) -> list[str]:
         try:
             return subprocess.run(  # nosec B603 - only fixed local tool arguments from discover_devices
-                command, capture_output=True, text=True, timeout=10, check=False,
+                command, capture_output=True, text=True, timeout=10, check=True,
             ).stdout.splitlines()
-        except (FileNotFoundError, subprocess.SubprocessError):
+        except FileNotFoundError:
+            return []
+        except subprocess.SubprocessError:
+            if polling:
+                raise
             return []
 
     def discover_devices(self, platform: str | None = None) -> list[tuple[str, str]]:
         """Find local Android and iOS devices without starting an Appium session."""
         devices: list[tuple[str, str]] = []
         if platform in (None, self.PLATFORM_ANDROID):
-            for line in self._device_listing(["adb", "devices"])[1:]:
+            for line in self._device_listing(["adb", "devices"], polling=platform == self.PLATFORM_ANDROID)[1:]:
                 parts = line.split()
                 if len(parts) >= 2 and parts[1] == "device":
                     devices.append((parts[0], self.PLATFORM_ANDROID))
