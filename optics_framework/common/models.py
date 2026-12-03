@@ -261,6 +261,9 @@ class RequestDefinition(BaseModel):
     headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = None
+    # Assert API sends a call again until the response matches. A method that writes stays single-use
+    # unless the definition says repeating it is safe, so a wait cannot create a row on every attempt.
+    repeatable: bool = False
 
 
 class ExpectedResultDefinition(BaseModel):
