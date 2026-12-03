@@ -5,6 +5,7 @@ from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
+import time
 from typing import Any, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
@@ -13,6 +14,8 @@ from optics_framework.common.logging_config import internal_logger, redact_secre
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError
 
+
+_ENABLED_POLL_S = 0.25
 
 class SeleniumDriver(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
@@ -285,6 +288,7 @@ class SeleniumDriver(DriverInterface):
                 event_name: Optional name of the event for logging
             """
         try:
+            self._wait_until_enabled(element)
             timestamp = None
             for _ in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
@@ -446,6 +450,14 @@ class SeleniumDriver(DriverInterface):
 
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()
+
+    def _wait_until_enabled(self, element) -> None:
+        """WebDriver clicks a disabled control without an error and nothing happens, so wait for it as Playwright does."""
+        deadline = time.monotonic() + self.element_timeout_s
+        while not self.is_element_enabled(element):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"The element stayed disabled for {self.element_timeout_s:g}s")
+            time.sleep(_ENABLED_POLL_S)
 
     def is_element_checked(self, element) -> bool:
         aria = element.get_attribute("aria-checked")
