@@ -162,6 +162,29 @@ def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, se
     assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
 
 
+def test_native_dropdown_selects_an_option_by_the_label_it_shows(tmp_path, server_url):
+    form = tmp_path / "form.html"
+    form.write_text(
+        '<select id="size"><option value="M">Medium</option><option value="XL" label="Extra large">XL</option></select>'
+        '<p id="chosen"></p>'
+        "<script>size.onchange = () => chosen.textContent = 'Picked ' + size.value</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path / "project", server_url, [
+        f"Launch Other App,{form.as_uri()}",
+        "Select Dropdown Option,css=#size,Extra large",
+        "Assert Presence,Picked XL,2",
+        "Select Dropdown Option,css=#size,Small",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "project" / "execution_output" / "junit_output.xml")  # nosec B314
+    selects = report.findall(".//kw[@name='Select Dropdown Option']")
+    assert [kw.get("status") for kw in selects] == ["PASS", "FAIL"]
+    assert selects[1].get("code") == "E0201"
+    assert report.find(".//kw[@name='Assert Presence']").get("status") == "PASS"
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.common import expose_api
