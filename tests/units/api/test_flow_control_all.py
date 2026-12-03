@@ -141,12 +141,12 @@ class TestReadData:
         assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
-def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
+def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, expected_status=None, resp):
     api_def = ApiDefinition(
         name="bar",
         endpoint="/foo",
         request=RequestDefinition(method="GET"),
-        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath),
+        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath, expected_status=expected_status),
     )
     collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
     flow_control.session.apis.collections["testcol"] = collection
@@ -159,6 +159,27 @@ class TestInvokeApi:
              jsonpath=[{"path": "$.data.value", "condition": '$ == "99"'}],
              resp=fake_response(json_data={"data": {"value": "42"}}))
         with pytest.raises(AssertionError):
+            flow_control.invoke_api("testcol.bar")
+
+    def test_status_only_passes_on_an_empty_body(self, flow_control, monkeypatch, fake_response):
+        _api(flow_control, monkeypatch, fake_response,
+             expected_status=204,
+             resp=fake_response(status_code=204))
+        result = flow_control.invoke_api("testcol.bar")
+        assert result["status_code"] == 204
+
+    def test_status_only_passes_on_a_non_json_body(self, flow_control, monkeypatch, fake_response):
+        _api(flow_control, monkeypatch, fake_response,
+             expected_status=200,
+             resp=fake_response(status_code=200, text="<html>down for maintenance</html>", content_type="text/html"))
+        result = flow_control.invoke_api("testcol.bar")
+        assert result["status_code"] == 200
+
+    def test_status_only_fails_on_the_wrong_status(self, flow_control, monkeypatch, fake_response):
+        _api(flow_control, monkeypatch, fake_response,
+             expected_status=200,
+             resp=fake_response(status_code=204))
+        with pytest.raises(AssertionError, match="returned status 204, expected 200"):
             flow_control.invoke_api("testcol.bar")
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
