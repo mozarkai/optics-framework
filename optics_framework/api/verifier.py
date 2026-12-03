@@ -662,29 +662,9 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
         return transcript.text
 
-    def assert_audio(
-        self,
-        expected: str,
-        timeout: str = "10",
-        duration: str = "3",
-        match_type: str = "contains",
-        language: Optional[str] = None,
-        event_name: Optional[str] = None,
-    ) -> None:
-        """
-        Listens to device audio until the transcribed speech matches ``expected``, failing on timeout.
-
-        On failure, saves the last captured WAV clip to ``execution_output/`` when captures are
-        enabled (unless ``expected`` is prefixed with ``@:``) so a reviewer can listen to what
-        the device actually played.
-
-        :param expected: Expected phrase (or regex when ``match_type="regex"``). Prefix with ``@:`` to mask in logs.
-        :param timeout: Total seconds to wait for a matching utterance.
-        :param duration: Length in seconds of each capture window.
-        :param match_type: ``"contains"`` (default), ``"exact"``, or ``"regex"``.
-        :param language: Optional ISO language hint (e.g. ``"en"``).
-        :param event_name: Optional event name to record when the assertion passes.
-        """
+    def _prepare_audio_expectation(
+        self, expected: str, timeout: str, duration: str, match_type: str
+    ) -> Tuple[str, float, float, bool, str, Optional[re.Pattern[str]]]:
         mode = str(match_type).strip().lower()
         if mode not in ("contains", "exact", "regex"):
             raise OpticsError(
@@ -710,31 +690,71 @@ class Verifier:
                     message="Invalid regex pattern." if sensitive else f"Invalid regex pattern: {exc}",
                     cause=None if sensitive else exc,
                 ) from exc
+        return mode, total_timeout, clip_duration, sensitive, want, compiled_pattern
+
+    def _poll_audio_until_match(
+        self,
+        total_timeout: float,
+        clip_duration: float,
+        want: str,
+        mode: str,
+        compiled_pattern: Optional[re.Pattern[str]],
+        language: Optional[str],
+    ) -> Tuple[bool, Any, str]:
         audio_source, audio_detection = self._require_audio_engines()
         deadline = time.monotonic() + total_timeout
         last_clip = None
         last_transcript = ""
-
         while True:
             loop_start = time.monotonic()
             remaining = deadline - loop_start
             if total_timeout > 0 and remaining <= 0 and last_clip is not None:
-                break
+                return False, last_clip, last_transcript
             window = clip_duration if total_timeout <= 0 else min(clip_duration, max(0.1, remaining))
             last_clip = audio_source.capture(duration_s=window)
-            transcript = audio_detection.transcribe(last_clip, language=language)
-            last_transcript = transcript.text
+            last_transcript = audio_detection.transcribe(last_clip, language=language).text
             if self._audio_matches(last_transcript, want, mode, compiled_pattern):
                 keyword_outcome.looked(audio_detection.active_instance or audio_detection, True)
-                if event_name:
-                    self.event_sdk.capture_event(event_name)
-                return
+                return True, last_clip, last_transcript
             now = time.monotonic()
             if now >= deadline:
-                break
-            elapsed = now - loop_start
-            if elapsed < window:
+                return False, last_clip, last_transcript
+            if now - loop_start < window:
                 time.sleep(min(0.25, max(0.0, deadline - now)))
+
+    def assert_audio(
+        self,
+        expected: str,
+        timeout: str = "10",
+        duration: str = "3",
+        match_type: str = "contains",
+        language: Optional[str] = None,
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Listens to device audio until the transcribed speech matches ``expected``, failing on timeout.
+
+        On failure, saves the last captured WAV clip to ``execution_output/`` when captures are
+        enabled (unless ``expected`` is prefixed with ``@:``) so a reviewer can listen to what
+        the device actually played.
+
+        :param expected: Expected phrase (or regex when ``match_type="regex"``). Prefix with ``@:`` to mask in logs.
+        :param timeout: Total seconds to wait for a matching utterance.
+        :param duration: Length in seconds of each capture window.
+        :param match_type: ``"contains"`` (default), ``"exact"``, or ``"regex"``.
+        :param language: Optional ISO language hint (e.g. ``"en"``).
+        :param event_name: Optional event name to record when the assertion passes.
+        """
+        mode, total_timeout, clip_duration, sensitive, want, compiled_pattern = self._prepare_audio_expectation(
+            expected, timeout, duration, match_type
+        )
+        matched, last_clip, last_transcript = self._poll_audio_until_match(
+            total_timeout, clip_duration, want, mode, compiled_pattern, language
+        )
+        if matched:
+            if event_name:
+                self.event_sdk.capture_event(event_name)
+            return
 
         saved = (
             utils.save_capture_audio(last_clip.data, f"{int(time.time() * 1000)}-audio_failure", self.capture_output_dir)

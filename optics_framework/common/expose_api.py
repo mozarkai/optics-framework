@@ -310,6 +310,34 @@ def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
 _ALLOWED_WHISPER_MODELS = frozenset({"tiny", "tiny.en", "base", "base.en", "small", "small.en"})
 
 
+def _refuse_remote_whisper_model(name: str, capabilities: dict[str, Any]) -> None:
+    if name not in ("whisper", "faster_whisper") or "model_size" not in capabilities:
+        return
+    model_size = capabilities.get("model_size")
+    if model_size is None:
+        return
+    model_str = str(model_size)
+    if any(bad in model_str for bad in ("/", "\\", "..", ".pt")) or model_str not in _ALLOWED_WHISPER_MODELS:
+        raise OpticsError(Code.E0501, f"{name}: model_size must be one of {sorted(_ALLOWED_WHISPER_MODELS)}")
+
+
+def _refuse_remote_audio(name: str, capabilities: dict[str, Any], enabled: bool) -> None:
+    if name in ("file", "microphone", "adb") and enabled:
+        raise OpticsError(Code.E0501, f"{name}: a remote session cannot read server audio files, host microphones, or attached ADB devices; use a stdio MCP server")
+    if ("path" in capabilities or "paths" in capabilities) and enabled:
+        raise OpticsError(Code.E0501, f"{name}: local audio file paths are read only from a project's config.yaml")
+    if "adb_path" in capabilities:
+        raise OpticsError(Code.E0501, f"{name}: adb_path is read only from a project's config.yaml")
+    if "api_key_env" in capabilities:
+        raise OpticsError(Code.E0501, f"{name}: api_key_env is read only from a project's config.yaml")
+    if name == "remote_stt" and enabled and "api_key" not in capabilities:
+        raise OpticsError(
+            Code.E0501,
+            f"{name}: a remote session must provide api_key explicitly (pass api_key='' if no auth is needed) and cannot read server OPTICS_STT_API_KEY",
+        )
+    _refuse_remote_whisper_model(name, capabilities)
+
+
 def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool = True) -> None:
     """Refuse caller values that would make the server read its own environment or files."""
     _refuse_env_references(name, url, capabilities)
@@ -337,34 +365,7 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
     if name == "playwright" and {"app", "args", "env"} & capabilities.keys():
         # The server would start a program of its own disk, with arguments and environment the caller picks.
         raise OpticsError(Code.E0501, f"{name}: an Electron app works only through a local stdio MCP server or a project's config.yaml")
-    if name in ("file", "microphone", "adb") and enabled:
-        raise OpticsError(Code.E0501, f"{name}: a remote session cannot read server audio files, host microphones, or attached ADB devices; use a stdio MCP server")
-    if ("path" in capabilities or "paths" in capabilities) and enabled:
-        raise OpticsError(Code.E0501, f"{name}: local audio file paths are read only from a project's config.yaml")
-    if "adb_path" in capabilities:
-        raise OpticsError(Code.E0501, f"{name}: adb_path is read only from a project's config.yaml")
-    if "api_key_env" in capabilities:
-        raise OpticsError(Code.E0501, f"{name}: api_key_env is read only from a project's config.yaml")
-    if name == "remote_stt" and enabled and "api_key" not in capabilities:
-        raise OpticsError(
-            Code.E0501,
-            f"{name}: a remote session must provide api_key explicitly (pass api_key='' if no auth is needed) and cannot read server OPTICS_STT_API_KEY",
-        )
-    if name in ("whisper", "faster_whisper") and "model_size" in capabilities:
-        model_size = capabilities.get("model_size")
-        if model_size is not None:
-            model_str = str(model_size)
-            if (
-                "/" in model_str
-                or "\\" in model_str
-                or ".." in model_str
-                or ".pt" in model_str
-                or model_str not in _ALLOWED_WHISPER_MODELS
-            ):
-                raise OpticsError(
-                    Code.E0501,
-                    f"{name}: model_size must be one of {sorted(_ALLOWED_WHISPER_MODELS)}",
-                )
+    _refuse_remote_audio(name, capabilities, enabled)
     if "profile" in capabilities:
         # A host profile carries the server owner's sign-ins, so only a local stdio client may use one.
         raise OpticsError(Code.E0501, f"{name}: a browser profile works only through a local stdio MCP server")

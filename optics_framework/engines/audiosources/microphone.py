@@ -12,6 +12,7 @@ from optics_framework.common.audio_interface import (
     missing_audio_extra_error,
 )
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
 
 try:
     import sounddevice as sd
@@ -94,5 +95,5 @@ class MicrophoneAudioSource(AudioSourceInterface):
             with _CAPTURE_LOCK:
                 try:
                     sd.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    internal_logger.debug("Ignoring sounddevice stop error: %s", exc)

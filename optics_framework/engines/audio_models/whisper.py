@@ -10,6 +10,7 @@ from optics_framework.common.audio_interface import (
     missing_audio_extra_error,
 )
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
 
 try:
     import whisper
@@ -79,8 +80,8 @@ class WhisperAudio(AudioInterface):
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    internal_logger.debug("Could not delete temp audio file '%s': %s", tmp_path, exc)
         return AudioTranscript(
             text=text,
             segments=segments,
