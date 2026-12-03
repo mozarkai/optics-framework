@@ -121,11 +121,13 @@ def _holds(rect: dict[str, Any], x: float, y: float) -> bool:
     return rect["x"] <= x < rect["x"] + rect["width"] and rect["y"] <= y < rect["y"] + rect["height"]
 
 
-def _web_view_under(native: dict[str, Any], web_views: list[dict[str, Any]]) -> dict[str, Any]:
+def _web_view_under(
+    native: dict[str, Any], web_views: list[dict[str, Any]], *, required: bool = True,
+) -> Optional[dict[str, Any]]:
     """The web view that holds the probe's centre, so a page cannot place a tap outside its own view."""
     centre_x, centre_y = native["x"] + native["width"] / 2, native["y"] + native["height"] / 2
     web_view = next((view for view in web_views if _holds(view, centre_x, centre_y)), None)
-    if web_view is None:
+    if web_view is None and required:
         raise OpticsError(Code.E0201, message="Cannot place the web element: no web view on the screen shows the page.")
     return web_view
 
@@ -2183,12 +2185,21 @@ class Appium(DriverInterface):
         query = (AppiumBy.ACCESSIBILITY_ID, label) if platform == "ios" else (
             AppiumBy.ANDROID_UIAUTOMATOR, f'new UiSelector().description("{label}");new UiSelector().text("{label}")'
         )
+        deadline = time.monotonic() + _PROBE_TIMEOUT_S
         try:
-            driver.switch_to.context(self.NATIVE_CONTEXT)
-            try:
-                rects, web_views = self._native_probe(driver, query, platform)
-            finally:
-                driver.switch_to.context(context)
+            while True:
+                driver.switch_to.context(self.NATIVE_CONTEXT)
+                try:
+                    rects, web_views = self._native_probe(driver, query, platform)
+                finally:
+                    driver.switch_to.context(context)
+                # XCUITest can report a web view at its pre-animation place, or with
+                # no size, while the page it hosts is already in the tree; the next
+                # snapshot has both, so retry instead of failing the lookup.
+                placed = len(rects) == 1 and width and height and _web_view_under(rects[0], web_views, required=False)
+                if placed or time.monotonic() >= deadline:
+                    break
+                time.sleep(_POLL_S)
         finally:
             driver.execute_script(_PROBE_REMOVE_JS, label)
         if len(rects) != 1 or not width or not height:
