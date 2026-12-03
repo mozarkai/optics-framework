@@ -1174,6 +1174,48 @@ def _add_resources(mcp: "FastMCP") -> None:
         raise ToolError(str(_unknown_session(session_id)))
 
 
+async def export_suite(
+    session_id: _SID,
+    suite_name: Annotated[str, Field(description="Name for the exported test suite.")],
+) -> Any:
+    """Export a session's recorded successful actions as a runnable Optics project."""
+    slot = _owned(session_id)
+    ended = _ended_for_caller(session_id) if slot is None else None
+    if slot is None and ended is None:
+        return _reply(["Session not found or not owned by this caller."], is_error=True)
+
+    steps = _steps(slot.session) if slot is not None else ended.steps
+    modules_csv = steps["modules_csv"]
+    elements_csv = steps["elements_csv"]
+    if len(modules_csv.strip().splitlines()) < 2:
+        return _reply(["This session has no recorded successful actions to export."], is_error=True)
+
+    name = (suite_name or "").strip()
+    slug = "".join(c.lower() if c.isalnum() else "-" for c in name).strip("-")
+    slug = (slug or "recorded-suite")[:60]
+
+    from optics_framework.helper.initialize import _scaffold_project
+
+    exports = pathlib.Path(optics_home()) / "mcp" / "exports"
+    exports.mkdir(parents=True, exist_ok=True)
+    project_path = pathlib.Path(tempfile.mkdtemp(prefix=f"{slug}-", dir=str(exports)))
+
+    with open(os.devnull, "w", encoding="utf-8") as sink, contextlib.redirect_stdout(sink):
+        _scaffold_project(str(project_path))
+
+    (project_path / "modules" / "modules.csv").write_text(modules_csv, encoding="utf-8")
+    (project_path / "test_data" / "elements.csv").write_text(elements_csv, encoding="utf-8")
+    (project_path / "test_cases" / "test_cases.csv").write_text(
+        f"test_case,test_step\n{slug},recorded\n", encoding="utf-8"
+    )
+    return _reply([
+        f"Exported suite: {name or slug}",
+        f"Project directory: {project_path}",
+        "Created config.yaml, test_cases/test_cases.csv, modules/modules.csv, and test_data/elements.csv.",
+        "Review any <redacted> values before running the suite.",
+    ])
+
+
 def build_server(toolset: str | None = None) -> "FastMCP":
     """The FastMCP server with the ``core`` (default) or ``full`` toolset and the state resources."""
     _require_fastmcp()
@@ -1329,12 +1371,14 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         raw = _decode_screenshot(await _observe(session_id, "capture_screenshot"))
         return Image(data=raw, format="png")
 
+
     acting = _annotations()
     reading = _annotations(read_only=True, idempotent=True)
     core = [
         (start_session, acting,
          "Start a session on a desktop app, a phone or a browser; returns its id and the first screen."),
         (terminate_session, _annotations(destructive=True, idempotent=True), "End a session."),
+        (export_suite, _annotations(), "Export a recorded session as a runnable Optics test-suite project."),
         (observe, reading, "List the screen as rows with refs, to read or search the page."),
         (tap, acting, "Tap, click or press an element by ref, label or locator."),
         (type_text, acting, "Type, enter or fill text into a field; for several fields use batch."),
