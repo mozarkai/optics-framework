@@ -1,6 +1,7 @@
 import time
 from typing import Optional
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource
 from optics_framework.common.logging_config import internal_logger
@@ -38,6 +39,7 @@ class AppManagement:
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
         self._config = builder.session_config
+        self.event_sdk: EventSDK = builder.event_sdk
         if self.driver is None:
             internal_logger.error("Driver could not be initialized due to not being provided.")
             # Optionally raise an exception if this should halt execution
@@ -154,7 +156,45 @@ class AppManagement:
             time.sleep(_WINDOW_POLL_S)
         self.driver.switch_window(found)
         if event_name:
-            self.session.event_sdk.capture_event(event_name)
+            self.event_sdk.capture_event(event_name)
+
+    def enroll_biometrics(self, enrolled: str = "true", event_name: Optional[str] = None) -> None:
+        """
+        Enrolls the simulated face or fingerprint of an iOS simulator, or removes it, so the app sees biometrics as set up or not.
+
+        An Android emulator is enrolled once by hand and keeps it in its snapshot: set a screen lock in Settings,
+        add a fingerprint, and touch the sensor with ``Answer Biometric Prompt`` when Settings asks. Enroll finger 1 only.
+
+        :param enrolled: ``true`` to enroll, ``false`` to remove.
+        :param event_name: The event triggering the enrollment, if any.
+        """
+        flag = str(enrolled).strip().lower()
+        if flag not in ("true", "false"):
+            raise OpticsError(Code.E0403, f"enrolled must be true or false, not '{enrolled}'")
+        self.driver.enroll_biometric(flag == "true")
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def answer_biometric_prompt(self, result: str = "match", kind: Optional[str] = None, event_name: Optional[str] = None) -> None:
+        """
+        Answers the face or fingerprint prompt on screen, on an Android emulator or an iOS simulator.
+
+        A real device's sensor cannot be driven, so there the step fails with E0105.
+
+        :param result: ``match`` to pass the prompt, ``no_match`` to fail it as an unknown face or finger.
+        :param kind: ``face`` or ``fingerprint``. Left out, iOS answers with Face ID and Android with a fingerprint,
+            the only kind an Android emulator has.
+        :param event_name: The event triggering the answer, if any.
+        """
+        answer = result.strip().lower().replace(" ", "_").replace("-", "_")
+        if answer not in ("match", "no_match"):
+            raise OpticsError(Code.E0403, f"result must be match or no_match, not '{result}'")
+        chosen = kind.strip().lower() if kind else None
+        if chosen not in (None, "face", "fingerprint"):
+            raise OpticsError(Code.E0403, f"kind must be face or fingerprint, not '{kind}'")
+        self.driver.answer_biometric(answer == "match", chosen)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
 
     def close_window(self, title: Optional[str] = None, event_name: Optional[str] = None) -> None:
         """
@@ -171,4 +211,4 @@ class AppManagement:
                 raise _no_window(title, titles)
         self.driver.close_window(found)
         if event_name:
-            self.session.event_sdk.capture_event(event_name)
+            self.event_sdk.capture_event(event_name)
