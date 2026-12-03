@@ -35,6 +35,8 @@ from optics_framework.common.server_ops import ServerState, add_probes, max_sess
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
+from optics_framework.common.runner.step_params import bind_params
+from optics_framework.common.utils import STORE_AS_PATTERN
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -1232,6 +1234,9 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
+            if isinstance(params, dict):
+                # store_as is the runner's own, not the keyword's; the CSV runner strips it before binding.
+                bind_params(request.keyword, method, [], {n: None for n in params if not STORE_AS_PATTERN.match(f"{n}=")})
             with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
                 result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
