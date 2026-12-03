@@ -111,6 +111,18 @@ class DriverInterface(ABC):
         """
         pass
 
+    def long_press_element(self, element: Any, duration: int, event_name: Optional[str] = None) -> None:
+        """Press and hold an element for ``duration`` milliseconds.
+
+        A driver that has no gesture for a held press refuses it with E0105 instead of
+        turning it into a tap.
+        """
+        self._unsupported("long_press_element")
+
+    def long_press_coordinates(self, coor_x: int, coor_y: int, duration: int, event_name: Optional[str] = None) -> None:
+        """Press and hold a screen point for ``duration`` milliseconds."""
+        self._unsupported("long_press_coordinates")
+
     @abstractmethod
     def enter_text(self, text: str, event_name: Optional[str] = None) -> None:
         """

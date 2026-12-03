@@ -11,11 +11,15 @@ class _BareDriver(DriverInterface):
 _BareDriver.__abstractmethods__ = frozenset()
 
 
-def test_an_optional_capability_a_driver_lacks_raises_e0105():
+@pytest.mark.parametrize(("call", "capability"), [
+    (lambda driver: driver.go_back(), "go_back"),
+    (lambda driver: driver.long_press_element("Hold", 1000), "long_press_element"),
+])
+def test_an_optional_capability_a_driver_lacks_raises_e0105(call, capability):
     driver = _BareDriver()
 
     with pytest.raises(OpticsError) as excinfo:
-        driver.go_back()
+        call(driver)
 
     assert excinfo.value.code == Code.E0105
-    assert "'go_back' is not supported by the _BareDriver driver." in str(excinfo.value)
+    assert f"'{capability}' is not supported by the _BareDriver driver." in str(excinfo.value)

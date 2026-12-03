@@ -195,6 +195,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 
 
 MAX_REPEAT = 100
+MAX_LONG_PRESS_MS = 60_000
 _MAX_SCREEN_PX = 16_384
 
 
@@ -238,7 +239,8 @@ field in `target` and `<value>` as the text: the framework types the value there
     reach="""\
 For system buttons use `press_keycode` with the Android keycode (HOME=3, BACK=4, \
 RECENTS=187, ENTER=66). Use `press_by_percentage` only for a target that has no text and no \
-keycode.
+keycode. Use `long_press_element` instead of `press_element` for a control that opens only on \
+a press and hold, such as a context menu or a drag handle.
 
 The two gesture keywords name directions differently:
 - `scroll` names the way you move through the content: "down" reveals content further down.
@@ -326,6 +328,7 @@ class ActionKeyword:
         self._heal_popup_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
+            "long_press_element": self.long_press_element,
             "enter_text": self.enter_text,
             "scroll": self.scroll,
             "swipe_by_percentage": self.swipe_by_percentage,
@@ -817,6 +820,41 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "press_element", act, (repeat, offset_x, offset_y),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def long_press_element(
+        self, element: str, duration: str = "1000", index: str = "0", aoi_x: str = "0",
+        aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None
+    ) -> None:
+        """
+        Press and hold an element.
+
+        Use it for a control that opens only on a held press, such as a context menu or a
+        drag handle. A driver without a held press refuses the step with E0105.
+
+        :param element: The element to be held (text, xpath or image).
+        :param duration: Milliseconds to hold the press. Default: 1000.
+        :param index: Index of the element if multiple matches are found.
+        :param event_name: The event triggering the press.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        """
+        hold = _bounded(duration, "duration", 1, MAX_LONG_PRESS_MS)
+
+        def act(located: Any) -> None:
+            if isinstance(located, tuple):
+                x, y = located
+                internal_logger.info(f"Long pressing at coordinates ({x}, {y}) for {hold} ms")
+                self.driver.long_press_coordinates(x, y, hold, event_name=event_name)
+            else:
+                internal_logger.info(f"Long pressing element '{element}' for {hold} ms")
+                self.driver.long_press_element(located, hold, event_name=event_name)
+
+        self._locate_and_act(
+            element, "long_press_element", act, (hold,),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 

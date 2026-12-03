@@ -110,6 +110,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.holds = []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -182,6 +183,14 @@ class PhoneDriver(DriverInterface):
     def press_element(self, element, repeat, event_name=None):
         self._name(event_name)
         self.phone.tap(*element.at)
+
+    def long_press_element(self, element, duration, event_name=None):
+        self._name(event_name)
+        self.phone.holds.append(("element", element.at, duration))
+
+    def long_press_coordinates(self, coor_x, coor_y, duration, event_name=None):
+        self._name(event_name)
+        self.phone.holds.append(("point", (coor_x, coor_y), duration))
 
     def enter_text_element(self, element, text, event_name=None):
         self._name(event_name)
