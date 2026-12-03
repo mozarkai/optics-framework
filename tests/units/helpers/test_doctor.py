@@ -172,6 +172,17 @@ class TestValidateProject:
         assert settings.status == "warn"
         assert "attaches to session s-1" in settings.detail
 
+    @pytest.mark.parametrize("driver", ["playwright", "appium", "selenium"])
+    @pytest.mark.parametrize("value", ["not-a-mapping", "[1]", "5"])
+    def test_capabilities_that_are_not_a_mapping_fail_instead_of_crashing(self, tmp_path, driver, value):
+        raw = (f"driver_sources:\n  - {driver}:\n      enabled: true\n      url: http://127.0.0.1:4723\n"
+               f"      capabilities: {value}\n"
+               f"elements_sources:\n  - {driver}_find_element:\n      enabled: true\n")
+        folder = _write_config(tmp_path, raw=raw)
+        settings = next(r for r in doctor.validate_project(folder) if r.name == f"config: {driver} settings")
+        assert settings.status == "fail"
+        assert "capabilities must be a mapping" in settings.detail
+
     def test_unparseable_yaml_fails(self, tmp_path):
         folder = _write_config(tmp_path, raw="driver_sources: [oops\n")
         rows = doctor.validate_project(folder)
