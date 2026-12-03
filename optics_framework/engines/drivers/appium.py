@@ -38,7 +38,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
-from optics_framework.common import utils
+from optics_framework.common import test_context, utils
 from optics_framework.common.utils import SpecialKey, promote_appium_options, server_address
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
@@ -567,6 +567,9 @@ class Appium(DriverInterface):
             self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
+            opened = test_context.driver_session_opened.get()
+            if opened is not None:
+                opened(new_session_id)
             self.ui_helper = UIHelper(self)
             if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
                 # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
