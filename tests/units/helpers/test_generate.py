@@ -485,3 +485,13 @@ elements_sources:
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
     assert _mask_url_secrets(raw_url) == expected
+
+
+def test_a_project_row_that_cannot_be_read_stops_generate_with_its_code(csv_project, cli, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "400")
+    _write(csv_project, "test_cases.csv", "test_case,test_step\nLogin,Open\n,Close\n")
+    result = cli("generate", str(csv_project))
+    assert result.returncode == 1
+    assert "Cannot start: E0503" in result.stderr
+    assert 'row 3 has steps but no test_case (first step: "Close")' in result.stderr
+    assert "Unexpected error" not in result.stderr

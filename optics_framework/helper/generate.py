@@ -18,7 +18,7 @@ from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import BASE_KEY, env_names, load_project_yaml, mask_env_defaults
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, column_key, is_elements_header
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
 
@@ -746,7 +746,7 @@ def detect_file_type(file_path: str) -> Optional[Tuple[str, str]]:
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
     try:
         df = pd.read_csv(file_path, nrows=1)
-        headers = [h.strip().lower() for h in df.columns]
+        headers = [column_key(h) for h in df.columns]
         if "test_case" in headers and "test_step" in headers:
             return "csv", "test_cases"
         if "module_name" in headers and "module_step" in headers:
