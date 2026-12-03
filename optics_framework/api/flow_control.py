@@ -7,7 +7,6 @@ import operator
 import re
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
-import threading
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
@@ -1313,6 +1312,9 @@ class FlowControl:
             try:
                 response = self._attempt_request(url, headers, body, api_def, seconds, deadline)
             except OpticsError as error:
+                # A refused target or a bad request will not start working on the next attempt.
+                if error.code != Code.E0401:
+                    raise
                 last_error = error
             else:
                 matched, last_value, last_detail = self._matches(response, api_def, path, condition)
@@ -1531,9 +1533,7 @@ class FlowControl:
             raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
         try:
             config_handler = self.config_handler
-            execution_output_path = config_handler.config.execution_output_path
-            api_log_dir = execution_output_path
-
+            api_log_dir = config_handler.config.execution_output_path
             api_log_file_path = None
             api_har_file_path = None
             if api_log_dir:
@@ -1564,9 +1564,12 @@ class FlowControl:
                 )
 
             return response
-        except requests.RequestException as e:
-            internal_logger.error(f"API request to {url} failed: {e}")
-            raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
+        except requests.RequestException as error:
+            self._log_request_failure(url, error)
+
+    def _log_request_failure(self, url: str, error: Exception) -> NoReturn:
+        internal_logger.error(f"API request to {url} failed: {error}")
+        raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(error)}", cause=error)
 
     # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
     LEARNED_SECRET_MIN_LENGTH = 8

@@ -1,5 +1,7 @@
 """Assert API waits for a response, and it does not repeat a request that would write a new row."""
 import json
+import logging
+import socket
 import threading
 import time
 import xml.etree.ElementTree as ET  # nosec B405
@@ -7,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.helper.execute import run_project
 
 _CONFIG = """\
@@ -36,6 +39,9 @@ Text Is Ready,Assert API,shop.ready,$,$ == 'ready',timeout=5
 Count Becomes Positive,Assert API,shop.count,$.count,$ > 0,timeout=5
 Use The Next API,Assert API,${api_choice},$,$ == 'ready',timeout=5
 Slow Answer,Assert API,shop.slow,$.status,$ == 'shipped',timeout=1
+Hidden Token,Read Data,${token},token.csv,,
+Hidden Token,Assert API,shop.secret,$,$ == 'ready',timeout=1
+Plain Body,Assert API,shop.note,$.ready,$ == 'yes',timeout=5
 """
 
 _CASES = """\
@@ -52,6 +58,8 @@ Text is ready,Text Is Ready
 Count becomes positive,Count Becomes Positive
 Use the next API,Use The Next API
 Slow answer,Slow Answer
+Hidden token,Hidden Token
+Plain body,Plain Body
 """
 
 
@@ -139,6 +147,22 @@ api:
             method: GET
           expected_result:
             expected_status: 200
+        secret:
+          name: Secret lookup
+          endpoint: /lookup/${{token}}
+          request:
+            method: GET
+        note:
+          name: Note
+          endpoint: /note
+          request:
+            method: POST
+            headers:
+              Content-Type: text/plain
+            body: ready-note
+            repeatable: true
+          expected_result:
+            expected_status: 200
 """
 
 
@@ -153,6 +177,8 @@ class _Shop(BaseHTTPRequestHandler):
             self._count()
         elif self.path == "/slow":
             self._slow()
+        elif self.path.startswith("/lookup/"):
+            self._reset()
         elif self.path.startswith("/orders/"):
             self._order()
         else:
@@ -171,6 +197,12 @@ class _Shop(BaseHTTPRequestHandler):
         except OSError:
             return
 
+    def _reset(self) -> None:
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            return
+
     def _order(self) -> None:
         self.server.order_gets += 1
         seen = self.server.order_gets
@@ -183,9 +215,12 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802 - the stdlib server calls this name
         length = int(self.headers.get("Content-Length", "0") or 0)
-        if length:
-            self.rfile.read(length)
+        body = self.rfile.read(length) if length else b""
         self.server.calls.append(("POST", self.path))
+        if self.path == "/note":
+            self.server.note_body = body
+            self._reply(200, {"ready": "yes" if body == b"ready-note" else "no"})
+            return
         if self.path == "/orders":
             self._reply(201, {"id": "42"})
             return
@@ -213,6 +248,7 @@ def _project(tmp_path, port: int) -> None:
     (tmp_path / "test_cases").mkdir()
     (tmp_path / "modules").mkdir()
     (tmp_path / "config.yaml").write_text(_CONFIG)
+    (tmp_path / "token.csv").write_text("value\ns3cr3t-token-value\n", encoding="utf-8")
     (tmp_path / "apis.yaml").write_text(_api_yaml(port))
     (tmp_path / "modules" / "modules.csv").write_text(_MODULES)
     (tmp_path / "test_cases" / "test_cases.csv").write_text(_CASES)
@@ -235,10 +271,22 @@ def _step(case: ET.Element, name: str) -> ET.Element:
     return found[0]
 
 
+class _ErrorLog(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.ERROR)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
 @pytest.mark.black_box
 def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(tmp_path):
+    logs = _ErrorLog()
+    internal_logger.addHandler(logs)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
     server.calls, server.order_gets, server.again, server.counts = [], 0, 0, 0
+    server.note_body = b""
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         _project(tmp_path, server.server_port)
@@ -293,5 +341,44 @@ def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(t
         slow = _step(cases["Slow answer"], "Assert API")
         assert cases["Slow answer"].get("status") == "FAIL"
         assert float(slow.get("elapsed")) < 3
+
+        hidden = _step(cases["Hidden token"], "Assert API")
+        logged = "\n".join(logs.lines)
+        assert hidden.get("code") == "E0401"
+        assert "s3cr3t-token-value" not in logged
+        assert "lookup/****" in logged
+        assert "s3cr3t-token-value" not in (hidden.get("message") or "")
+
+        assert cases["Plain body"].get("status") == "PASS"
+        assert server.note_body == b"ready-note"
     finally:
+        internal_logger.removeHandler(logs)
+        server.shutdown()
+
+
+@pytest.mark.black_box
+def test_assert_api_refuses_a_private_address_for_a_remote_caller(tmp_path):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
+    server.calls, server.order_gets, server.again, server.counts = [], 0, 0, 0
+    notes = _ErrorLog()
+    execution_logger.addHandler(notes)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        (tmp_path / "test_cases").mkdir()
+        (tmp_path / "modules").mkdir()
+        (tmp_path / "config.yaml").write_text(_CONFIG + "remote_caller: true\n")
+        (tmp_path / "apis.yaml").write_text(_api_yaml(server.server_port))
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2,param_3,param_4\n"
+            "Reach In,Assert API,shop.pending,$.status,$ == 'shipped',timeout=5\n"
+        )
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nRemote caller,Reach In\n")
+        passed = run_project(str(tmp_path), use_printer=False)
+        logged = "\n".join(notes.lines)
+        assert passed is False
+        assert "private or internal" in logged
+        assert "127.0.0.1" in logged
+        assert server.calls == []
+    finally:
+        execution_logger.removeHandler(notes)
         server.shutdown()
