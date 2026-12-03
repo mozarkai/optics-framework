@@ -249,6 +249,20 @@ SUGGEST_LOCATORS_JS = r"""
 }
 """
 
+# A framework that writes the typed value back to the attribute (React does for a controlled input) puts the
+# password in the HTML, so every web source reads a page through masked_page.
+_FILLED_PASSWORDS = "//input[translate(@type, 'PASWORD', 'pasword') = 'password'][@value != '']"
+MASKED_VALUE = "****"
+
+
+def masked_page(html: str) -> Tuple[Any, str]:
+    """``html`` parsed and as text, with the value of each filled password field replaced by ``****``."""
+    tree = etree.HTML(html)
+    fields = tree.xpath(_FILLED_PASSWORDS) if tree is not None else []
+    for field in fields:
+        field.set("value", MASKED_VALUE)
+    return tree, (etree.tostring(tree.getroottree(), method="html", encoding="unicode") if fields else html)
+
 
 _WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "name")
 _WEB_PAIR_ATTRIBUTES = (*_WEB_UNIQUE_ATTRIBUTES, "aria-label", "placeholder", "title", "alt", "role", "type")
@@ -1066,7 +1080,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)
         )
-        self.tree = etree.HTML(html)
+        self.tree, html = masked_page(html)
         self.root = self.tree
         return html, str(timestamp)
 
