@@ -1,4 +1,7 @@
 import json
+import multiprocessing
+import os
+import signal
 import re
 import sqlite3
 import tempfile
@@ -116,3 +119,77 @@ def test_two_workers_share_start_capacity_and_an_expired_start_cannot_take_it_ba
     with pytest.raises(TransferError, match="already runs 1"):
         a.reserve_start("next", "alice", 1)
     a.reserve_start("independent", "bob", 1)
+
+
+def _worker_at_driver_dispatch(path, sid, pipe):
+    from optics_framework.engines.drivers._webdriver_session import open_webdriver
+
+    class Transport:
+        def execute(self, command):
+            pipe.send(("dispatch", command))
+            pipe.recv()
+            return command
+
+    store = session_store.SessionStore(path)
+    manager = SessionManager()
+    manager.share(store, lambda recipe: None)
+    store.take(sid, manager.server_id)
+    with manager.driver_commands(sid):
+        client = open_webdriver(Transport)
+        pipe.send(client.execute("first"))
+        pipe.recv()
+        try:
+            client.execute("late")
+        except OpticsError as exc:
+            pipe.send(exc.code)
+
+
+@pytest.mark.parametrize("finish", ["resume", "kill"])
+def test_a_dispatch_fences_only_its_session_until_the_worker_returns_or_dies(tmp_path, monkeypatch, finish):
+    pytest.importorskip("selenium")
+    sid, other = str(uuid4()), str(uuid4())
+    path = str(tmp_path / "sessions.db")
+    store = session_store.SessionStore(path)
+    store.add(sid, {}, {})
+    store.add(other, {}, {})
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    worker = ctx.Process(target=_worker_at_driver_dispatch, args=(path, sid, child))
+    worker.start()
+    child.close()
+    try:
+        assert parent.poll(30)
+        assert parent.recv() == ("dispatch", "first")
+        if hasattr(signal, "SIGSTOP"):
+            os.kill(worker.pid, signal.SIGSTOP)
+        _, held = store.take(sid, "replacement")
+        monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: held.lease_until + 1))
+        assert store.take(sid, "replacement")[0] is session_store.Take.HELD
+        move = MoveSession(destination=uuid4(), digest="0" * 64)
+        with pytest.raises(TransferError, match="request or stream"):
+            store.depart(sid, move)
+        assert store.take(other, "replacement")[0] is session_store.Take.TAKEN
+        with store.dispatch(other, "replacement"):
+            store.require_owner(other, "replacement")
+
+        if finish == "kill":
+            worker.kill()
+            worker.join(10)
+            assert not worker.is_alive()
+        else:
+            if hasattr(signal, "SIGCONT"):
+                os.kill(worker.pid, signal.SIGCONT)
+            parent.send("finish")
+            assert parent.poll(10)
+            assert parent.recv() == "first"
+        assert store.take(sid, "replacement")[0] is session_store.Take.TAKEN
+        if finish == "resume":
+            parent.send("next")
+            assert parent.poll(10)
+            assert parent.recv() == Code.E0107
+        assert store.remove(sid, "replacement", None, None)
+    finally:
+        if worker.is_alive():
+            worker.kill()
+        worker.join(10)
+        parent.close()

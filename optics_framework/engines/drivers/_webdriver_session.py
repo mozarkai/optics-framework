@@ -1,12 +1,13 @@
 """Ownership and lifecycle checks shared by the two portable WebDriver drivers."""
 
 from collections.abc import Callable
+from contextlib import nullcontext
 
 from selenium.common.exceptions import InvalidSessionIdException
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.session_liveness import BackendSessionGone
-from optics_framework.common.test_context import check_driver_lease, driver_lease
+from optics_framework.common.test_context import driver_lease
 
 
 def open_webdriver(client_type, *args, **kwargs):
@@ -15,8 +16,9 @@ def open_webdriver(client_type, *args, **kwargs):
 
     class LeasedWebDriver(client_type):
         def execute(self, *args, **kwargs):
-            check_driver_lease()
-            return super().execute(*args, **kwargs)
+            lease = driver_lease.get()
+            with lease.dispatch() if lease else nullcontext():
+                return super().execute(*args, **kwargs)
 
     return LeasedWebDriver(*args, **kwargs)
 

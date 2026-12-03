@@ -1,5 +1,6 @@
 """Where every copy of ``optics serve`` keeps its sessions, so that any copy can take one up."""
 
+import hashlib
 import hmac
 import json
 import math
@@ -7,9 +8,10 @@ import os
 import sqlite3
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from threading import RLock
 from typing import Any, Optional
 from uuid import UUID, uuid4
@@ -77,6 +79,7 @@ class SessionStore:
         if not math.isfinite(lease_s) or lease_s <= 0:
             raise ValueError(f"{ENV_SESSION_LEASE_S} must be positive and finite")
         self.path = path
+        self._dispatch_dir = Path(str(Path(path).resolve()) + ".dispatch")
         self.lease_s = lease_s
         if not os.path.exists(path):
             # The file holds each session's driver settings, which can carry a grid's credentials.
@@ -202,28 +205,71 @@ class SessionStore:
             )
 
     def take(self, session_id: str, owner: str) -> tuple[Take, Optional[StoredSession]]:
-        """Hold the session's lease for ``owner`` unless another server holds it and its lease still runs."""
+        """An expired lease can move once its last admitted backend command has finished."""
         with self._transaction() as db:
+            row = db.execute("SELECT id, recipe, state, version, owner, lease_until FROM sessions WHERE id = ?",
+                             (session_id,)).fetchone()
+            if row is None:
+                return Take.MISSING, None
+            stored = StoredSession(row[0], json.loads(row[1]), json.loads(row[2]), row[3], row[4], row[5])
             now = time.time()
-            taken = db.execute(
-                "UPDATE sessions SET owner = ?, lease_until = ? WHERE id = ? AND (owner IS NULL OR owner = ? OR lease_until < ?) "
-                "AND COALESCE(json_extract(state, '$.pinned_to'), ?) = ?",
-                (owner, now + self.lease_s, session_id, owner, now, owner, owner),
-            ).rowcount
-            row = db.execute(
-                "SELECT id, recipe, state, version, owner, lease_until FROM sessions WHERE id = ?", (session_id,)
-            ).fetchone()
-        if row is None:
-            return Take.MISSING, None
-        stored = StoredSession(row[0], json.loads(row[1]), json.loads(row[2]), row[3], row[4], row[5])
-        return (Take.TAKEN if taken else Take.HELD), stored
+            if stored.state.get("pinned_to") not in (None, owner):
+                return Take.HELD, stored
+            active_lease = stored.owner is not None and stored.lease_until >= now
+            if stored.owner != owner and (active_lease or self._dispatch_busy(session_id)):
+                return Take.HELD, stored
+            until = now + self.lease_s
+            db.execute("UPDATE sessions SET owner = ?, lease_until = ? WHERE id = ?", (owner, until, session_id))
+            return Take.TAKEN, replace(stored, owner=owner, lease_until=until)
+
+    @staticmethod
+    def _require_owner(db: sqlite3.Connection, sid: str, owner: str) -> None:
+        if not db.execute("SELECT 1 FROM sessions WHERE id = ? AND owner = ? AND lease_until >= ?",
+                          (sid, owner, time.time())).fetchone():
+            raise OpticsError(Code.E0107, message="The session lease has been lost.")
 
     def require_owner(self, sid: str, owner: str) -> None:
         with self._connect() as db:
-            live = db.execute("SELECT 1 FROM sessions WHERE id = ? AND owner = ? AND lease_until >= ?",
-                              (sid, owner, time.time())).fetchone()
-        if not live:
-            raise OpticsError(Code.E0107, message="The session lease has been lost.")
+            self._require_owner(db, sid, owner)
+
+    def _dispatch_path(self, sid: str) -> Path:
+        return self._dispatch_dir / hashlib.sha256(sid.encode()).hexdigest()
+
+    @contextmanager
+    def _hold_dispatch(self, sid: str) -> Iterator[None]:
+        # A read transaction on this session's empty SQLite file holds an OS lock until
+        # the command finishes or the process exits. It never holds the store's writer lock.
+        self._dispatch_dir.mkdir(mode=0o700, exist_ok=True)
+        with closing(sqlite3.connect(self._dispatch_path(sid), timeout=0)) as guard:
+            guard.execute("BEGIN")
+            guard.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+            yield
+
+    def _dispatch_busy(self, sid: str) -> bool:
+        path = self._dispatch_path(sid)
+        if not path.exists():
+            return False
+        with closing(sqlite3.connect(path, timeout=0)) as guard:
+            try:
+                guard.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                    return True
+                raise
+        return False
+
+    def _forget_dispatch(self, sid: str) -> None:
+        if self.durable:
+            self._dispatch_path(sid).unlink(missing_ok=True)
+
+    @contextmanager
+    def dispatch(self, sid: str, owner: str) -> Iterator[None]:
+        """Admit a command atomically with ownership checks, then protect only its session."""
+        with ExitStack() as command:
+            with self._transaction() as db:
+                self._require_owner(db, sid, owner)
+                command.enter_context(self._hold_dispatch(sid))
+            yield
 
     def record_backend(self, sid: str, owner: str, binding: dict) -> None:
         """Publish only the remote handle before setup sends another driver command."""
@@ -333,7 +379,7 @@ class SessionStore:
         recipe, state, owner, lease_until = row
         now = time.time()
         subscribed = db.execute("SELECT 1 FROM streams WHERE sid = ? AND expires >= ?", (sid, now)).fetchone()
-        if (owner is not None and lease_until >= now) or subscribed:
+        if (owner is not None and lease_until >= now) or subscribed or self._dispatch_busy(sid):
             raise TransferError(409, "A request or stream is using this session.")
         if owner is not None:
             db.execute("UPDATE sessions SET owner = NULL, lease_until = 0 WHERE id = ?", (sid,))
@@ -374,6 +420,7 @@ class SessionStore:
             if caller is not None:
                 db.execute("INSERT INTO named_departures VALUES (?, ?)", (sid, caller))
             db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+            self._forget_dispatch(sid)
             return ticket
 
     def accept(self, transfer: SessionTransfer, limit: int | None = None) -> None:
@@ -402,12 +449,17 @@ class SessionStore:
 
     def remove(self, session_id: str, owner: str, idle_version: int | None, incarnation: str | None) -> bool:
         """End the session for good, unless another server holds it now."""
-        with self._connect() as db:
-            return db.execute(
+        with self._transaction() as db:
+            if self._dispatch_busy(session_id):
+                return False
+            removed = db.execute(
                 "DELETE FROM sessions WHERE id = ? AND ((owner = ? AND lease_until >= ?) OR "
                 "(owner IS NULL AND version = ? AND json_extract(state, '$.incarnation') IS ?))",
                 (session_id, owner, time.time(), idle_version, incarnation),
             ).rowcount == 1
+            if removed:
+                self._forget_dispatch(session_id)
+            return removed
 
     def exists(self, session_id: str) -> bool:
         with self._connect() as db:
@@ -422,6 +474,7 @@ class InMemorySessionStore(SessionStore):
     def __init__(self):
         self.path = ":memory:"
         self.lease_s = DEFAULT_LEASE_S
+        self._active_commands: dict[str, int] = {}
         self._lock = RLock()
         self._db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         self._db.execute("PRAGMA foreign_keys=ON")
@@ -432,6 +485,20 @@ class InMemorySessionStore(SessionStore):
     def _connect(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
             yield self._db
+
+    @contextmanager
+    def _hold_dispatch(self, sid: str) -> Iterator[None]:
+        self._active_commands[sid] = self._active_commands.get(sid, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active_commands[sid] -= 1
+                if not self._active_commands[sid]:
+                    del self._active_commands[sid]
+
+    def _dispatch_busy(self, sid: str) -> bool:
+        return sid in self._active_commands
 
     def close(self) -> None:
         self._db.close()

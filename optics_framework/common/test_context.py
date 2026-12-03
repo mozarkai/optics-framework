@@ -1,5 +1,5 @@
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from typing import Any, NamedTuple
 
@@ -24,6 +24,7 @@ def case_scope(test_case: str, popup: Any) -> Iterator[None]:
 
 class DriverLease(NamedTuple):
     check: Callable[[], None]
+    dispatch: Callable[[], AbstractContextManager[None]]
     record_backend: Callable[[], None]
 
 

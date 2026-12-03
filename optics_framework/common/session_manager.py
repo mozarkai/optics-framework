@@ -374,7 +374,9 @@ class SessionManager(SessionHandler):
     def driver_commands(self, sid: str):
         lease = None
         if self.shared:
-            lease = DriverLease(partial(self.shared.store.require_owner, sid, self.server_id), partial(self._record_backend, sid))
+            store = self.shared.store
+            lease = DriverLease(partial(store.require_owner, sid, self.server_id),
+                                partial(store.dispatch, sid, self.server_id), partial(self._record_backend, sid))
         token = driver_lease.set(lease)
         try:
             yield
