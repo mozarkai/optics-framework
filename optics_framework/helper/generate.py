@@ -501,17 +501,17 @@ class FileWriter:
         logger.info(f"Copied input_templates folder to: {destination}")
 
 
-def detect_file_type(file_path: str) -> Optional[Tuple[str, str]]:
-    """Detect file type and content type (test_cases, modules, elements, config)."""
+def _detect_file_types(file_path: str) -> Iterator[Tuple[str, str]]:
+    """Yield each supported content type and its file format."""
     if not os.path.exists(file_path):
-        return None
+        return
 
     extension = os.path.splitext(file_path)[1].lower()
     if extension == ".csv":
-        return _detect_csv_type(file_path)
-    if extension in [".yaml", ".yml"]:
-        return _detect_yaml_type(file_path)
-    return None
+        if result := _detect_csv_type(file_path):
+            yield result
+    elif extension in (".yaml", ".yml"):
+        yield from _detect_yaml_types(file_path)
 
 
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
@@ -529,20 +529,20 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
+def _detect_yaml_types(file_path: str) -> Iterator[Tuple[str, str]]:
     try:
         data = load_project_yaml(file_path) or {}
         if os.path.basename(file_path) == "config.yaml":
-            return "yaml", "config"
+            yield "yaml", "config"
+            return
         if TestCaseKey in data:
-            return "yaml", "test_cases"
+            yield "yaml", "test_cases"
         if "Modules" in data:
-            return "yaml", "modules"
+            yield "yaml", "modules"
         if "Elements" in data:
-            return "yaml", "elements"
+            yield "yaml", "elements"
     except Exception as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
-    return None
 
 
 # Directories that never hold source project files — skipped when scanning so a
@@ -564,11 +564,8 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
         ]
         for name in files:
             file_path = os.path.join(root, name)
-            result = detect_file_type(file_path)
-            if not result:
-                continue
-            file_format, content_type = result
-            yield file_path, file_format, content_type
+            for file_format, content_type in _detect_file_types(file_path):
+                yield file_path, file_format, content_type
 
 
 def find_all_files(folder_path: str) -> dict[str, list[str]]:
