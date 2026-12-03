@@ -104,16 +104,18 @@ def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
-    """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
+    """Add ``entry`` to the HAR at ``path`` by rewriting only its trailer (whitespace around it may differ), so each call costs one entry."""
     if os.path.exists(path):
         with open(path, "r+b") as f:
-            end = f.seek(0, os.SEEK_END) - len(HAR_TRAILER)
-            if end >= len(HAR_HEADER):
+            start = max(0, f.seek(0, os.SEEK_END) - 4096)  # the trailer is looked for in the last 4 KiB
+            f.seek(start)
+            head, close, after = f.read().rstrip().rpartition(HAR_TRAILER.strip())
+            end = start + len(head.rstrip())  # where the last entry ends
+            if close and not after and head != head.rstrip() and end >= len(HAR_HEADER):
                 f.seek(end)
-                if f.read(len(HAR_TRAILER)) == HAR_TRAILER:
-                    f.seek(end)
-                    f.write(b",\n" + entry + HAR_TRAILER)
-                    return
+                f.write(b",\n" + entry + HAR_TRAILER)
+                f.truncate()
+                return
     with open(path, "wb") as f:
         f.write(HAR_HEADER + entry + HAR_TRAILER)
 
