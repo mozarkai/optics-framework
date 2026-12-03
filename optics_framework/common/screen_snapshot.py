@@ -699,11 +699,11 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
 
 def _text_rung(label: str, *, ocr: bool = False, strict: bool = False) -> str:
     if "|" in label and not ocr:
-        lit = utils.xpath_literal(label)
+        norm = utils.xpath_literal(" ".join(label.split()))
         if strict:
-            match = f"normalize-space() = {lit} or @*[. = {lit}]"
+            match = f"normalize-space() = {norm} or @*[normalize-space(.) = {norm}]"
         else:
-            match = f"contains(normalize-space(), {lit}) or @*[contains(., {lit})]"
+            match = f"contains(normalize-space(), {norm}) or @*[contains(normalize-space(.), {norm})]"
         return f"//*[{match}][not(.//*[{match}])]"
     return label if utils.determine_element_type(label) == "Text" else f"text={label}"
 

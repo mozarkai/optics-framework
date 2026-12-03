@@ -15,6 +15,7 @@ from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api
 from optics_framework.common.agent_core import RESOURCE_KEYWORDS
+from optics_framework.common.config_handler import Config
 from optics_framework.common.logging_config import (
     internal_logger,
     logging_manager,
@@ -370,33 +371,57 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_new_slot_passes_strict_element_match_into_agent_session(monkeypatch, fake_time, strict):
-    async def go():
-        session = SimpleNamespace(
-            config=SimpleNamespace(strict_element_match=strict),
+def test_start_session_and_check_respect_strict_element_match_via_mcp_client(monkeypatch, fake_time, strict):
+    sessions = {}
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(mcp_server, "_STATES", {})
+    monkeypatch.setattr(mcp_server, "_ENDED", {})
+    monkeypatch.setattr(expose_api.session_manager, "sessions", sessions)
+    monkeypatch.setattr(expose_api.session_manager, "get_session", lambda sid: sessions[sid])
+
+    async def fake_create_session(config):
+        sessions[S1] = SimpleNamespace(
+            config=Config(strict_element_match=bool(config.strict_element_match)),
             optics=SimpleNamespace(
                 build=lambda _cls: SimpleNamespace(
                     strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b"")
-                )
+                ),
+                get_element_source=lambda: SimpleNamespace(instances=[]),
             ),
             driver=SimpleNamespace(instances=[SimpleNamespace(supports=lambda _m: True)]),
             keyword_lock=asyncio.Lock(),
         )
-        monkeypatch.setattr(expose_api.session_manager, "get_session", lambda _sid: session)
-        monkeypatch.setattr(
-            mcp_server,
-            "read_screen",
-            lambda _obs, _png: [_row("Purchase Complete – Order #4821", "static_text", act=())],
-        )
-        slot = await mcp_server._new_slot("sid-1")
-        assert slot.session.strict_element_match is strict
-        step = await slot.session.check(["Purchase Complete"])
-        assert step.ok is True
-        if strict:
-            assert slot.session.recorder.steps == []
-            assert any("not recorded" in note for note in slot.session.recorder.notes)
-        else:
-            assert slot.session.recorder.steps == [("assert_presence", ["Purchase Complete", "rule=all"])]
-            assert slot.session.recorder.notes == []
+        return SimpleNamespace(session_id=S1)
+
+    async def fake_delete_session(sid):
+        sessions.pop(sid, None)
+
+    monkeypatch.setattr(expose_api, "create_session", fake_create_session)
+    monkeypatch.setattr(expose_api, "delete_session", fake_delete_session)
+    monkeypatch.setattr(
+        mcp_server,
+        "read_screen",
+        lambda _obs, _png: [_row("Purchase Complete – Order #4821", "static_text", act=())],
+    )
+
+    async def go():
+        async with Client(mcp_server.build_server("core")) as client:
+            started = await client.call_tool(
+                "start_session", {"driver": "appium", "strict_element_match": strict},
+            )
+            assert not started.is_error
+            checked = await client.call_tool(
+                "check", {"present": ["Purchase Complete"], "timeout_s": 0, "session_id": S1},
+            )
+            assert not checked.is_error
+            assert "check -> passed" in _shown(checked)
+            steps = json.loads((await client.read_resource(STEPS))[0].text)
+            assert [s["verb"] for s in steps["steps"]] == ["check"]
+            if strict:
+                assert "Assert Presence" not in steps["modules_csv"]
+                assert any("not recorded" in note for note in steps["notes"])
+            else:
+                assert "recorded,Assert Presence,Purchase Complete,rule=all" in steps["modules_csv"]
+                assert steps["notes"] == []
 
     _run(go())

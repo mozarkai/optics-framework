@@ -724,7 +724,11 @@ class Recorder:
             notes.append("absent checks are not recordable as keywords")
         self._notes += [(n, note) for note in notes]
         if items:
-            values = {"elements": self._literal("|".join(items)), "rule": "all"}
+            escaped = (
+                item if utils.determine_element_type(item) in ("XPath", "CSS") else item.replace("|", "\\|")
+                for item in items
+            )
+            values = {"elements": self._literal("|".join(escaped)), "rule": "all"}
             self._rows.append((n, "assert_presence", runner_params(self.keywords.get("assert_presence"), values)))
 
     def add_note(self, n: int, note: str) -> None:

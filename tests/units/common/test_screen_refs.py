@@ -1,7 +1,9 @@
 import pytest
 
+from optics_framework.common import utils
 from optics_framework.common.agent_core import Action, Fail, Recorder, prepare
 from optics_framework.common.screen_snapshot import RefTable, ladder, recordable_present
+from tests.units.fakes import Node, Phone, phone_keywords
 
 
 def _native(label: str, cls: str, act: list[str], rid: str = "", y: int = 0) -> dict:
@@ -120,3 +122,43 @@ def test_ocr_row_with_pipe_stays_text_rung_rather_than_xpath(strict):
     items, notes = recordable_present([label, "e1"], snap, strict=strict)
     assert items == [label, label]
     assert notes == []
+
+
+def test_ocr_pipe_label_stays_single_target_through_split_locators_and_replay(tmp_path):
+    def press_element(element, repeat="1", offset_x="0", offset_y="0", index="0"):
+        return None
+
+    def assert_presence(elements, timeout_str="30", rule="any", event_name=None, fail=True):
+        return True
+
+    label = "Pay | $50"
+    snap = RefTable().snapshot(_read(label, "Confirm"))
+    recorder = Recorder({"press_element": press_element, "assert_presence": assert_presence})
+
+    recorder.add_check(1, [label, "Confirm"], [], snap)
+    elements_arg = recorder.steps[0][1][0]
+    split = utils.split_locators(elements_arg)
+    assert split == [label, "Confirm"]
+    assert all(utils.determine_element_type(part) == "Text" for part in split)
+
+    replay_ok = phone_keywords(
+        Phone([Node(label, (10, 20), ocr=True), Node("Confirm", (10, 50), ocr=True)]),
+        tmp_path, ocr=True, camera=True,
+    ).verifier
+    assert replay_ok.assert_presence(elements_arg, "0", rule="all") is True
+
+    # Separate pieces on different lines must not satisfy the single pipe-containing OCR label.
+    replay_split = phone_keywords(
+        Phone([Node("Pay", (10, 20), ocr=True), Node("Confirm", (10, 50), ocr=True), Node("$50", (10, 80), ocr=True)]),
+        tmp_path, ocr=True, camera=True,
+    ).verifier
+    assert replay_split.assert_presence(elements_arg, "0", rule="all", fail="false") is False
+
+    # A pipe-containing OCR ref whose label also needs text= keeps its prefix and stays a single target.
+    slash_label = "/Pay | $50"
+    slash_snap = RefTable().snapshot(_read(slash_label))
+    slash_recorder = Recorder({"press_element": press_element, "assert_presence": assert_presence})
+    slash_recorder.add_check(1, ["e1"], [], slash_snap)
+    slash_arg = slash_recorder.steps[0][1][0]
+    assert utils.split_locators(slash_arg) == [f"text={slash_label}"]
+    assert utils.determine_element_type(utils.split_locators(slash_arg)[0]) == "Text"

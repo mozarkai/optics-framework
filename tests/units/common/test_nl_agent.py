@@ -237,14 +237,15 @@ class TestAssertOnDone:
         assert multi[1] == "Receipt"
 
     def test_tree_pipe_label_uses_exact_xpath_when_strict_and_contains_when_not_strict(self):
+        spaced = "Paid   |  Complete"
         exact = "Paid | Complete"
-        snap = RefTable().snapshot([_label(exact)])
+        snap = RefTable().snapshot([_label(spaced)])
         rec_loose = Recorder(_keywords())
         rec_strict = Recorder(_keywords())
         rec_ref_strict = Recorder(_keywords())
 
-        rec_loose.add_check(1, [exact], [], snap, strict=False)
-        rec_strict.add_check(1, [exact], [], snap, strict=True)
+        rec_loose.add_check(1, [spaced], [], snap, strict=False)
+        rec_strict.add_check(1, [spaced], [], snap, strict=True)
         rec_ref_strict.add_check(1, ["e1"], [], snap, strict=True)
 
         loose_parts = utils.split_locators(rec_loose.steps[0][1][0])
@@ -256,17 +257,19 @@ class TestAssertOnDone:
 
         loose_xp, strict_xp = loose_parts[0], strict_parts[0]
         assert "contains(normalize-space()," in loose_xp
-        assert "contains(.," in loose_xp
+        assert "contains(normalize-space(.)," in loose_xp
         assert "normalize-space() =" in strict_xp
-        assert "@*[. =" in strict_xp
+        assert "@*[normalize-space(.) =" in strict_xp
         assert "contains(" not in strict_xp
         assert utils.xpath_problem(strict_xp) is None
 
         dom = etree.fromstring(
-            "<div><button>Not Paid | Complete</button><button>Paid | Complete</button>"
-            "<span aria-label='Not Paid | Complete'/><span aria-label='Paid | Complete'/></div>"
+            "<div>"
+            "<button>Not Paid  |  Complete</button><button>Paid    | Complete</button>"
+            "<span aria-label='  Not Paid |   Complete  '/><span aria-label='  Paid   |   Complete  '/>"
+            "</div>"
         )
         assert len(dom.xpath(loose_xp)) == 4
         strict_hits = dom.xpath(strict_xp)
         assert len(strict_hits) == 2
-        assert [el.text or el.get("aria-label") for el in strict_hits] == [exact, exact]
+        assert [" ".join((el.text or el.get("aria-label") or "").split()) for el in strict_hits] == [exact, exact]

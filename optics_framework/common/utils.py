@@ -1506,19 +1506,34 @@ _STRUCTURED = ("XPath", "CSS")
 
 def split_locators(elements: str) -> list[str]:
     """The locators in a ``|``-separated list; in an XPath or CSS locator a ``|`` inside quotes, brackets or
-    parentheses stays in its locator, while plain text and image names end at the next ``|``."""
+    parentheses stays in its locator, while plain text and image names end at the next unescaped ``|``."""
     parts, start = [], 0
     while True:
         end = _locator_end(elements, start)
-        parts.append(elements[start:end])
+        part = elements[start:end]
+        if determine_element_type(part) not in _STRUCTURED:
+            part = part.replace("\\|", "|")
+        parts.append(part)
         if end == len(elements):
             return parts
         start = end + 1
 
 
+def _plain_end(text: str, start: int) -> int:
+    """Where a non-structured locator ends: at the first unescaped ``|``."""
+    i = start
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text) and text[i + 1] == "|":
+            i += 2
+            continue
+        if text[i] == "|":
+            return i
+        i += 1
+    return len(text)
+
+
 def _locator_end(text: str, start: int) -> int:
-    plain = text.find("|", start)
-    plain = len(text) if plain < 0 else plain
+    plain = _plain_end(text, start)
     end, closed = _structured_end(text, start)
     if determine_element_type(text[start:plain]) in _STRUCTURED:
         return end
