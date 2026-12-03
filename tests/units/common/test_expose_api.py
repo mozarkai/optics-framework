@@ -3,6 +3,7 @@ import base64
 import json
 import pathlib
 import threading
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -288,3 +289,25 @@ def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps
     assert calls == 3
     assert first[expose_api.KEY_SOURCE] == "<screen token='****'>home</screen>"
     assert second[expose_api.KEY_SOURCE] == "<screen token='****'>next</screen>"
+
+
+def test_every_workspace_stream_starts_with_the_current_workspace(monkeypatch):
+    session = SimpleNamespace(session_id="ws-1")
+    monkeypatch.setattr(expose_api.session_manager, "get_session", lambda sid: session)
+
+    async def gather(*_args, **_kwargs):
+        return {"type": "workspace", "elements": ["e1"], "screenshot": "x"}
+
+    monkeypatch.setattr(expose_api, "_gather_workspace_data", gather)
+
+    async def first_event():
+        stream = expose_api.workspace_generator(session, interval_seconds=0.01)
+        try:
+            return json.loads((await asyncio.wait_for(stream.__anext__(), 0.5))["data"])
+        finally:
+            await stream.aclose()
+
+    # The screen does not change between the two connections, and each client still needs a snapshot.
+    assert [asyncio.run(first_event()), asyncio.run(first_event())] == [
+        {"type": "workspace", "elements": ["e1"], "screenshot": "x"}
+    ] * 2
