@@ -1,5 +1,4 @@
 import csv
-import json
 import yaml
 import re
 import inspect
@@ -17,7 +16,7 @@ from optics_framework.common.models import (
     parse_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature
-from optics_framework.common.utils import unescape_csv_value
+from optics_framework.common.utils import read_json_file, unescape_csv_value
 
 
 # A quoted run is one token. Applied to the whole step, so a locator keeps the quotes inside
@@ -683,8 +682,7 @@ def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
 def read_popup_rules(file_path: str) -> List[PopupRule]:
     """Rules from a ``popup_rules.json`` file; a file that cannot be read stops the run with E0501."""
     try:
-        with open(file_path, encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
+        raw = read_json_file(file_path)
+    except (OSError, ValueError) as e:
         raise OpticsError(Code.E0501, message=f"{file_path}: cannot read popup rules ({e})") from e
     return parse_popup_rules(raw, file_path)

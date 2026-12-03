@@ -462,6 +462,22 @@ def to_bool(value: Any, default: bool = False) -> bool:
     return str(value).strip().lower() in ("true", "1", "yes", "on")
 
 
+def read_json_file(path: str | os.PathLike, **options: Any) -> Any:
+    """The JSON value in ``path``, read as UTF-8 with or without a byte order mark, whatever the OS's encoding.
+
+    Windows editors often save a byte order mark, and without an explicit encoding Windows decodes a file
+    as its ANSI code page, which garbles non-ASCII text or refuses it. ``options`` go to ``json.loads``.
+    Raises ``OSError`` for a file that cannot be read and ``ValueError`` for one that is not UTF-8 or not JSON.
+    """
+    with open(path, "rb") as source:
+        raw = source.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"it is not UTF-8 (byte 0x{raw[e.start]:02x} at position {e.start}); save it as UTF-8") from e
+    return json.loads(text, **options)
+
+
 def redact_url(url: str) -> str:
     """``url`` cut to scheme and host for logs, since credentials can ride in the userinfo, path or query."""
     try:

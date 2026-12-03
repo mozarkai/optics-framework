@@ -15,7 +15,10 @@ from tests.units.popup_helpers import rule, rule_dict
 
 def _write(tmp_path, name, content):
     path = tmp_path / name
-    path.write_text(content, encoding="utf-8")
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
     return str(path)
 
 
@@ -124,6 +127,7 @@ class TestReadPopupRules:
     @pytest.mark.parametrize(("content", "rules"), [
         pytest.param("[]", [], id="an empty list"),
         pytest.param(json.dumps([rule_dict()]), [rule()], id="one rule"),
+        pytest.param("﻿" + json.dumps([rule_dict()]), [rule()], id="a file saved with a byte order mark"),
     ])
     def test_read_popup_rules(self, tmp_path, content, rules):
         assert read_popup_rules(_write(tmp_path, "popup_rules.json", content)) == rules
@@ -133,6 +137,9 @@ class TestReadPopupRules:
         pytest.param("{not json",
                      "cannot read popup rules (Expecting property name enclosed in double quotes: line 1 column 2 (char 1))",
                      id="text that is not JSON"),
+        pytest.param(b'[{"name": "Caf\xe9"}]',
+                     "cannot read popup rules (it is not UTF-8 (byte 0xe9 at position 14); save it as UTF-8)",
+                     id="a file saved in a Windows code page"),
         pytest.param(json.dumps({"name": "x"}), "popup_rules: expected a list of rules", id="one rule not in a list"),
         pytest.param(json.dumps([{"name": "x"}]), "popup_rules['x'].detect: Field required", id="a rule with no detect"),
     ])

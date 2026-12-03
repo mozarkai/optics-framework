@@ -87,6 +87,23 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", "s.json", "select=serialId") == ["123"]
 
+    def test_a_json_file_saved_with_a_byte_order_mark_is_read(self, tmp_path, flow_control):
+        (tmp_path / "u.json").write_text('[{"user": "Zoë", "city": "Pune"}]', encoding="utf-8-sig")
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        assert flow_control.read_data("e", "u.json", "city == 'Pune';select=user") == ["Zoë"]
+
+    @pytest.mark.parametrize(("content", "problem"), [
+        pytest.param(b'[{"user": "Zo\xeb"}]', "it is not UTF-8 (byte 0xeb at position 13); save it as UTF-8",
+                     id="saved in a Windows code page"),
+        pytest.param(b'[{"user": ', "Expecting value: line 1 column 11 (char 10)", id="cut short"),
+    ])
+    def test_a_json_file_it_cannot_read_stops_the_step_naming_the_file(self, tmp_path, flow_control, content, problem):
+        (tmp_path / "u.json").write_bytes(content)
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        with pytest.raises(OpticsError) as caught:
+            flow_control.read_data("e", "u.json")
+        assert (caught.value.code, caught.value.summary) == (Code.E0501, f"Read Data cannot read {tmp_path / 'u.json'}: {problem}")
+
     def test_2d_list(self, flow_control):
         data = [["col1", "col2"], ["a", "b"], ["c", "d"]]
         assert flow_control.read_data("e", data, "col1 == 'c';select=col2") == ["d"]
