@@ -65,10 +65,10 @@ jobs:
         env:
           npm_config_ignore_scripts: 'true'
         run: |
-          npm install --global --no-fund --ignore-scripts appium@4.0.2
+          npm install --global --no-fund --ignore-scripts appium@3.9.1
           # The install skips scripts, so no chromedriver comes with the driver;
           # Appium fetches the one that matches the emulator's Chrome.
-          appium driver install uiautomator2
+          appium driver install uiautomator2@8.7.3
           appium --address 127.0.0.1 --allow-insecure uiautomator2:chromedriver_autodownload > "$RUNNER_TEMP/appium.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/appium.pid"
           for _ in {1..30}; do
@@ -82,18 +82,26 @@ jobs:
       - name: Run the Android journeys
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          # API 33 is the last google_apis image whose Messages opens its inbox
-          # instead of its sign-in screen, which the journey's steps assume.
-          api-level: 33
+          # API 33 google_apis cannot start Messages (its ConversationListActivity
+          # never comes up), while API 37 boots the inbox the journey presses.
+          # The Google Play image also updates Play services after boot and kills
+          # Messages; 4 cores keep Messages from lagging the journey's steps.
+          api-level: '37.0'
           target: google_apis
           arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           # The action runs each line of `script` as its own `sh -c`, so the
           # command must fold into one line. The serial is read from adb rather
-          # than assumed, and exported before pytest so the journeys see it.
+          # than assumed, and exported before pytest so the journeys see it. Each
+          # journey's SMS arrives as a heads-up notification over the screen.
           script: >-
             adb wait-for-device
+            && adb shell settings put global heads_up_notifications_enabled 0
             && export OPTICS_E2E_EMULATOR="$(adb devices | awk '$2 == "device" {print $1; exit}')"
             && poetry run pytest -c pytest.toml --no-cov -q
             tests/integration/test_appium_app_to_browser.py
@@ -151,7 +159,7 @@ jobs:
         run: |
           # Keep the JSON in a file: a here-document cannot also read the pipe.
           xcrun simctl list devices available --json > "$RUNNER_TEMP/simulators.json"
-          udid=$(python - "$RUNNER_TEMP/simulators.json" <<'PY'
+          selection=$(python - "$RUNNER_TEMP/simulators.json" <<'PY'
           import json
           import re
           import sys
@@ -165,7 +173,7 @@ jobs:
               return tuple(int(part) for part in match.groups(default="0"))
 
           candidates = [
-              (version(runtime), device["udid"])
+              (version(runtime), device["udid"], device["name"])
               for runtime, entries in devices.items()
               for device in entries
               if version(runtime) is not None
@@ -174,12 +182,16 @@ jobs:
           ]
           if not candidates:
               raise SystemExit("No iPhone simulator with iOS 17 or newer is available")
-          print(max(candidates)[1])
+          _, udid, name = max(candidates)
+          print(f"{udid}\t{name}")
           PY
           )
+          udid=${selection%%$'\t'*}
+          name=${selection#*$'\t'}
           xcrun simctl boot "$udid" || true
           xcrun simctl bootstatus "$udid" -b
           echo "OPTICS_E2E_SIMULATOR=$udid" >> "$GITHUB_ENV"
+          echo "OPTICS_E2E_SIMULATOR_NAME=$name" >> "$GITHUB_ENV"
       - name: Start Appium
         env:
           npm_config_ignore_scripts: 'true'
@@ -196,6 +208,11 @@ jobs:
           done
           echo "Appium did not start" >&2
           exit 1
+      - name: Prebuild WebDriverAgent
+        run: |
+          # A cold runner builds WDA during its first session, which can outlast
+          # the client's 300s session timeout. Build it once here so no session does.
+          appium driver run xcuitest build-wda -- --name "$OPTICS_E2E_SIMULATOR_NAME"
       - name: Run the iOS journey
         run: |
           poetry run pytest -c pytest.toml --no-cov -q \

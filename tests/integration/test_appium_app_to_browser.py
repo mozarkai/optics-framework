@@ -100,8 +100,11 @@ def _project(tmp_path, emulator, link, steps):
         f"Open Messages,Launch App,{MESSAGES}",
         # Messages and Chrome take up to half a minute to show first-run screens after a wipe.
         "Open Messages,Detect And Press,Use Messages without an account,40",
+        # Messages lists the conversation before it has read the message back in.
+        f"Journey,Assert Presence,{link},40",
         f"Journey,Press Element,{link}",
-        "Journey,Sleep,2",
+        # The conversation moves as Messages adds its banners; a press before then misses the link.
+        "Journey,Sleep,5",
         f"Journey,Press Element,{link}",
         "Journey,Detect And Press,Stay signed out,40",
         *(f"Journey,{step}" for step in steps),

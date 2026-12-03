@@ -32,6 +32,9 @@ driver_sources:
         automationName: XCUITest
         udid: {udid}
         bundleId: {bundle}
+        # A cold runner builds WebDriverAgent on the first session; the default
+        # one-minute launch window is shorter than a first build.
+        wdaLaunchTimeout: 240000
         processArguments:
           args: ["-fixtureURL", "{site}/{page}", "-inspectable", "YES"]
 elements_sources:
@@ -156,7 +159,7 @@ def test_returns_from_safari_to_the_app(tmp_path, fresh_apps, site):
 
     assert run_project(project, use_printer=False) is False
     # Safari is behind the app now, so its page is no longer the one on screen.
-    assert "['css=#email'] not found" in _junit(tmp_path)
+    assert "'css=#email' is not on the screen" in _junit(tmp_path)
 
 
 def test_pressing_a_hidden_web_element_fails(tmp_path, fresh_apps, site):
@@ -179,7 +182,7 @@ def test_missing_web_locators_fail_without_long_waits(tmp_path, fresh_apps, site
 
     assert run_project(project, use_printer=False) is False
     report = _junit(tmp_path)
-    assert "'css=#nowhere' matched 0 web element(s)" in report
+    assert "'css=#nowhere' is not on the screen" in report
     press = report.split('name="Press Element" status="FAIL"')[1]
     assert float(press.split('elapsed="')[1].split('"')[0]) < 3, press
 
