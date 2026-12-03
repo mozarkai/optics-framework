@@ -251,6 +251,7 @@ class _RowFilter(_Evaluator):
         return result
 
     def _pair(self, op: ast.cmpop, left: Any, right: Any) -> Any:
+        left, right = _as_numbers(left, right), _as_numbers(right, left)
         if isinstance(op, (ast.In, ast.NotIn)) and isinstance(left, pd.Series):
             if not isinstance(right, (list, tuple)):
                 raise OpticsError(Code.E0403, message=f"Invalid query expression: {self.expression}. Use 'column in [values]'.")
@@ -263,6 +264,24 @@ def _numeric(value: Any) -> bool:
     if isinstance(value, pd.Series):
         return pd.api.types.is_numeric_dtype(value)
     return isinstance(value, (int, float))
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _as_numbers(column: Any, other: Any) -> Any:
+    """A text column read as numbers when it meets a number literal, as pandas compares a numeric column.
+
+    Read Data keeps every cell as text, so ``qty > 3`` would compare text with a number. A cell that is not a
+    number becomes NaN, which no comparison matches but ``!=`` and ``not in``, as ``not (qty == 3)`` would.
+    """
+    if not isinstance(column, pd.Series) or pd.api.types.is_numeric_dtype(column):
+        return column
+    values = other if isinstance(other, (list, tuple)) else [other]
+    if values and all(_number(value) for value in values):
+        return pd.to_numeric(column, errors="coerce")
+    return column
 
 
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
