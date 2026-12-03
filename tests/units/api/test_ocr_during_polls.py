@@ -4,6 +4,7 @@ Today the step waits out the web lookup's element timeout before OCR starts. Wit
 the lookup's idle polls, so the step costs about the head start, and a step the web lookup answers costs no OCR at all.
 """
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -117,11 +118,13 @@ def test_a_failed_screenshot_during_the_polls_does_not_end_the_web_lookup(web, m
 
 
 def test_a_session_that_ends_during_the_polls_stops_the_step_without_waiting_for_the_read(web, monkeypatch):
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
     detect = PhoneOCR.detect_text
     captures_at_end = []
+    monkeypatch.setattr(ocr_probe, "FINISH_WAIT_S", 2.0)  # a wait for the read would show as a 2 s step
 
     def held(self, frame):
+        entered.set()
         release.wait(5)  # the OCR read is still running when the session ends
         return detect(self, frame)
 
@@ -131,19 +134,22 @@ def test_a_session_that_ends_during_the_polls_stops_the_step_without_waiting_for
         def locate(self, element, index=None):
             looks = poll_wait.Looks(0.25, poll_wait.time.monotonic() + TIMEOUT_S)
             while not looks.over():
-                if self.phone.captures >= 2:  # the step's screenshot, then the probe's: its read is now running
+                if entered.is_set():
                     captures_at_end.append(self.phone.captures)
                     raise OpticsError(Code.E0106, "the session ended")
             return None
 
     phone, action = web.build(Node("Pay", PAY, ocr=True), polling_cls=EndingSource)
+    started = time.monotonic()
     try:
         with pytest.raises(OpticsError) as caught:
             action.press_element("Pay")
+        stopped_after = time.monotonic() - started
     finally:
         release.set()
 
     assert caught.value.code == Code.E0106
+    assert stopped_after < 1.0  # it closed the probe, not waited FINISH_WAIT_S for the held read
     assert phone.captures == captures_at_end[0]  # no screenshot of a dead session
     assert phone.taps == []
 
