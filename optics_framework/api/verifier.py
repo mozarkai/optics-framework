@@ -360,10 +360,8 @@ class Verifier:
         deadline = time.monotonic() + timeout
 
         for elem_type, elem_group in grouped_elements.items():
-            if not elem_group:
-                continue
             hit = rule == "any" and any(result_parts)
-            if hit and (found is None or min(map(order.index, elem_group)) > min(map(order.index, found))):
+            if not elem_group or (hit and not _listed_before(elem_group, found, order)):
                 continue
             try:
                 status = self._look_for_group(
@@ -622,3 +620,8 @@ class Verifier:
             "screenshot": base64_screenshot,
             "elements": elements
         }
+
+
+def _listed_before(group: list, found: Optional[list], order: list) -> bool:
+    """Whether ``group`` lists a locator before every one in ``found``; False when the caller collects none."""
+    return found is not None and min(map(order.index, group)) < min(map(order.index, found))
