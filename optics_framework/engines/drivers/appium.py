@@ -34,6 +34,7 @@ from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.engines.drivers._webdriver_session import WebDriverSession, open_webdriver
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -285,7 +286,7 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
     return max(parts, key=lambda part: part["width"] * part["height"], default=None)
 
 
-class Appium(DriverInterface):
+class Appium(WebDriverSession, DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
     # appium-xa11y-driver says this when text went out after the field lost keyboard focus.
@@ -518,7 +519,8 @@ class Appium(DriverInterface):
             self.appium_server_url, self.CONNECTION_TIMEOUT
         )
         try:
-            self.driver = webdriver.Remote(
+            self.driver = open_webdriver(
+                webdriver.Remote,
                 command_executor, options=options, client_config=client_config
             )  # type: ignore
             if self.driver is None:
@@ -859,7 +861,8 @@ class Appium(DriverInterface):
 
         try:
             options = self._get_options_for_attach()
-            attached_driver = SessionAttachmentWebDriver(
+            attached_driver = open_webdriver(
+                SessionAttachmentWebDriver,
                 command_executor=command_executor,
                 options=options,
                 target_session_id=session_id,
@@ -2328,15 +2331,8 @@ class Appium(DriverInterface):
         if held != session_id:
             self.attach_to_session(session_id, executor_url=self.appium_server_url)
         # neither attaching nor a held id asks the server, and a held session may have hit its newCommandTimeout
-        try:
-            self._require_driver().get_window_size()
-        except Exception as exc:
-            self.detach()
-            raise OpticsError(
-                Code.E0102,
-                message=f"Could not verify Appium session {session_id} at {redact_url(self.appium_server_url)}.",
-                cause=exc,
-            ) from exc
+        self._probe_backend(self._require_driver().get_window_size,
+                            f"Could not verify Appium session {session_id} at {redact_url(self.appium_server_url)}.")
         internal_logger.info("Reattached to Appium session %s.", session_id)
         return session_id
 

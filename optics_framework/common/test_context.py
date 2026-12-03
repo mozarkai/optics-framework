@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -20,3 +20,13 @@ def case_scope(test_case: str, popup: Any) -> Iterator[None]:
     finally:
         popup_run.reset(record)
         current_test_case.reset(case)
+
+
+# Copied by asyncio.to_thread into nested keywords and WebDriver calls.
+driver_lease: ContextVar[Callable[[], None] | None] = ContextVar("driver_lease", default=None)
+
+
+def check_driver_lease() -> None:
+    check = driver_lease.get()
+    if check is not None:
+        check()

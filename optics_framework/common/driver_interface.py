@@ -402,6 +402,10 @@ class DriverInterface(ABC):
         """
         self._unsupported("reattach")
 
+    def terminate_verified(self) -> None:
+        """End a portable session. Raise if the backend cannot confirm termination."""
+        self.terminate()
+
     def detach(self) -> None:
         """Let go of the backend session without ending it, so ``reattach`` can pick it up.
 

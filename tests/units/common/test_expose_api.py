@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import pathlib
+import sqlite3
+import json
 import threading
 from types import SimpleNamespace
 
@@ -12,11 +14,12 @@ from appium import webdriver as appium_webdriver
 from appium.webdriver.mobilecommand import MobileCommand
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, WebDriverException
 
 from optics_framework.common import expose_api, http_guard, session_store
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.engines.drivers.appium import Appium
 from tests.units.fake_appium import AppiumServer
 
 
@@ -220,8 +223,8 @@ def test_a_new_session_has_no_variables(client, session):
     assert resp.json()["variables"] == {}
 
 
-@pytest.mark.parametrize("recovered", [True, False], ids=["retry", "explicit stop"])
-def test_detached_appium_session_retries_or_discards_an_unavailable_backend(monkeypatch, recovered):
+@pytest.mark.parametrize("recovered", [True, False], ids=["backend recovers", "session expired"])
+def test_stop_retains_a_detached_session_until_the_backend_confirms_termination(monkeypatch, recovered):
     backend = AppiumServer()
     monkeypatch.setattr(appium_webdriver, "Remote", backend.remote)
     monkeypatch.delenv("OPTICS_API_TOKEN", raising=False)
@@ -237,12 +240,18 @@ def test_detached_appium_session_retries_or_discards_an_unavailable_backend(monk
         backend.answers["get_window_size"] = WebDriverException("backend is temporarily unavailable")
         assert client.get(f"{path}/driver-id").status_code == 502
         assert (backend.sessions, backend.commands("quit")) == (1, [])
+        assert client.delete(f"{path}/stop").status_code == 502
         if recovered:
             del backend.answers["get_window_size"]
             assert client.get(f"{path}/driver-id").json()["data"]["result"] == started.json()["driver_id"]
+            backend.answers["quit"] = WebDriverException("backend unavailable during quit")
+            assert client.delete(f"{path}/stop").status_code == 502
+            del backend.answers["quit"]
+        else:
+            backend.answers["get_window_size"] = InvalidSessionIdException("session expired")
         assert client.delete(f"{path}/stop").json()["status"] == "terminated"
         assert client.get(f"{path}/driver-id").status_code == 404
-    assert backend.commands("quit") == ([("quit",)] if recovered else [])
+    assert backend.commands("quit") == ([("quit",), ("quit",)] if recovered else [])
 
 
 @pytest.mark.asyncio
@@ -414,3 +423,128 @@ async def test_an_interrupted_overwrite_leaves_the_last_complete_template(monkey
         snapshot = (await client.post(f"{path}/export")).raise_for_status().json()["snapshot"]
         assert snapshot["state"]["templates"]["screen"]["data"] == original["image_base64"]
         (await client.delete(f"{path}/stop")).raise_for_status()
+
+
+@pytest.fixture
+def phone_servers(monkeypatch, tmp_path):
+    backend = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", backend.remote)
+    monkeypatch.setenv("OPTICS_API_TOKEN", "test-client")
+    monkeypatch.setenv("OPTICS_SESSION_TRANSFER_KEY", "original-key")
+    monkeypatch.setenv("OPTICS_SESSION_LEASE_S", "30")
+
+    def serve(filename):
+        monkeypatch.setenv("OPTICS_SESSION_STORE", str(tmp_path / filename))
+        return TestClient(expose_api.app, headers={"Authorization": "Bearer test-client"})
+
+    return backend, serve
+
+
+def _start_phone(client):
+    config = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example"}}
+    opened = client.post("/v1/sessions/start", json={"driver_sources": [{"appium": config}]}).raise_for_status().json()
+    return opened["session_id"]
+
+
+def test_event_storage_failure_preserves_the_command_outcome(phone_servers, tmp_path):
+    backend, serve = phone_servers
+    with serve("events.db") as client:
+        sid = _start_phone(client)
+        path = f"/v1/sessions/{sid}"
+        with sqlite3.connect(tmp_path / "events.db") as db:
+            db.execute("""CREATE TRIGGER fail_success BEFORE INSERT ON pending_events
+                          WHEN json_extract(NEW.event, '$.status') = 'SUCCESS'
+                          BEGIN SELECT RAISE(FAIL, 'notification unavailable'); END""")
+        reply = client.post(f"{path}/action", json={"mode": "keyword", "keyword": "Press Keycode", "params": ["4"]})
+        result = reply.raise_for_status().json()
+        assert result["status"] == "SUCCESS"
+        assert backend.commands("press_keycode") == [("press_keycode", 4)]
+        state = client.post(f"{path}/export").raise_for_status().json()["snapshot"]["state"]
+        statuses = [e["status"] for e in state["pending_events"] if e["execution_id"] == result["execution_id"]]
+        assert statuses == ["RUNNING"]
+        client.delete(f"{path}/stop").raise_for_status()
+
+
+def test_disconnect_during_sse_send_keeps_only_unacknowledged_events(phone_servers):
+    _, serve = phone_servers
+    with serve("stream.db") as client:
+        sid = _start_phone(client)
+        path = f"/v1/sessions/{sid}"
+
+        def pending():
+            return client.post(f"{path}/export").raise_for_status().json()["snapshot"]["state"]["pending_events"]
+
+        before = pending()
+        sent = []
+
+        async def disconnect():
+            blocked = asyncio.Event()
+
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    sent.append(json.loads(message["body"].decode().removeprefix("data: ")))
+                    if len(sent) == 2:
+                        blocked.set()
+                        await asyncio.Event().wait()
+
+            async def receive():
+                await blocked.wait()
+                return {"type": "http.disconnect"}
+
+            response = await expose_api.stream_events(sid)
+            await asyncio.wait_for(response({"type": "http", "method": "GET"}, receive, send), timeout=5)
+
+        client.portal.call(disconnect)
+        assert sent == before[:2]
+        assert pending() == before[1:]
+        client.delete(f"{path}/stop").raise_for_status()
+
+
+@pytest.mark.parametrize("matches", [True, False], ids=["same endpoint", "different endpoint"])
+def test_import_pins_only_a_verified_endpoint_before_probing(phone_servers, monkeypatch, matches):
+    backend, serve = phone_servers
+    with serve("target.db") as target:
+        destination = target.get("/v1/sessions/store").raise_for_status().json()["store_id"]
+    with serve("source.db") as source:
+        sid = _start_phone(source)
+        path = f"/v1/sessions/{sid}"
+        exported = source.post(f"{path}/export").raise_for_status().json()
+        move = {"destination": destination, "digest": exported["digest"]}
+        release = source.post(f"{path}/migrate", json=move).raise_for_status().json()
+
+    if not matches:
+        monkeypatch.setattr(Appium, "session_location", lambda self: ("http://other.test:4723", None))
+    backend.answers["get_window_size"] = WebDriverException("device server temporarily offline")
+    with serve("target.db") as target:
+        reply = target.post("/v1/sessions/import", json={"release": release, "snapshot": exported["snapshot"]})
+        assert reply.status_code == (502 if matches else 409)
+    del backend.answers["get_window_size"]
+    monkeypatch.setenv("OPTICS_SESSION_TRANSFER_KEY", "replacement-key")
+    with serve("target.db") as target:
+        reply = target.get(f"{path}/driver-id")
+        if matches:
+            assert reply.raise_for_status().json()["data"]["result"] == "session-1"
+            target.delete(f"{path}/stop").raise_for_status()
+        else:
+            assert (reply.status_code, reply.json()["detail"]["code"]) == (409, "E0108")
+        assert backend.sessions == 1
+
+
+@pytest.mark.asyncio
+async def test_workspace_subscribers_each_receive_the_changed_frame(monkeypatch, session):
+    frame = {"screenshot": "before", "elements": []}
+
+    async def capture(*_):
+        return frame.copy()
+
+    monkeypatch.setattr(expose_api, "_gather_workspace_data", capture)
+    subscribers = [expose_api.workspace_generator(session.session_id, 0) for _ in range(2)]
+    try:
+        for screenshot in ("before", "after"):
+            frame["screenshot"] = screenshot
+            for stream in subscribers:
+                update = await asyncio.wait_for(anext(stream), timeout=1)
+                assert json.loads(update["data"])["screenshot"] == screenshot
+    finally:
+        for stream in subscribers:
+            await stream.aclose()

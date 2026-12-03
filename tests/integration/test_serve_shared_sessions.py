@@ -191,6 +191,7 @@ def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, 
         "Hold,Evaluate,${stale},0\n"
         "Hold,Enter Text,css=input[aria-label^='First'],held\n"
         "Hold,Sleep,5\n"
+        "Hold,Enter Text,css=input[aria-label^='Last'],stale\n"
     )
     assert a.http.put(f"/v1/sessions/{session}/modules", json={"modules_csv": hold}).status_code == 200
     with ThreadPoolExecutor(1) as pool:
@@ -203,6 +204,7 @@ def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, 
             b.process.send_signal(signal.SIGCONT)
         assert holding.result(timeout=60).status_code == 409
 
+    assert a.run(session, "Get Text", "css=#typed").json()["data"]["result"] == "/held/"
     for server in (a, b):
         variables = server.http.get(f"/v1/sessions/{session}/variables").json()["variables"]
         assert (variables.get("written"), variables.get("stale")) == (["2"], None)

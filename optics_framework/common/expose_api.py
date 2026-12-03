@@ -650,7 +650,10 @@ async def _held(session_id: str):
     if session is None:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
-        yield session
+        with manager.driver_commands(session_id):
+            yield session
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     finally:
         with CancelScope(shield=True):
             try:
@@ -1058,6 +1061,9 @@ async def _execute_in(session: Session, session_id: str, request: ExecuteRequest
             engine, session_id, request.keyword, request.params, method
         )
 
+    except Exception as e:
+        await _handle_execution_failure(e, session, execution_id, request.keyword)
+    else:
         await session_manager.publish_event(session, ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
@@ -1070,8 +1076,6 @@ async def _execute_in(session: Session, session_id: str, request: ExecuteRequest
             data={KEY_RESULT: result} if not isinstance(result, dict) else result
         )
 
-    except Exception as e:
-        await _handle_execution_failure(e, session, execution_id, request.keyword)
     finally:
         session.request_template_overrides.clear()
         for dir_path in request_temp_dirs:
@@ -1525,19 +1529,18 @@ async def workspace_generator(
     """
     HEARTBEAT_INTERVAL = 15.0  # seconds
     last_heartbeat = asyncio.get_event_loop().time()
-    first_frame = True
+    last_sent_hash = None
 
     while True:
         try:
             async with _held(session_id) as session:
                 workspace_data = await _finish_before_release(_gather_workspace_data(session, include_source, filter_config))
                 current_hash = _compute_workspace_hash(workspace_data)
-                changed = first_frame or current_hash != session.workspace_hash
                 session.workspace_hash = current_hash
 
             now = asyncio.get_running_loop().time()
-            if changed:
-                first_frame = False
+            if current_hash != last_sent_hash:
+                last_sent_hash = current_hash
                 yield {KEY_DATA: json.dumps(workspace_data)}
                 last_heartbeat = now
             elif now - last_heartbeat >= HEARTBEAT_INTERVAL:
@@ -1568,7 +1571,7 @@ async def _next_stream_event(sid: str, token: str, timeout: float) -> dict | Non
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
-        event = await asyncio.to_thread(shared.store.next_event, sid, token)
+        event = await asyncio.to_thread(shared.store.reserve_event, sid, token)
         if event is not None:
             return event
         await asyncio.sleep(0.1)
@@ -1576,7 +1579,8 @@ async def _next_stream_event(sid: str, token: str, timeout: float) -> dict | Non
 
 
 async def event_generator(sid: str, token: str):
-    """Consume each pending event once across subscribers, including events from other workers."""
+    """Acknowledge a reservation when the SSE sender resumes this iterator after sending."""
+    shared = session_manager.shared
     while True:
         try:
             event = await _next_stream_event(sid, token, 15)
@@ -1588,9 +1592,13 @@ async def event_generator(sid: str, token: str):
                                                       message="Could not read execution events").model_dump())}
             return
         if event is None:
-            event = ExecutionEvent(execution_id=EXECUTION_ID_HEARTBEAT, status=STATUS_HEARTBEAT,
-                                   message="No new event, sending heartbeat").model_dump()
+            heartbeat = ExecutionEvent(execution_id=EXECUTION_ID_HEARTBEAT, status=STATUS_HEARTBEAT,
+                                       message="No new event, sending heartbeat")
+            yield {KEY_DATA: heartbeat.model_dump_json()}
+            continue
         yield {KEY_DATA: json.dumps(event)}
+        if shared:
+            await _finish_before_release(asyncio.to_thread(shared.store.acknowledge_event, sid, token))
 
 
 @app.delete(
@@ -1598,6 +1606,7 @@ async def event_generator(sid: str, token: str):
     response_model=TerminationResponse,
     responses={
         404: {"description": SESSION_NOT_FOUND},
+        502: {"description": "Backend termination could not be confirmed. Retry stop."},
     },
 )
 async def delete_session(session_id: str):
@@ -1634,7 +1643,7 @@ async def session_store_info():
     return {"store_id": _transfer_store().store_id}
 
 
-@app.post("/v1/sessions/{session_id}/export", response_model=ExportedSession)
+@app.post("/v1/sessions/{session_id}/export", response_model=ExportedSession, responses={404: {"description": SESSION_NOT_FOUND}})
 async def export_session(session_id: str, response: Response):
     """Snapshot an idle session. Its source still owns the session until migrate succeeds."""
     _transfer_key()
@@ -1660,7 +1669,7 @@ async def migrate_session(session_id: str, response: Response, move: MoveSession
     return release or {"session_id": session_id, "status": "detached"}
 
 
-@app.post("/v1/sessions/import", response_model=SessionResponse)
+@app.post("/v1/sessions/import", response_model=SessionResponse, responses={404: {"description": SESSION_NOT_FOUND}})
 async def import_session(transfer: SessionTransfer, response: Response):
     """Verify the release, then use the same strict attachment as a load-balanced request."""
     store = _transfer_store()

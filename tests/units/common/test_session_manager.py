@@ -39,6 +39,9 @@ def test_an_older_store_keeps_its_events_and_releases_expired_holders(monkeypatc
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, recipe TEXT, state TEXT, version INTEGER, owner TEXT, lease_until REAL)")
         db.execute("INSERT INTO sessions VALUES (?, '{}', ?, 1, NULL, 0)", (sid, json.dumps(state)))
+    now = 100.0
+    monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setenv(session_store.ENV_SESSION_LEASE_S, "30")
     monkeypatch.setenv(session_store.ENV_SESSION_STORE, str(path))
     monkeypatch.setattr(session_store, "MAX_PENDING_EVENTS", 3)
     store = session_store.store_from_env()
@@ -47,19 +50,25 @@ def test_an_older_store_keeps_its_events_and_releases_expired_holders(monkeypatc
     assert endpoint not in snap.state.driver.endpoint
     assert store.take(sid, "command")[0] is session_store.Take.TAKEN
     store.open_stream(sid, "subscriber")
-    assert store.next_event(sid, "subscriber") == {"message": "old"}
+    assert store.reserve_event(sid, "subscriber") == {"message": "old"}
+    store.open_stream(sid, "second")
+    assert store.reserve_event(sid, "second") is None
+    store.close_stream("subscriber")
+    assert store.reserve_event(sid, "second") == {"message": "old"}
+    store.acknowledge_event(sid, "second")
+    assert store.reserve_event(sid, "second") is None
     for number in range(5):
         store.append_event(sid, "command", {"number": number})
     store.give_back(sid, "command", None)
     with pytest.raises(TransferError, match="request or stream"):
         store.export(sid)
     store.take(sid, "command")
-    expired = session_store.time.time() + store.lease_s + 1
-    monkeypatch.setattr(session_store, "time", SimpleNamespace(time=lambda: expired))
+    assert store.reserve_event(sid, "second") == {"number": 2}
+    now += store.lease_s + 1
     snap = store.export(sid)
     assert snap.state.pending_events == [{"number": 2}, {"number": 3}, {"number": 4}]
     assert not store.renew(sid, "command")
-    assert not store.renew_stream("subscriber")
+    assert not store.renew_stream("second")
     move = MoveSession(destination=destination, digest=snap.digest())
     ticket = store.depart(sid, move)
     assert store.depart(sid, move) == ticket

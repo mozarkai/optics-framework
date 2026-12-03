@@ -6,6 +6,8 @@ import tempfile
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from functools import partial
 from typing import Any, Callable, Dict, NamedTuple, Optional
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -20,6 +22,8 @@ from optics_framework.common.models import (
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_liveness import BackendSessionGone
+from optics_framework.common.test_context import driver_lease
 from optics_framework.common.session_store import SessionStore, StoredSession, Take
 from optics_framework.common.session_transfer import DriverBinding, MoveSession, Release, SessionState, TransferError
 
@@ -260,7 +264,7 @@ def _state(session: Session, server_id: str, store: SessionStore) -> dict[str, A
     return state
 
 
-def _apply_state(session: Session, state: SessionState, store: SessionStore) -> None:
+def _apply_state(session: Session, state: SessionState) -> None:
     """Make a session this server built, or holds from before, what ``state`` says it is now."""
     session.workspace_hash = state.workspace_hash
     session.incarnation = state.incarnation
@@ -277,11 +281,9 @@ def _apply_state(session: Session, state: SessionState, store: SessionStore) -> 
         path = template_dir / f"{index}.png"
         path.write_bytes(base64.b64decode(template["data"], validate=True))
         session.inline_templates[name] = str(path)
-    if state.driver:
-        _reattach(session, state.driver, store)
 
 
-def _reattach(session: Session, binding: DriverBinding, store: SessionStore) -> None:
+def _reattach(session: Session, binding: DriverBinding, store: SessionStore, owner: str) -> None:
     """Use the driver's strict attach path, including after transient failures."""
     for driver in _drivers(session):
         if driver.NAME != binding.name:
@@ -289,8 +291,7 @@ def _reattach(session: Session, binding: DriverBinding, store: SessionStore) -> 
         if not driver.supports_session_migration:
             raise OpticsError(Code.E0108, message="The configured driver does not support reattachment.")
         endpoint, _ = driver.session_location()
-        if binding.endpoint and binding.endpoint != store.fingerprint(endpoint, local=binding.endpoint.startswith("store-sha256:")):
-            raise OpticsError(Code.E0108, message="The destination resolves a different driver endpoint.")
+        store.verify_endpoint(session.session_id, owner, binding.endpoint, endpoint)
         if _held_handle(driver) != binding.params:
             driver.detach()
             driver.reattach(binding.params)
@@ -362,7 +363,21 @@ class SessionManager(SessionHandler):
         if self.shared is None:
             await session.event_queue.put(event)
         else:
-            await asyncio.to_thread(self.shared.store.append_event, session.session_id, self.server_id, event)
+            try:
+                await asyncio.to_thread(self.shared.store.append_event, session.session_id, self.server_id, event)
+            except Exception as exc:
+                if isinstance(exc, OpticsError) and exc.code == Code.E0107:
+                    raise
+                internal_logger.warning("Could not publish %s event for session %s: %s", event.get("status"), session.session_id, exc)
+
+    @contextmanager
+    def driver_commands(self, sid: str):
+        check = partial(self.shared.store.require_owner, sid, self.server_id) if self.shared else None
+        token = driver_lease.set(check)
+        try:
+            yield
+        finally:
+            driver_lease.reset(token)
 
     async def take(self, session_id: str) -> Optional[Session]:
         """The session, held for this request until ``give_back``; None when no server has it.
@@ -445,7 +460,8 @@ class SessionManager(SessionHandler):
             return None
         self._renewals[session_id] = asyncio.create_task(self._renew(store, session_id))
         try:
-            session = await asyncio.to_thread(self._bring_up_to_date, shared, stored)
+            with self.driver_commands(session_id):
+                session = await asyncio.to_thread(self._bring_up_to_date, shared, stored)
         except BaseException:
             self._renewals.pop(session_id).cancel()
             await asyncio.to_thread(store.give_back, session_id, self.server_id, None)
@@ -479,7 +495,9 @@ class SessionManager(SessionHandler):
             state = SessionState.model_validate(stored.state)
             if state.driver and (local := stored.state["driver"].get("local_endpoint")):
                 state.driver.endpoint = local
-            _apply_state(session, state, store)
+            _apply_state(session, state)
+            if state.driver:
+                _reattach(session, state.driver, store, self.server_id)
         except BaseException as exc:
             # An unreachable device server may recover. A retry must use the same handle.
             self._close_runtime(stored.session_id, detach=True)
@@ -544,6 +562,27 @@ class SessionManager(SessionHandler):
             idle_version = None if self._holds.get(session_id) else self._versions.get(session_id)
             self._remove_and_close(session_id, idle_version, session.incarnation)
 
+    def _stop_owned(self, shared: Shared, stored: StoredSession) -> None:
+        sid = stored.session_id
+        with self.driver_commands(sid):
+            try:
+                session = self._bring_up_to_date(shared, stored)
+            except TransferError as exc:
+                if not isinstance(exc.__cause__, BackendSessionGone):
+                    raise
+            else:
+                if stored.state.get("driver"):
+                    try:
+                        shared.store.require_owner(sid, self.server_id)
+                        session.driver.active_instance.terminate_verified()
+                    except OpticsError:
+                        raise
+                    except Exception as exc:
+                        raise TransferError(502, "Could not confirm backend termination. Retry stop.") from exc
+                    finally:
+                        self._close_runtime(sid, detach=True)
+        self._remove_and_close(sid, None, stored.state.get("incarnation"))
+
     async def stop(self, sid: str) -> bool:
         """Claim the row before closing the driver. An explicit stop can discard a dead backend."""
         shared = self.shared
@@ -560,12 +599,7 @@ class SessionManager(SessionHandler):
                 return False
             renewal = asyncio.create_task(self._renew(shared.store, sid))
             try:
-                try:
-                    await asyncio.to_thread(self._bring_up_to_date, shared, stored)
-                except TransferError as exc:
-                    if exc.status != 502:
-                        raise
-                await asyncio.to_thread(self._remove_and_close, sid, None, stored.state.get("incarnation"))
+                await asyncio.to_thread(self._stop_owned, shared, stored)
             finally:
                 renewal.cancel()
                 await asyncio.to_thread(shared.store.give_back, sid, self.server_id, None)

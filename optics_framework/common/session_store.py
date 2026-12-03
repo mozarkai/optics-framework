@@ -14,6 +14,7 @@ from threading import RLock
 from typing import Any, Optional
 from uuid import UUID, uuid4
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.session_transfer import MoveSession, SessionSnapshot, SessionTransfer, TransferError
 
 ENV_SESSION_STORE = "OPTICS_SESSION_STORE"
@@ -90,6 +91,10 @@ class SessionStore:
         db.execute("CREATE INDEX IF NOT EXISTS streams_by_session ON streams(sid, expires)")
         db.execute("CREATE TABLE IF NOT EXISTS pending_events (sid TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, "
                    "seq INTEGER NOT NULL, event TEXT NOT NULL, PRIMARY KEY(sid, seq))")
+        db.execute("CREATE TABLE IF NOT EXISTS event_reservations ("
+                   "token TEXT PRIMARY KEY REFERENCES streams(token) ON DELETE CASCADE, "
+                   "sid TEXT NOT NULL, seq INTEGER NOT NULL, UNIQUE(sid, seq), "
+                   "FOREIGN KEY(sid, seq) REFERENCES pending_events(sid, seq) ON DELETE CASCADE)")
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
             for sid, encoded in db.execute("SELECT id, state FROM sessions"):
                 state = json.loads(encoded)
@@ -160,23 +165,50 @@ class SessionStore:
         stored = StoredSession(row[0], json.loads(row[1]), json.loads(row[2]), row[3], row[4], row[5])
         return (Take.TAKEN if taken else Take.HELD), stored
 
-    def renew(self, session_id: str, owner: str) -> bool:
+    def require_owner(self, sid: str, owner: str) -> None:
         with self._connect() as db:
+            live = db.execute("SELECT 1 FROM sessions WHERE id = ? AND owner = ? AND lease_until >= ?",
+                              (sid, owner, time.time())).fetchone()
+        if not live:
+            raise OpticsError(Code.E0107, message="The session lease has been lost.")
+
+    def verify_endpoint(self, sid: str, owner: str, expected: str | None, endpoint: str | None) -> None:
+        if not expected:
+            return
+        local = expected.startswith("store-sha256:")
+        if expected != self.fingerprint(endpoint, local=local):
+            raise OpticsError(Code.E0108, message="The destination resolves a different driver endpoint.")
+        if not local:
+            # The imported fingerprint uses the deployment key. Pin its verified local equivalent
+            # before any network probe so a retry also works after key rotation.
+            with self._transaction() as db:
+                updated = db.execute(
+                    "UPDATE sessions SET state = json_set(state, '$.driver.local_endpoint', ?, '$.driver.endpoint_key_id', ?), "
+                    "version = version + 1 WHERE id = ? AND owner = ? AND lease_until >= ? "
+                    "AND json_extract(state, '$.driver.endpoint') = ?",
+                    (self.fingerprint(endpoint, local=True), self.transfer_key_id(), sid, owner, time.time(), expected),
+                ).rowcount
+                if not updated:
+                    raise OpticsError(Code.E0107, message="The session changed while verifying its endpoint.")
+
+    def renew(self, session_id: str, owner: str) -> bool:
+        with self._transaction() as db:
+            now = time.time()
             return db.execute(
-                "UPDATE sessions SET lease_until = ? WHERE id = ? AND owner = ?",
-                (time.time() + self.lease_s, session_id, owner),
+                "UPDATE sessions SET lease_until = ? WHERE id = ? AND owner = ? AND lease_until >= ?",
+                (now + self.lease_s, session_id, owner, now),
             ).rowcount == 1
 
     def give_back(self, session_id: str, owner: str, state: Optional[dict[str, Any]],
                   *, release: bool = True) -> Optional[int]:
         """Checkpoint under the current lease. Another local request or stream may still need it."""
         encoded = json.dumps(state) if state is not None else None
-        with self._connect() as db:
+        with self._transaction() as db:
             row = db.execute(
                 "UPDATE sessions SET state = COALESCE(?, state), version = version + ?, "
                 "owner = CASE WHEN ? THEN NULL ELSE owner END, lease_until = CASE WHEN ? THEN 0 ELSE lease_until END "
-                "WHERE id = ? AND owner = ? RETURNING version",
-                (encoded, int(encoded is not None), release, release, session_id, owner),
+                "WHERE id = ? AND owner = ? AND lease_until >= ? RETURNING version",
+                (encoded, int(encoded is not None), release, release, session_id, owner, time.time()),
             ).fetchone()
         return row[0] if row else None
 
@@ -201,21 +233,35 @@ class SessionStore:
 
     def append_event(self, sid: str, owner: str, event: dict) -> None:
         with self._transaction() as db:
-            if not db.execute("SELECT 1 FROM sessions WHERE id = ? AND owner = ?", (sid, owner)).fetchone():
-                raise TransferError(409, "The session lease was lost before the event could be saved.")
+            if not db.execute("SELECT 1 FROM sessions WHERE id = ? AND owner = ? AND lease_until >= ?",
+                              (sid, owner, time.time())).fetchone():
+                raise OpticsError(Code.E0107, message="The session lease was lost before the event could be saved.")
             seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM pending_events WHERE sid = ?", (sid,)).fetchone()[0]
             db.execute("INSERT INTO pending_events VALUES (?, ?, ?)", (sid, seq, json.dumps(event)))
-            db.execute("DELETE FROM pending_events WHERE sid = ? AND seq <= ?", (sid, seq - MAX_PENDING_EVENTS))
+            db.execute("DELETE FROM pending_events WHERE sid = ? AND seq <= ? AND seq NOT IN "
+                       "(SELECT r.seq FROM event_reservations r JOIN streams s USING (token) WHERE r.sid = ? AND s.expires >= ?)",
+                       (sid, seq - MAX_PENDING_EVENTS, sid, time.time()))
 
-    def next_event(self, sid: str, token: str) -> dict | None:
+    def reserve_event(self, sid: str, token: str) -> dict | None:
         with self._connect() as db:
             if not db.execute("SELECT 1 FROM pending_events WHERE sid = ? LIMIT 1", (sid,)).fetchone():
                 return None
-            row = db.execute("DELETE FROM pending_events WHERE sid = ? AND seq = "
-                             "(SELECT MIN(seq) FROM pending_events WHERE sid = ?) AND EXISTS "
-                             "(SELECT 1 FROM streams WHERE token = ? AND sid = ? AND expires >= ?) RETURNING event",
-                             (sid, sid, token, sid, time.time())).fetchone()
+        with self._transaction() as db:
+            now = time.time()
+            db.execute("DELETE FROM streams WHERE sid = ? AND expires < ?", (sid, now))
+            db.execute("INSERT OR IGNORE INTO event_reservations (token, sid, seq) "
+                       "SELECT s.token, e.sid, e.seq FROM streams s JOIN pending_events e ON e.sid = s.sid "
+                       "WHERE s.token = ? AND s.sid = ? AND e.seq NOT IN "
+                       "(SELECT seq FROM event_reservations WHERE sid = ?) ORDER BY e.seq LIMIT 1", (token, sid, sid))
+            row = db.execute("SELECT event FROM pending_events JOIN event_reservations USING (sid, seq) "
+                             "WHERE token = ? AND sid = ?", (token, sid)).fetchone()
             return json.loads(row[0]) if row else None
+
+    def acknowledge_event(self, sid: str, token: str) -> None:
+        with self._connect() as db:
+            db.execute("DELETE FROM pending_events WHERE sid = ? AND seq = "
+                       "(SELECT r.seq FROM event_reservations r JOIN streams s USING (token) "
+                       "WHERE r.sid = ? AND r.token = ? AND s.expires >= ?)", (sid, sid, token, time.time()))
 
     def _idle_snapshot(self, db: sqlite3.Connection, sid: str) -> SessionSnapshot:
         row = db.execute("SELECT recipe, state, owner, lease_until FROM sessions WHERE id = ?", (sid,)).fetchone()
@@ -232,8 +278,9 @@ class SessionStore:
         binding = state.get("driver") or {}
         if binding.get("local_endpoint") and binding.get("endpoint_key_id") != self.transfer_key_id():
             binding["endpoint"] = binding["local_endpoint"]
-        state["pending_events"] = [json.loads(event) for event, in db.execute(
-            "SELECT event FROM pending_events WHERE sid = ? ORDER BY seq", (sid,))]
+        tail = db.execute("SELECT event FROM pending_events WHERE sid = ? ORDER BY seq DESC LIMIT ?",
+                          (sid, MAX_PENDING_EVENTS)).fetchall()
+        state["pending_events"] = [json.loads(event) for event, in reversed(tail)]
         if state.get("pinned_to") or not state.get("driver"):
             raise TransferError(409, "The session needs a live, reattachable driver to move.")
         return SessionSnapshot(source=self.store_id, session_id=UUID(sid), recipe=json.loads(recipe), state=state)
@@ -280,9 +327,9 @@ class SessionStore:
         """End the session for good, unless another server holds it now."""
         with self._connect() as db:
             return db.execute(
-                "DELETE FROM sessions WHERE id = ? AND (owner = ? OR "
+                "DELETE FROM sessions WHERE id = ? AND ((owner = ? AND lease_until >= ?) OR "
                 "(owner IS NULL AND version = ? AND json_extract(state, '$.incarnation') IS ?))",
-                (session_id, owner, idle_version, incarnation),
+                (session_id, owner, time.time(), idle_version, incarnation),
             ).rowcount == 1
 
     def exists(self, session_id: str) -> bool:

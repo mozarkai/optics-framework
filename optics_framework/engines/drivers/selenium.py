@@ -8,6 +8,7 @@ from selenium.webdriver.support.ui import Select
 from typing import Any, ClassVar, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, redact_url, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.engines.drivers._webdriver_session import WebDriverSession, open_webdriver
 from optics_framework.common.session_liveness import close_webdriver_client, is_webdriver_server_unreachable
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
@@ -26,7 +27,7 @@ class _AttachedRemote(webdriver.Remote):
         self.caps = capabilities
 
 
-class SeleniumDriver(DriverInterface):
+class SeleniumDriver(WebDriverSession, DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "selenium"
     ACTION_NOT_SUPPORTED = "Action not supported in Selenium."
@@ -83,7 +84,8 @@ class SeleniumDriver(DriverInterface):
         self._set_options_capabilities(options, all_caps)
 
         try:
-            self.driver = webdriver.Remote(
+            self.driver = open_webdriver(
+                webdriver.Remote,
                 command_executor=self.selenium_server_url,
                 options=options
             )
@@ -506,18 +508,9 @@ class SeleniumDriver(DriverInterface):
             all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
             options = self._get_browser_options(self._get_browser_name(all_caps, None))
             self._set_options_capabilities(options, all_caps)
-            self.driver = _AttachedRemote(session_id, self.selenium_server_url, options)
-        try:
-            # Attaching sends nothing to the server, so ask it whether the session still runs.
-            _ = self.driver.current_url
-        except Exception as e:  # a server that is down fails in urllib3, not as a WebDriverException
-            self.detach()
-            raise OpticsError(
-                Code.E0102,
-                message=f"Selenium session {session_id} is gone from {redact_url(self.selenium_server_url)}; "
-                        "no new session was started in its place.",
-                cause=e,
-            ) from e
+            self.driver = open_webdriver(_AttachedRemote, session_id, self.selenium_server_url, options)
+        self._probe_backend(lambda: self.driver.current_url,
+                            f"Could not verify Selenium session {session_id} at {redact_url(self.selenium_server_url)}.")
         internal_logger.info("Reattached to Selenium session %s.", session_id)
         return session_id
 

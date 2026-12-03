@@ -14,6 +14,10 @@ DEAD_SESSION_MESSAGE = (
 )
 
 
+class BackendSessionGone(OpticsError):
+    """The backend explicitly rejected the saved session ID."""
+
+
 def close_webdriver_client(client: Any) -> None:
     """Close the client's HTTP connection pool without sending WebDriver's quit command."""
     close = getattr(client.command_executor, "close", None)
