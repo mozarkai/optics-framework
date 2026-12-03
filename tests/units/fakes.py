@@ -18,6 +18,7 @@ from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common.text_interface import TextInterface
+from optics_framework.common.trajectory import Trajectory
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
 from optics_framework.helper.execute import build_linked_list
 
@@ -365,7 +366,8 @@ def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, i
     """The keywords of a session on ``phone``, built by build_keywords as every entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
     session = SimpleNamespace(optics=PhoneBuilder(phone, config, llm, ocr, images, camera), modules=ModuleData(modules=modules or {}),
-                              elements=ElementData(), config_handler=ConfigHandler(config))
+                              elements=ElementData(), config_handler=ConfigHandler(config), trajectory=Trajectory())
+    session.optics.session = session
     return build_keywords(session)
 
 

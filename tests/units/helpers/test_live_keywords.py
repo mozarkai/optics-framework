@@ -9,6 +9,7 @@ from optics_framework.common.error import Code
 from optics_framework.common.models import ElementData
 from optics_framework.helper import live_tui
 from optics_framework.helper.live import ActionStatus, LiveController
+from optics_framework.common.trajectory import Trajectory
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
 
@@ -34,14 +35,14 @@ def _controller(keyword_map):
     ctrl.saved = True
     ctrl._focus = Focus()
     ctrl._elements_loaded = True
-    ctrl.session = SimpleNamespace(elements=ElementData())
+    ctrl.session = SimpleNamespace(elements=ElementData(), trajectory=Trajectory())
     return ctrl
 
 
 def test_a_live_keyword_sees_the_suite_name_of_its_locator():
     seen = []
     ctrl = _controller({"press_element": lambda element: seen.append(test_context.element_names.get({}).get(element))})
-    ctrl.session = SimpleNamespace(elements=ElementData(elements={"login_button": ["//login"]}))
+    ctrl.session = SimpleNamespace(elements=ElementData(elements={"login_button": ["//login"]}), trajectory=Trajectory())
 
     assert ctrl.run_keyword("press_element ${login_button}").status is ActionStatus.PASS
     assert seen == ["login_button"]
@@ -50,7 +51,7 @@ def test_a_live_keyword_sees_the_suite_name_of_its_locator():
 def test_an_agent_call_keeps_the_suite_name_when_other_params_follow():
     seen = []
     ctrl = _controller({"press_element": lambda element, timeout: seen.append(test_context.element_names.get({}).get(element))})
-    ctrl.session = SimpleNamespace(elements=ElementData(elements={"login_button": ["//login"]}))
+    ctrl.session = SimpleNamespace(elements=ElementData(elements={"login_button": ["//login"]}), trajectory=Trajectory())
 
     ctrl._agent_call("press_element", {"element": "${login_button}", "timeout": "5"})
 

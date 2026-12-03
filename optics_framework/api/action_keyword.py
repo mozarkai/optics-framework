@@ -6,7 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from optics_framework.common.logging_config import internal_logger, is_secret_value, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
@@ -299,6 +299,7 @@ class ActionKeyword:
         )
         session_config = builder.session_config
         self._config = session_config
+        self._session = builder.session
         self.capture_output_dir = session_config.capture_dir
         self._own_popup_run = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
@@ -373,6 +374,7 @@ class ActionKeyword:
                 keyword_catalog=self._heal_catalog,
                 curate=True,
                 guide=HEAL_GUIDE,
+                trajectory=self._session.trajectory,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
         with changing_screen():
@@ -383,7 +385,25 @@ class ActionKeyword:
         if stop is not None:
             raise stop
         self._log_heal_outcome(result, func_name, element, intent_args, value)
+        self._write_trajectory()
         return result.ok
+
+    def _write_trajectory(self) -> None:
+        """With ``export_trajectory`` on, rewrite the session's trajectory after each heal, so a stopped run keeps it."""
+        if not self._config.export_trajectory:
+            return
+        folder = pathlib.Path(self._config.execution_output_path or ".", "trajectory")
+        elements = self._session.elements
+        try:
+            self._session.trajectory.write(folder, elements.secrets if elements is not None else ())
+        except OSError as exc:
+            internal_logger.warning("Could not write the trajectory to %s: %s", folder, exc)
+
+    def _typing(self, value: Any) -> None:
+        """Mask a ``@:`` value in later logs; once a secret is typed, the trajectory keeps no more screenshots."""
+        register_marked_secret(value)
+        if isinstance(value, str) and is_secret_value(value):
+            self._session.trajectory.secret_typed()
 
     def _ai_self_heal_ready(self, screenshot_np: Any) -> bool:
         """True only when self-heal can run: toggle on, an LLM instance, and a screenshot."""
@@ -1322,7 +1342,7 @@ class ActionKeyword:
         :param event_name: The event triggering the input.
         :param index: Index of the element if multiple matches are found.
         """
-        register_marked_secret(text)
+        self._typing(text)
         typed = utils.parse_special_key(text) or text
 
         def act(located: Any) -> None:
@@ -1349,7 +1369,7 @@ class ActionKeyword:
         :param text: The text to be entered.
         :param event_name: The event triggering the input.
         """
-        register_marked_secret(text)
+        self._typing(text)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "enter_text_keyboard")
         internal_logger.info("Entering text directly")
         self.driver.enter_text(text, event_name=event_name)
@@ -1364,7 +1384,7 @@ class ActionKeyword:
         :param text_input: The text or special key identifier to send.
         :param event_name: Optional event label for logging.
         """
-        register_marked_secret(text_input)
+        self._typing(text_input)
         special = utils.parse_special_key(text_input)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "enter_text_using_keyboard")
         internal_logger.info(f"Pressing {special.value} using keyboard" if special else "Entering text using keyboard")
@@ -1384,7 +1404,7 @@ class ActionKeyword:
         :param event_name: The event triggering the input.
         :param index: Index of the element if multiple matches are found.
         """
-        register_marked_secret(number)
+        self._typing(number)
 
         def act(located: Any) -> None:
             if isinstance(located, tuple):
@@ -1411,7 +1431,7 @@ class ActionKeyword:
         :param keycode: The keycode to be pressed.
         :param event_name: The event triggering the press.
         """
-        register_marked_secret(keycode)
+        self._typing(keycode)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_keycode")
         internal_logger.info(f"Pressing keycode: {keycode}")
         self.driver.press_keycode(keycode, event_name=event_name)

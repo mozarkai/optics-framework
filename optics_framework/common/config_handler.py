@@ -245,6 +245,7 @@ class Config(BaseModel):
     event_attributes_json: Optional[str] = None
     halt_duration: float = 0.1
     ai_self_heal: bool = False
+    export_trajectory: bool = False
     strict_element_match: bool = False
     ocr_while_waiting: bool = True
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)

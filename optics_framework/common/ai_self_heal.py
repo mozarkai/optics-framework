@@ -27,6 +27,7 @@ from optics_framework.common.error import OpticsError
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.step_curation import curate_steps, curation_prompt
+from optics_framework.common.trajectory import Trajectory
 
 # Provider callables (best-effort; may return None when unavailable).
 ScreenshotProvider = Callable[[], Optional[bytes]]
@@ -145,6 +146,7 @@ class _DispatchOutcome:
 
     ok: bool
     done: bool
+    message: str = ""
 
 
 # Structured-output schema. Mirrors the NL agent's schema pattern (flat, no anyOf).
@@ -312,6 +314,7 @@ class AISelfHealHandler:
         max_steps: int = 5,
         curate: bool = False,
         guide: HealGuide = HealGuide(),
+        trajectory: Trajectory | None = None,
     ) -> None:
         """``curate`` is off by default (each curation is an extra LLM call);
         ActionKeyword enables it to keep the surfaced suggested_steps minimal.
@@ -322,6 +325,7 @@ class AISelfHealHandler:
         self.max_steps = max_steps
         self.curate = curate
         self.guide = guide
+        self.trajectory = Trajectory() if trajectory is None else trajectory
 
     def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult:
         try:
@@ -339,8 +343,10 @@ class AISelfHealHandler:
         try:
             outcome = self._dispatch(action, ctx)
         except Exception as exc:  # noqa: BLE001 - a keyword error ends the heal cleanly
+            self._trace(action, False, f"Keyword failed: {exc}")
             return HealResult(False, action=action, message=f"Keyword failed: {exc}")
 
+        self._trace(action, outcome.ok, outcome.message)
         line = keyword_line(action.keyword, action.params)
         attempted.append(line)
         heal_log.append(f"{line} -> {'PASS' if outcome.ok else 'FAIL'}")
@@ -372,6 +378,7 @@ class AISelfHealHandler:
         png = self._safe_call(screenshot_provider)
         if not png:
             return HealResult(False, message="No screenshot available for self-heal.")
+        self.trajectory.attach_screenshot(png)
         snap = refs.snapshot(self._safe_call(snapshot_provider) or [])
         page_source = None if snap.rows and not snap.hidden else self._safe_call(pagesource_provider)
 
@@ -392,6 +399,7 @@ class AISelfHealHandler:
         try:
             action = self._bound(action, ctx, refs, catalog)
         except screen_snapshot.TargetError as exc:
+            self._trace(action, False, str(exc))
             line = keyword_line(action.keyword, [action.target, *action.params] if action.target else action.params)
             attempted.append(line)
             heal_log.append(f"{line} -> FAIL: {exc}")
@@ -419,6 +427,7 @@ class AISelfHealHandler:
     ) -> HealResult:
         """Attempt to recover the failed keyword. Never raises — returns ok=False on any problem."""
         catalog = self.keyword_catalog()
+        self._trace_start(ctx)
         attempted: List[str] = []
         succeeded: List[Tuple[str, List[str]]] = []
         heal_log: List[str] = []
@@ -430,11 +439,13 @@ class AISelfHealHandler:
                 succeeded, heal_log, refs, snapshot_provider,
             )
             if result is not None:
+                self._trace_end(f"{'Recovered' if result.ok else 'Gave up'}: {result.message}")
                 result.steps_taken = list(attempted)
                 result.suggested_steps = self._finalize_suggested(ctx, result, succeeded)
                 return result
 
         tried = "; ".join(attempted) if attempted else "no actions attempted"
+        self._trace_end(f"Gave up: no recovery in {self.max_steps} steps.")
         return HealResult(
             False,
             message=f"Self-heal step budget exhausted. Tried: {tried}",
@@ -464,6 +475,21 @@ class AISelfHealHandler:
         return [succeeded[i] for i in indices]
 
     # -- internals -------------------------------------------------------------
+
+    def _trace_start(self, ctx: HealContext) -> None:
+        typed = [VALUE_PLACEHOLDER] if ctx.value is not None else []
+        failed = " ".join([ctx.intent_keyword, ctx.element_name or ctx.element, *typed])
+        self.trajectory.ask(f"{failed} failed. Reach its goal from this screen.", "self_heal")
+
+    def _trace_end(self, message: str) -> None:
+        self.trajectory.say(message, "self_heal")
+
+    def _trace(self, action: HealAction, ok: bool, result: str) -> None:
+        """Add a keyword the model chose to the trajectory; the value a step types stays a placeholder."""
+        arguments: Dict[str, Any] = {"params": list(action.params)}
+        if action.target:
+            arguments["target"] = action.target
+        self.trajectory.call("self_heal", action.keyword, arguments, ok, result, reasoning=action.reason)
 
     @staticmethod
     def _safe_call(provider: Optional[Callable[[], Any]]) -> Any:
@@ -524,7 +550,7 @@ class AISelfHealHandler:
             # Don't abort the whole heal on a single keyword failure — the LLM can
             # try a different approach on the next step, so let the UI settle first.
             time.sleep(_SETTLE_SECONDS)
-            return _DispatchOutcome(ok=False, done=False)
+            return _DispatchOutcome(ok=False, done=False, message=result.message or "")
 
         # A completing keyword with completed=True means the goal is done — return
         # immediately without waiting, since there's no next screenshot to settle for.

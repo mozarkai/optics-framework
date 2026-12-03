@@ -47,6 +47,7 @@ from optics_framework.common.agent_core import (
     typed_secret,
 )
 from optics_framework.common.screen_snapshot import REDACTED, RefTable, Row, Snapshot, element_name, read_screen
+from optics_framework.common.trajectory import Trajectory, outcome_line
 from optics_framework.common.logging_config import (
     TextLogFormatter,
     internal_logger,
@@ -356,6 +357,8 @@ class LiveController:
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to create live session")
         self.session: Session = session
+        # /export writes the screens, so live keeps them; other sessions keep them only with export_trajectory.
+        self.session.trajectory.images = True
 
         self.keyword_map: Dict[str, Callable[..., Any]] = {}
         self._action_keyword: Optional[ActionKeyword] = None
@@ -570,7 +573,7 @@ class LiveController:
         try:
             param_candidates = step_candidates(method, params, self._session_elements(), _undefined_element)
         except OpticsError as exc:
-            return ActionResult(
+            failed = ActionResult(
                 raw=raw,
                 keyword=func_name,
                 params=params,
@@ -579,6 +582,8 @@ class LiveController:
                 error=exc,
                 elapsed=time.time() - start,
             )
+            self._trace(method, func_name, params, failed)
+            return failed
 
         if self._action_keyword is not None:
             self._action_keyword._start_popup_run()
@@ -586,12 +591,48 @@ class LiveController:
         secret = self._typed_secret(func_name, typing)
         if secret:
             mask_typed_secret(secret)
+            self.trajectory.secret_typed()
         result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
+        self._trace(method, func_name, params, result)
         if result.status is ActionStatus.PASS:
             self.recorded.append((func_name, self._redact_typed_secret(method, func_name, params, typing, secret)))
             self.saved = False
             result.recorded = True
         return result
+
+    def _trace(self, method: Callable[..., Any], func_name: str, params: List[str], result: ActionResult) -> None:
+        """Add a typed keyword, passed or failed, and the screen it left to the session's trajectory."""
+        try:
+            arguments: Dict[str, Any] = {name: str(value) for name, value in bind(method, params, hidden=True).items()}
+        except (TypeError, ValueError):
+            arguments = {"params": list(params)}
+        passed = result.status is ActionStatus.PASS
+        said = outcome_line(result.value, result.strategy) if passed else result.message or ""
+        self.trajectory.call("typed", func_name, arguments, passed, said, png=self._screen_png())
+
+    def _screen_png(self) -> Optional[bytes]:
+        """The screen as PNG bytes, or None when the session has no screen to give."""
+        if self._action_keyword is None:
+            return None
+        try:
+            return self.screenshot_png_bytes()
+        except Exception as exc:  # noqa: BLE001 - a missing screen leaves the step without an image
+            internal_logger.debug("No screen for the trajectory: %s", exc)
+            return None
+
+    def export(self, folder: str = "") -> str:
+        """Write the session's trajectory and its screens; ``folder`` is relative to the project, else traces/session_<time>/."""
+        if not len(self.trajectory):
+            raise OpticsError(Code.E0501, message="Nothing to export yet: run a keyword or an instruction first.")
+        target = os.path.join(self.folder_path, folder or os.path.join("traces", f"session_{self._session_stamp}"))
+        elements = self._session_elements()
+        secrets = {*elements.secrets, *(v for name in self._secret_names for v in elements.elements.get(name, ()))}
+        return str(self.trajectory.write(target, secrets))
+
+    @property
+    def trajectory(self) -> Trajectory:
+        """The session's trajectory; it carries over a device switch, which builds a new session."""
+        return self.session.trajectory
 
     def _match_keyword(self, tokens: List[str]) -> Tuple[Optional[str], List[str]]:
         """Resolve the leading tokens to a keyword in ``self.keyword_map``.
@@ -1129,6 +1170,7 @@ class LiveController:
         session = self.manager.get_session(self.session_id)
         if session is None:  # pragma: no cover - defensive
             raise OpticsError(Code.E0702, message="Failed to rebuild session for device switch")
+        session.trajectory = self.session.trajectory
         self.session = session
         self._build_registry()
         self.active_target_label = udid
@@ -1223,6 +1265,7 @@ class LiveController:
             curate_on_done=True,
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
+            trajectory=self.trajectory,
         )
         return self._nl_agent
 

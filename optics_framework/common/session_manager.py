@@ -13,6 +13,7 @@ from optics_framework.common.models import TestCaseNode, ElementData, ApiData, M
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.trajectory import Trajectory
 
 
 def _to_dict_list(configs: list) -> list:
@@ -148,6 +149,8 @@ class Session:
         self.error_definitions = error_definitions
         self.request_template_overrides: Dict[str, str] = {}
         self.inline_templates: Dict[str, str] = {}
+        # Screenshots are kept only where they can be written: export_trajectory here, or optics live.
+        self.trajectory = Trajectory(images=self.config.export_trajectory)
         self._template_resolver = SessionTemplateResolver(self)
 
         enabled_driver_configs = _get_enabled_config_list(self.config, "driver_sources")

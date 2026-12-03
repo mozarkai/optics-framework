@@ -36,6 +36,7 @@ from optics_framework.common.screen_snapshot import (
     prompt_rows,
 )
 from optics_framework.common.step_curation import curate_steps, curation_prompt
+from optics_framework.common.trajectory import Trajectory
 
 Vision = Literal["auto", "always", "never"]
 
@@ -254,13 +255,16 @@ class NaturalLanguageAgent:
     curate_on_done: bool = False
     vision: Vision = "auto"
     escalation_llm: LLMInterface | None = None
+    trajectory: Trajectory | None = None
 
     def run(
         self, instruction: str, on_step: StepCallback | None = None, should_abort: Callable[[], bool] | None = None,
     ) -> AgentResult:
         elements, catalog = self.elements(), keyword_catalog(self.keywords)
         read, run = partial(asyncio.to_thread, self.screen_reader), partial(asyncio.to_thread, self.keyword_runner)
-        state = _RunState(AgentSession(read, run, catalog, elements), on_step or (lambda step: None))
+        session = AgentSession(read, run, catalog, elements, trajectory=self.trajectory)
+        session.trajectory.ask(instruction, "natural_language")
+        state = _RunState(session, on_step or (lambda step: None))
         system = self._system_prompt(catalog, elements)
         for number in range(1, self.max_steps + 1):
             if should_abort is not None and should_abort():
@@ -481,7 +485,7 @@ class NaturalLanguageAgent:
             state.add(step)
             return self._result("failed", state, _BLIND_ADVICE)
         start = time.time()
-        step.ran = ran = asyncio.run(session.act(p.action))
+        step.ran = ran = asyncio.run(session.act(p.action, step.thought))
         message = ran.error.message if ran.error is not None else None
         step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in last.params.values()]
         step.exec_result = ExecResult(ran.ok, ran.strategy, message, time.time() - start)

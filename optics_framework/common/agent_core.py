@@ -36,8 +36,10 @@ from optics_framework.common.screen_snapshot import (
     is_secret,
     ladder,
     recordable_present,
+    render_rows,
     verify,
 )
+from optics_framework.common.trajectory import Origin, Trajectory, outcome_line
 
 VERBS = ("tap", "type", "select", "scroll", "key", "open", "check", "keyword")
 DIRECTIONS = ("up", "down", "left", "right")
@@ -798,13 +800,15 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, trajectory: Trajectory | None = None, origin: Origin = "natural_language",
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
         self.loop_limit = loop_limit
         self.refs = RefTable()
         self.steps: list[Step] = []
         self.recorder = Recorder(keywords, elements)
+        self.trajectory = Trajectory() if trajectory is None else trajectory
+        self.origin = origin
         self._fresh = 0
         self._focus = Focus()
 
@@ -894,14 +898,16 @@ class AgentSession:
                 raise Fail("loop", f"ran {runs} times in a row without progress; not run again.")
         return key
 
-    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None]:
-        result, strategy, error = None, None, None
+    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, int]:
+        """The last call's result, the winning strategy, the failure and how many calls ran."""
+        result, strategy, error, ran = None, None, None, 0
         for call in p.calls:
+            ran += 1
             result, won, error = await self._run(call.keyword, call.params, p.tried)
             if error is not None:
                 break
             strategy = won or strategy
-        return result, strategy, error
+        return result, strategy, error, ran
 
     async def _poll(
         self, judge: Callable[[Snapshot], Sequence[Check]], deadline: float, snap: Snapshot | None = None,
@@ -916,17 +922,24 @@ class AgentSession:
             checks = list(judge(snap)) if snap is not None else []
         return snap, checks
 
-    async def act(self, action: Action) -> Step:
+    async def act(self, action: Action, reasoning: str = "") -> Step:
         """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
         before = self.refs.latest or await self._read()
-        p = prepare(action, self.refs, self.keywords, self.elements)
-        key = self._guard_loop(p)
+        try:
+            p = prepare(action, self.refs, self.keywords, self.elements)
+            key = self._guard_loop(p)
+        except Fail as refused:
+            target = {"target": action.target} if action.target else {}
+            self.trajectory.call(
+                self.origin, action.keyword or action.verb, target, False, refused.message, reasoning=reasoning,
+            )
+            raise
         named = None
         if p.tried:
             named = (p.row, before, ("",) if p.row else p.tried)
         into = self._focus.into(named, lambda: before)
         secret = self._mask_if_secret(p, into)
-        result, strategy, error = await self._run_calls(p)
+        result, strategy, error, ran = await self._run_calls(p)
         typed = _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 
@@ -939,7 +952,19 @@ class AgentSession:
             self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
             self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
         self.steps.append(step)
+        self._trace(step, p.calls[:ran], reasoning)
         return step
+
+    def _trace(self, step: Step, calls: Sequence[Call], reasoning: str = "") -> None:
+        """Add the calls ``step`` ran to the trajectory: the last carries its outcome and the screen it left."""
+        screen = render_rows(step.after) if step.after is not None else ""
+        said = step.error.message if step.error is not None else outcome_line(step.result, step.strategy)
+        for i, call in enumerate(calls, 1):
+            last = i == len(calls)
+            self.trajectory.call(
+                self.origin, call.keyword, dict(call.params), step.error is None or not last, said if last else "",
+                reasoning=reasoning if i == 1 else "", screen=screen if last else "",
+            )
 
     async def _judged(
         self, action: Action, p: Prepared, typed: str, error: Fail | None, before: Snapshot | None,
@@ -964,6 +989,7 @@ class AgentSession:
         secret = typed_secret(into, written, self.elements or ())
         if secret:
             mask_typed_secret(written)
+            self.trajectory.secret_typed()
         return secret
 
     async def _look(self, locators: list[str], deadline: float) -> list[Check]:
@@ -1001,5 +1027,10 @@ class AgentSession:
             if passed:
                 self.recorder.add_check(len(self.steps) + 1, present, absent, snap)
             self.steps.append(step)
+            self.trajectory.call(
+                self.origin, "check", {"present": list(present), "absent": list(absent)}, passed,
+                "; ".join(f'"{c.text}" {c.expect}: {"met" if c.met else "not met"}' for c in checks),
+                screen=render_rows(snap),
+            )
         self._fresh = len(self.steps)
         return step

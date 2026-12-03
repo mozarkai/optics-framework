@@ -88,6 +88,10 @@ Slash commands (work in both modes)
   /device [id]   List/switch connected Android + iOS devices (Appium sessions only)
   /elements      Show named elements and their locators (read-only)
   /screenshot    Capture the device screen to a file
+  /export [folder]
+                 Write every keyword and instruction of this session, passed or failed,
+                 with its result and screen, as an ATIF trajectory (trajectory.json and
+                 images/) in [folder] or traces/session_<time>/; secrets are masked
   /help          Show this reference
   /quit          End the session (driver teardown) and exit
 
@@ -894,6 +898,7 @@ class LiveTUI:
             "/device": self._cmd_device,
             "/elements": self._cmd_elements,
             "/screenshot": self._cmd_screenshot,
+            "/export": self._cmd_export,
             "/help": self._cmd_help,
             "/quit": self._cmd_quit,
             "/exit": self._cmd_quit,
@@ -1026,6 +1031,14 @@ class LiveTUI:
 
         app.create_background_task(task())
         app.invalidate()
+
+    def _cmd_export(self, arg: str) -> None:
+        try:
+            path = self.controller.export(arg)
+        except Exception as exc:  # noqa: BLE001
+            self._info(f"Export failed: {exc}")
+            return
+        self._info(f"Exported {len(self.controller.trajectory)} step(s) → {path}")
 
     def _cmd_help(self, _arg: str) -> None:
         self.open_popup("Help", _HELP_TEXT)

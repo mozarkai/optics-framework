@@ -326,6 +326,7 @@ class _Ended:
     steps: dict[str, Any]
     why: str
     secrets: frozenset[str] = frozenset()
+    trajectory: dict[str, Any] | None = None
 
 
 _STATES: dict[str, _Slot] = {}
@@ -540,7 +541,7 @@ def _caller_secrets() -> set[str]:
 def _keep_steps(sid: str, slot: _Slot, why: str) -> None:
     """Keep the steps of an ended session for its owner: a suite is often written after the app is closed."""
     kept = _ENDED[sid].secrets if sid in _ENDED else frozenset()
-    _ENDED[sid] = _Ended(slot.owner, _steps(slot.session), why, kept | _slot_secrets(sid, slot))
+    _ENDED[sid] = _Ended(slot.owner, _steps(slot.session), why, kept | _slot_secrets(sid, slot), _trajectory(sid, slot))
     if len(_ENDED) > _ENDED_KEPT:
         del _ENDED[next(iter(_ENDED))]
     _save(sid, slot, why)
@@ -707,7 +708,7 @@ async def _new_slot(sid: str) -> _Slot:
         name: fn for name, fn in catalog.items() if runs_on(fn, lambda method: any(d.supports(method) for d in drivers))
     }
     read = partial(_driver_read, session, read_screen, observer)
-    agent = AgentSession(read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT)
+    agent = AgentSession(read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT, trajectory=session.trajectory, origin="mcp")
     shot = partial(_driver_read, session, observer.strategy_manager.capture_screenshot_bytes)
     return _Slot(agent, shot, owner=_caller(), unsupported=frozenset(catalog.keys() - keywords.keys()))
 
@@ -946,6 +947,11 @@ def _steps(session: AgentSession) -> dict[str, Any]:
     return {"steps": steps, "modules_csv": modules_csv, "elements_csv": elements_csv, "notes": session.recorder.notes}
 
 
+def _trajectory(sid: str, slot: _Slot) -> dict[str, Any]:
+    """The session's trajectory as text: a resource is one document, so the screenshots stay out."""
+    return slot.session.trajectory.document(_slot_secrets(sid, slot), session_id=sid, images=False)
+
+
 def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[..., Any]:
     """A str-typed wrapper that dispatches ``slug`` through execute_keyword; element refs expand."""
 
@@ -1170,6 +1176,16 @@ def _add_resources(mcp: "FastMCP") -> None:
             return _steps(slot.session)
         if ended is not None:
             return ended.steps
+        raise ToolError(str(_unknown_session(session_id)))
+
+    @mcp.resource("optics://session/{session_id}/trajectory", mime_type="application/json")
+    def session_trajectory(session_id: str) -> dict[str, Any]:
+        """The session as an ATIF trajectory: each call, its result and the screen it left, secrets masked; kept after it ends."""
+        slot, ended = _owned(session_id), _ended_for_caller(session_id)
+        if slot is not None:
+            return _trajectory(session_id, slot)
+        if ended is not None and ended.trajectory is not None:
+            return ended.trajectory
         raise ToolError(str(_unknown_session(session_id)))
 
 

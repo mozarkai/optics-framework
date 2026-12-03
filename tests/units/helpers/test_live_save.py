@@ -7,6 +7,7 @@ import pytest
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
+from optics_framework.common.trajectory import Trajectory
 
 
 class _Controller(LiveController):
@@ -20,7 +21,7 @@ class _Controller(LiveController):
         self._elements_loaded = True
         self._agent_elements = set()
         self._secret_names = set()
-        self.session = SimpleNamespace(elements=elements if elements is not None else ElementData())
+        self.session = SimpleNamespace(elements=elements if elements is not None else ElementData(), trajectory=Trajectory())
 
 
 @pytest.fixture
