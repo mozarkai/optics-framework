@@ -478,10 +478,11 @@ class TestVisualGroundingStrategy:
             return None, OpticsError(Code.E0401, message="first visual candidate could not be tapped")
 
         monkeypatch.setattr(action, "_act_on", failed_action)
+        results = lazy_results()
 
         with pytest.raises(OpticsError) as caught:
             action._act_until_success(
-                lazy_results(),
+                results,
                 lambda value: None,
                 "visual:the blue Pay button",
                 "press_element",

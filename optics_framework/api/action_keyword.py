@@ -637,6 +637,29 @@ class ActionKeyword:
         keyword_outcome.act_failed()
         return None, error
 
+    @staticmethod
+    def _is_visual_provider_failure(element: Any, error: OpticsError) -> bool:
+        """A visual lookup may fail with a provider/configuration error after yielding another source."""
+        return (
+            isinstance(element, str)
+            and utils.determine_element_type(element) == "Visual"
+            and error.code not in (Code.E0201, Code.E0205)
+        )
+
+    def _pull_action_result(
+        self, results_iter: Any, element: Any, func_name: str
+    ) -> tuple[Any | None, OpticsError | None, bool]:
+        """Pull one lazy locate result; distinguish exhaustion, ordinary misses and fatal visual failures."""
+        try:
+            return next(results_iter), None, False
+        except StopIteration:
+            return None, None, True
+        except OpticsError as error:
+            if self._is_visual_provider_failure(element, error):
+                raise
+            internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {error}")
+            return None, error, False
+
     def _act_until_success(
         self,
         results: Any,
@@ -658,22 +681,8 @@ class ActionKeyword:
         # Lazy, so a later strategy locates only after this act fails.
         results_iter = iter(results)
         while True:
-            try:
-                result = next(results_iter)
-            except StopIteration:
-                break
-            except OpticsError as e:
-                # A later visual source can fail after an earlier candidate's action failed. Do not
-                # hide provider/configuration errors behind that earlier action failure.
-                if (
-                    isinstance(element, str)
-                    and utils.determine_element_type(element) == "Visual"
-                    and e.code not in (Code.E0201, Code.E0205)
-                ):
-                    raise
-                # No strategy found it: leave self-heal a chance and keep this error as the cause.
-                internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
-                locate_error = e
+            result, locate_error, exhausted = self._pull_action_result(results_iter, element, func_name)
+            if exhausted or locate_error is not None:
                 break
             result_count += 1
             _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)

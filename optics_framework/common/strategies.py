@@ -1207,16 +1207,7 @@ class StrategyManager:
         """The screenshot all vision strategies share this round; None when it cannot be taken or was already read."""
         if state.frame is None:
             started, timestamp = time.monotonic(), utils.get_timestamp()
-            try:
-                visual_required = any(isinstance(strategy, VisualGroundingStrategy) for strategy in state.strategies)
-                frame = self._vision_frame(required_visual=visual_required)
-            except OpticsError as e:
-                # A camera that sees nothing ends the wait only when no other lookup is left to pass it.
-                if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
-                    raise
-                state.last_exception, frame = e, None
-            if frame is None and visual_required:
-                raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG)
+            frame = self._capture_assertion_frame(state)
             if frame is None or _same_screen(frame, state.checked_frame):
                 state.vision_due = False
                 if frame is not None:
@@ -1225,6 +1216,25 @@ class StrategyManager:
             state.frame = state.checked_frame = frame
             state.last_vision, state.frame_ts = started, timestamp
         return state.frame
+
+    def _capture_assertion_frame(self, state: _AssertState) -> np.ndarray | None:
+        """Capture a frame for assertion strategies, preserving required visual and camera failures."""
+        visual_required = any(isinstance(strategy, VisualGroundingStrategy) for strategy in state.strategies)
+        try:
+            frame = self._vision_frame(required_visual=visual_required)
+        except OpticsError as error:
+            if self._must_propagate_assertion_capture_error(error, state):
+                raise
+            state.last_exception = error
+            frame = None
+        if frame is None and visual_required:
+            raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG)
+        return frame
+
+    @staticmethod
+    def _must_propagate_assertion_capture_error(error: OpticsError, state: _AssertState) -> bool:
+        """A blind camera error may be deferred only when a non-vision strategy can still satisfy the assertion."""
+        return not _is_blind(error) or all(_is_vision(strategy) for strategy in state.strategies)
 
     def _vision_frame(self, required_visual: bool = False) -> np.ndarray | None:
         try:
