@@ -260,12 +260,10 @@ class TextDetectionStrategy(LocatorStrategy):
         hit = self.read(screen_of(self.element_source), element, index)
         return self.located(hit) if hit is not None else None
 
-    def read(self, screenshot: Any, element: str, index: int = 0, on_worker: bool = False) -> ScreenHit | None:
-        """Where OCR finds ``element`` in ``screenshot``. Only the engine runs, so a worker thread may call it, with
-        ``on_worker``: it then fails over on its own copy of the engines, so the caller's ``current_instance`` stays."""
-        engines = self.text_detection
-        if on_worker and isinstance(engines, InstanceFallback):
-            engines = engines.model_copy()
+    def read(self, screenshot: Any, element: str, index: int = 0) -> ScreenHit | None:
+        """Where OCR finds ``element`` in ``screenshot``. Only the engine runs (on its own fallback copy), so a worker
+        thread may call it without changing the caller's ``current_instance``."""
+        engines = self.text_detection.model_copy() if isinstance(self.text_detection, InstanceFallback) else self.text_detection
         found = engines.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
         if found is None:
             return None
@@ -991,7 +989,7 @@ class StrategyManager:
         self, poller: "LocatorStrategy", ocr: "TextDetectionStrategy", element: str, element_type: str, index: int
     ) -> tuple[LocateResult | None, ScreenHit | None]:
         """The web lookup, with OCR reading the screen in its idle polls; a checked OCR hit ends the lookup early."""
-        probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index, on_worker=True))
+        probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index))
         try:
             with poll_wait.during(probe.wait):
                 found = self._try_strategy_locate(poller, element, element_type, False, None, None, None, None, index)
