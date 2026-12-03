@@ -93,7 +93,7 @@ class TestAddPopupRules:
 
 
 class TestAddErrorDefinitions:
-    def test_merges_dicts_overwrites_existing_code_and_defaults_metadata(self, optics):
+    def test_merges_dicts_overwrites_existing_code_and_defaults_metadata(self, optics, monkeypatch):
         optics.add_error_definitions({
             "ERR_AUTH": {"match_string": "old banner", "description": "Old", "severity": "low"},
         })
@@ -101,33 +101,79 @@ class TestAddErrorDefinitions:
             "ERR_CRASH": {"match_string": "App crashed"},
         })
 
-        stored = optics.session_manager.sessions[optics.session_id].error_definitions.get_all()
-        assert stored == {
-            "ERR_AUTH": {"match_string": "old banner", "description": "Old", "severity": "low"},
-            "ERR_CRASH": {"match_string": "App crashed", "description": "", "severity": ""},
-        }
+        _set_page_source(optics, monkeypatch, lambda: ("<html><body>old banner and App crashed</body></html>", "ts"))
+        assert optics.capture_and_detect() == [
+            {
+                "error_code": "ERR_AUTH",
+                "matched_on": "match_string",
+                "match_string": "old banner",
+                "description": "Old",
+                "severity": "low",
+                "detected_at": "end_of_run",
+            },
+            {
+                "error_code": "ERR_CRASH",
+                "matched_on": "match_string",
+                "match_string": "App crashed",
+                "description": "",
+                "severity": "",
+                "detected_at": "end_of_run",
+            },
+        ]
 
         optics.add_error_definitions({
             "ERR_AUTH": {"match_string": "new banner", "description": "Updated", "severity": "high"},
         })
-        stored = optics.session_manager.sessions[optics.session_id].error_definitions.get_all()
-        assert stored == {
-            "ERR_AUTH": {"match_string": "new banner", "description": "Updated", "severity": "high"},
-            "ERR_CRASH": {"match_string": "App crashed", "description": "", "severity": ""},
-        }
 
-    def test_accepts_error_definitions_model(self, optics):
+        _set_page_source(optics, monkeypatch, lambda: ("<html><body>old banner</body></html>", "ts"))
+        assert optics.capture_and_detect() == []
+
+        _set_page_source(optics, monkeypatch, lambda: ("<html><body>new banner and App crashed</body></html>", "ts"))
+        assert optics.capture_and_detect() == [
+            {
+                "error_code": "ERR_AUTH",
+                "matched_on": "match_string",
+                "match_string": "new banner",
+                "description": "Updated",
+                "severity": "high",
+                "detected_at": "end_of_run",
+            },
+            {
+                "error_code": "ERR_CRASH",
+                "matched_on": "match_string",
+                "match_string": "App crashed",
+                "description": "",
+                "severity": "",
+                "detected_at": "end_of_run",
+            },
+        ]
+
+    def test_accepts_error_definitions_model(self, optics, monkeypatch):
         defs = ErrorDefinitions()
         defs.add_error("E1", match_string="Session expired", description="Auth lost", severity="high")
         defs.add_error("E2", match_string="Network error")
 
         optics.add_error_definitions(defs)
+        _set_page_source(optics, monkeypatch, lambda: ("<html><body>Session expired and Network error</body></html>", "ts"))
 
-        stored = optics.session_manager.sessions[optics.session_id].error_definitions.get_all()
-        assert stored == {
-            "E1": {"match_string": "Session expired", "description": "Auth lost", "severity": "high"},
-            "E2": {"match_string": "Network error", "description": "", "severity": ""},
-        }
+        assert optics.capture_and_detect() == [
+            {
+                "error_code": "E1",
+                "matched_on": "match_string",
+                "match_string": "Session expired",
+                "description": "Auth lost",
+                "severity": "high",
+                "detected_at": "end_of_run",
+            },
+            {
+                "error_code": "E2",
+                "matched_on": "match_string",
+                "match_string": "Network error",
+                "description": "",
+                "severity": "",
+                "detected_at": "end_of_run",
+            },
+        ]
 
     @pytest.mark.parametrize("bad_source", [["ERR"], "ERR", 123])
     def test_rejects_unsupported_input_types(self, optics, bad_source):
