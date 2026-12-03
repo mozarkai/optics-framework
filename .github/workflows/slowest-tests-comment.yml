@@ -1,0 +1,161 @@
+name: slowest-tests-comment
+
+# Runs after `tests` with write access, so fork PRs can still get a comment.
+# It only reads numbers from the artifacts. It never runs code from the PR.
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    concurrency:
+      group: slowest-tests-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+      HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      # The PR number comes from GitHub, never from the artifact. When GitHub
+      # gives no PR (fork runs), the lookup must match exactly one open PR for
+      # this head commit. A fork branch with several PRs is ambiguous, so skip.
+      - name: Find the pull request for this run
+        env:
+          EVENT_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          pr="$EVENT_PR"
+          if [ -z "$pr" ]; then
+            matches=$(gh api -X GET "repos/$REPO/pulls" --paginate -f state=open -f head="$HEAD_OWNER:$HEAD_BRANCH" \
+              --jq '.[] | select(.head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO) | .number')
+            count=$(printf '%s\n' "$matches" | grep -c . || true)
+            if [ "$count" -eq 1 ]; then
+              pr="$matches"
+            elif [ "$count" -gt 1 ]; then
+              echo "More than one open pull request has this commit as its head. Cannot tell which one this run tested. Skipping."
+            fi
+          fi
+          if [ -n "$pr" ]; then
+            ok=$(gh api "repos/$REPO/pulls/$pr" \
+              --jq '.state == "open" and .base.ref == "main" and .head.sha == env.HEAD_SHA and .head.repo.full_name == env.HEAD_REPO')
+            if [ "$ok" != "true" ]; then pr=""; fi
+          fi
+          if [ -z "$pr" ]; then
+            echo "No single open pull request into main matches this commit. Skipping."
+          fi
+          echo "PR=$pr" >> "$GITHUB_ENV"
+
+      - name: Download this run's test durations
+        if: env.PR != ''
+        run: |
+          for os_name in ubuntu-latest windows-latest macos-latest; do
+            found=$(gh api "repos/$REPO/actions/runs/${{ github.event.workflow_run.id }}/artifacts" \
+              --jq "[.artifacts[] | select(.name == \"junit-$os_name\" and .expired == false)] | length")
+            if [ "$found" -gt 0 ]; then
+              gh run download "${{ github.event.workflow_run.id }}" --repo "$REPO" --name "junit-$os_name" --dir "junit/$os_name"
+            else
+              echo "No junit artifact for $os_name on this run."
+            fi
+          done
+
+      - name: Build the comment
+        if: env.PR != ''
+        run: |
+          python3 - <<'EOF'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          PLATFORMS = [
+              ("ubuntu-latest", "Ubuntu"),
+              ("windows-latest", "Windows"),
+              ("macos-latest", "macOS"),
+          ]
+          TOP = 10
+
+          def durations(path):
+              """test id -> seconds, from one platform's pytest JUnit report."""
+              times = {}
+              try:
+                  root = ET.parse(path).getroot()
+              except (ET.ParseError, OSError):
+                  return times
+              for case in root.iter("testcase"):
+                  if case.find("skipped") is not None:
+                      continue
+                  try:
+                      seconds = float(case.get("time"))
+                  except (TypeError, ValueError):
+                      continue
+                  name = case.get("name", "").strip()
+                  if not name:
+                      continue
+                  classname = case.get("classname", "").strip()
+                  test = f"{classname}.{name}" if classname else name
+                  times[test] = max(times.get(test, 0.0), seconds)
+              return times
+
+          per_platform = {}
+          for os_name, _label in PLATFORMS:
+              files = glob.glob(f"junit/{os_name}/junit*.xml")
+              if files:
+                  per_platform[os_name] = durations(files[0])
+
+          lines = ["<!-- slowest-tests-comment -->", "### Slowest tests", ""]
+          if not any(per_platform.values()):
+              lines.append("No test duration data was produced.")
+          else:
+              tests = sorted(
+                  {test for times in per_platform.values() for test in times},
+                  key=lambda test: max(
+                      (per_platform[os_name].get(test, 0.0) for os_name, _ in PLATFORMS),
+                  ),
+                  reverse=True,
+              )[:TOP]
+              header = "| Test | " + " | ".join(label for _os, label in PLATFORMS) + " |"
+              divider = "|---|" + "---:|" * len(PLATFORMS)
+              lines.append(f"Top {len(tests)} by longest duration on any platform:")
+              lines.append("")
+              lines.append(header)
+              lines.append(divider)
+              for test in tests:
+                  cells = []
+                  for os_name, _label in PLATFORMS:
+                      value = per_platform.get(os_name, {}).get(test)
+                      cells.append(f"{value:.2f}s" if value is not None else "-")
+                  lines.append(f"| `{test}` | " + " | ".join(cells) + " |")
+              lines.append("")
+              lines.append(
+                  "Durations come from each platform's pytest JUnit report; "
+                  "a test absent from a platform's column did not run there."
+              )
+          with open("body.md", "w") as out:
+              out.write("\n".join(lines) + "\n")
+          EOF
+
+      - name: Post or update the comment
+        if: env.PR != ''
+        run: |
+          current=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "The pull request has a newer commit. Skipping."
+            exit 0
+          fi
+          marker='<!-- slowest-tests-comment -->'
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@body.md
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@body.md
+          fi
