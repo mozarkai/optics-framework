@@ -1,0 +1,142 @@
+"""Where the devices of a pool run come from: an entry of the devices block names one device, or leases its devices
+from a provider, such as a device cloud, that grants each one a session on its WebDriver hub.
+
+A provider is a module of this package named as ``lease.provider`` says, with a ``PROVIDER`` class. The pool asks it,
+from its own process, whether the entry can be served at all (``check``), how many devices may start now (``free``),
+the capabilities of each device it starts (``grant``), and to end a session a device's process left open (``release``).
+A provider's refusal is an ``OpticsError`` with its own code, so the pool tells a full plan from a selector that
+matches nothing, or credentials the provider turned down.
+"""
+import base64
+import importlib
+import json
+import math
+import urllib.error
+import urllib.request
+from typing import Any, Optional
+
+from optics_framework.common.config_handler import DependencyConfig, DeviceEntry, LeaseConfig
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
+
+_HTTP_TIMEOUT_S = 20.0
+
+
+class Busy(OpticsError):
+    """The provider has no device free now; one may come free."""
+
+    def __init__(self, message: str):
+        super().__init__(Code.E0107, message=message)
+
+
+class NoMatch(OpticsError):
+    """The provider has no device that the entry asks for, so no wait helps."""
+
+    def __init__(self, message: str):
+        super().__init__(Code.E0108, message=message)
+
+
+class Denied(OpticsError):
+    """The provider turned the credentials down."""
+
+    def __init__(self, message: str):
+        super().__init__(Code.E0102, message=message)
+
+
+class Provider:
+    """The devices of one entry. The base serves an entry that names its device: one, always free, as it is."""
+
+    name = "static"
+    # Devices of a provider that keeps its own count of sessions start one at a time, this far apart, so each start
+    # shows in that count before the next is asked for.
+    ramp_s = 0.0
+
+    def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
+        self.entry, self.lease = entry, lease
+
+    def account(self) -> object:
+        """What the provider counts its devices against: entries of one account share its plan and start in turn."""
+        return self
+
+    def check(self) -> None:
+        """Refuse an entry no wait can serve; a provider that cannot tell lets the devices start."""
+
+    def free(self, _active: int, _pending: int) -> float:
+        """How many more devices may start. Of the active workers, pending workers have yet to report a session."""
+        return math.inf
+
+    def grant(self, _device: str, _run: str) -> Optional[dict[str, Any]]:
+        """The capabilities ``device`` connects with in the run ``run``; None keeps the entry's own."""
+        return None
+
+    def release(self, session_id: str) -> None:
+        """End a session that a device's process left open."""
+
+    def describe(self, _session_id: str) -> Optional[str]:
+        """What the provider gave for a session, such as the model and system of the phone."""
+        return None
+
+
+class WebDriverProvider(Provider):
+    """A provider whose lease is a session on its WebDriver hub: ending the session releases the device."""
+
+    def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
+        super().__init__(entry, lease)
+        driver = entry.leased_driver()
+        if driver is None or driver.url is None:
+            raise OpticsError(Code.E0104, message="A leased device needs an enabled appium driver with the url of the provider's hub.")
+        self.driver: DependencyConfig = driver
+        self.hub: str = driver.url.rstrip("/")
+
+    def auth(self) -> Optional[str]:
+        """The Authorization header the provider's hub and API take."""
+        return None
+
+    def account(self) -> object:
+        return (self.name, self.hub, self.auth())
+
+    def release(self, session_id: str) -> None:
+        # The W3C Delete Session command: any client that holds the id may send it, not only the one that opened it.
+        status, _ = self.http("DELETE", f"{self.hub}/session/{session_id}")
+        if status == 0 or status >= 500:
+            status, _ = self.http("DELETE", f"{self.hub}/session/{session_id}")
+        if not (200 <= status < 300 or status == 404):
+            internal_logger.warning("Could not confirm release of session %s (HTTP %s).", session_id, status)
+
+    def http(self, method: str, url: str, body: Optional[dict] = None) -> tuple[int, Any]:
+        """``method`` on ``url``: the status and the parsed JSON body, or the text when it is not JSON. A provider
+        that cannot be reached is status 0."""
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        if (auth := self.auth()) is not None:
+            headers["Authorization"] = auth
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_S) as reply:  # nosec B310 - the configured provider
+                status, text = reply.status, reply.read().decode(errors="replace")
+        except urllib.error.HTTPError as error:
+            status, text = error.code, error.read().decode(errors="replace")
+        except (urllib.error.URLError, OSError) as error:
+            internal_logger.warning("%s %s did not answer: %s", method, url, error)
+            return 0, None
+        try:
+            return status, json.loads(text)
+        except json.JSONDecodeError:
+            return status, text
+
+
+def basic_auth(user: str, key: str) -> str:
+    return "Basic " + base64.b64encode(f"{user}:{key}".encode()).decode()
+
+
+def provider_for(entry: DeviceEntry) -> Provider:
+    """The provider of an entry: its lease's, or the base for an entry that names its device."""
+    if entry.lease is None:
+        return Provider(entry, None)
+    try:
+        module = importlib.import_module(f"{__name__}.{entry.lease.provider}")
+    except ModuleNotFoundError as error:
+        if error.name != f"{__name__}.{entry.lease.provider}":
+            raise
+        raise OpticsError(Code.E0503, message=f"lease.provider '{entry.lease.provider}' is not a provider Optics has.") from error
+    return module.PROVIDER(entry, entry.lease)

@@ -30,12 +30,13 @@ from optics_framework.helper.execute import (
 
 class Ask(StrEnum):
     """What a device sends: each event of its run, why it cannot start, a request for its next test case, the start of
-    one, and, when the devices split the suite, one it hands back because it cannot run it."""
+    one, when the devices split the suite, one it hands back because it cannot run it, and each driver session it opens."""
     EVENT = "event"
     PROBLEM = "problem"
     TAKE = "take"
     BEGIN = "begin"
     GIVE_BACK = "give_back"
+    SESSION = "session"
 
 
 class Answer(StrEnum):
@@ -51,6 +52,26 @@ class Assignment(NamedTuple):
     include: Optional[list[str]]
     exclude: Optional[list[str]]
     split: bool
+    # The entry of the devices block the device comes from, and the capabilities its provider granted; None when the
+    # entry names the device itself.
+    entry: str = ""
+    capabilities: Optional[dict] = None
+
+
+class _Link:
+    """The pipe of a device's events and questions: a driver session can open in a keyword's thread while the main
+    thread sends an event, and two sends at once would mix their bytes."""
+
+    def __init__(self, link: Connection):
+        self.link = link
+        self._lock = threading.Lock()
+
+    def send(self, message: tuple) -> None:
+        with self._lock:
+            self.link.send(message)
+
+    def recv(self) -> tuple:
+        return self.link.recv()
 
 
 class _DeviceRun(ExecuteRunner):
@@ -109,7 +130,7 @@ class _Stops:
 
 
 class _Forward(EventSubscriber):
-    def __init__(self, link: Connection, stops: _Stops):
+    def __init__(self, link: _Link, stops: _Stops):
         self.link, self.stops = link, stops
         self.pool_gone = False
 
@@ -132,7 +153,7 @@ class PulledCases:
     ``hands_back``, as when the devices share the suite, a case whose first step the guard skipped goes back to the
     pool for another device, and this device takes no more."""
 
-    def __init__(self, queue: Optional[TestCaseNode], link: Connection, hands_back: bool):
+    def __init__(self, queue: Optional[TestCaseNode], link: _Link, hands_back: bool):
         self.link, self.hands_back = link, hands_back
         # The test case whose steps run now; None in the suite setup and teardown.
         self.case: Optional[str] = None
@@ -194,12 +215,26 @@ def _meeting(link: Connection, cases: PulledCases) -> Callable[[str, Optional[st
         while link.poll(max(0.0, deadline - time.monotonic())):
             answered, values = link.recv()
             if answered == number:
+                if values is None:
+                    raise OpticsError(Code.E0401, message="A cross-device meeting needs all selected leases admitted. "
+                                      "Select fewer devices or free provider capacity before the run.")
                 return values
         raise OpticsError(Code.E0401, message=f"The other devices did not reach '{point}' within {timeout_s:g} s.")
     return meet
 
 
-def _report_problem(link: Connection, lines: list[str], code: str) -> None:
+def _session_opened(link: _Link) -> Callable[[str], None]:
+    """Tell the pool each driver session this device opens, so it can end one this process leaves open."""
+    def opened(session_id: str) -> None:
+        try:
+            link.send((Ask.SESSION, session_id))
+        except OSError:
+            # The pool ended; this process ends its sessions itself.
+            pass
+    return opened
+
+
+def _report_problem(link: _Link, lines: list[str], code: str) -> None:
     """Tell the pool why this device cannot start. A pool that died has no one to tell, and the device still writes its
     report and ends what it started."""
     try:
@@ -208,12 +243,17 @@ def _report_problem(link: Connection, lines: list[str], code: str) -> None:
         pass
 
 
-def work(link: Connection, meeting: Connection, stop_link: Connection, assignment: Assignment) -> None:
+def work(pipe: Connection, meeting: Connection, stop_link: Connection, assignment: Assignment) -> None:
     """The body of a device's process."""
     silence_console_logs()
+    link = _Link(pipe)
+    leased = assignment.capabilities is not None
+    if leased:
+        test_context.driver_session_opened.set(_session_opened(link))
     args = RunnerArgs(
         folder_path=assignment.folder_path, output=OutputMode.NONE,
         include=assignment.include, exclude=assignment.exclude, device=assignment.device,
+        leased_from=assignment.entry if leased else None, leased_capabilities=assignment.capabilities,
     )
     try:
         runner = _DeviceRun(args)

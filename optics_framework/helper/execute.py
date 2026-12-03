@@ -783,6 +783,9 @@ class RunnerArgs(BaseModel):
     include: list[str] | None = None
     exclude: list[str] | None = None
     device: str | None = None
+    # A pool device leased from this entry of the devices block, with the capabilities its provider granted.
+    leased_from: str | None = None
+    leased_capabilities: dict[str, Any] | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -842,6 +845,8 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
+        if args.leased_from is not None and args.device is not None:
+            self.config.lease_device(args.device, args.leased_from, args.leased_capabilities or {})
         if args.device is not None:
             self._run_on(args.device)
         self._load_popup_rules()
@@ -974,6 +979,9 @@ class BaseRunner:
 
     def _exit_wrong_devices(self) -> None:
         problems = device_problems(self.filtered_test_cases, self.config.devices)
+        leases = [name for name in self.named_devices() if name in self.config.devices and self.config.devices[name].lease]
+        if leases:
+            problems.append(f"Leased entries ({', '.join(leases)}) must be selected with optics execute --on.")
         if problems:
             abort_with_panel(problems, Code.E0503.value)
 
