@@ -13,9 +13,30 @@ pytest.importorskip("selenium")
 
 from selenium.webdriver.common.selenium_manager import SeleniumManager  # noqa: E402
 
+from optics_framework.common.config_handler import Config, ConfigHandler  # noqa: E402
+from optics_framework.common.eventSDK import EventSDK  # noqa: E402
+from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
+
+
+def test_reattach_after_the_selected_tab_closed_and_launch_supplied_the_browser(server_url):
+    config = {"url": server_url, "capabilities": {"goog:chromeOptions": {"args": ["--headless=new"]}}}
+    sdk = EventSDK(ConfigHandler(Config()))
+    source, target = SeleniumDriver(config, sdk), SeleniumDriver(config, sdk)
+    source.launch_app(app_activity="chrome")
+    try:
+        original = source.driver.current_window_handle
+        source.driver.switch_to.new_window("tab")
+        source.driver.close()
+        binding = source.get_reattach_params()
+        assert target.reattach(binding) == source.get_driver_session_id()
+        target.driver.switch_to.window(original)
+        assert target.driver.current_url == "about:blank"
+    finally:
+        target.detach()
+        source.terminate()
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 STORE_URL = (FIXTURE / "index.html").as_uri()

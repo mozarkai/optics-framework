@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from optics_framework.common.error import Code, OpticsError
@@ -10,6 +12,17 @@ DEAD_SESSION_MESSAGE = (
     "The framework does not reconnect automatically: terminate this session and "
     "start a new one."
 )
+
+
+class BackendSessionGone(OpticsError):
+    """The backend explicitly rejected the saved session ID."""
+
+
+def close_webdriver_client(client: Any) -> None:
+    """Close the client's HTTP connection pool without sending WebDriver's quit command."""
+    close = getattr(client.command_executor, "close", None)
+    if close is not None:
+        close()
 
 
 def is_webdriver_server_unreachable(exc: BaseException) -> bool:

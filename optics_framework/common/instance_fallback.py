@@ -4,6 +4,7 @@ from typing import Generic, List, Optional, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from optics_framework.common.test_context import check_driver_lease
 from optics_framework.common.logging_config import internal_logger
 
 T = TypeVar("T")
@@ -51,6 +52,7 @@ class InstanceFallback(BaseModel, Generic[T]):
                 return None
             last_exception = None
             for instance in self.instances:
+                check_driver_lease()
                 self.current_instance = instance
                 try:
                     method = getattr(instance, attr)

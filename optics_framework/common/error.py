@@ -35,6 +35,8 @@ class Code(StrEnum):
     E0104 = "E0104"
     E0105 = "E0105"
     E0106 = "E0106"
+    E0107 = "E0107"
+    E0108 = "E0108"
     W0104 = "W0104"
 
     # Element location issue
@@ -124,6 +126,12 @@ _SPECS = (
      "Use a different keyword on this platform."),
     (Code.E0106, Category.DRIVER, 500, "The driver session ended",
      "The device or the driver server stopped the session. Examine the device, then run again."),
+    (Code.E0107, Category.DRIVER, 409, "Another server is running a step of this session",
+     "Send the request again when that step ends. A server that stopped mid-step lets go of the session "
+     "when its lease runs out (OPTICS_SESSION_LEASE_S)."),
+    (Code.E0108, Category.DRIVER, 409, "This session cannot move to another server",
+     "Use the original worker for a process-local driver. For Appium or remote Selenium, "
+     "check that the destination resolves the original driver URL and the backend reports the same device ID."),
     (Code.W0104, Category.DRIVER, 200, "The driver configuration is incomplete", None),
     (Code.E0201, Category.ELEMENT, 404, "The element is not on the screen", _NOT_FOUND_HINT),
     (Code.X0201, Category.ELEMENT, 500, "The element was not found with any of its locators", _NOT_FOUND_HINT),

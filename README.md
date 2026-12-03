@@ -255,6 +255,41 @@ The server gives the agent 11 tools: `start_session`, `observe`, `tap`, `type_te
 
 </details>
 
+### Move an HTTP session between servers
+
+On a single host, give every worker the same local SQLite file. An idle Appium or remote Selenium session then keeps its Optics ID, backend session, variables, modules, pending events, and uploaded templates across requests and server restarts.
+
+```bash
+optics serve --workers 3 --session-store ./sessions.db
+```
+
+For a move between hosts, each host keeps its own store. Both must reach the same driver endpoint and trust the same operator-provisioned `OPTICS_SESSION_TRANSFER_KEY`. Use a random secret for that key. Authenticate with a shared bearer token (`OPTICS_API_TOKEN`) or named tokens (`OPTICS_API_TOKENS`). With named tokens, use the same caller name on both hosts. The tokens themselves can differ. Each store enforces its own `OPTICS_MAX_SESSIONS_PER_CALLER` across all its workers. If import returns 429, free a slot for that caller on the destination and retry the same transfer. The Bash example uses `jq`, HTTPS server URLs in `SOURCE` and `TARGET`, the same bearer token on both hosts in `OPTICS_API_TOKEN`, and the Optics session ID in `SID`.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  transfer_dir=$(mktemp -d)
+  printf 'Handoff files: %s\n' "$transfer_dir" >&2
+  printf 'Authorization: Bearer %s\n' "$OPTICS_API_TOKEN" > "$transfer_dir/auth"
+  auth=(-H "@$transfer_dir/auth")
+  destination=$(curl -fsS "${auth[@]}" "$TARGET/v1/sessions/store" | jq -er '.store_id | strings | select(length > 0)')
+  curl -fsS "${auth[@]}" -X POST "$SOURCE/v1/sessions/$SID/export" > "$transfer_dir/snapshot.json"
+  jq -es --arg sid "$SID" --arg destination "$destination" '
+    select(length == 1) | .[0] | select(.snapshot.session_id == $sid)
+    | select(.digest | strings | test("^[0-9a-f]{64}$")) | {destination: $destination, digest}
+  ' "$transfer_dir/snapshot.json" > "$transfer_dir/move.json"
+  test -s "$transfer_dir/move.json"
+  curl -fsS "${auth[@]}" --json "@$transfer_dir/move.json" "$SOURCE/v1/sessions/$SID/migrate" > "$transfer_dir/release.json"
+  jq -s '{snapshot: .[0].snapshot, release: .[1]}' "$transfer_dir/snapshot.json" "$transfer_dir/release.json" |
+    curl -fsS "${auth[@]}" --json @- "$TARGET/v1/sessions/import"
+)
+```
+
+Close streams and wait for active operations before exporting. If the session changes before release, `migrate` returns HTTP 409 and the source still owns it. After release, direct requests for the session to the destination. Both release and import can be retried with the same inputs after a dropped response. Keep the private directory for retries. After a successful import, delete the temporary directory and its contents. The snapshot can contain credentials and its 10 MiB limit includes base64-encoded templates. Each session retains its newest 1,024 undelivered execution events and protects events while a subscriber is sending them. An idle export includes the newest 1,024 pending events. A subscriber on any worker can receive them while a command runs. The server acknowledges an event after sending it. A disconnection between send and acknowledgement can cause redelivery.
+
+A bodyless `POST /v1/sessions/{id}/migrate` drops the local client within one store. The next request on that store attaches to the same backend. Drivers with process-local state and sessions with several drivers stay on their original worker. Each active WebDriver command holds an OS lock for its session. Keep the adjacent `.dispatch` directory with the live SQLite store. If a worker freezes during a command, other sessions continue and takeover of that session returns HTTP 409 while the command is in flight. Resume or terminate the frozen worker and retry after lease expiry. A worker that crashes releases its command locks automatically. The backend's idle timeout still applies. Overlapping requests on one worker checkpoint together when the last request finishes. Recovery resumes from that checkpoint, and an interrupted device command can require reconciliation. Use `DELETE /v1/sessions/{id}/stop` to end a live session. If the backend is unreachable, retry after it recovers.
+
 ## Keywords
 
 In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they are in snake case (`press_element`).
