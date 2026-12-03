@@ -1014,8 +1014,15 @@ class FlowControl:
                     message=f"Unsupported expression format: {expression}",
                     hint="Use '+N days', '-N days', 'today' or 'now'.",
                 )
-            days = int(match.group(2))
-            base_date += timedelta(days=days if match.group(1) == "+" else -days)
+            try:
+                days = int(match.group(2))
+                base_date += timedelta(days=days if match.group(1) == "+" else -days)
+            except (OverflowError, ValueError) as e:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Date expression goes out of the supported date range: {expression}",
+                    hint="Use a smaller number of days.",
+                ) from e
         elif expr in ("today", "now"):
             pass  # No change
         else:
