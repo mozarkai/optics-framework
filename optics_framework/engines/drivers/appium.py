@@ -1643,12 +1643,19 @@ class Appium(DriverInterface):
                 raise OpticsError(Code.E0401, message=f"Special key '{text.value}' is not supported on iOS")
         else:
             keys = utils.strip_sensitive_prefix(str(text))
-        try:
-            focused = driver.switch_to.active_element
-        except WebDriverException as e:
-            raise OpticsError(
-                Code.E0401, message="No element has keyboard focus on iOS; tap the field before entering text", cause=e
-            ) from e
+        deadline = time.monotonic() + _KEYBOARD_TIMEOUT_S
+        while True:
+            try:
+                focused = driver.switch_to.active_element
+                break
+            except WebDriverException as e:
+                # A tap raises the keyboard a moment after it lands, so focus can follow it by a beat.
+                if time.monotonic() >= deadline:
+                    raise OpticsError(
+                        Code.E0401, message="No element has keyboard focus on iOS; tap the field before entering text",
+                        cause=e,
+                    ) from e
+                time.sleep(_POLL_S)
         focused.send_keys(keys)
         if not isinstance(text, SpecialKey):
             self._wait_for_keyboard(driver)
