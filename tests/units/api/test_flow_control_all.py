@@ -112,10 +112,14 @@ class TestReadData:
     @pytest.fixture(params=["csv", "env_csv", "json", "env_json"])
     def people(self, request, tmp_path, flow_control, monkeypatch):
         """The same two people from each kind of source; returns the path ``read_data`` takes."""
-        as_csv = "user,pin,phone,amount,note\nasha,0042,+919876543210,10.50,\nravi,1234,+14155550100,7,NA\n"
+        as_csv = (
+            "user,pin,phone,amount,note,account\n"
+            "asha,0042,+919876543210,10.50,,9007199254740993\n"
+            "ravi,1234,+14155550100,7,NA,\n"
+        )
         as_json = (
-            '[{"user": "asha", "pin": "0042", "phone": "+919876543210", "amount": 10.50, "note": null},'
-            ' {"user": "ravi", "pin": "1234", "phone": "+14155550100", "amount": 7, "note": "NA"}]'
+            '[{"user": "asha", "pin": "0042", "phone": "+919876543210", "amount": 10.50, "note": null, "account": 9007199254740993},'
+            ' {"user": "ravi", "pin": "1234", "phone": "+14155550100", "amount": 7, "note": "NA", "account": null}]'
         )
         (tmp_path / "people.csv").write_text(as_csv)
         (tmp_path / "people.json").write_text(as_json)
@@ -150,8 +154,9 @@ class TestReadData:
             ("pin == 42;select=user", ["asha"]),
             ("amount > 8 or note > 0;select=user", ["asha"]),
             ("amount < '5';select=user", ["asha"]),
+            ("account > 9007199254740992;select=user", ["asha"]),
         ],
-        ids=["greater", "equal", "not equal", "chained", "in", "leading zeros", "not a number", "quoted stays text"],
+        ids=["greater", "equal", "not equal", "chained", "in", "leading zeros", "not a number", "quoted stays text", "past 2**53 beside a blank"],
     )
     def test_a_filter_compares_a_column_with_a_number_as_numbers(self, flow_control, people, query, expected):
         assert flow_control.read_data("e", people, query) == expected

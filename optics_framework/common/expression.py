@@ -1,6 +1,7 @@
 """The one evaluator for expressions that arrive as data: Evaluate, Condition, JSONPath assertions and Read Data filters."""
 import ast
 import itertools
+import math
 import operator
 import re
 import unicodedata
@@ -280,8 +281,22 @@ def _as_numbers(column: Any, other: Any) -> Any:
         return column
     values = other if isinstance(other, (list, tuple)) else [other]
     if values and all(_number(value) for value in values):
-        return pd.to_numeric(column, errors="coerce")
+        # Python numbers in an object column: pandas would make the column float64 for one blank cell, and
+        # past 2**53 a float64 cannot tell neighbouring ids apart.
+        return pd.Series([_cell_number(cell) for cell in column], index=column.index, dtype=object)
     return column
+
+
+def _cell_number(cell: Any) -> Any:
+    if _number(cell):
+        return cell
+    if isinstance(cell, str) and "_" not in cell:
+        for kind in (int, float):
+            try:
+                return kind(cell)
+            except ValueError:
+                continue
+    return math.nan
 
 
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
