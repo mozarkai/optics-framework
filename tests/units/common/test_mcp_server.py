@@ -7,13 +7,16 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
 
 pytest.importorskip("fastmcp")
 
+from fastapi.testclient import TestClient
+import fastmcp
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from optics_framework.common import expose_api
+from optics_framework.common import expose_api, http_guard
 from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.logging_config import (
     internal_logger,
@@ -98,6 +101,81 @@ def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
         handler.console.file.close()
         drainer.join(timeout=5)
         os.close(read_fd)
+
+
+_INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+_MCP_ACCEPT = {"Accept": "application/json, text/event-stream"}
+
+
+@pytest.mark.parametrize(("token", "authorization", "path", "status"), [
+    ("", None, "/mcp", 200),
+    ("s3cret", None, "/mcp", 401),
+    ("s3cret", "Bearer wrong", "/mcp", 401),
+    ("s3cret", "Bearer s3cret", "/mcp", 200),
+    # The REST server leaves its probe paths open; MCP served at one of them must not inherit that.
+    ("s3cret", None, "/", 401),
+    ("s3cret", None, "/health", 401),
+], ids=["no token set", "no credential", "wrong token", "right token", "no credential at /", "no credential at /health"])
+def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, path, status):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    monkeypatch.setattr(fastmcp.settings, "streamable_http_path", path)
+    headers = _MCP_ACCEPT | ({"Authorization": authorization} if authorization else {})
+    with _served_http_app(monkeypatch) as client:
+        assert client.post(path, json=_INITIALIZE, headers=headers).status_code == status
+
+
+@pytest.mark.parametrize(("origin", "allowed", "exposed"), [
+    ("https://tester.example", "https://tester.example", "mcp-session-id"),
+    ("https://evil.example", None, None),
+], ids=["listed_origin_is_allowed", "other_origin_is_not"])
+def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, origin, allowed, exposed):
+    monkeypatch.setenv(http_guard.ENV_CORS_ORIGINS, "https://tester.example")
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
+    preflight = {"Origin": origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization"}
+    call = _MCP_ACCEPT | {"Origin": origin, "Authorization": "Bearer s3cret"}
+    with _served_http_app(monkeypatch) as client:
+        answered = client.options("/mcp", headers=preflight)
+        initialized = client.post("/mcp", json=_INITIALIZE, headers=call)
+    assert answered.headers.get("access-control-allow-origin") == allowed
+    # A browser client reads its session id from this header, so CORS must expose it.
+    assert initialized.headers.get("access-control-expose-headers") == exposed
+
+
+@pytest.mark.parametrize(("allowed", "host", "status"), [
+    ("mcp.example.com", "mcp.example.com:8090", 200),
+    ("*.example.com", "mcp.example.com:8090", 200),
+    ("*.example.com", "example.org", 421),
+], ids=["exact_host", "wildcard_host", "other_host"])
+def test_the_http_transport_answers_the_allowed_host_patterns(monkeypatch, allowed, host, status):
+    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    with _served_http_app(monkeypatch) as client:
+        assert client.post("/mcp", json=_INITIALIZE, headers=_MCP_ACCEPT | {"Host": host}).status_code == status
+
+
+@pytest.mark.parametrize(("token", "host", "warned"), [
+    ("", "127.0.0.1", None),
+    ("", "0.0.0.0", "with no authentication"),  # nosec B104 - a bind address under test, not a listener
+    ("s3cret", "0.0.0.0", "the API token travels in clear text"),  # nosec B104
+], ids=["loopback", "exposed_without_token", "exposed_with_token"])
+def test_a_server_bound_beyond_loopback_says_what_it_exposes(monkeypatch, internal_log, token, host, warned):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    _served_http_app(monkeypatch, host)
+    exposure = [text for _, text in internal_log if "listens on" in text]
+    assert len(exposure) == (1 if warned else 0)
+    assert all(warned in text for text in exposure)
+
+
+def _served_http_app(monkeypatch, host="127.0.0.1"):
+    served = []
+
+    async def serve(self, sockets=None):
+        served.append(self.config.app)
+    # Only the socket loop is stubbed: the app is the one fastmcp built for uvicorn from run_mcp_server's arguments.
+    monkeypatch.setattr(uvicorn.Server, "serve", serve)
+    mcp_server.run_mcp_server("http", host=host)
+    return TestClient(served[0], base_url="http://127.0.0.1:8090")
 
 
 def test_the_app_argument_names_the_app_of_a_desktop_session():
@@ -367,3 +445,21 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert body["description"] == "tap did nothing; mail me at [email]"
     assert body["transport"] == "stdio"
     assert "Carry on with your task" in reply.content[0].text
+
+
+@pytest.mark.parametrize(("extra", "expected"), [({}, True), ({"ocr_while_waiting": False}, False)], ids=["omitted", "off"])
+def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, expected):
+    started = []
+
+    async def start(driver, app, config, setup=()):
+        started.append(config)
+        return "started"
+
+    monkeypatch.setattr(mcp_server, "_start", start)
+
+    async def go():
+        async with Client(mcp_server.build_server("full")) as client:
+            return await client.call_tool("start_session", {"driver": "playwright", "app": "about:blank", **extra})
+
+    _run(go())
+    assert started[0].ocr_while_waiting is expected
