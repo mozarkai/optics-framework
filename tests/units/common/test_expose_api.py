@@ -239,7 +239,12 @@ def _install_stub_keywords(monkeypatch, factory):
     monkeypatch.setattr(execution, "build_keywords", factory)
 
 
-def test_concurrent_execute_keyword_with_distinct_template_names_stays_isolated(monkeypatch, session):
+@pytest.mark.parametrize(
+    "req_b_images",
+    [{"tpl_b": _b64_png(200)}, None],
+    ids=["distinct_template", "no_template_images"],
+)
+def test_concurrent_execute_keyword_does_not_clear_active_override(monkeypatch, session, req_b_images):
     async def _run():
         a_paused = asyncio.Event()
         a_resume = asyncio.Event()
@@ -268,7 +273,7 @@ def test_concurrent_execute_keyword_with_distinct_template_names_stays_isolated(
             mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"tpl_a": _b64_png(10)},
         )
         req_b = expose_api.ExecuteRequest(
-            mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images={"tpl_b": _b64_png(200)},
+            mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images=req_b_images,
         )
 
         task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
@@ -283,13 +288,42 @@ def test_concurrent_execute_keyword_with_distinct_template_names_stays_isolated(
     asyncio.run(_run())
 
 
+async def _run_with_paused_worker_a(monkeypatch, session, tpl_name, tpl_val, run_b, extra_kws=None):
+    loop = asyncio.get_running_loop()
+    a_entered = asyncio.Event()
+    a_release = threading.Event()
+    resolved = {}
+
+    def factory(sess, **_kwargs):
+        def kw_a():
+            loop.call_soon_threadsafe(a_entered.set)
+            assert a_release.wait(timeout=5)
+            path = sess._template_resolver.get_template_path(tpl_name)
+            resolved["a_bytes"] = pathlib.Path(path).read_bytes() if path else None
+            return "a_ok"
+
+        kws = {"kw_a": kw_a}
+        if extra_kws:
+            kws.update(extra_kws(sess, resolved))
+        return _StubKeywords(kws)
+
+    _install_stub_keywords(monkeypatch, factory)
+    req_a = expose_api.ExecuteRequest(
+        mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={tpl_name: _b64_png(tpl_val)},
+    )
+    task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
+    try:
+        await a_entered.wait()
+        await run_b(a_release)
+    finally:
+        a_release.set()
+        await task_a
+    return resolved
+
+
 def test_concurrent_execute_keyword_with_same_template_name_keeps_each_requests_image(monkeypatch, session):
     async def _run():
-        loop = asyncio.get_running_loop()
-        a_entered_worker = asyncio.Event()
-        a_release_worker = threading.Event()
         b_started = asyncio.Event()
-        resolved = {}
         orig_put = session.event_queue.put
 
         async def signal_on_b_start(item):
@@ -299,120 +333,43 @@ def test_concurrent_execute_keyword_with_same_template_name_keeps_each_requests_
 
         monkeypatch.setattr(session.event_queue, "put", signal_on_b_start)
 
-        def factory(sess, **_kwargs):
-            def kw_a():
-                loop.call_soon_threadsafe(a_entered_worker.set)
-                assert a_release_worker.wait(timeout=5)
-                path = sess._template_resolver.get_template_path("shared_tpl")
-                resolved["a_bytes"] = pathlib.Path(path).read_bytes() if path else None
-                return "a_ok"
-
+        def extra_kws(sess, resolved):
             def kw_b():
                 path = sess._template_resolver.get_template_path("shared_tpl")
                 resolved["b_bytes"] = pathlib.Path(path).read_bytes() if path else None
                 return "b_ok"
 
-            return _StubKeywords({"kw_a": kw_a, "kw_b": kw_b})
+            return {"kw_b": kw_b}
 
-        _install_stub_keywords(monkeypatch, factory)
+        async def run_b(a_release):
+            req_b = expose_api.ExecuteRequest(
+                mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images={"shared_tpl": _b64_png(240)},
+            )
+            task_b = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_b))
+            await b_started.wait()
+            a_release.set()
+            await task_b
 
-        req_a = expose_api.ExecuteRequest(
-            mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"shared_tpl": _b64_png(15)},
-        )
-        req_b = expose_api.ExecuteRequest(
-            mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images={"shared_tpl": _b64_png(240)},
-        )
-
-        task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
-        await a_entered_worker.wait()
-        task_b = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_b))
-        await b_started.wait()
-        a_release_worker.set()
-        await asyncio.gather(task_a, task_b)
-
+        resolved = await _run_with_paused_worker_a(monkeypatch, session, "shared_tpl", 15, run_b, extra_kws)
         assert resolved["a_bytes"] == _png(15)
         assert resolved["b_bytes"] == _png(240)
 
     asyncio.run(_run())
 
 
-def test_concurrent_execute_keyword_without_template_images_does_not_clear_active_override(monkeypatch, session):
-    async def _run():
-        a_paused = asyncio.Event()
-        a_resume = asyncio.Event()
-        resolved = {}
-        orig_put = session.event_queue.put
-
-        async def pause_on_a_start(item):
-            await orig_put(item)
-            if item.get("message") == "Starting keyword: kw_a" and not a_paused.is_set():
-                a_paused.set()
-                await a_resume.wait()
-
-        monkeypatch.setattr(session.event_queue, "put", pause_on_a_start)
-
-        def factory(sess, **_kwargs):
-            def kw_a():
-                path = sess._template_resolver.get_template_path("tpl_a")
-                resolved["bytes"] = pathlib.Path(path).read_bytes() if path else None
-                return "a_ok"
-
-            return _StubKeywords({"kw_a": kw_a, "kw_b": lambda: "b_ok"})
-
-        _install_stub_keywords(monkeypatch, factory)
-
-        req_a = expose_api.ExecuteRequest(
-            mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"tpl_a": _b64_png(33)},
-        )
-        req_b = expose_api.ExecuteRequest(
-            mode=expose_api.MODE_KEYWORD, keyword="kw_b", params=[], template_images=None,
-        )
-
-        task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
-        await a_paused.wait()
-        resp_b = await expose_api.execute_keyword(session.session_id, req_b)
-        assert resp_b.status == expose_api.STATUS_SUCCESS
-        a_resume.set()
-        await task_a
-        assert resolved["bytes"] == _png(33)
-
-    asyncio.run(_run())
-
-
 def test_early_http_failure_in_concurrent_request_does_not_clear_active_override(monkeypatch, session):
     async def _run():
-        loop = asyncio.get_running_loop()
-        a_entered_worker = asyncio.Event()
-        a_release_worker = threading.Event()
-        resolved = {}
+        async def run_b(a_release):
+            req_b = expose_api.ExecuteRequest(
+                mode=expose_api.MODE_KEYWORD, keyword="nonexistent_kw", params=[], template_images={"tpl_b": _b64_png(88)},
+            )
+            with pytest.raises(HTTPException) as exc:
+                await expose_api.execute_keyword(session.session_id, req_b)
+            assert exc.value.status_code == 404
+            a_release.set()
 
-        def factory(sess, **_kwargs):
-            def kw_a():
-                loop.call_soon_threadsafe(a_entered_worker.set)
-                assert a_release_worker.wait(timeout=5)
-                path = sess._template_resolver.get_template_path("tpl_a")
-                resolved["bytes"] = pathlib.Path(path).read_bytes() if path else None
-                return "a_ok"
-
-            return _StubKeywords({"kw_a": kw_a})
-
-        _install_stub_keywords(monkeypatch, factory)
-
-        req_a = expose_api.ExecuteRequest(
-            mode=expose_api.MODE_KEYWORD, keyword="kw_a", params=[], template_images={"tpl_a": _b64_png(77)},
-        )
-        req_b = expose_api.ExecuteRequest(
-            mode=expose_api.MODE_KEYWORD, keyword="nonexistent_kw", params=[], template_images={"tpl_b": _b64_png(88)},
-        )
-
-        task_a = asyncio.create_task(expose_api.execute_keyword(session.session_id, req_a))
-        await a_entered_worker.wait()
-        with pytest.raises(HTTPException) as exc:
-            await expose_api.execute_keyword(session.session_id, req_b)
-        assert exc.value.status_code == 404
-        a_release_worker.set()
-        await task_a
-        assert resolved["bytes"] == _png(77)
+        resolved = await _run_with_paused_worker_a(monkeypatch, session, "tpl_a", 77, run_b)
+        assert resolved["a_bytes"] == _png(77)
 
     asyncio.run(_run())
 
