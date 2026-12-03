@@ -80,6 +80,18 @@ class TestDetectAndPress:
         action.detect_and_press("Pay|Cancel", "0")
         assert (phone.taps, phone.lookups.count("Pay")) == ([], 2)
 
+    @pytest.mark.parametrize("values", [
+        pytest.param(["Cancel|Pay", "Back"], id="a later locator of the first value shown"),
+        pytest.param(["Cancel|Back", "Pay"], id="only the next value shown"),
+    ])
+    def test_a_list_among_a_names_values(self, tmp_path, fake_time, values):
+        phone = Phone([self.PAY])
+        keywords = phone_keywords(phone, tmp_path, modules={"pay": [("Detect And Press", ["${pay}", "0"])]})
+        for value in values:
+            keywords.flow_control.session.elements.add_element("pay", value)
+        keywords.flow_control.execute_module("pay")
+        assert phone.taps == [(60, 80)]
+
 
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))

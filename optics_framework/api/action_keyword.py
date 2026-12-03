@@ -932,7 +932,16 @@ class ActionKeyword:
         locators = utils.split_locators(element)
         if len(locators) == 1:
             return element
-        return next((locator for locator in locators if self.verifier.validate_screen(locator, "0")), None)
+        return next((locator for locator in locators if self._on_screen(locator)), None)
+
+    def _on_screen(self, locator: str) -> bool:
+        """A locator the look misses is not this one; while a ``${name}`` has later values the look raises the miss."""
+        try:
+            return self.verifier.validate_screen(locator, "0")
+        except OpticsError as e:
+            if e.code in _POPUP_STOPS or not is_element_not_found(e.code):
+                raise
+            return False
 
     def press_checkbox(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                        aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:
