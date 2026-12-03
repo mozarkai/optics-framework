@@ -177,6 +177,20 @@ class TestValidateProject:
         rows = doctor.validate_project(folder)
         assert any(r.status == "fail" for r in rows)
 
+    def test_settings_that_are_not_mappings_fail(self, tmp_path):
+        folder = _write_config(tmp_path, raw="""\
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities: not-a-mapping
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+""")
+        settings = next(r for r in doctor.validate_project(folder) if r.name == "config: playwright settings")
+        assert settings.status == "fail"
+        assert "capabilities" in settings.detail
+
 
 @pytest.mark.usefixtures("machine")
 class TestRunDoctor:
