@@ -5,13 +5,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from starlette.applications import Starlette
-from starlette.middleware import Middleware
-from starlette.responses import JSONResponse
-from starlette.routing import Route
 
-from optics_framework.common import expose_api, http_guard
+from optics_framework.common import expose_api, http_guard, session_owners
 from optics_framework.common.config_handler import Config
+from optics_framework.common.session_manager import Session
 from optics_framework.common.error import Code, OpticsError
 
 ALICE = {"Authorization": "Bearer tok-alice-1"}
@@ -20,11 +17,11 @@ BOB = {"Authorization": "Bearer tok-bob-2"}
 
 @pytest.fixture(autouse=True)
 def fresh_owners(monkeypatch):
-    monkeypatch.setattr(expose_api, "_session_owners", {})
-    monkeypatch.setattr(expose_api, "_starting", {})
+    monkeypatch.setattr(session_owners, "_owners", {})
+    monkeypatch.setattr(session_owners, "_starting", {})
     monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
     monkeypatch.delenv(http_guard.ENV_API_TOKENS, raising=False)
-    monkeypatch.delenv(expose_api.ENV_MAX_SESSIONS, raising=False)
+    monkeypatch.delenv(session_owners.ENV_MAX_SESSIONS, raising=False)
 
 
 @pytest.fixture
@@ -139,7 +136,7 @@ def test_another_callers_session_is_not_found(callers, client, devices):
 
 
 def test_a_caller_at_its_limit_is_refused_and_another_caller_is_not(callers, client, devices, monkeypatch):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
     assert _start(client, ALICE).status_code == 200
 
     refused = _start(client, ALICE)
@@ -150,7 +147,7 @@ def test_a_caller_at_its_limit_is_refused_and_another_caller_is_not(callers, cli
 
 @pytest.mark.parametrize("ending", ["stop route", "server"])
 def test_an_ended_session_frees_its_place(callers, client, devices, monkeypatch, ending):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
     session_id = _start(client, ALICE).json()["session_id"]
     if ending == "stop route":
         assert client.delete(f"/v1/sessions/{session_id}/stop", headers=ALICE).status_code == 200
@@ -160,7 +157,7 @@ def test_an_ended_session_frees_its_place(callers, client, devices, monkeypatch,
 
 
 def test_two_starts_at_once_cannot_both_pass_the_limit(slow_starts, devices, monkeypatch):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
     creating, release = slow_starts
 
     async def both():
@@ -179,7 +176,7 @@ def test_two_starts_at_once_cannot_both_pass_the_limit(slow_starts, devices, mon
 def test_a_start_its_caller_abandons_ends_its_late_session_and_only_then_gives_its_place_back(
     slow_starts, devices, monkeypatch,
 ):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
     creating, release = slow_starts
 
     async def abandon_then_start():
@@ -200,7 +197,7 @@ def test_a_start_its_caller_abandons_ends_its_late_session_and_only_then_gives_i
 
 
 def test_a_start_that_fails_gives_its_place_back(client, devices, monkeypatch):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
     create = expose_api.session_manager.create_session
     attempts = []
 
@@ -217,7 +214,7 @@ def test_a_start_that_fails_gives_its_place_back(client, devices, monkeypatch):
 
 @pytest.mark.parametrize("value", ["0", "-1", "two"])
 def test_a_bad_session_limit_stops_the_server_at_start_and_fails_closed_after(monkeypatch, client, devices, value):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, value)
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, value)
     with pytest.raises(OpticsError) as err, TestClient(expose_api.app):
         pass
     assert err.value.code == Code.E0501
@@ -226,23 +223,94 @@ def test_a_bad_session_limit_stops_the_server_at_start_and_fails_closed_after(mo
     assert devices == []
 
 
-def test_optics_mcp_behind_the_token_guard_is_neither_capped_nor_split_by_caller(callers, devices, monkeypatch):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+def test_a_launch_that_fails_ends_the_session_and_forgets_its_owner(callers, client, devices, monkeypatch):
+    async def launch_fails(session_id, request):
+        raise RuntimeError("the app did not open")
 
-    async def start(_request):
-        return JSONResponse({"id": (await expose_api.create_session(expose_api.SessionConfig())).session_id})
+    monkeypatch.setattr(expose_api, "execute_keyword", launch_fails)
+    assert _start(client, ALICE).status_code == 500
+    (session_id,) = devices
+    assert expose_api.session_manager.get_session(session_id) is None
+    assert session_owners.owner_of(session_id) is None
 
-    async def stop(request):
-        await expose_api.delete_session(request.path_params["session_id"])
-        return JSONResponse({})
 
-    # Like the HTTP MCP server: its own app, the token guard in front, the session functions called in process.
-    mcp = TestClient(Starlette(
-        routes=[Route("/start", start, methods=["POST"]), Route("/stop/{session_id}", stop, methods=["POST"])],
-        middleware=[Middleware(http_guard.TokenGuard)],
-    ))
-    first, second = (mcp.post("/start", headers=ALICE).json()["id"] for _ in range(2))
-    # MCP's idle sweep ends any client's session from whichever request runs it.
-    assert mcp.post(f"/stop/{first}", headers=BOB).status_code == 200
-    assert expose_api.session_manager.get_session(first) is None
-    assert expose_api.session_manager.get_session(second) is not None
+def test_a_local_stdio_server_has_no_session_limit(client, devices, monkeypatch):
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    assert [_start(client, {}).status_code for _ in range(2)] == [200, 200]
+
+
+@pytest.fixture
+def group(devices, monkeypatch):
+    """A start with a devices block opens one group of two member sessions; ``devices`` ends the group at teardown."""
+    one_session = expose_api.session_manager.create_session  # the ``devices`` stand-in, which also records the id
+
+    def create_group(config, **kwargs):
+        group_id = one_session(config)
+        group_session = expose_api.session_manager.get_session(group_id)
+        for name in ("a", "b"):
+            member = Session(f"{group_id}-{name}", Config(), None, None, None, None, reports=False)
+            member.group, member.device = group_session, name
+            group_session.devices[name] = member
+        return group_id
+
+    monkeypatch.setattr(expose_api.session_manager, "create_session", create_group)
+    monkeypatch.setattr(Session, "connect", lambda self, connected=lambda: None: None)
+    return {"devices": {name: {"driver_sources": ["appium"]} for name in ("a", "b")}}
+
+
+def _start_group(client, headers, body):
+    return client.post("/v1/sessions/start", json=body, headers=headers)
+
+
+def test_a_start_with_several_devices_counts_once_against_the_limit(callers, client, group, monkeypatch):
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "2")
+    assert _start_group(client, ALICE, group).status_code == 200
+    # One group of two members is one place, so a second start still fits and a third does not.
+    assert _start_group(client, ALICE, group).status_code == 200
+    assert _start_group(client, ALICE, group).status_code == 429
+
+
+def test_the_owner_of_a_group_stays_until_its_last_member_ends(callers, client, group, monkeypatch):
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
+    started = _start_group(client, ALICE, group).json()
+    group_id = started["session_id"]
+    first, second = (device["session_id"] for device in started["devices"].values())
+
+    # The caller reaches each member, another caller reaches none.
+    assert client.get(f"/v1/sessions/{second}/variables", headers=ALICE).status_code == 200
+    assert client.get(f"/v1/sessions/{first}/variables", headers=BOB).status_code == 404
+
+    assert client.delete(f"/v1/sessions/{first}/stop", headers=ALICE).status_code == 200
+    assert session_owners.owner_of(group_id) == "alice"
+    assert client.get(f"/v1/sessions/{second}/variables", headers=ALICE).status_code == 200
+    assert _start_group(client, ALICE, group).status_code == 429
+
+    assert client.delete(f"/v1/sessions/{second}/stop", headers=ALICE).status_code == 200
+    assert session_owners.owner_of(group_id) is None
+    assert _start_group(client, ALICE, group).status_code == 200
+
+
+def test_a_group_whose_launch_fails_partway_gives_its_place_back(callers, client, group, devices, monkeypatch):
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "1")
+    calls = []
+
+    async def second_device_fails(session_id, request):
+        calls.append(session_id)
+        if len(calls) == 2:
+            raise RuntimeError("the second device did not open")
+        return SimpleNamespace(data={"result": "driver-1"})
+
+    monkeypatch.setattr(expose_api, "execute_keyword", second_device_fails)
+    assert _start_group(client, ALICE, group).status_code == 500
+    (group_id,) = devices
+    assert expose_api.session_manager.get_session(group_id) is None
+    assert session_owners.owner_of(group_id) is None
+    assert session_owners._owners == {}  # no member id is left holding a place either
+
+    monkeypatch.setattr(expose_api, "execute_keyword", lambda session_id, request: _launched())
+    assert _start_group(client, ALICE, group).status_code == 200
+
+
+async def _launched():
+    return SimpleNamespace(data={"result": "driver-1"})
