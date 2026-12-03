@@ -107,6 +107,19 @@ def test_another_instance_carries_on_with_the_same_phone_session(phone, instance
     assert phone.sessions == 1
 
 
+def test_the_owning_caller_travels_to_another_instance(phone, instances):
+    # #314 ties a session to the API-token caller that started it; that ownership must hold on any
+    # worker, so the caller is kept in the shared state, not only in the starting worker's memory.
+    first, second = instances
+    session = _started(first)
+    session.caller = "team-a"
+    first.save_session(session)
+
+    moved = second.get_session(session.session_id)
+
+    assert moved.caller == "team-a"
+
+
 def test_what_one_instance_changes_the_other_sees(phone, instances):
     first, second = instances
     session = _started(first, ElementData())

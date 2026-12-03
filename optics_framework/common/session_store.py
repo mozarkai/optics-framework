@@ -56,6 +56,7 @@ class SessionState(BaseModel):
     # name -> base64 of the image: a temp path would mean nothing to another instance.
     inline_templates: Dict[str, str] = Field(default_factory=dict)
     driver_binding: Optional[DriverBinding] = None
+    caller: Optional[str] = None   # the API-token caller that owns it, enforced on any worker (#314)
     status: SessionStatus = SessionStatus.CREATING
     owner_instance_id: Optional[str] = None
     version: int = 0

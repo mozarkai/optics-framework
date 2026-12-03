@@ -132,6 +132,7 @@ class Session:
         # With a session store: the state version this object matches, and the manager's hold on the
         # session for one step. Without one, a step needs no hold.
         self.state_version = 0
+        self.caller: Optional[str] = None
         self.turn: Callable[[], AbstractContextManager[None]] = nullcontext
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
@@ -263,6 +264,12 @@ class SessionManager(SessionHandler):
             self._refresh(local, state)
             return local
 
+    def session_exists(self, session_id: str) -> bool:
+        """Whether the session is alive on this instance or in the store, without rebuilding it."""
+        if session_id in self.sessions:
+            return True
+        return self.store is not None and self.store.get_state(session_id) is not None
+
     def save_session(self, session: Session) -> None:
         """Write the session's state to the store, if it differs from what is there."""
         if self.store is None:
@@ -282,6 +289,7 @@ class SessionManager(SessionHandler):
             driver_binding=binding,
             status=SessionStatus.ACTIVE if binding and (binding.reattach or not binding.migratable) else SessionStatus.CREATING,
             owner_instance_id=self.instance_id,
+            caller=session.caller,
         )
         body = state.model_dump_json(exclude={"version", "created_at", "updated_at", "owner_instance_id"})
         if self._saved.get(session.session_id) == body:
@@ -328,6 +336,7 @@ class SessionManager(SessionHandler):
 
     def _refresh(self, session: Session, state: SessionState) -> None:
         """Bring this instance's copy up to the stored state another instance wrote."""
+        session.caller = state.caller
         if state.version == session.state_version:
             return
         if isinstance(session.elements, ElementData) and state.elements is not None and session.elements is not state.elements:
