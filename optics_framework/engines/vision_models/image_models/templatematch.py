@@ -143,7 +143,24 @@ def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
     # hits[-1] would otherwise wrap silently to the last match.
     if index < 0 or index >= len(hits):
         return _INDEX_MISS
-    return sorted(hits, key=lambda h: (h.y, h.x))[index]
+    return _reading_order(hits)[index]
+
+
+def _same_row(a: _Hit, b: _Hit) -> bool:
+    """The shorter hit's middle is inside the taller hit's height, the rule OCR rows use."""
+    short, tall = sorted((a, b), key=lambda h: h.h)
+    return tall.y <= short.y + short.h / 2 <= tall.y + tall.h
+
+
+def _reading_order(hits: list[_Hit]) -> list[_Hit]:
+    """Rows top to bottom, each left to right, so a pixel of jitter does not reorder a row."""
+    rows: list[list[_Hit]] = []
+    for hit in sorted(hits, key=lambda h: h.y + h.h / 2):
+        if rows and _same_row(hit, rows[-1][0]):
+            rows[-1].append(hit)
+        else:
+            rows.append([hit])
+    return [hit for row in rows for hit in sorted(row, key=lambda h: h.x)]
 
 
 class TemplateMatchingHelper(ImageInterface):

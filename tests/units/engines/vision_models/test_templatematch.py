@@ -115,3 +115,24 @@ class TestFindElement:
         assert found is True
         assert abs(center[0] - (x + 60)) <= 6
         assert abs(center[1] - (y + 42)) <= 6
+
+
+class TestIndexReadingOrder:
+    def test_index_counts_a_row_left_to_right_when_matches_sit_a_pixel_apart(self, rng, helper):
+        template = noise(rng, 24, 32, 3)
+        frame = np.full((200, 400, 3), 128, np.uint8)
+        # Three copies in one row; the leftmost lands a pixel lower, as layout rounding does.
+        frame_with(frame, template, [(81, 40), (80, 180), (80, 320)])
+
+        picked = [helper._match_template_fast(frame, template, 0.9, i)[1][0] for i in range(3)]
+
+        assert picked == [40 + 16, 180 + 16, 320 + 16]
+
+    def test_index_still_counts_separate_rows_top_to_bottom(self, rng, helper):
+        template = noise(rng, 24, 32, 3)
+        frame = np.full((200, 400, 3), 128, np.uint8)
+        frame_with(frame, template, [(120, 40), (20, 320), (21, 40)])
+
+        picked = [helper._match_template_fast(frame, template, 0.9, i)[1] for i in range(3)]
+
+        assert picked == [(40 + 16, 21 + 12), (320 + 16, 20 + 12), (40 + 16, 120 + 12)]
