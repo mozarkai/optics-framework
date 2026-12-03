@@ -18,3 +18,26 @@ def test_web_entries_replace_the_native_nodes_that_mirror_them():
     merged = merge_screen_elements(native, web)
 
     assert [entry["text"] for entry in merged] == ["Optics", "", "Optics Shop", "Sign in"]
+
+def test_offscreen_web_entries_do_not_remove_visible_native_entries():
+    native_button = _entry("Sign in", 24, 700, 378, 752)
+    offscreen_web_button = _entry(
+        "Sign in", 24, 700, 378, 752, offscreen=True
+    )
+
+    merged = merge_screen_elements([native_button], [offscreen_web_button])
+
+    assert merged == [native_button, offscreen_web_button]
+
+
+def test_entries_without_bounds_are_preserved_during_merge():
+    native_entry = {"text": "Loading"}
+    web_button = _entry("Sign in", 24, 700, 378, 752)
+    matching_native_button = _entry("Sign in", 24, 700, 378, 752)
+
+    merged = merge_screen_elements(
+        [native_entry, matching_native_button],
+        [web_button],
+    )
+
+    assert merged == [native_entry, web_button]
