@@ -131,6 +131,16 @@ class AppiumPageSource(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
+        if element_type in ("UIAutomator", "Predicate", "ClassChain"):
+            # Native selectors only work on the matching platform
+            if self.driver is None:
+                return False
+            platform = self.driver.native_ui_platform()
+            if element_type == "UIAutomator":
+                return platform == "android"
+            if element_type in ("Predicate", "ClassChain"):
+                return platform == "ios"
+            return False
         return element_type in ("Text",)
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
@@ -154,11 +164,67 @@ class AppiumPageSource(ElementSourceInterface):
         if element_type == 'Image':
             internal_logger.debug('Appium Page Source does not support finding images.')
             return None
+        elif element_type in ('UIAutomator', 'Predicate', 'ClassChain'):
+            return self.locate_native(element_type, element, index)
         elif element_type == 'Text':
             return self._locate_by_text(driver, element, element_type, index)
         elif element_type == 'XPath':
             return self._locate_by_xpath(driver, utils.without_prefix(element, utils.XPATH_PREFIX), element_type)
         raise RuntimeError("Unknown element type.")
+
+    def locate_native(self, native_type: str, element: str, index: Optional[int] = None) -> Any:
+        """
+        Locate element using platform-native selectors.
+
+        Args:
+            native_type: One of "UIAutomator", "Predicate", "ClassChain"
+            element: The full element string including prefix (e.g., "uiautomator=new UiSelector()...")
+            index: Optional index for multiple matches
+
+        Returns:
+            WebElement if found
+
+        Raises:
+            ElementNotFound: If element not found
+            NotImplementedError: If native type not supported on this platform
+        """
+        driver = self._require_webdriver()
+        platform = self.driver.native_ui_platform() if self.driver else None
+
+        # Extract selector (remove prefix)
+        if native_type == "UIAutomator":
+            if platform != "android":
+                raise NotImplementedError("UIAutomator selectors only supported on Android")
+            selector = utils.without_prefix(element, utils.UIAUTOMATOR_PREFIX)
+            by = AppiumBy.ANDROID_UIAUTOMATOR
+        elif native_type == "Predicate":
+            if platform != "ios":
+                raise NotImplementedError("NSPredicate selectors only supported on iOS")
+            selector = utils.without_prefix(element, utils.PREDICATE_PREFIX)
+            by = AppiumBy.IOS_PREDICATE
+        elif native_type == "ClassChain":
+            if platform != "ios":
+                raise NotImplementedError("iOS Class Chain selectors only supported on iOS")
+            selector = utils.without_prefix(element, utils.CLASSCHAIN_PREFIX)
+            by = AppiumBy.IOS_CLASS_CHAIN
+        else:
+            raise NotImplementedError(f"Unknown native selector type: {native_type}")
+
+        position = 0 if index is None else index
+        try:
+            if position == 0:
+                found_element = driver.find_element(by, selector)
+            else:
+                matches = driver.find_elements(by, selector)
+                found_element = matches[position] if 0 <= position < len(matches) else None
+        except NoSuchElementException as e:
+            raise ElementNotFound(element, cause=e) from e
+        except Exception as e:
+            internal_logger.exception(f"Unexpected error finding native element {element}: {e}")
+            raise ElementNotFound(element, cause=e) from e
+        if found_element is None:
+            raise ElementNotFound(element)
+        return found_element
 
     def count(self, element: str) -> Optional[int]:
         if utils.determine_element_type(element) != "XPath":
@@ -250,6 +316,17 @@ class AppiumPageSource(ElementSourceInterface):
         self.get_page_source()
         strict = self._strict_element_match()
         return [self._in_page_source(element, strict) for element in elements]
+
+    def check_elements_native(self, elements: list[str], visible: bool = False) -> list[bool]:
+        """Check native selector elements without waiting (for StrategyManager assertion rounds)."""
+        return [self._in_page_source_native(element) for element in elements]
+
+    def _in_page_source_native(self, element: str) -> bool:
+        """Check if a native selector element exists in the current page source."""
+        try:
+            return self.locate_native(utils.determine_element_type(element), element) is not None
+        except (ElementNotFound, NotImplementedError, RuntimeError):
+            return False
 
     def _in_page_source(self, element: str, strict: bool) -> bool:
         element_type = utils.determine_element_type(element)

@@ -84,6 +84,17 @@ class AppiumServer:
             if not value.startswith("#"):
                 raise NotImplementedError(f"the fake page finds CSS ids only, not {value!r}")
             value = f"//*[@id='{value[1:]}']"
+        elif by in (AppiumBy.ANDROID_UIAUTOMATOR, AppiumBy.IOS_PREDICATE, AppiumBy.IOS_CLASS_CHAIN):
+            # Map native selectors to basic attribute lookups for the fake server.
+            # The fake page's nodes carry their label in `name`, so every native
+            # selector's quoted value matches that attribute.
+            label = None
+            for opening, closing in (("text('", "')"), ('text("', '")'), ("name == '", "'"),
+                                     ('name == "', '"'), ("description('", "')"), ('description("', '")')):
+                if opening in value:
+                    label = value.split(opening)[1].split(closing)[0]
+                    break
+            value = f"//*[@name='{label}']" if label is not None else "//*[@name='']"
         return [Element(self, node) for node in etree.fromstring(self.page.encode()).getroottree().xpath(value)]
 
     @property

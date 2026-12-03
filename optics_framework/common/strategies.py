@@ -17,6 +17,7 @@ from optics_framework.engines.vision_models.base_methods import match_and_annota
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.driver_interface import DriverInterface
 
 # Constants
 TEXT_DETECTION_NOT_AVAILABLE_MSG = "No text detection (OCR) engine is configured."
@@ -557,6 +558,76 @@ class ImageDetectionStrategy(LocatorStrategy):
         return element_type == "Image" and LocatorStrategy._is_method_implemented(element_source, "capture")
 
 
+class NativeStrategy(LocatorStrategy):
+    """Strategy for locating elements via platform-native selectors (Android UIAutomator, iOS NSPredicate/ClassChain)."""
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+        self._element_source = element_source
+        self._strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
+        # Extract the selector after the prefix
+        if element.lower().startswith(utils.UIAUTOMATOR_PREFIX):
+            selector = element[len(utils.UIAUTOMATOR_PREFIX):]
+            element_type = "UIAutomator"
+        elif element.lower().startswith(utils.PREDICATE_PREFIX):
+            selector = element[len(utils.PREDICATE_PREFIX):]
+            element_type = "Predicate"
+        elif element.lower().startswith(utils.CLASSCHAIN_PREFIX):
+            selector = element[len(utils.CLASSCHAIN_PREFIX):]
+            element_type = "ClassChain"
+        else:
+            return None
+
+        # Delegate to element source's native locate method
+        if hasattr(self.element_source, "locate_native"):
+            try:
+                return self.element_source.locate_native(element_type, selector, index)
+            except NotImplementedError:
+                return None
+            except Exception as e:
+                internal_logger.debug(f"NativeStrategy locate failed for {element_type}: {e}")
+                raise
+        return None
+
+    def can_assert(self, element: str) -> bool:
+        if not hasattr(self.element_source, "locate_native"):
+            return False
+        el_lower = element.lower()
+        return el_lower.startswith(utils.UIAUTOMATOR_PREFIX) or el_lower.startswith(utils.PREDICATE_PREFIX) or el_lower.startswith(utils.CLASSCHAIN_PREFIX)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        if not hasattr(self.element_source, "check_elements_native"):
+            return [False] * len(elements), None
+        try:
+            return self.element_source.check_elements_native(elements, visible), None
+        except NotImplementedError:
+            return [False] * len(elements), None
+        except Exception as e:
+            internal_logger.debug(f"NativeStrategy check_elements failed: {e}")
+            raise
+
+    @staticmethod
+    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
+        if not hasattr(element_source, "locate_native"):
+            return False
+        # Check if driver is Appium and platform matches
+        driver = getattr(element_source, "driver", None)
+        if driver is None:
+            return False
+        # Unwrap if wrapped
+        if hasattr(driver, "driver"):
+            driver = driver.driver
+        # Platform-specific checks will be done in can_assert and locate
+        return element_type in ("UIAutomator", "Predicate", "ClassChain") and LocatorStrategy._is_method_implemented(element_source, "locate_native")
+
+
 _SAME_ELEMENT_OVERLAP = 0.6
 _SAME_TEXT_INSIDE = 0.9
 _ASSERT_POLL_INTERVAL_S = 0.5
@@ -759,6 +830,9 @@ class StrategyFactory:
         self.image_detection = image_detection
         self.strategy_manager = strategy_manager
         self._registry = [
+            (NativeStrategy, "UIAutomator", {"strategy_manager": self.strategy_manager}, 0),
+            (NativeStrategy, "Predicate", {"strategy_manager": self.strategy_manager}, 0),
+            (NativeStrategy, "ClassChain", {"strategy_manager": self.strategy_manager}, 0),
             (XPathStrategy, "XPath", {"strategy_manager": self.strategy_manager}, 1),
             (TextElementStrategy, "Text", {"strategy_manager": self.strategy_manager}, 2),
             (TextDetectionStrategy, "Text", {"text_detection": self.text_detection, "strategy_manager": self.strategy_manager}, 3),

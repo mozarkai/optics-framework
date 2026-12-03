@@ -94,6 +94,16 @@ class AppiumFindElement(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
+        if element_type in ("UIAutomator", "Predicate", "ClassChain"):
+            # Native selectors only work on the matching platform
+            if self.driver is None:
+                return False
+            platform = self.driver.native_ui_platform()
+            if element_type == "UIAutomator":
+                return platform == "android"
+            if element_type in ("Predicate", "ClassChain"):
+                return platform == "ios"
+            return False
         return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
 
     def _web_ui(self) -> bool:
@@ -127,6 +137,8 @@ class AppiumFindElement(ElementSourceInterface):
             return None
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
+        elif element_type in ('UIAutomator', 'Predicate', 'ClassChain'):
+            return self.locate_native(element_type, element, index)
         elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
             by, value = self._query(element, element_type)
             position = 0 if index is None else index
@@ -141,6 +153,56 @@ class AppiumFindElement(ElementSourceInterface):
                 raise ElementNotFound(element)
             return found_element
         return None
+
+    def locate_native(self, native_type: str, element: str, index: Optional[int] = None) -> Any:
+        """
+        Locate element using platform-native selectors.
+
+        Args:
+            native_type: One of "UIAutomator", "Predicate", "ClassChain"
+            element: The full element string including prefix (e.g., "uiautomator=new UiSelector()...")
+            index: Optional index for multiple matches
+
+        Returns:
+            WebElement if found
+
+        Raises:
+            ElementNotFound: If element not found
+            NotImplementedError: If native type not supported on this platform
+        """
+        driver = self._require_driver()
+        platform = self.driver.native_ui_platform() if self.driver else None
+
+        # Extract selector (remove prefix)
+        if native_type == "UIAutomator":
+            if platform != "android":
+                raise NotImplementedError("UIAutomator selectors only supported on Android")
+            selector = utils.without_prefix(element, utils.UIAUTOMATOR_PREFIX)
+            by = AppiumBy.ANDROID_UIAUTOMATOR
+        elif native_type == "Predicate":
+            if platform != "ios":
+                raise NotImplementedError("NSPredicate selectors only supported on iOS")
+            selector = utils.without_prefix(element, utils.PREDICATE_PREFIX)
+            by = AppiumBy.IOS_PREDICATE
+        elif native_type == "ClassChain":
+            if platform != "ios":
+                raise NotImplementedError("iOS Class Chain selectors only supported on iOS")
+            selector = utils.without_prefix(element, utils.CLASSCHAIN_PREFIX)
+            by = AppiumBy.IOS_CLASS_CHAIN
+        else:
+            raise NotImplementedError(f"Unknown native selector type: {native_type}")
+
+        position = 0 if index is None else index
+        try:
+            found_element = self._find_nth(driver, by, selector, position)
+        except NoSuchElementException as e:
+            raise ElementNotFound(element, cause=e) from e
+        except Exception as e:
+            internal_logger.exception(f"Unexpected error finding native element {element}: {e}")
+            raise ElementNotFound(element, cause=e) from e
+        if found_element is None:
+            raise ElementNotFound(element)
+        return found_element
 
     def _locate_xpath(self, driver: Any, element: str) -> Any:
         try:
@@ -301,6 +363,17 @@ class AppiumFindElement(ElementSourceInterface):
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         check = self._is_located_and_displayed if visible else self._is_located
         return [check(element) for element in elements]
+
+    def check_elements_native(self, elements: list[str], visible: bool = False) -> list[bool]:
+        """Check native selector elements without waiting (for StrategyManager assertion rounds)."""
+        return [self._is_located_native(element) for element in elements]
+
+    def _is_located_native(self, element: str) -> bool:
+        """Check if a native selector element exists without waiting."""
+        try:
+            return self.locate_native(utils.determine_element_type(element), element) is not None
+        except (ElementNotFound, NotImplementedError, OpticsError, WebDriverException):
+            return False
 
     def assert_elements_visible(self, elements: List[str], timeout: int = 10, rule: str = "any"):
         """
