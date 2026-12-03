@@ -248,7 +248,27 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     clipped = _project(tmp_path / "clipped", [f"Launch App,{orders}", "Assert Visibility,Gift wrap,2"])
     assert run_project(visible, use_printer=False) is True
     assert run_project(clipped, use_printer=False) is False
+def test_scroll_until_element_appears_waits_for_visibility(tmp_path):
+    page = tmp_path / "tall.html"
+    page.write_text(
+        """<!doctype html>
+        <html>
+        <body>
+            <div style="height: 3000px">Top of the page</div>
+            <button>Load more</button>
+        </body>
+        </html>
+        """,
+        encoding="utf-8",
+    )
 
+    project = _project(tmp_path / "project", [
+        f"Launch App,{page.as_uri()}",
+        "Scroll Until Element Appears,Load more,down,10",
+        "Assert Visibility,Load more,2",
+    ])
+
+    assert run_project(project, use_printer=False) is True
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
