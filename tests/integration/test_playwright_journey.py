@@ -11,7 +11,6 @@ import socket
 import subprocess
 import sys
 import threading
-import xml.etree.ElementTree as ET  # nosec B405
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -192,7 +191,7 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
 
     assert cli("execute", project, "--runner", runner, "--output", "none").returncode == 1
-    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
     found, asserted, missing = [kw for kw in report.iter("kw") if kw.get("name") in ("Press Element", "Assert Presence")]
     for kw in (found, asserted, missing):
         lookups = {lookup.get("strategy"): float(lookup.get("time")) for lookup in kw.findall("lookup")}
