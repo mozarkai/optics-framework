@@ -119,7 +119,9 @@ class TestServerOnlyVariables:
                      marks=pytest.mark.skipif(find_spec("fastmcp") is None, reason="needs the mcp extra")),
     ], ids=["version", "list", "serve", "mcp over http"])
     def test_a_malformed_token_list_stops_only_the_servers(self, args, refused):
-        env = {**os.environ, "OPTICS_API_TOKENS": "alice", "OPTICS_NO_UPDATE_CHECK": "1"}
+        # No inherited OPTICS_ variable, so the shell's own guard settings cannot raise another error.
+        env = {name: value for name, value in os.environ.items() if not name.startswith("OPTICS_")}
+        env |= {"OPTICS_API_TOKENS": "alice", "OPTICS_NO_UPDATE_CHECK": "1"}
         # A new process, because the CLI read the variable while importing its commands.
         result = subprocess.run(  # nosec B603
             [sys.executable, "-m", "optics_framework.helper.cli", *args],
