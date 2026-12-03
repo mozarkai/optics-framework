@@ -191,3 +191,9 @@ class TestDryRunAll:
             record("module", "Bogus Step", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", NOT_A_KEYWORD),
             record("test_case", "T", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", {**NOT_A_KEYWORD, **TEST}),
         ]
+
+    async def test_an_unknown_keyword_fails_its_module_as_a_run_does(self):
+        runner, events = setup({"T": ["M"]}, {"M": [("Bogus Step", [])]}, {"known": lambda: None})
+        await runner.dry_run_all()
+        assert events.records() == [*started("Bogus Step"), *failed("Bogus Step", FAIL, "'Bogus Step' is not a keyword.",
+                                                                    "E0402", NOT_A_KEYWORD)]
