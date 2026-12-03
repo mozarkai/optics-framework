@@ -6,6 +6,7 @@ import uuid
 import asyncio
 import contextlib
 import contextvars
+import importlib.util
 import tempfile
 import threading
 import shutil
@@ -1449,6 +1450,8 @@ def runner():
 
         junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
         loop = asyncio.get_running_loop()
+        # --no-cov keeps a --cov from the environment out of the run, but only pytest-cov knows the flag.
+        no_coverage = ["--no-cov"] if importlib.util.find_spec("pytest_cov") else []
 
         def invoke_pytest() -> int:
             # stdout carries the run's progress lines, bound before pytest starts: pytest
@@ -1462,7 +1465,7 @@ def runner():
                         "--capture=sys",
                         "--disable-warnings",
                         f"--junitxml={junit_path}",
-                        "--no-cov",
+                        *no_coverage,
                     ]
                 )
 
