@@ -1,10 +1,12 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
 current_test_case: ContextVar[str] = ContextVar("current_test_case", default=None)
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
+fallback_candidates: ContextVar[tuple[Sequence[Any], ...] | None] = ContextVar("fallback_candidates", default=None)
+fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_alternatives", default=None)
 # The runner's own record of the run's popups; without a runner (a library or live session) a keyword layer keeps its own.
 popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
 

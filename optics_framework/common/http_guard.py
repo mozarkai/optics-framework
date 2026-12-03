@@ -2,8 +2,9 @@
 import hmac
 import ipaddress
 import os
+from contextvars import ContextVar
 from fnmatch import fnmatchcase
-from typing import Any
+from typing import Any, Optional
 
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
@@ -16,7 +17,9 @@ from optics_framework.common.logging_config import internal_logger
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
 ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
+ENV_API_TOKENS = "OPTICS_API_TOKENS"  # nosec B105 - an env var name, not a secret
 OPEN_PATHS = frozenset({"/", "/health"})
+_CALLER: ContextVar[Optional[str]] = ContextVar("optics_caller", default=None)
 
 
 def _hostname(host: str) -> str:
@@ -95,10 +98,45 @@ def api_token() -> str:
     return os.environ.get(ENV_API_TOKEN, "").strip()
 
 
-class TokenGuard:
-    """Refuse a request without the ``OPTICS_API_TOKEN`` bearer token; the health check stays open for probes.
+def api_callers() -> dict[str, str]:
+    """Caller name by token, from ``OPTICS_API_TOKENS`` (``name:token`` pairs, comma separated); none by default.
 
-    The token is read on each request, so the guard is always installed and does nothing while the variable is unset.
+    One token for each caller of a shared server, so the server can tell callers apart and keep their sessions apart.
+    """
+    raw = os.environ.get(ENV_API_TOKENS, "").strip()
+    if not raw:
+        return {}
+    if api_token():
+        raise OpticsError(Code.E0501, f"Set {ENV_API_TOKEN} or {ENV_API_TOKENS}, not both: "
+                                      f"give the shared token a name in {ENV_API_TOKENS} instead")
+    callers: dict[str, str] = {}
+    for number, entry in enumerate((e for e in raw.split(",") if e.strip()), 1):
+        name, _, token = (part.strip() for part in entry.partition(":"))
+        # The messages name the entry, never its token: they reach the server's log.
+        if not name or not token:
+            raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} entry {number} needs a name and a token, as name:token")
+        if name in callers.values():
+            raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} names the caller '{name}' twice")
+        if token in callers:
+            raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} gives '{callers[token]}' and '{name}' the same token")
+        callers[token] = name
+    if not callers:
+        # Only separators, as an empty template expansion leaves: an empty map would turn the token check off.
+        raise OpticsError(Code.E0501, f"{ENV_API_TOKENS} is set but names no caller; give it name:token pairs or unset it")
+    return callers
+
+
+def current_caller() -> Optional[str]:
+    """The caller that ``OPTICS_API_TOKENS`` names for the request being served; None without named callers."""
+    return _CALLER.get()
+
+
+class TokenGuard:
+    """Refuse a request without a valid bearer token; the health check stays open for probes.
+
+    With ``OPTICS_API_TOKEN`` every caller shares one token. With ``OPTICS_API_TOKENS`` each caller has its own, and
+    the guard names the caller for the rest of the request (``current_caller``). The tokens are read on each request,
+    so the guard is always installed and does nothing while neither variable is set.
     """
 
     def __init__(self, app: Any, open_paths: frozenset[str] = OPEN_PATHS) -> None:
@@ -106,23 +144,52 @@ class TokenGuard:
         self.open_paths = open_paths
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and self._refuses(scope):
+        if scope["type"] != "http" or scope["path"] in self.open_paths:
+            await self.app(scope, receive, send)
+            return
+        try:
+            callers = api_callers()
+        except OpticsError as e:
+            internal_logger.error("Refusing a request: %s", e)
+            await JSONResponse({"detail": "The server's API tokens are misconfigured"}, status_code=500)(scope, receive, send)
+            return
+        shared = api_token()
+        if not callers and not shared:
+            await self.app(scope, receive, send)
+            return
+        scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
+        sent = given.strip().encode() if scheme.lower() == "bearer" else None
+        if callers:
+            caller = self._caller(sent, callers)
+            allowed = caller is not None
+        else:
+            caller = None
+            allowed = sent is not None and hmac.compare_digest(sent, shared.encode())
+        if not allowed:
             response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
             await response(scope, receive, send)
             return
-        await self.app(scope, receive, send)
+        reset = _CALLER.set(caller)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _CALLER.reset(reset)
 
-    def _refuses(self, scope: Any) -> bool:
-        token = api_token()
-        if not token or scope["path"] in self.open_paths:
-            return False
-        scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
-        return scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), token.encode())
+    @staticmethod
+    def _caller(sent: Optional[bytes], callers: dict[str, str]) -> Optional[str]:
+        """The caller whose token was sent; every token is compared, so the time taken does not tell which matched."""
+        found = None
+        for token, name in callers.items():
+            if sent is not None and hmac.compare_digest(sent, token.encode()):
+                found = name
+        return found
 
 
 def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
     """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
-    allowed_hosts()  # a bad value stops the server at startup, not at its first request
+    # A bad value stops the server at startup, not at its first request.
+    allowed_hosts()
+    api_callers()
     origins = cors_origins()
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
@@ -142,7 +209,7 @@ def warn_if_exposed(server: str, host: str) -> None:
     """Warn that a server bound beyond loopback has no authentication, or sends its token over plain HTTP."""
     if is_loopback(host):
         return
-    if api_token():
+    if api_token() or api_callers():
         internal_logger.warning(
             "%s listens on %s over plain HTTP, so the API token travels in clear text. Reach it through TLS "
             "(a reverse proxy) or an encrypted tunnel.", server, host,
