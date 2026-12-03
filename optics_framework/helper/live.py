@@ -27,6 +27,7 @@ from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
+from collections.abc import Iterable, Sequence
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
@@ -894,6 +895,7 @@ class LiveController:
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
 
+        test_case_header = self._test_case_header(test_cases_path)
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
         if not allow_append:
@@ -907,7 +909,7 @@ class LiveController:
 
         step_count = len(self.recorded)
         self._append_module_csv(modules_path, mod)
-        self._append_test_case_csv(test_cases_path, tc, mod)
+        self._append_test_case_csv(test_cases_path, test_case_header, tc, mod)
         elements_path = self._write_elements()
 
         artifacts_path: Optional[str] = None
@@ -980,16 +982,48 @@ class LiveController:
             header.update(dict.fromkeys(key for key in row if key))
         self._write_rows(path, list(header), rows)
 
-    def _append_test_case_csv(self, path: str, test_case: str, module_name: str) -> None:
-        """Append the step, for the selected device of a devices block, keeping the file's columns; an exact duplicate is skipped."""
-        rows = [{**row, "test_step": step} for row in self._read_rows(path) for step in test_steps(row)]
-        step = {"test_case": test_case, "test_step": module_name, **({"device": self.device} if self.device else {})}
-        if not any(all((row.get(column) or "").strip() == cell for column, cell in step.items()) for row in rows):
-            rows.append(step)
-        header = dict.fromkeys(["test_case", "test_step"])
-        for row in rows:
-            header.update(dict.fromkeys(key for key in row if key and not key.startswith("test_step#")))
-        self._write_rows(path, list(header), rows)
+    def _test_case_header(self, path: str) -> List[str]:
+        """The columns of test_cases.csv as the runner keys them; empty when there is no header yet.
+
+        Read before /save writes anything, so a file the runner would not read as test cases
+        is refused with nothing changed.
+        """
+        if not os.path.isfile(path):
+            return []
+        with open(path, "r", encoding="utf-8-sig", newline="") as fh:
+            header = [h.strip().lower() for h in next(csv.reader(fh), [])]
+        if header and not {"test_case", "test_step"}.issubset(header):
+            raise OpticsError(Code.E0503, message=f"{path} has no test_case and test_step columns, so /save cannot add a test case to it")
+        if header and self.device and "device" not in header:
+            raise OpticsError(Code.E0503, message=f"{path} has no device column, so /save cannot say which device runs the case; add a device column to it")
+        return header
+
+    def _append_test_case_csv(self, path: str, header: List[str], test_case: str, module_name: str) -> None:
+        """Append the step, for the selected device of a devices block, under the file's own columns; an exact duplicate is skipped.
+
+        The file is appended to, never rewritten, so its other columns and cells stay as they are.
+        """
+        values = {"test_case": test_case, "test_step": module_name, **({"device": self.device} if self.device else {})}
+        for row in self._read_rows(path):
+            if module_name in test_steps(row) and all((row.get(column) or "").strip() == cell for column, cell in values.items() if column != "test_step"):
+                return
+        columns = header or list(values)
+        rows = [] if header else [columns]
+        rows.append([values.get(column, "") for column in columns])
+        self._append_csv_rows(path, rows)
+
+    @staticmethod
+    def _append_csv_rows(path: str, rows: Iterable[Sequence[str]]) -> None:
+        """Append ``rows`` to ``path`` in the file's line ending, ending an unterminated last line first."""
+        raw = ""
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", newline="") as fh:
+                raw = fh.read()
+        terminator = "\r\n" if "\r\n" in raw else "\n"
+        with open(path, "a", encoding="utf-8", newline="") as fh:
+            if raw and not raw.endswith(("\r", "\n")):
+                fh.write(terminator)
+            csv.writer(fh, lineterminator=terminator).writerows(rows)
 
     @staticmethod
     def _ensure_elements_stub(path: str) -> None:
@@ -1060,15 +1094,8 @@ class LiveController:
         """
         present = self._existing_element_names(path)
         rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
-        if not rows:
-            return
-        with open(path, "r", encoding="utf-8", newline="") as fh:
-            raw = fh.read()
-        terminator = "\r\n" if raw.endswith("\r\n") else "\n"
-        with open(path, "a", encoding="utf-8", newline="") as fh:
-            if raw and not raw.endswith(("\r", "\n")):
-                fh.write(terminator)
-            csv.writer(fh, lineterminator=terminator).writerows(rows)
+        if rows:
+            self._append_csv_rows(path, rows)
 
     # -- Devices ------------------------------------------------------------------
 
