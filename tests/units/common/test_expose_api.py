@@ -269,9 +269,8 @@ def test_the_server_answers_only_the_allowed_host_patterns(monkeypatch, client, 
 @pytest.mark.parametrize("allowed", ["*", "*.com", "*com", "api.example.com,*.org"])
 def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(monkeypatch, allowed):
     monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
-    app = FastAPI()
-    with pytest.raises(OpticsError) as err:
-        http_guard.add_http_guards(app)
+    with pytest.raises(OpticsError) as err, TestClient(expose_api.app):
+        pass
     assert err.value.code == Code.E0501
 
 
