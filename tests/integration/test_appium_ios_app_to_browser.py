@@ -93,6 +93,9 @@ def simulator(tmp_path_factory):
            str(APP_SOURCE / "OpticsLinks.swift"), "-o", str(app / "OpticsLinks"))
     subprocess.run(["codesign", "-s", "-", str(app)], capture_output=True, check=True)  # nosec
     _xcrun("simctl", "install", udid, str(app))
+    # Safari shows its welcome screen on its first launch on a fresh simulator; get that
+    # launch out of the way here, before a journey opens its page.
+    subprocess.run(["xcrun", "simctl", "launch", udid, "com.apple.mobilesafari"], capture_output=True)  # nosec
     return udid
 
 
@@ -136,15 +139,20 @@ def _junit(tmp_path):
 
 @pytest.mark.parametrize("surface", ["Open in Safari", "Open in Safari View", "Open in Web View"])
 def test_app_script_continues_into_web_content(tmp_path, fresh_apps, site, surface):
-    project = _project(tmp_path, fresh_apps, site, [
-        f"Press Element,{surface}",
+    steps = [f"Press Element,{surface}"]
+    if surface == "Open in Safari":
+        # The welcome screen a fresh simulator shows can stay up instead of the page; press
+        # its only button when it is there, and carry on when the simulator has already seen it.
+        steps += [f"Detect And Press,{label},10" for label in ("Continue", "Get Started")]
+    steps += [
         # A cold simulator's first Safari launch needs longer than a warm one.
         f"Assert Presence,Optics Shop|css=#email,{'60' if surface == 'Open in Safari' else '20'},all",
         "Enter Text,css=#email,ava@example.com",
         "Press Element,//button[@type='submit']",
         "Assert Visibility,css=#welcome,10",
         "Assert Presence,\"Welcome, ava@example.com\",10",
-    ])
+    ]
+    project = _project(tmp_path, fresh_apps, site, steps)
 
     assert run_project(project, use_printer=False) is True, _junit(tmp_path)
 
