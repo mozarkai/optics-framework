@@ -1,5 +1,7 @@
 """Assert API waits for a response, and it does not repeat a request that would write a new row."""
 import json
+import logging
+import socket
 import threading
 import time
 import xml.etree.ElementTree as ET  # nosec B405
@@ -7,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.helper.execute import run_project
 
 _CONFIG = """\
@@ -36,6 +39,9 @@ Text Is Ready,Assert API,shop.ready,$,$ == 'ready',timeout=5
 Count Becomes Positive,Assert API,shop.count,$.count,$ > 0,timeout=5
 Use The Next API,Assert API,${api_choice},$,$ == 'ready',timeout=5
 Slow Answer,Assert API,shop.slow,$.status,$ == 'shipped',timeout=1
+Hidden Token,Read Data,${token},token.csv,,
+Hidden Token,Assert API,shop.secret,$,$ == 'ready',timeout=1
+Body Keeps Arriving,Assert API,shop.drip,$.status,$ == 'shipped',timeout=1
 """
 
 _CASES = """\
@@ -52,6 +58,8 @@ Text is ready,Text Is Ready
 Count becomes positive,Count Becomes Positive
 Use the next API,Use The Next API
 Slow answer,Slow Answer
+Hidden token,Hidden Token
+Body keeps arriving,Body Keeps Arriving
 """
 
 
@@ -139,6 +147,18 @@ api:
             method: GET
           expected_result:
             expected_status: 200
+        secret:
+          name: Secret lookup
+          endpoint: /lookup/${{token}}
+          request:
+            method: GET
+        drip:
+          name: Drip
+          endpoint: /drip
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
 """
 
 
@@ -153,6 +173,10 @@ class _Shop(BaseHTTPRequestHandler):
             self._count()
         elif self.path == "/slow":
             self._slow()
+        elif self.path == "/drip":
+            self._drip()
+        elif self.path.startswith("/lookup/"):
+            self._reset()
         elif self.path.startswith("/orders/"):
             self._order()
         else:
@@ -170,6 +194,27 @@ class _Shop(BaseHTTPRequestHandler):
             self._reply(200, {"status": "shipped"})
         except OSError:
             return
+
+    def _reset(self) -> None:
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            return
+
+    def _drip(self) -> None:
+        raw = b'{"status":"shipped"}'
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            for index in range(len(raw)):
+                self.wfile.write(raw[index:index + 1])
+                self.wfile.flush()
+                time.sleep(0.2)
+            self.server.drip_finished = True
+        except OSError:
+            self.server.drip_closed = True
 
     def _order(self) -> None:
         self.server.order_gets += 1
@@ -213,6 +258,7 @@ def _project(tmp_path, port: int) -> None:
     (tmp_path / "test_cases").mkdir()
     (tmp_path / "modules").mkdir()
     (tmp_path / "config.yaml").write_text(_CONFIG)
+    (tmp_path / "token.csv").write_text("value\ns3cr3t-token-value\n", encoding="utf-8")
     (tmp_path / "apis.yaml").write_text(_api_yaml(port))
     (tmp_path / "modules" / "modules.csv").write_text(_MODULES)
     (tmp_path / "test_cases" / "test_cases.csv").write_text(_CASES)
@@ -235,10 +281,31 @@ def _step(case: ET.Element, name: str) -> ET.Element:
     return found[0]
 
 
+class _ErrorLog(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.ERROR)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+def _became(predicate, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return bool(predicate())
+
+
 @pytest.mark.black_box
 def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(tmp_path):
+    logs = _ErrorLog()
+    internal_logger.addHandler(logs)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
     server.calls, server.order_gets, server.again, server.counts = [], 0, 0, 0
+    server.drip_closed, server.drip_finished = False, False
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         _project(tmp_path, server.server_port)
@@ -293,5 +360,22 @@ def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(t
         slow = _step(cases["Slow answer"], "Assert API")
         assert cases["Slow answer"].get("status") == "FAIL"
         assert float(slow.get("elapsed")) < 3
+
+        hidden = _step(cases["Hidden token"], "Assert API")
+        logged = "\n".join(logs.lines)
+        assert hidden.get("code") == "E0401"
+        assert "s3cr3t-token-value" not in logged
+        assert "lookup/****" in logged
+        assert "s3cr3t-token-value" not in (hidden.get("message") or "")
+
+        drip = _step(cases["Body keeps arriving"], "Assert API")
+        assert (cases["Body keeps arriving"].get("status"), drip.get("code")) == ("FAIL", "E0401")
+        assert float(drip.get("elapsed")) < 3
+        assert "did not finish" in (drip.get("message") or "")
+        assert _became(lambda: server.drip_closed, 2)
+        assert server.drip_finished is False
+        api_log = (tmp_path / "execution_output" / "api_details.log").read_text(encoding="utf-8")
+        assert "/drip" not in api_log
     finally:
+        internal_logger.removeHandler(logs)
         server.shutdown()

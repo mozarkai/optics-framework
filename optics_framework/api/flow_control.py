@@ -7,7 +7,9 @@ import re
 import time
 from urllib.parse import urlparse, parse_qsl
 import os.path
+import socket
 import threading
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
@@ -16,6 +18,9 @@ import pandas as pd
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret, mask_secrets
 from optics_framework.common.session_manager import Session
@@ -35,6 +40,114 @@ _API_POLL_S = 0.5
 _HTTP_TIMEOUT_S = 30.0
 _SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _NOT_READY = object()
+
+
+class _OpenSockets:
+    """The sockets of the request in flight. Closing one unblocks a read the server is still feeding."""
+
+    def __init__(self) -> None:
+        self._socks: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.aborted = False
+
+    def add(self, sock: socket.socket) -> None:
+        with self._lock:
+            if self.aborted:
+                shutdown = True
+            else:
+                self._socks.append(sock)
+                shutdown = False
+        if shutdown:
+            self._shutdown(sock)
+
+    def close_at(self, deadline: float) -> None:
+        if self._stop.wait(max(0.0, deadline - time.monotonic())):
+            return
+        self._abort()
+
+    def disarm(self) -> None:
+        self._stop.set()
+
+    def _abort(self) -> None:
+        with self._lock:
+            if self.aborted:
+                return
+            self.aborted = True
+            socks = list(self._socks)
+        for sock in socks:
+            self._shutdown(sock)
+
+    @staticmethod
+    def _shutdown(sock: socket.socket) -> None:
+        # The base implementation closes the TCP connection. SSLSocket.shutdown would
+        # run the TLS close on this thread while the request thread is inside a read.
+        try:
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            socket.socket.close(sock)
+        except OSError:
+            pass
+
+
+_request_sockets: ContextVar[_OpenSockets | None] = ContextVar("_request_sockets", default=None)
+
+
+def _remember_socket(sock: socket.socket | None) -> None:
+    """Keep the socket the body is read from. The connection drops its own reference after the headers."""
+    watcher = _request_sockets.get()
+    if watcher is not None and isinstance(sock, socket.socket):
+        watcher.add(sock)
+
+
+def _request_not_finished() -> OpticsError:
+    return OpticsError(Code.E0401, message="The request did not finish before the timeout.")
+
+
+class _TrackedHTTPConnection(HTTPConnection):
+    def connect(self) -> None:
+        super().connect()
+        _remember_socket(self.sock)
+
+
+class _TrackedHTTPSConnection(HTTPSConnection):
+    def connect(self) -> None:
+        super().connect()
+        _remember_socket(self.sock)
+
+
+class _TrackedHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _TrackedHTTPConnection
+
+
+class _TrackedHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _TrackedHTTPSConnection
+
+
+def _track_pools(manager: Any) -> None:
+    schemes = getattr(manager, "pool_classes_by_scheme", None)
+    if isinstance(schemes, dict):
+        manager.pool_classes_by_scheme = {**schemes, "http": _TrackedHTTPPool, "https": _TrackedHTTPSPool}
+
+
+class _TrackedAdapter(HTTPAdapter):
+    def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
+        super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
+        _track_pools(self.poolmanager)
+
+    def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        _track_pools(manager)
+        return manager
+
+
+def _tracked_session() -> requests.Session:
+    session = requests.Session()
+    session.mount("https://", _TrackedAdapter())
+    session.mount("http://", _TrackedAdapter())
+    return session
 
 
 class _Gap:
@@ -1195,31 +1308,53 @@ class FlowControl:
         return self._execute_until(url, headers, body, method, deadline)
 
     def _execute_until(self, url, headers, body, method: str, deadline: float) -> requests.Response:
-        """Send one request and ignore it when it is still running at the deadline. Invoke API does not use this."""
-        box: dict[str, Any] = {}
+        """One request, on this thread, that the deadline closes. Invoke API does not use this.
 
-        def run() -> None:
-            try:
-                box["response"] = self._execute_request(url, headers, body, method, max(deadline - time.monotonic(), 0.1))
-            except Exception as exc:
-                box["error"] = exc
-            box["done"] = time.monotonic()
+        A worker would not see the session secrets, so a failed URL would be logged raw. A read timeout
+        would not end a body that keeps arriving, and that request would still write the API log after
+        this step had failed.
+        """
+        if time.monotonic() >= deadline:
+            raise _request_not_finished()
+        sockets = _OpenSockets()
+        token = _request_sockets.set(sockets)
+        session = _tracked_session()
+        watchdog = threading.Thread(target=sockets.close_at, args=(deadline,), daemon=True)
+        watchdog.start()
+        started = time.perf_counter()
+        start_time = datetime.now(timezone.utc)
+        try:
+            response = self._read_until(session, url, headers, body, method, deadline, sockets)
+            response.elapsed = timedelta(seconds=time.perf_counter() - started)
+            if sockets.aborted or time.monotonic() >= deadline:
+                response.close()
+                raise _request_not_finished()
+            sockets.disarm()
+            self._record_exchange(start_time, response, method, url, headers, body)
+            return response
+        finally:
+            sockets.disarm()
+            watchdog.join(timeout=1)
+            _request_sockets.reset(token)
+            session.close()
 
-        worker = threading.Thread(target=run, daemon=True)
-        worker.start()
-        worker.join(max(0.0, deadline - time.monotonic()))
-        if worker.is_alive() or box.get("done", deadline + 1) > deadline:
-            raise OpticsError(Code.E0401, message="The request did not finish before the timeout.")
-        if "error" in box:
-            raise box["error"]
-        return box["response"]
-
-    def _request_timeout(self, seconds: float, deadline: float) -> float:
-        """One request must not outlive the wait. A single attempt keeps the normal request timeout."""
-        if seconds == 0:
-            return _HTTP_TIMEOUT_S
+    def _read_until(
+        self, session: requests.Session, url, headers, body, method: str, deadline: float, sockets: _OpenSockets,
+    ) -> requests.Response:
+        """Read the whole response. The deadline closes the socket, so a trickle of bytes cannot outlive it."""
         remaining = deadline - time.monotonic()
-        return min(_HTTP_TIMEOUT_S, max(remaining, 0.1))
+        if remaining <= 0 or sockets.aborted:
+            raise _request_not_finished()
+        try:
+            response = session.request(
+                method, url, headers=headers, json=body, timeout=max(remaining, 0.1), stream=True,
+            )
+            response.content
+        except requests.RequestException as error:
+            if sockets.aborted or time.monotonic() >= deadline:
+                raise _request_not_finished() from None
+            self._log_request_failure(url, error)
+        return response
 
     def _wait_for_next_attempt(self, deadline: float) -> bool:
         """Sleep until the next attempt. True when the deadline has already passed."""
@@ -1399,43 +1534,33 @@ class FlowControl:
     ) -> requests.Response:
         """Executes the HTTP request and returns the response."""
         try:
-            config_handler = self.config_handler
-            execution_output_path = config_handler.config.execution_output_path
-            api_log_dir = execution_output_path
-
-            api_log_file_path = None
-            api_har_file_path = None
-            if api_log_dir:
-                os.makedirs(api_log_dir, exist_ok=True)
-                api_log_file_path = os.path.join(api_log_dir, "api_details.log")
-                api_har_file_path = os.path.join(api_log_dir, "api_details.har")
-
             start_time = datetime.now(timezone.utc)
             response = requests.request(
                 method, url, headers=headers, json=body,
                 timeout=_HTTP_TIMEOUT_S if timeout is None else timeout,
             )
-            time_taken = response.elapsed.total_seconds() * 1000
-
-            if api_log_dir and api_log_file_path is not None:
-                self._write_api_log(
-                    api_log_file_path, method, url, headers, body, response
-                )
-                self._write_api_har(
-                    api_har_file_path,
-                    start_time,
-                    time_taken,
-                    method,
-                    url,
-                    headers,
-                    body,
-                    response,
-                )
-
+            self._record_exchange(start_time, response, method, url, headers, body)
             return response
-        except requests.RequestException as e:
-            internal_logger.error(f"API request to {url} failed: {e}")
-            raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
+        except requests.RequestException as error:
+            self._log_request_failure(url, error)
+
+    def _log_request_failure(self, url: str, error: Exception) -> NoReturn:
+        internal_logger.error(f"API request to {url} failed: {error}")
+        raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(error)}", cause=error)
+
+    def _record_exchange(
+        self, start_time: datetime, response: requests.Response, method: str, url: str, headers, body,
+    ) -> None:
+        """Write the call to the API log and HAR. A request that did not finish has nothing to write."""
+        directory = self.config_handler.config.execution_output_path
+        if not directory:
+            return
+        os.makedirs(directory, exist_ok=True)
+        taken = response.elapsed.total_seconds() * 1000
+        self._write_api_log(os.path.join(directory, "api_details.log"), method, url, headers, body, response)
+        self._write_api_har(
+            os.path.join(directory, "api_details.har"), start_time, taken, method, url, headers, body, response,
+        )
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
