@@ -18,7 +18,8 @@ NESTED = "the-nested\\refresh-value"
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
 CLIENT_SECRET = "cs-written-in-the-file-3"
-BEARER = "the-bearer-in-the-file-4"
+# Only letters, as some issuers make them: a credential after its scheme all the same.
+BEARER = "thebearerinthefileonlyletters"
 JWT = "the-json-web-token-5"
 PIN = 12345678
 OTP = 987654321
