@@ -24,6 +24,7 @@ from optics_framework.common.logging_config import console_logs_to_stderr, inter
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
+    csv_encoding_error,
     is_elements_header,
     merge_dicts,
     read_popup_rules,
@@ -336,6 +337,17 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
     return "element_name" in headers and any(h != "element_name" and h.startswith("element_") for h in headers)
 
 
+def _is_project_csv_header(headers: Set[str]) -> bool:
+    """Whether a decoded CSV header identifies a runner-owned project file."""
+    return (
+        {"test_case", "test_step"}.issubset(headers)
+        or {"module_name", "module_step"}.issubset(headers)
+        or is_elements_header(headers)
+        or _misnamed_elements_header(headers)
+        or {"error_code", "match_string"}.issubset(headers)
+    )
+
+
 def _identify_yaml_content(data: Dict) -> Set[str]:
     """
     Identify content types based on YAML keys.
@@ -391,7 +403,18 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
             header = next(csv.reader(f), ())
             return {h.strip().lower() for h in header}
-    except (OSError, UnicodeDecodeError, csv.Error) as e:
+    except UnicodeDecodeError as e:
+        try:
+            with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
+                header = next(csv.reader(f), ())
+        except (OSError, csv.Error) as read_error:
+            internal_logger.exception(f"Error reading {file_path}: {read_error}")
+            return None
+        headers = {h.strip().lower() for h in header}
+        if _is_project_csv_header(headers):
+            raise csv_encoding_error(file_path, e) from e
+        return headers
+    except (OSError, csv.Error) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return None
 
@@ -944,11 +967,18 @@ class BaseRunner:
         validate_required_files(test_case_files, module_files, self.folder_path)
 
         self._init_data_readers()
-        self._load_test_cases(test_case_files)
-        self._load_modules(module_files)
-        self._load_elements(element_files)
-        self._load_api_data(api_files)
-        self._load_error_definitions(error_definition_files)
+        try:
+            self._load_test_cases(test_case_files)
+            self._load_modules(module_files)
+            self._load_elements(element_files)
+            self._load_api_data(api_files)
+            self._load_error_definitions(error_definition_files)
+        except OpticsError as e:
+            if e.code != Code.E0503 or not isinstance(
+                e.__cause__, UnicodeDecodeError
+            ):
+                raise
+            abort_with_panel([e.message], e.code.value)
 
         if not self.test_cases_data:
             internal_logger.debug(f"No test cases found in {test_case_files}")
