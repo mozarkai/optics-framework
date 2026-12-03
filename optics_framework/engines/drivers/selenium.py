@@ -3,6 +3,7 @@ from contextlib import suppress
 import importlib
 import json
 import re
+import time
 
 from selenium import webdriver
 from selenium.common.exceptions import (
@@ -102,6 +103,9 @@ def _remote_command_executor(browser_name: str, server_url: str, addresses: tupl
     if _SeleniumClientConfig is not None:
         kwargs["client_config"] = _SeleniumClientConfig(remote_server_addr=server_url)
     return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
+
+
+_ENABLED_POLL_S = 0.25
 
 
 class SeleniumDriver(DriverInterface):
@@ -478,6 +482,7 @@ class SeleniumDriver(DriverInterface):
                 event_name: Optional name of the event for logging
             """
         try:
+            self._wait_until_enabled(element)
             timestamp = None
             for _ in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
@@ -682,6 +687,14 @@ class SeleniumDriver(DriverInterface):
 
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()
+
+    def _wait_until_enabled(self, element) -> None:
+        """WebDriver clicks a disabled control without an error and nothing happens, so wait for it as Playwright does."""
+        deadline = time.monotonic() + self.element_timeout_s
+        while not self.is_element_enabled(element):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"The element stayed disabled for {self.element_timeout_s:g}s")
+            time.sleep(_ENABLED_POLL_S)
 
     def is_element_checked(self, element) -> bool:
         aria = element.get_attribute("aria-checked")
