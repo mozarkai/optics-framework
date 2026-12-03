@@ -213,6 +213,17 @@ def _repeat(value: Any) -> int:
     return _bounded(value, "repeat", 1, MAX_REPEAT)
 
 
+def _index(value: Any) -> int:
+    """``value`` as a match index; E0403 unless it is a whole number from 0 up (no counting from the end)."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = -1
+    if number < 0:
+        raise OpticsError(Code.E0403, message=f"'index' must be a whole number from 0 up, got '{str(value)[:20]}'")
+    return number
+
+
 def _pixel(value: Any, name: str) -> int:
     return _bounded(value, name, 0, _MAX_SCREEN_PX)
 
@@ -538,7 +549,7 @@ class ActionKeyword:
         aoi_width = _parse_aoi_param(aoi[2], 100)
         aoi_height = _parse_aoi_param(aoi[3], 100)
         is_aoi_used = not (aoi_x == 0 and aoi_y == 0 and aoi_width == 100 and aoi_height == 100)
-        lookup_index = int(index)
+        lookup_index = _index(index)
 
         def attempt() -> Any:
             with one_capture_per_source():
