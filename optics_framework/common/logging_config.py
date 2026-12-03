@@ -13,6 +13,7 @@ from rich.logging import RichHandler
 from pydantic import BaseModel
 from typing import Any, Optional, Tuple
 from pathlib import Path
+from urllib.parse import unquote
 
 SENSITIVE_PREFIX = "@:"
 # Stops at quotes and tags so masked page source stays well-formed; a registered value is replaced whole first.
@@ -152,13 +153,24 @@ def is_secret_entry(name: str, value: Any) -> bool:
     return isinstance(value, str) and not name.endswith("_env") and is_secret_name(name)
 
 
+def _is_secret_number(name: str, value: Any) -> bool:
+    """A secret-named number long enough to be an otp/pin, e.g. ``"otp": 482913``."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and not name.endswith("_env")
+        and is_secret_name(name)
+        and len(str(value)) >= MIN_SECRET_LENGTH
+    )
+
+
 def redact_secret_values(value: Any, name: str = "") -> Any:
     """``value`` with each secret-named text value in it, at any depth, replaced by ``****``."""
     if isinstance(value, dict):
         return {key: redact_secret_values(item, str(key)) for key, item in value.items()}
     if isinstance(value, list):
         return [redact_secret_values(item, name) for item in value]
-    return "****" if is_secret_entry(name, value) else value
+    return "****" if is_secret_entry(name, value) or _is_secret_number(name, value) else value
 
 
 def register_secret(secrets: set[str], name: str, value) -> None:
@@ -237,7 +249,7 @@ def mask_secret_values(value: Any) -> Any:
 
 
 def _mask_secret_param(param: re.Match[str]) -> str:
-    return f"{param.group(1)}****" if is_secret_name(param.group(2)) else param.group(0)
+    return f"{param.group(1)}****" if is_secret_name(unquote(param.group(2))) else param.group(0)
 
 
 _held_records: ContextVar[list | None] = ContextVar("_held_records", default=None)
