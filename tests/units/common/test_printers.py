@@ -48,3 +48,24 @@ class TestFailuresPanel:
         passing = ModuleResult(name="Launch App", elapsed="0.10s", status="PASS")
         out = self._rendered(monkeypatch, {"TC OK": _TestCaseResult(id="t0", name="TC OK", elapsed="0.10s", status="PASS", modules=[passing])})
         assert "Failures" not in out
+
+
+class TestLookupTimes:
+    @staticmethod
+    def _tree(monkeypatch, lookup_s):
+        monkeypatch.setenv("COLUMNS", "200")
+        keyword = KeywordResult(
+            id="k1", name="Press Element", resolved_name="Press Element (btn)", elapsed="0.10s", status="PASS", reason="",
+            lookup_s=lookup_s,
+        )
+        module = ModuleResult(name="Login", elapsed="0.10s", status="PASS", keywords=[keyword])
+        case = _TestCaseResult(id="t0", name="TC", elapsed="0.10s", status="PASS", modules=[module])
+        return TestFailuresPanel._rendered(monkeypatch, {"TC": case})
+
+    def test_a_step_that_looked_shows_its_strategies_beside_its_name(self, monkeypatch):
+        assert "Press Element (btn)  [Text 0.412s, OCR 1.020s]" in self._tree(monkeypatch, {"Text": 0.4123, "OCR": 1.02})
+
+    def test_a_step_that_looked_for_nothing_shows_no_lookup(self, monkeypatch):
+        out = self._tree(monkeypatch, {})
+        assert "Press Element (btn)" in out
+        assert "s]" not in out

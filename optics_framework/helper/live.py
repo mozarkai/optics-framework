@@ -133,6 +133,8 @@ class ActionResult:
     status: ActionStatus = ActionStatus.PASS
     elapsed: float = 0.0
     strategy: Optional[str] = None
+    # Seconds each locate strategy spent looking, over every fallback combination tried.
+    lookup_s: dict[str, float] = field(default_factory=dict)
     message: Optional[str] = None
     error: BaseException | None = None
     value: Any = None
@@ -651,19 +653,22 @@ class LiveController:
     ) -> ActionResult:
         """Try the fallback combinations in order; return the first success."""
         self.ensure_elements_loaded()
-        try:
-            value, strategy = fallback.run(param_candidates, partial(self._run_single_combo, method), f"'{func_name}'")
-        # Surfaced to the user, never crashes the controller.
-        except Exception as exc:  # noqa: BLE001
-            return ActionResult(
-                raw=raw,
-                keyword=func_name,
-                params=params,
-                status=ActionStatus.FAIL,
-                elapsed=time.time() - start,
-                message=self._failure_message(func_name, exc),
-                error=exc,
-            )
+        # The outer capture adds up the combinations' lookups, a failed combination's too.
+        with keyword_outcome.capture() as outer:
+            try:
+                value, strategy = fallback.run(param_candidates, partial(self._run_single_combo, method), f"'{func_name}'")
+            # Surfaced to the user, never crashes the controller.
+            except Exception as exc:  # noqa: BLE001
+                return ActionResult(
+                    raw=raw,
+                    keyword=func_name,
+                    params=params,
+                    status=ActionStatus.FAIL,
+                    elapsed=time.time() - start,
+                    lookup_s=outer.lookup_s,
+                    message=self._failure_message(func_name, exc),
+                    error=exc,
+                )
         return ActionResult(
             raw=raw,
             keyword=func_name,
@@ -671,6 +676,7 @@ class LiveController:
             status=ActionStatus.PASS,
             elapsed=time.time() - start,
             strategy=strategy,
+            lookup_s=outer.lookup_s,
             value=value,
         )
 

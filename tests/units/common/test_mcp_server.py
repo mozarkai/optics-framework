@@ -16,7 +16,7 @@ import fastmcp
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from optics_framework.common import expose_api, http_guard
+from optics_framework.common import expose_api, http_guard, keyword_outcome
 from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
@@ -237,7 +237,7 @@ class _Desktop:
 
     def __init__(self, rows):
         self.rows, self.ran, self.ended, self.gate, self.effect = rows, [], [], None, None
-        self.strategy = "XPath"
+        self.strategy, self.lookups = "XPath", {}
 
     async def read(self, _png):
         return [dict(row, extra=dict(row["extra"])) for row in self.rows]
@@ -248,6 +248,8 @@ class _Desktop:
             await self.gate.wait()
         if self.effect:
             self.effect()
+        for name, seconds in self.lookups.items():
+            keyword_outcome.timed(type(name, (), {})(), seconds)
         return None, self.strategy
 
 
@@ -489,3 +491,28 @@ def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, 
 
     _run(go())
     assert started[0].ocr_while_waiting is expected
+
+
+def test_a_tap_reply_shows_how_long_the_step_looked(desktop):
+    desktop.lookups = {"TextElementStrategy": 0.4123, "TextDetectionStrategy": 1.02}
+    reply, = _calls(("tap", {"target": "Add Event"}))
+    assert "lookup: Text 0.412s, OCR 1.020s" in _shown(reply)
+
+
+def test_a_tap_reply_has_no_lookup_line_when_nothing_looked(desktop):
+    reply, = _calls(("tap", {"target": "Add Event"}))
+    assert "lookup:" not in _shown(reply)
+
+
+def test_an_mcp_run_keeps_the_lookups_of_the_keyword_it_wraps_in_its_own_capture(monkeypatch):
+    async def execute_keyword(sid, request):
+        keyword_outcome.timed(type("TextElementStrategy", (), {})(), 0.25)
+        return expose_api.ExecutionResponse(execution_id="e", data={"result": 1})
+
+    monkeypatch.setattr(expose_api, "execute_keyword", execute_keyword)
+
+    async def go():
+        with keyword_outcome.capture() as outcome:
+            return await mcp_server._run(S1, "press_element", {}), outcome.lookup_s
+
+    assert _run(go()) == ((1, None), {"Text": 0.25})
