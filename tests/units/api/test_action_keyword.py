@@ -97,6 +97,26 @@ class TestScrollUntilElementAppears:
         assert phone.swipes == ["down"] * 4
 
 
+class TestUploadFile:
+    @pytest.mark.parametrize(("event_name", "clear_sdk", "ocr", "captured"), [
+        # OCR yields TextElementStrategy then TextDetectionStrategy; a swallowed AttributeError
+        # inside act() would retry the upload on the OCR result.
+        pytest.param("uploaded", False, True, ["uploaded"], id="captures event across strategies"),
+        pytest.param(None, False, False, [], id="no event_name"),
+        pytest.param("uploaded", True, True, None, id="event_sdk is none"),
+    ])
+    def test_upload_event_name(self, keywords, tmp_path, event_name, clear_sdk, ocr, captured):
+        attachment = tmp_path / "attachment.txt"
+        attachment.write_text("data")
+        phone, action = keywords(Node("Attachment", (30, 50)), ocr=ocr)
+        if clear_sdk:
+            action.event_sdk = None
+        action.upload_file("Attachment", str(attachment), **({"event_name": event_name} if event_name else {}))
+        assert phone.uploaded == [[str(attachment)]]
+        if not clear_sdk:
+            assert action.event_sdk.captured == captured
+
+
 class TestDirections:
     @pytest.mark.parametrize(("method", "args"), [
         pytest.param("scroll", ("dwon",), id="Scroll,dwon"),

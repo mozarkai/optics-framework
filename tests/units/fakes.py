@@ -54,6 +54,16 @@ class RecordingEvents:
         return [{k: v for k, v in event.model_dump().items() if k not in UNTIMED} for event in self.events]
 
 
+class FakeEventSDK:
+    """A minimal EventSDK double that records captured event names."""
+
+    def __init__(self):
+        self.captured: list[str] = []
+
+    def capture_event(self, name, **_):
+        self.captured.append(name)
+
+
 def given(value):
     """``value``, or raised when it is an exception."""
     if isinstance(value, Exception):
@@ -110,6 +120,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0):
         self.app, self.layers, self.below = list(app), list(layers), list(below)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.uploaded, self.windows, self.window_switches, self.window_closes = [], [], [], []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
 
@@ -206,6 +217,18 @@ class PhoneDriver(DriverInterface):
 
     def get_window_size(self):
         return {"width": 100, "height": 100}
+
+    def upload_files(self, element, paths):
+        self.phone.uploaded.append(paths)
+
+    def window_titles(self):
+        return list(self.phone.windows)
+
+    def switch_window(self, title):
+        self.phone.window_switches.append(title)
+
+    def close_window(self, title=None):
+        self.phone.window_closes.append(title)
 
     def popup_screen(self, source):
         return AppiumScreen(source)
@@ -327,7 +350,7 @@ class PhoneBuilder:
 
     def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False):
         driver = PhoneDriver(phone)
-        self.session_config, self.event_sdk, self.session = config, None, None
+        self.session_config, self.event_sdk, self.session = config, FakeEventSDK(), None
         self._driver, self._source = InstanceFallback([driver]), InstanceFallback([(PhoneCamera if camera else PhoneSource)(phone, driver)])
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
         self._ocr = InstanceFallback([PhoneOCR(phone)]) if ocr else None

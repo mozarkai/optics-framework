@@ -20,6 +20,7 @@ from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
 )
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, element_label, is_element_not_found
+from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -297,6 +298,7 @@ class ActionKeyword:
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection
         )
+        self.event_sdk: Optional[EventSDK] = builder.event_sdk
         session_config = builder.session_config
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
@@ -837,8 +839,8 @@ class ActionKeyword:
 
         def act(located: Any) -> None:
             self.driver.upload_files(located, files)
-            if event_name:
-                self.session.event_sdk.capture_event(event_name)
+            if event_name and self.event_sdk:
+                self.event_sdk.capture_event(event_name)
 
         self._locate_and_act(element, "upload_file", act, (paths,), index=index)
 

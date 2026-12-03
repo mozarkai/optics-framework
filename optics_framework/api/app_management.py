@@ -1,6 +1,7 @@
 import time
 from typing import Optional
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource
 from optics_framework.common.logging_config import internal_logger
@@ -38,6 +39,7 @@ class AppManagement:
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
         self._config = builder.session_config
+        self.event_sdk: Optional[EventSDK] = builder.event_sdk
         if self.driver is None:
             internal_logger.error("Driver could not be initialized due to not being provided.")
             # Optionally raise an exception if this should halt execution
@@ -153,8 +155,8 @@ class AppManagement:
                 raise _no_window(title, titles)
             time.sleep(_WINDOW_POLL_S)
         self.driver.switch_window(found)
-        if event_name:
-            self.session.event_sdk.capture_event(event_name)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     def close_window(self, title: Optional[str] = None, event_name: Optional[str] = None) -> None:
         """
@@ -170,5 +172,5 @@ class AppManagement:
             if found is None:
                 raise _no_window(title, titles)
         self.driver.close_window(found)
-        if event_name:
-            self.session.event_sdk.capture_event(event_name)
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
