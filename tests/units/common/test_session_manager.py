@@ -1,4 +1,3 @@
-import gc
 import tempfile
 import weakref
 
@@ -33,6 +32,5 @@ def test_a_terminated_session_is_freed(tmp_path):
     session().optics.get_image_detection()
 
     manager.terminate_session(session_id)
-    gc.collect()
 
     assert session() is None
