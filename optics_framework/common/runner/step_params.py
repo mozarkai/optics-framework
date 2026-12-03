@@ -169,23 +169,20 @@ def step_candidates(method: Callable, params: List[Any], elements: ElementData, 
 def _bind_combo(
     method: Callable, combo_list: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError]
 ) -> Tuple[List[Any], Dict[str, Any], Optional[int]]:
-    def resolve(param: Any) -> Any:
-        name = utils.whole_var_name(param)
-        if name is None:
-            return param
+    def resolve_whole(name: str) -> Any:
         value = elements.get_first(name)
         if value is None:
             raise undefined(name)
         return value
 
-    params = utils.substitute_inline(method, combo_list, elements)
-    positional, named, pos_slots, named_slots = _split_params_with_slots(method, params)
+    positional, named, pos_slots, named_slots = _split_params_with_slots(method, combo_list)
     raw = utils.raw_param_indices(method)
     signature = readable_signature(method)
     sig_params = list(signature.parameters.values()) if signature else []
     raw_names = {p.name for i, p in enumerate(sig_params) if i in raw}
-    args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
-    kwargs = {key: value if key in raw_names else resolve(value) for key, value in named.items()}
+    # Resolve whole-param ${name} before inline unescaping so $${name} stays a literal string.
+    args = [utils.resolve_param_arg(p, method, elements, resolve_whole, is_raw=i in raw) for i, p in enumerate(positional)]
+    kwargs = {key: utils.resolve_param_arg(value, method, elements, resolve_whole, is_raw=key in raw_names) for key, value in named.items()}
     if "element" in named_slots:
         element_slot: Optional[int] = named_slots["element"]
     elif pos_slots and sig_params and sig_params[0].name == "element":

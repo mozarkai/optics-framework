@@ -319,3 +319,29 @@ def test_the_cli_prints_a_failure_reason_only_in_its_output(tmp_path, output):
     for reason in ("'Press Elemnt' is not a keyword", "'Ghost' is not a keyword or a module"):
         assert reason in done.stdout
         assert reason not in done.stderr
+
+
+@pytest.mark.parametrize(
+    ("text_param", "expected"),
+    [
+        ("$${price}", "${price}"),
+        ("text=$${price}", "${price}"),
+        ("text=Total: $${price} for ${title_label}", "Total: ${price} for #title"),
+        ("${literal_tpl}", "${keep}"),
+        ("text=${literal_tpl}", "${keep}"),
+        ("prefix ${literal_tpl}", "prefix $${keep}"),
+        ("text=prefix ${literal_tpl}", "prefix $${keep}"),
+    ],
+)
+def test_named_and_positional_escaped_variables_unescape_identically(run, device, text_param, expected):
+    elements = {**ELEMENTS, "literal_tpl": "$${keep}"}
+    modules = {"TypeLit": [("Enter Text", "${price_label}", text_param)]}
+
+    dry_results = run(modules, {"DryTC": ["TypeLit"]}, elements=elements, dry=True)
+    assert dry_results["DryTC"].status == "PASS"
+
+    run(modules, {"RunTC": ["TypeLit"]}, elements=elements, runner="pytest")
+    assert device.calls[-1] == ("enter_text", "#price", expected)
+
+    run(modules, {"RunTC": ["TypeLit"]}, elements=elements, runner="test_runner")
+    assert device.calls[-1] == ("enter_text", "#price", expected)

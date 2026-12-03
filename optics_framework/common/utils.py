@@ -114,33 +114,22 @@ class ElementStore(Protocol):
     def store(self, name: str, value: str) -> None: ...
 
 
-def _inline_targets(method: Any, params: list) -> set[int]:
-    if getattr(method, "_substitutes_own_vars", False):
-        return set()
-    raw = raw_param_indices(method)
-    return {i for i, p in enumerate(params) if i not in raw and isinstance(p, str) and "${" in p}
-
-
-def substitute_inline(method: Any, params: list, elements: ElementStore) -> list:
-    """A whole-param ${name} is left for the fallback expansion; an unknown name fails the step."""
-    def substitute(param: str) -> str:
-        def value(ref: VarRef) -> str:
-            written = f"${{{ref.name}}}"
-            if ref.escaped:
-                return written
-            values = elements.get_element(ref.name.strip())
-            if not values:
-                raise OpticsError(Code.E0403, message=f"Variable '{written}' in '{param}' is not defined.")
-            return str(values[0])
-        return substitute_vars(param, value)
-
-    targets = _inline_targets(method, params)
-    return [substitute(p) if i in targets and whole_var_name(p) is None else p for i, p in enumerate(params)]
-
-
-def unescape_vars(method: Any, params: list) -> list:
-    targets = _inline_targets(method, params)
-    return [p.replace("$${", "${") if i in targets else p for i, p in enumerate(params)]
+def substitute_text(text: str, elements: ElementStore) -> str:
+    """Replace ``${name}`` in ``text`` with its first value and unescape ``$${name}`` literals."""
+    parts, pos = [], 0
+    for ref in var_refs(text):
+        if ref.escaped:
+            parts.extend((text[pos:ref.start - 1], f"${{{ref.name}}}"))
+            pos = ref.end
+            continue
+        written = f"${{{ref.name}}}"
+        values = elements.get_element(ref.name.strip())
+        if not values:
+            raise OpticsError(Code.E0403, message=f"Variable '{written}' in '{text}' is not defined.")
+        parts.extend((text[pos:ref.start], str(values[0])))
+        pos = ref.end
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def split_store_as(params: list) -> tuple[list, str | None]:
@@ -1560,3 +1549,22 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
 def appium_page_source(driver: Any) -> str:
     """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
     return driver.page_source() if hasattr(driver, "driver") else driver.page_source
+
+
+def resolve_param_arg(
+    param: Any,
+    method: Any,
+    elements: ElementStore,
+    resolve_whole: Callable[[str], Any],
+    *,
+    is_raw: bool = False,
+) -> Any:
+    """Resolve one whole ``${name}`` or inline ``${name}`` / ``$${name}`` argument in a single pass."""
+    if is_raw:
+        return param
+    name = whole_var_name(param)
+    if name is not None:
+        return resolve_whole(name)
+    if not getattr(method, "_substitutes_own_vars", False) and isinstance(param, str) and "${" in param:
+        return substitute_text(param, elements)
+    return param

@@ -1022,20 +1022,22 @@ class TestRunner(Runner):
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
-        params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
-        resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+        resolved_params = [
+            utils.resolve_param_arg(param, method, self.elements, lambda name: self.resolve_param(f"${{{name}}}"), is_raw=i in raw)
+            for i, param in enumerate(written)
+        ]
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
             self.elements.store(store_as, f"<{store_as}>")
-        if getattr(method, "_defines_variable", False) and params:
-            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
+        if getattr(method, "_defines_variable", False) and resolved_params:
+            defined = utils.whole_var_name(str(resolved_params[0])) or str(resolved_params[0]).strip()
             self.elements.remove_element(defined)
             self.elements.add_element(defined, f"<{defined}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
-                f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
+                f"{keyword_node.name} ({', '.join(map(str, resolved_params))})" if resolved_params else keyword_node.name
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
