@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import signal
+from xml.etree import ElementTree
 
 import pytest
 import yaml
@@ -204,6 +205,8 @@ class TestATestCaseNameInTwoFiles:
             "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
         )
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+        assert [module.get("name") for module in report.find(".//testcase").findall("kw")] == ["Check A", "Check B"]
 
 
 def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp_path, monkeypatch):
