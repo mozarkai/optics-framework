@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import BASE_KEY, env_names, load_pro
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import merge_project_popup_rules, walk_project
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -787,7 +787,7 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     scaffolds) are discovered, not only files sitting at the project root. Caches,
     generated code and run artefacts are skipped.
     """
-    for root, dirs, files in os.walk(folder_path):
+    for root, dirs, files in walk_project(folder_path):
         dirs[:] = [
             d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")
         ]

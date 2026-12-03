@@ -8,6 +8,7 @@ import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
+from collections.abc import Iterator
 from typing import Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
@@ -110,6 +111,17 @@ def discover_templates(project_path: str) -> TemplateData:
     return template_data
 
 
+def walk_project(folder_path: str) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` in name order: a folder's files by name, then its subfolders by name.
+
+    The order decides which test case runs first and which of two definitions wins, so it
+    must not depend on the file system, which lists a folder in its own order.
+    """
+    for root, dirs, files in os.walk(folder_path):
+        dirs.sort()
+        yield root, dirs, sorted(files)
+
+
 def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
     """
     Recursively search for CSV and YAML files under `folder_path` and categorize them by content.
@@ -121,7 +133,7 @@ def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[
     config_obj: Config | None = None
 
     # Walk the directory tree so files in subfolders are discovered
-    for root, _dirs, files in os.walk(folder_path):
+    for root, _dirs, files in walk_project(folder_path):
         for fname in files:
             file_path = os.path.join(root, fname)
             lname = fname.lower()
