@@ -68,6 +68,19 @@ def test_page_boxes_are_placed_on_the_screen_through_a_probe(monkeypatch):
     assert server.commands("context") == [("context", NATIVE), ("context", "WEBVIEW_100.1")]
 
 
+def test_a_page_no_reported_web_view_holds_uses_the_probe_as_its_bound(monkeypatch):
+    """Safari can report its page across several WebViews, or with a rect that does not cover it."""
+    def page(script, label=None):
+        server.page = f'<hierarchy><p name="{label}" bounds="[0,62][402,776]"/></hierarchy>'
+        return [0, 0, 402, 714]
+
+    server = AppiumServer({"current_context": "WEBVIEW_100.1", "page script": page})
+    rects = started_driver(monkeypatch, server, IOS).web_rects_to_screen(
+        [{"x": 24, "y": 24, "width": 354, "height": 38}]
+    )
+    assert rects == [{"x": 24, "y": 86, "width": 354, "height": 38}]
+
+
 def test_a_browser_session_is_read_natively_not_through_its_web_context(monkeypatch):
     server = AppiumServer()
     web = AppiumWeb(driver=started_driver(monkeypatch, server, {**IOS, "browserName": "Safari"}))

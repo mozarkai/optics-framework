@@ -122,14 +122,11 @@ def _holds(rect: dict[str, Any], x: float, y: float) -> bool:
 
 
 def _web_view_under(
-    native: dict[str, Any], web_views: list[dict[str, Any]], *, required: bool = True,
+    native: dict[str, Any], web_views: list[dict[str, Any]],
 ) -> Optional[dict[str, Any]]:
-    """The web view that holds the probe's centre, so a page cannot place a tap outside its own view."""
+    """The web view that holds the probe's centre, or ``None`` when none of the reported views does."""
     centre_x, centre_y = native["x"] + native["width"] / 2, native["y"] + native["height"] / 2
-    web_view = next((view for view in web_views if _holds(view, centre_x, centre_y)), None)
-    if web_view is None and required:
-        raise OpticsError(Code.E0201, message="Cannot place the web element: no web view on the screen shows the page.")
-    return web_view
+    return next((view for view in web_views if _holds(view, centre_x, centre_y)), None)
 
 
 @dataclass(frozen=True)
@@ -2198,7 +2195,7 @@ class Appium(DriverInterface):
                 # XCUITest can report a web view at its pre-animation place, or with
                 # no size, while the page it hosts is already in the tree; the next
                 # snapshot has both, so retry instead of failing the lookup.
-                placed = len(rects) == 1 and width and height and _web_view_under(rects[0], web_views, required=False)
+                placed = len(rects) == 1 and width and height and _web_view_under(rects[0], web_views)
                 if placed or time.monotonic() >= deadline:
                     break
                 time.sleep(_POLL_S)
@@ -2210,7 +2207,10 @@ class Appium(DriverInterface):
                 message="Cannot place the web element: the page is not in the screen's accessibility tree.",
             )
         native = rects[0]
-        web_view = _web_view_under(native, web_views)
+        # Safari can report a page across several WebView elements, or with a rect that does not
+        # cover it. The probe covers exactly the page the user sees, so when no WebView holds it
+        # it becomes the bound a tap may not leave, and the page still cannot tap native controls.
+        web_view = _web_view_under(native, web_views) or native
         factor_x, factor_y = native["width"] / width, native["height"] / height
         return _PageTransform(
             native["x"] - left * factor_x, native["y"] - top * factor_y, factor_x, factor_y, web_view
