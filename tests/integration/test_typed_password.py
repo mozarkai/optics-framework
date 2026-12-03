@@ -22,11 +22,14 @@ def site():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
+    server.server_close()
 
 
 def _playwright(sources):
-    pytest.importorskip("playwright")
-    return lambda _request: {"driver_sources": [{"playwright": {"capabilities": CHROME}}], "elements_sources": sources}
+    def config(_request):
+        pytest.importorskip("playwright")
+        return {"driver_sources": [{"playwright": {"capabilities": CHROME}}], "elements_sources": sources}
+    return config
 
 
 def _selenium(sources):
