@@ -5,6 +5,7 @@ import pathlib
 import socket
 import subprocess
 import time
+import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
@@ -141,6 +142,24 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
     failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+
+
+def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
+        "Select Dropdown Option,css=#size,Large",
+        "Assert Text,css=#size,Large,2",
+        "Select Dropdown Option,css=#size,Size guide,1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    output = tmp_path / "execution_output"
+    report = ET.parse(output / "junit_output.xml")  # nosec B314
+    failure = report.find(".//kw[@name='Select Dropdown Option'][@status='FAIL']")
+    assert failure is not None
+    assert failure.get("code") == "E0201"
+    failures = json.loads((output / "failed_steps_elements.json").read_text())
+    assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
