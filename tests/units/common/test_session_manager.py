@@ -1617,3 +1617,93 @@ def test_foreign_owner_conflict_routes_and_concurrent_override_isolation(tmp_pat
         asyncio.run(cancelled_coro)
     assert not created_dirs[-1].exists()
     assert action_session.request_template_overrides == {}
+
+
+def test_greptile_p1_step_secrets_disabled_driver_index_state_rollback_and_busy_upload(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+    from optics_framework.common import http_guard
+    from optics_framework.common.models import ModuleData
+
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    store = InMemorySessionStore()
+    manager = SessionManager(store=store, instance_id="inst-p1")
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+
+    sid_secret = manager.create_session(
+        Config(driver_sources=[], execution_output_path=str(tmp_path / "out-sec")),
+        None,
+        ModuleData(modules={"login": [("Enter Text", ["user", "@:top-secret"])]}),
+        None,
+        None,
+    )
+    with TestClient(expose_api.app) as client:
+        assert client.post(f"/v1/sessions/{sid_secret}/export").status_code == 401
+
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        staticmethod(lambda *_a, **_kw: InstanceFallback([_DummyDriver(migratable=True), _DummyDriver(migratable=True)])),
+    )
+    sid_disabled = manager.create_session(
+        Config(
+            driver_sources=[
+                {"selenium": {"enabled": False}},
+                {"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}},
+                {"appium": {"enabled": True, "url": "http://127.0.0.1:4724"}},
+            ],
+            execution_output_path=str(tmp_path / "out-dis"),
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    with TestClient(expose_api.app) as client:
+        exp_resp = client.post(f"/v1/sessions/{sid_disabled}/export")
+        assert exp_resp.status_code == 200
+        snapshot_json = exp_resp.json()
+        assert [d["index"] for d in snapshot_json["driver_binding"]["reattach_params"]["__drivers__"]] == [0, 1]
+        assert client.post("/v1/sessions/import", json=snapshot_json).status_code == 200
+
+    sid_rb = manager.create_session(
+        Config(driver_sources=[], execution_output_path=str(tmp_path / "out-rb")),
+        None,
+        None,
+        None,
+        None,
+    )
+    sess_rb = manager.sessions[sid_rb]
+
+    def _boom_sync(_sid: str):
+        sess_rb.state.modules = ModuleData(modules={"bad": [("Wait", ["1"])]})
+        raise OSError("store down")
+
+    monkeypatch.setattr(expose_api, "_sync_session_state", _boom_sync)
+    with TestClient(expose_api.app) as client:
+        assert client.put(
+            f"/v1/sessions/{sid_rb}/modules",
+            json={"modules_csv": "module_name,module_step\nm1,Wait 1\n", "elements_csv": ""},
+        ).status_code == 500
+    assert sess_rb.modules is None
+    assert sess_rb.state.modules is None
+    assert not sess_rb.is_busy()
+
+    raw_png = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()
+    png_b64 = base64.b64encode(raw_png).decode("ascii")
+    snap_rb = manager.export_state(sid_rb)
+
+    def _sync_checking_busy(_sid: str):
+        assert sess_rb.is_busy()
+        with pytest.raises(OpticsError):
+            manager.create_session_from_state(snap_rb)
+        return None
+
+    monkeypatch.setattr(expose_api, "_sync_session_state", _sync_checking_busy)
+    with TestClient(expose_api.app) as client:
+        up_resp = client.post(
+            f"/v1/sessions/{sid_rb}/templates",
+            json={"name": "btn", "image_base64": png_b64},
+        )
+        assert up_resp.status_code == 200
+    assert not sess_rb.is_busy()

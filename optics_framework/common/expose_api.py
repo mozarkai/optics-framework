@@ -27,7 +27,7 @@ from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
-from optics_framework.common.logging_config import internal_logger, is_secret_entry, reconfigure_logging, redact_secret_values, use_secrets
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, is_secret_entry, reconfigure_logging, redact_secret_values, use_secrets
 from optics_framework.common.http_guard import add_http_guards, api_token, current_caller
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
@@ -1136,14 +1136,41 @@ async def _sync_after_keyword_success(
         ) from sync_err
 
 
-async def _sync_or_rollback(session_id: str, rollback: Callable[[], None]) -> None:
+def _restore_session_state(session: Session, prev_state: Optional[SessionState]) -> None:
+    if prev_state is None or not hasattr(session, "state"):
+        return
+    runtime_lock = getattr(getattr(session, "runtime", None), "lock", None)
+    ctx = runtime_lock if runtime_lock is not None else nullcontext()
+    with ctx:
+        session.state = prev_state
+
+
+async def _mutate_and_sync_session(
+    session: Session,
+    apply_fn: Callable[[], Any],
+    rollback: Callable[[], None],
+) -> None:
+    prev_state = session.state.model_copy(deep=True) if isinstance(getattr(session, "state", None), SessionState) else None
+    busy_started = False
+    begin_busy = getattr(session, "begin_busy", None)
+    end_busy = getattr(session, "end_busy", None)
     try:
-        await asyncio.to_thread(_sync_session_state, session_id)
+        if begin_busy is not None:
+            begin_busy()
+            busy_started = True
+        maybe_coro = apply_fn()
+        if inspect.isawaitable(maybe_coro):
+            await maybe_coro
+        await asyncio.to_thread(_sync_session_state, session.session_id)
     except Exception as e:
         rollback()
+        _restore_session_state(session, prev_state)
         if isinstance(e, OpticsError):
             raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
         raise HTTPException(status_code=500, detail=plain(e)) from e
+    finally:
+        if busy_started and end_busy is not None:
+            end_busy()
 
 
 async def _cleanup_after_keyword(
@@ -1293,8 +1320,10 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     async with _session_mutation_lock(session_id):
         new_path = os.path.join(base_dir, f"{uuid.uuid4().hex}{TEMPLATE_EXT_PNG}")
         prev_path = session.inline_templates.get(body.name)
-        await asyncio.to_thread(_write_bytes_to_path, new_path, raw)
-        session.inline_templates[body.name] = new_path
+
+        async def _apply_upload() -> None:
+            await asyncio.to_thread(_write_bytes_to_path, new_path, raw)
+            session.inline_templates[body.name] = new_path
 
         def _rollback_upload() -> None:
             if prev_path is None:
@@ -1304,7 +1333,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
             if os.path.exists(new_path):
                 os.remove(new_path)
 
-        await _sync_or_rollback(session_id, _rollback_upload)
+        await _mutate_and_sync_session(session, _apply_upload, _rollback_upload)
         if prev_path and prev_path != new_path and prev_path not in session.inline_templates.values():
             if os.path.dirname(prev_path) == base_dir and os.path.exists(prev_path):
                 os.remove(prev_path)
@@ -1363,16 +1392,18 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     async with _session_mutation_lock(session_id):
         prev_modules = session.modules
         prev_elements = dict(session.elements.elements) if isinstance(session.elements, ElementData) else None
-        session.modules = modules
-        if isinstance(session.elements, ElementData):
-            session.elements.elements.update(elements.elements)
+
+        def _apply_modules() -> None:
+            session.modules = modules
+            if isinstance(session.elements, ElementData):
+                session.elements.elements.update(elements.elements)
 
         def _rollback_modules() -> None:
             session.modules = prev_modules
             if prev_elements is not None and isinstance(session.elements, ElementData):
                 session.elements.elements = prev_elements
 
-        await _sync_or_rollback(session_id, _rollback_modules)
+        await _mutate_and_sync_session(session, _apply_modules, _rollback_modules)
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
@@ -1399,12 +1430,14 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
 
     async with _session_mutation_lock(session_id):
         prev_rules = list(session.config.popup_rules)
-        session.config.popup_rules = new_rules
+
+        def _apply_rules() -> None:
+            session.config.popup_rules = new_rules
 
         def _rollback_rules() -> None:
             session.config.popup_rules = prev_rules
 
-        await _sync_or_rollback(session_id, _rollback_rules)
+        await _mutate_and_sync_session(session, _apply_rules, _rollback_rules)
     return {"popup_rules": len(new_rules)}
 
 
@@ -1463,12 +1496,14 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
 
     async with _session_mutation_lock(session_id):
         prev_apis = session.apis
-        session.apis = api_data
+
+        def _apply_apis() -> None:
+            session.apis = api_data
 
         def _rollback_apis() -> None:
             session.apis = prev_apis
 
-        await _sync_or_rollback(session_id, _rollback_apis)
+        await _mutate_and_sync_session(session, _apply_apis, _rollback_apis)
 
 
 # Helper for DRY keyword execution endpoints
@@ -2000,7 +2035,19 @@ def _url_has_credentials(value: Any) -> bool:
     return any(bool(v) and is_secret_entry(k, v) for k, v in parse_qsl(parts.query))
 
 
+def _tree_has_marked_secret(node: Any) -> bool:
+    if isinstance(node, str):
+        return node.startswith(SENSITIVE_PREFIX)
+    if isinstance(node, dict):
+        return any(_tree_has_marked_secret(v) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(_tree_has_marked_secret(item) for item in node)
+    return False
+
+
 def _dict_has_credentials(node: Any) -> bool:
+    if isinstance(node, str):
+        return node.startswith(SENSITIVE_PREFIX)
     if isinstance(node, dict):
         if isinstance(node.get("headers"), dict) and node["headers"]:
             return True
@@ -2020,10 +2067,16 @@ def _snapshot_has_credentials(state: SessionState) -> bool:
     if state.elements and state.elements.secrets:
         return True
     apis_dump = state.apis.model_dump() if state.apis else None
+    modules_dump = state.modules.model_dump() if state.modules else None
+    test_cases_dump = state.test_cases.model_dump() if state.test_cases else None
+    elements_dump = state.elements.model_dump() if state.elements else None
     return (
         _dict_has_credentials(state.config)
         or _dict_has_credentials(state.driver_binding.model_dump())
         or _dict_has_credentials(apis_dump)
+        or _tree_has_marked_secret(modules_dump)
+        or _tree_has_marked_secret(test_cases_dump)
+        or _tree_has_marked_secret(elements_dump)
     )
 
 
@@ -2080,11 +2133,13 @@ def _authorized_driver_placements(
     driver_sources: List[Dict[str, Any]],
 ) -> List[Tuple[int, str, Optional[str]]]:
     placements: List[Tuple[int, str, Optional[str]]] = []
-    for idx, entry in enumerate(driver_sources):
+    enabled_idx = 0
+    for entry in driver_sources:
         for name, details in entry.items():
-            placement = _placement_from_details(idx, name, details)
+            placement = _placement_from_details(enabled_idx, name, details)
             if placement is not None:
                 placements.append(placement)
+                enabled_idx += 1
     return placements
 
 
