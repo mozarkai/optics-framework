@@ -1315,10 +1315,10 @@ class FlowControl:
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
 
-        headers = {**collection.global_headers, **api_def.request.headers}
+        headers = {name: self._header_text(value) for name, value in {**collection.global_headers, **api_def.request.headers}.items()}
         resolved_headers = self._resolve_placeholders(headers)
 
-        body = self._resolve_placeholders(api_def.request.body)
+        body = self._json_text(self._resolve_placeholders(api_def.request.body))
         self._remember_secrets(self._sent_secrets(resolved_headers, body), self.LEARNED_SECRET_MIN_LENGTH)
         return full_url, resolved_headers, body
 
@@ -1596,6 +1596,23 @@ class FlowControl:
             self._evaluate_jsonpath_assertions(
                 response_data, api_def.expected_result.jsonpath_assertions
             )
+
+    @staticmethod
+    def _header_text(value: Any) -> Any:
+        """YAML reads ``2`` and ``true`` as a number and a boolean, and a header is text."""
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return str(value) if isinstance(value, (int, float)) else value
+
+    @staticmethod
+    def _json_text(body: Any) -> Any:
+        """A body written as JSON text is sent as the JSON it holds, not as one JSON string."""
+        if not isinstance(body, str):
+            return body
+        try:
+            return json.loads(body)
+        except ValueError:
+            return body
 
     def _parse_response_json(self, response: requests.Response):
         """Parses the JSON response or raises OpticsError if it is invalid."""
