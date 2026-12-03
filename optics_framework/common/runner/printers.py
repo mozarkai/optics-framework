@@ -11,6 +11,7 @@ from rich.panel import Panel
 from rich.progress import Progress, TaskID
 from rich.console import Group
 from rich import get_console
+from optics_framework.common.keyword_outcome import lookup_text
 from optics_framework.common.logging_config import mask_secret_values, mask_secrets, quiet_console_logs, restore_console_logs, session_secrets
 
 
@@ -35,6 +36,8 @@ class KeywordResult(BaseModel):
     warning: str = ""
     # What store_as kept, masked, so reports show the value per step.
     stored: dict[str, str] = Field(default_factory=dict)
+    # Seconds each locate strategy spent looking, shown beside the step in the tree.
+    lookup_s: dict[str, float] = Field(default_factory=dict)
 
 
 class ModuleResult(BaseModel):
@@ -260,8 +263,9 @@ class TreeResultPrinter(IResultPrinter):
                 module_node = test_case_node.add(self.create_label(
                     module.name, module.elapsed, module.status, 1, module.on_device, width=width))
                 for keyword in module.keywords:
+                    lookups = f"  [{lookup_text(keyword.lookup_s)}]" if keyword.lookup_s else ""
                     module_node.add(self.create_label(
-                        keyword.resolved_name, keyword.elapsed, keyword.status, 2, width=width))
+                        keyword.resolved_name + lookups, keyword.elapsed, keyword.status, 2, width=width))
 
         completed = sum(1 for tc in self._display_cases.values()
                         if tc.status in ["PASS", "FAIL", "SKIPPED"])

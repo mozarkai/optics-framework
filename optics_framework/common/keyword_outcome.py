@@ -62,6 +62,11 @@ def timed(strategy: object, seconds: float) -> None:
         o.lookup_s[label] = o.lookup_s.get(label, 0.0) + seconds
 
 
+def lookup_text(lookup_s: dict[str, float]) -> str:
+    """``Text 0.412s, OCR 1.020s``: each strategy and its seconds, as many decimals as the junit rows."""
+    return ", ".join(f"{strategy} {seconds:.3f}s" for strategy, seconds in lookup_s.items())
+
+
 def act_failed() -> None:
     o = _outcome.get()
     if o is not None:
@@ -92,10 +97,18 @@ def apart() -> Iterator[None]:
 
 @contextmanager
 def capture() -> Iterator[Outcome]:
-    """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along."""
+    """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along.
+
+    Inside another ``capture`` this one still starts empty and keeps its own errors and strategy; only the
+    lookup seconds are added to the outer outcome when the block ends.
+    """
+    outer = _outcome.get()
     outcome = Outcome()
     token = _outcome.set(outcome)
     try:
         yield outcome
     finally:
         _outcome.reset(token)
+        if outer is not None:
+            for strategy, seconds in outcome.lookup_s.items():
+                outer.lookup_s[strategy] = outer.lookup_s.get(strategy, 0.0) + seconds

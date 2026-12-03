@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -692,6 +693,20 @@ def test_a_dropdown_option_that_is_also_one_of_its_locators_is_not_pressed_throu
         elements.write("menu,css=#menu-toggle,text=Choice,css=#backup-toggle" + chr(10))
 
     assert run_project(project, use_printer=False) is True
+
+
+def test_jsonl_and_plain_output_show_how_long_a_step_looked(tmp_path, cli):
+    project = _project(tmp_path, ["Press Element,${sign_in}"])
+
+    jsonl = cli("execute", project, "--output", "jsonl")
+    assert jsonl.returncode == 0
+    events = [json.loads(line) for line in jsonl.stdout.splitlines() if line.startswith("{")]
+    keyword = next(e for e in events if e["entity_type"] == "keyword" and e["name"] == "Press Element" and e["status"] == "PASS")
+    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
+    assert json.loads(keyword["extra"]["lookup_times"])["Text"] >= 3.0
+
+    plain = cli("execute", project, "--output", "plain")
+    assert re.search(r'keyword "Press Element" \(\d+\.\ds\) lookup Text \d+\.\d{3}s', plain.stdout)
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
