@@ -57,6 +57,10 @@ _COLOURFUL_CHROMA = 15.0
 _MIN_COLOURFUL_SHARE = 0.02
 # A small accent (a coloured dot on a white icon) is checked on its own pixels when it has at least this many.
 _MIN_ACCENT_PIXELS = 16
+# The template's coloured pixels are also compared per hue (a blue body, a red status dot), so a changed
+# small part is not outvoted by unchanged large ones.
+_HUE_GROUPS = 8
+_GROUP_CORE = np.ones((3, 3), np.uint8)
 _MIN_NEUTRAL_SHARE = 0.05
 # Black shows no tint, so only neutral pixels at least this light (CIELAB L*) are used to estimate one.
 _MIN_NEUTRAL_LIGHTNESS = 15.0
@@ -202,8 +206,9 @@ def _coarse_scan(
 def _blank(gray: np.ndarray, boxes: tuple[tuple[int, int, int, int], ...]) -> np.ndarray:
     """``gray`` with each ``(x, y, w, h)`` box filled flat, so no template correlates there."""
     blanked = gray.copy()
+    background = int(np.median(gray))
     for x, y, w, h in boxes:
-        blanked[y : y + h, x : x + w] = int(np.median(gray))
+        blanked[y : y + h, x : x + w] = background
     return blanked
 
 
@@ -266,7 +271,28 @@ def _chroma_distance(template: np.ndarray, region: np.ndarray) -> float | None:
             not has_reference and raw_kept < _MIN_RAW_CHROMA_KEPT * template_chroma
         ):
             return float("inf")
-    return float(np.median(np.linalg.norm(expected_ab - seen_ab, axis=2)[colourful]))
+    distance = float(np.median(np.linalg.norm(expected_ab - seen_ab, axis=2)[colourful]))
+    return max(distance, _worst_hue_change(expected_ab, seen_ab, template_colourful))
+
+
+def _worst_hue_change(expected_ab: np.ndarray, seen_ab: np.ndarray, colourful: np.ndarray) -> float:
+    """The largest median hue change over the template's hue groups, so a small part that changed colour counts.
+
+    A hue change, not a fade: the chord between the two hues, scaled by the weaker chroma, so a faded or faint
+    colour counts for little and a status dot that turned counts in full.
+    """
+    expected_chroma = np.linalg.norm(expected_ab, axis=2)
+    hue = np.arctan2(expected_ab[:, :, 1], expected_ab[:, :, 0])
+    turn = np.arctan2(seen_ab[:, :, 1], seen_ab[:, :, 0]) - hue
+    change = 2 * np.minimum(expected_chroma, np.linalg.norm(seen_ab, axis=2)) * np.abs(np.sin(turn / 2))
+    groups = ((hue + np.pi) / (2 * np.pi) * _HUE_GROUPS).astype(int) % _HUE_GROUPS
+    worst = 0.0
+    for group in range(_HUE_GROUPS):
+        # Pixels where two colours blend, or that a one-pixel shift moves onto another colour, are left out.
+        core = cv2.erode((colourful & (groups == group)).astype(np.uint8), _GROUP_CORE) > 0
+        if core.sum() >= _MIN_ACCENT_PIXELS:
+            worst = max(worst, float(np.median(change[core])))
+    return worst
 
 
 def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:

@@ -184,6 +184,14 @@ def badge(bgr: tuple[int, int, int]) -> np.ndarray:
     return icon
 
 
+def status_icon(dot: tuple[int, int, int]) -> np.ndarray:
+    """A blue icon with a status dot: most of its colour is the body, so the dot is a small part of the colour."""
+    icon = np.full((96, 96, 3), 255, np.uint8)
+    cv2.rectangle(icon, (10, 30), (70, 86), BLUE, -1)
+    cv2.circle(icon, (80, 16), 8, dot, -1)
+    return icon
+
+
 BLUE_BUTTON_CENTRE = (390, 248)
 
 
@@ -206,6 +214,7 @@ class TestColour:
                 None, id="grey copy of a control with no neutral pixel",
             ),
             pytest.param(badge((0, 0, 230)), checkout_screen((badge((0, 160, 0)), 220, 300)), None, id="small status dot of another hue"),
+            pytest.param(status_icon((30, 30, 220)), checkout_screen((status_icon((40, 170, 40)), 220, 300)), None, id="status dot of another hue on a coloured icon"),
         ],
     )
     def test_match_requires_the_template_colour(self, template, screen, centre):
