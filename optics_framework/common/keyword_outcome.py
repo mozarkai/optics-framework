@@ -67,6 +67,16 @@ def acted(strategy: object) -> None:
 
 
 @contextmanager
+def apart() -> Iterator[None]:
+    """Inside, logged errors and lookups count for no keyword: for work on another thread that can outlive its step."""
+    token = _outcome.set(None)
+    try:
+        yield
+    finally:
+        _outcome.reset(token)
+
+
+@contextmanager
 def capture() -> Iterator[Outcome]:
     """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along."""
     outcome = Outcome()
