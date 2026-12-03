@@ -3,6 +3,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common import utils
 from optics_framework.engines.drivers import selenium_locator
+from optics_framework.engines.elementsources.playwright_page_source import RENDERED_BODY_TEXT_JS
 
 NOT_INITIALISED_MSG = "Selenium driver is not initialized for SeleniumFindElement."
 
@@ -47,7 +48,7 @@ class SeleniumFindElement(ElementSourceInterface):
         return str(page_source), str(timestamp)
 
     def get_rendered_page_text(self) -> str:
-        return self.driver.require_webdriver().execute_script("return document.body?.innerText ?? '';")
+        return self.driver.require_webdriver().execute_script(f"return ({RENDERED_BODY_TEXT_JS})();")
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None):
         msg = "Getting interactive elements is not yet supported using Selenium Find Element."

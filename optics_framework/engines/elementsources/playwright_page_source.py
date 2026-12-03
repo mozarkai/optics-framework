@@ -12,6 +12,17 @@ from optics_framework.common import utils
 from optics_framework.common.xpath_index import XPathIndex
 
 
+# innerText falls back to textContent when the body is not rendered.
+RENDERED_BODY_TEXT_JS = """() => {
+    const body = document.body;
+    if (!body || getComputedStyle(body).display === "none" ||
+        getComputedStyle(document.documentElement).display === "none") {
+        return "";
+    }
+    return body.innerText;
+}"""
+
+
 PLAYWRIGHT_NOT_INITIALISED_MSG = (
     "Playwright driver is not initialized for PlaywrightPageSource."
 )
@@ -1072,7 +1083,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
 
     def get_rendered_page_text(self) -> str:
         page = self._require_page()
-        return self.driver.run(page.evaluate("document.body?.innerText ?? ''"))
+        return self.driver.run(page.evaluate(RENDERED_BODY_TEXT_JS))
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """

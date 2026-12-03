@@ -8,6 +8,7 @@ from optics_framework.common import utils
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.engines.elementsources.playwright_page_source import (
     BOUNDS_JS,
+    RENDERED_BODY_TEXT_JS,
     SUGGEST_LOCATORS_JS,
     WebDomInspector,
 )
@@ -71,7 +72,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         return str(page_source), str(time_stamp)
 
     def get_rendered_page_text(self) -> str:
-        return self._require_webdriver().execute_script("return document.body?.innerText ?? '';")
+        return self._require_webdriver().execute_script(f"return ({RENDERED_BODY_TEXT_JS})();")
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """The page's elements as Optics screen elements; see ``PlaywrightPageSource.get_interactive_elements``."""

@@ -6,6 +6,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code, pl
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
+from optics_framework.engines.elementsources.playwright_page_source import RENDERED_BODY_TEXT_JS
 
 # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
 _RECT_SCRIPT = """els => {
@@ -61,7 +62,7 @@ class PlaywrightFindElement(ElementSourceInterface):
 
     def get_rendered_page_text(self) -> str:
         page = self._require_page()
-        return self.driver.run(page.evaluate("document.body?.innerText ?? ''"))
+        return self.driver.run(page.evaluate(RENDERED_BODY_TEXT_JS))
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
         """

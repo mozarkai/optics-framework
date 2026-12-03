@@ -219,6 +219,39 @@ def test_runner_reports_errors_on_the_final_screen(tmp_path, close_browser, nati
         assert not (output / "page_sources_log.html").exists()
 
 
+@pytest.mark.parametrize("hidden_root", ["body", "html", None])
+def test_final_screen_reuses_page_source_and_checks_rendered_body(tmp_path, monkeypatch, hidden_root):
+    from optics_framework.common.strategies import StrategyManager
+
+    capture = StrategyManager.capture_pagesource_from
+    captures = 0
+
+    def capture_once(manager):
+        nonlocal captures
+        captures += 1
+        if captures > 1:
+            raise RuntimeError("The final page source has already been read")
+        return capture(manager)
+
+    monkeypatch.setattr(StrategyManager, "capture_pagesource_from", capture_once)
+    style = f"<style>{hidden_root} {{ display: none }}</style>" if hidden_root else ""
+    page = tmp_path / "error.html"
+    page.write_text(f"<!doctype html>{style}<body><p>Session expired</p></body>", encoding="utf-8")
+    project = _project(tmp_path, [f"Launch App,{page.as_uri()}"])
+    (tmp_path / "test_data/error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nEXPIRED,Session expired,Expired session,high\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is bool(hidden_root)
+    assert captures == 1
+    output = tmp_path / "execution_output"
+    assert "Session expired" in (output / "page_sources_log.html").read_text(encoding="utf-8")
+    report = ElementTree.parse(output / "junit_output.xml")
+    failures = report.findall(".//testcase[@name='on-screen-error-detection']/failure")
+    assert [failure.get("code") for failure in failures] == ([] if hidden_root else ["EXPIRED"])
+
+
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 def test_unreadable_final_screen_reports_an_incomplete_check(tmp_path, monkeypatch, runner):
     from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
