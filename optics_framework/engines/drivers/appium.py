@@ -16,7 +16,9 @@ from appium.common.exceptions import NoSuchContextException
 from appium.webdriver.appium_connection import AppiumConnection
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.client_config import AppiumClientConfig
+from appium.webdriver.errorhandler import MobileErrorHandler
 from selenium.common import WebDriverException
+from selenium.webdriver.remote.errorhandler import ErrorHandler
 from selenium.common.exceptions import (
     InvalidSelectorException,
     InvalidSessionIdException,
@@ -224,6 +226,43 @@ class _QueryForwardingConnection(AppiumConnection):
         parts = urlsplit(url)
         query = "&".join(q for q in (parts.query, self._forwarded_query) if q)
         return super()._request(method, urlunsplit(parts._replace(query=query)), body=body)
+
+
+_JSON_WIRE_NO_SUCH_DRIVER = 6
+
+
+class _HttpStatusErrorHandler(MobileErrorHandler):
+    """Raises for every failed HTTP reply, as Selenium's Java client does, not only for one with a W3C ``error``.
+
+    ``MobileErrorHandler`` returns a failed reply with no W3C ``error`` as the command's result, so a page source, a
+    screenshot or a found element would be the error body and a tap would pass. BrowserStack's hub answers each
+    command on a session it dropped that way: HTTP 404 and a JSON Wire body. Selenium's handler reads its JSON Wire
+    status; one that names no particular error and says the session is gone becomes ``InvalidSessionIdException``."""
+
+    def check_response(self, response: dict[str, Any]) -> None:
+        super().check_response(response)
+        status = response.get("status")
+        # A failed reply carries its HTTP status; a 2xx reply is the parsed body, whose JSON Wire status is under 400.
+        if not isinstance(status, int) or status < 400:
+            return
+        try:
+            ErrorHandler.check_response(self, response)
+        except WebDriverException as error:
+            if type(error) is WebDriverException and _names_no_session(response):
+                raise InvalidSessionIdException(msg=error.msg, stacktrace=error.stacktrace) from error
+            raise
+        raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
+
+
+def _names_no_session(response: dict[str, Any]) -> bool:
+    """A JSON Wire reply is for the session it names, so one that names none, or says NoSuchDriver, has no session."""
+    try:
+        body = json.loads(response.get("value") or "")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(body, dict):
+        return False
+    return body.get("status") == _JSON_WIRE_NO_SUCH_DRIVER or ("sessionId" in body and not body["sessionId"])
 
 
 _MISSING_DRIVER = re.compile(r"Could not find a driver for automationName '([^']*)'")
@@ -519,6 +558,7 @@ class Appium(DriverInterface):
             )  # type: ignore
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
+            self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
             self.ui_helper = UIHelper(self)
@@ -877,6 +917,7 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
+            attached_driver.error_handler = _HttpStatusErrorHandler()
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver
@@ -1279,6 +1320,7 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
                 internal_logger.debug(f"Clicked on element: {element} at {timestamp}")
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.debug(e)
 
     @supported_on(*POINTER)
@@ -1366,6 +1408,7 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.debug(
                 f"Failed swipe from ({x_coor},{y_coor}) to ({end_x},{end_y}): {e}"
             )
@@ -1452,11 +1495,13 @@ class Appium(DriverInterface):
                 if event_name:
                     self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             except Exception as w3c_e:
+                raise_if_session_dead(w3c_e)
                 # Fallback: log and continue (keeps previous behavior of not raising)
                 internal_logger.debug(
                     f"W3C Action swipe failed from ({start_x}, {start_y}) to ({end_x}, {end_y}): {w3c_e}"
                 )
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.debug(
                 f"Failed to perform TouchAction swipe from ({start_x}, {start_y}) to ({end_x}, {end_y}): {e}"
             )
@@ -1491,6 +1536,7 @@ class Appium(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.debug(f"Failed to scroll {direction}: {e}")
 
     @_on_tv
