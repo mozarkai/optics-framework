@@ -934,7 +934,11 @@ async def _try_combos_named(
     ctx: _NamedParamsContext,
 ) -> Any:
     """Try the named-param combos in order; return the first success."""
+    element_pool = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists)).get("element", ())
+
     async def attempt(combo: tuple) -> Any:
+        if len(element_pool) > 1:
+            fallback.bind_alternatives("element", element_pool)
         args = _combo_to_positional_named(combo, ctx)
         return await engine.execute(_keyword_execution_params(session_id, keyword, args))
 
@@ -946,9 +950,20 @@ async def _try_combos_positional(
     session_id: str,
     keyword: str,
     normalized_param_lists: List[List[str]],
+    method: Callable[..., Any] | None = None,
 ) -> Any:
     """Try the positional combos in order; return the first success."""
+    first_param = (
+        next((p.name for p in inspect.signature(method).parameters.values() if p.name != "self"), None)
+        if method
+        else None
+    )
+    first_pool = next(iter(normalized_param_lists), ())
+    element_pool = first_pool if first_param == "element" and len(first_pool) > 1 else ()
+
     async def attempt(combo: tuple) -> Any:
+        if element_pool:
+            fallback.bind_alternatives("element", element_pool)
         return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
 
     return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
@@ -982,7 +997,7 @@ async def _execute_keyword_with_fallback(
             return await _try_combos_named(engine, session_id, keyword, ctx)
         params = []
     fallback.check_arity(method, len(params), keyword)
-    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params))
+    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), method)
 
 
 async def _setup_request_template_overrides(
