@@ -1273,10 +1273,14 @@ class PytestRunner(Runner):
     def _execute_keyword_dry_run(self, keyword, params, func_name, keyword_id, module_id):
         if not self.keyword_map.get(func_name):
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
+        failure = None
         try:
             validate_module_targets(keyword, params, self.modules, self.keyword_map)
         except OpticsError as error:
-            self._handle_keyword_fail(keyword, keyword_id, module_id, error)
+            failure = error
+        if failure is not None:
+            # Do not attach the unmasked validation error to pytest's failure.
+            self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,

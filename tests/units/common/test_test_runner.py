@@ -1,10 +1,13 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+from types import SimpleNamespace
+
 import pytest
 
 from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.runner.printers import NullResultPrinter
+from optics_framework.common.runner.test_runnner import PytestRunner
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, RecordingEvents, elements
 
@@ -55,6 +58,28 @@ class Locators:
 
 def cards(count):
     return elements(card=[f"//v{i}" for i in range(count)])
+
+
+def test_pytest_dry_run_reports_module_failure_without_exception_context(monkeypatch):
+    def execute_module(module_name):
+        pytest.fail("dry run must not execute a module")
+
+    reported = []
+
+    async def on_event(event):
+        reported.append((event.status, event.code))
+
+    session = FakeSession({"T": ["M"]}, {"M": [("Execute Module", ["Missing"])]})
+    session.config_handler = None
+    events = SimpleNamespace(subscribers={"record": SimpleNamespace(on_event=on_event)})
+    monkeypatch.setattr(PytestRunner, "instance", None)
+    runner = PytestRunner(session, {"execute_module": execute_module}, events)
+
+    with pytest.raises(pytest.fail.Exception, match="Missing") as failure:
+        runner._execute_keyword("Execute Module", ["Missing"], dry_run=True)
+
+    assert failure.value.__context__ is None
+    assert reported == [(FAIL, Code.E0601)]
 
 
 class TestRunAll:
