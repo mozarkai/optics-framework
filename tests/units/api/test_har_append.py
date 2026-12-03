@@ -1,0 +1,133 @@
+"""``_append_har_entry`` keeps every earlier entry when whitespace around the HAR's trailer has changed."""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+from optics_framework.api.flow_control import (
+    HAR_HEADER,
+    HAR_TRAILER,
+    FlowControl,
+    _append_har_entry,
+)
+from optics_framework.common.models import (
+    ApiCollection,
+    ApiData,
+    ApiDefinition,
+    ElementData,
+    RequestDefinition,
+)
+
+
+def _entries(path):
+    with open(path, "rb") as f:
+        return json.loads(f.read())["log"]["entries"]
+
+
+def _entry(n):
+    return json.dumps({"n": n}).encode("utf-8")
+
+
+def _har_with_two_entries(path):
+    _append_har_entry(str(path), _entry(1))
+    _append_har_entry(str(path), _entry(2))
+
+
+def test_each_call_adds_one_entry(tmp_path):
+    path = tmp_path / "api_details.har"
+    for n in range(1, 4):
+        _append_har_entry(str(path), _entry(n))
+    assert _entries(path) == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda raw: raw + b"\n", id="extra-final-newline"),
+        pytest.param(lambda raw: raw.replace(b"\n", b"\r\n"), id="crlf-line-endings"),
+        pytest.param(lambda raw: raw + b"   \t ", id="trailing-spaces"),
+        pytest.param(lambda raw: raw.rstrip(b"\n"), id="no-final-newline"),
+    ],
+)
+def test_a_changed_trailer_keeps_the_earlier_entries(tmp_path, edit):
+    path = tmp_path / "api_details.har"
+    _har_with_two_entries(path)
+    path.write_bytes(edit(path.read_bytes()))
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 1}, {"n": 2}, {"n": 3}]
+    assert path.read_bytes().endswith(HAR_TRAILER)
+
+
+def test_a_file_that_is_not_a_har_is_replaced(tmp_path):
+    path = tmp_path / "api_details.har"
+    path.write_bytes(b"x" * (len(HAR_HEADER) + 500))
+
+    _append_har_entry(str(path), _entry(1))
+
+    assert path.read_bytes() == HAR_HEADER + _entry(1) + HAR_TRAILER
+
+
+def test_a_file_cut_off_inside_an_entry_is_replaced_not_corrupted(tmp_path):
+    path = tmp_path / "api_details.har"
+    _har_with_two_entries(path)
+    kept = path.read_bytes().rsplit(b"\n]}}", 1)[0]
+    # a crash left half an entry that happens to end in the trailer's own characters
+    path.write_bytes(kept + b',\n{"a": {"b": {"c": [1]}}')
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 3}]
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802 - the name http.server looks up
+        body = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):  # keep the test output quiet
+        pass
+
+
+def test_invoke_api_keeps_every_call_when_the_har_is_touched_between_calls(tmp_path):
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        session = SimpleNamespace(
+            elements=ElementData(),
+            modules=SimpleNamespace(),
+            apis=ApiData(),
+            config_handler=SimpleNamespace(
+                config=SimpleNamespace(execution_output_path=str(tmp_path), project_path=None)
+            ),
+        )
+        session.apis.collections = {
+            "svc": ApiCollection(
+                name="svc",
+                base_url=f"http://127.0.0.1:{server.server_port}",
+                apis={
+                    "ping": ApiDefinition(name="ping", endpoint="/ping", request=RequestDefinition(method="GET"))
+                },
+            )
+        }
+        flow_control = FlowControl(session, {})
+        har = tmp_path / "api_details.har"
+
+        flow_control.invoke_api("svc.ping")
+        har.write_bytes(har.read_bytes() + b"\n")  # an editor saves the file with an extra newline
+        flow_control.invoke_api("svc.ping")
+        har.write_bytes(har.read_bytes().replace(b"\n", b"\r\n"))  # git autocrlf rewrites the line endings
+        flow_control.invoke_api("svc.ping")
+
+        assert len(_entries(har)) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
