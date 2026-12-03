@@ -551,6 +551,21 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+def test_is_element_waits_for_a_state_that_comes_after_a_press(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'late_state.html').as_uri()}",
+        "Press Element,css=#enable",
+        "Is Element,css=#code,enabled,5",
+        "Press Element,css=#disable",
+        "Is Element,css=#save,disabled,5",
+        "Press Element,css=#check",
+        "Is Element,css=#news,checked,5",
+        "Press Element,css=#uncheck",
+        "Is Element,css=#ads,unchecked,5",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.fixture
 def site_headers():
     """A local site and the identity headers every request to it carried."""
