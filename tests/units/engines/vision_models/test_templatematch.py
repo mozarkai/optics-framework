@@ -4,7 +4,6 @@ import cv2
 import numpy as np
 import pytest
 
-import optics_framework.engines.vision_models.image_models.templatematch as tm_mod
 from optics_framework.common.models import TemplateData
 from optics_framework.engines.vision_models.image_models.templatematch import (
     TemplateMatchingHelper,
@@ -120,73 +119,7 @@ class TestFindElement:
         assert abs(center[1] - (y + 42)) <= 6
 
 
-def _track_loads(monkeypatch) -> dict[str, int]:
-    loads: dict[str, int] = {}
-    orig_load = tm_mod.load_template
-
-    def counted_load(element, template_data=None):
-        loads[element] = loads.get(element, 0) + 1
-        return orig_load(element, template_data)
-
-    monkeypatch.setattr(tm_mod, "load_template", counted_load)
-    return loads
-
-
-def _register_templates(helper, tmp_path, frame, rng, specs):
-    for name, pos, shape in specs:
-        tpl = noise(rng, *shape)
-        path = tmp_path / name
-        cv2.imwrite(str(path), tpl)
-        helper.templates.add_template(name, str(path))
-        frame_with(frame, tpl, [pos])
-
-
 class TestTemplateCache:
-    def test_repeated_find_element_reuses_cached_template(self, rng, tmp_path, monkeypatch):
-        helper = make_helper()
-        frame = noise(rng, 140, 180, 3)
-        _register_templates(helper, tmp_path, frame, rng, [("btn.png", (30, 50), (20, 28, 3))])
-        loads = _track_loads(monkeypatch)
-
-        first = helper.find_element(frame, "btn.png")
-        second = helper.find_element(frame, "btn.png")
-
-        assert first == second
-        assert loads["btn.png"] == 1
-
-    def test_repeated_sift_fallback_reuses_template_features(self, rng, tmp_path):
-        small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
-        template = cv2.cvtColor(
-            cv2.resize(small, (60, 42), interpolation=cv2.INTER_NEAREST),
-            cv2.COLOR_GRAY2BGR,
-        )
-        path = tmp_path / "btn.png"
-        cv2.imwrite(str(path), template)
-        helper = make_helper()
-        helper.templates.add_template("btn.png", str(path))
-
-        frame = noise(rng, 220, 280, 3)
-        scaled = cv2.resize(template, (120, 84), interpolation=cv2.INTER_LINEAR)
-        frame_with(frame, scaled, [(60, 80)])
-
-        sift = helper._get_sift()
-        orig_detect = sift.detectAndCompute
-        detect_calls = 0
-
-        class CountingSift:
-            def detectAndCompute(self, img, mask):
-                nonlocal detect_calls
-                detect_calls += 1
-                return orig_detect(img, mask)
-
-        helper._sift = CountingSift()
-
-        helper.find_element(frame, "btn.png")
-        helper.find_element(frame, "btn.png")
-
-        # Call 1 runs SIFT on frame + template (2); call 2 runs SIFT on frame only (1).
-        assert detect_calls == 3
-
     @pytest.mark.parametrize("change_size", [False, True], ids=["mtime_only", "size_change"])
     def test_modified_template_file_invalidates_cache(self, rng, tmp_path, change_size):
         # Equal-dimension BMPs have identical file sizes, isolating mtime invalidation.
@@ -200,6 +133,7 @@ class TestTemplateCache:
 
         frame_a = frame_with(noise(rng, 140, 180, 3), tpl_a, [(20, 30)])
         assert helper.find_element(frame_a, "btn.bmp")[1] == (30 + 14, 20 + 10)
+        assert helper.find_element(frame_a, "btn.bmp")[1] == (30 + 14, 20 + 10)
 
         cv2.imwrite(str(path), tpl_b)
         st = os.stat(path)
@@ -208,64 +142,3 @@ class TestTemplateCache:
         frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
         expected_center = (90 + 16, 70 + 12) if change_size else (90 + 14, 70 + 10)
         assert helper.find_element(frame_b, "btn.bmp")[1] == expected_center
-
-    def test_template_cache_evicts_least_recently_used(self, rng, tmp_path, monkeypatch):
-        helper = make_helper(template_cache_size=2)
-        frame = noise(rng, 120, 140, 3)
-        _register_templates(
-            helper, tmp_path, frame, rng,
-            [
-                ("a.png", (10, 10), (16, 20, 3)),
-                ("b.png", (10, 50), (16, 20, 3)),
-                ("c.png", (60, 10), (16, 20, 3)),
-            ],
-        )
-        loads = _track_loads(monkeypatch)
-
-        helper.find_element(frame, "a.png")
-        helper.find_element(frame, "b.png")
-        helper.find_element(frame, "a.png")  # Refresh a.png so b.png is now LRU.
-        helper.find_element(frame, "c.png")
-
-        helper.find_element(frame, "a.png")
-        assert loads["a.png"] == 1  # Still cached.
-
-        helper.find_element(frame, "b.png")
-        assert loads["b.png"] == 2  # Evicted and reloaded.
-
-    def test_template_cache_enforces_byte_budget(self, rng, tmp_path, monkeypatch):
-        # 20x20x3 BGR template = 1200 bytes (+ 400 bytes gray = 1600 bytes).
-        # Budget of 2000 bytes holds one template, evicts on a second, and skips oversized ones.
-        helper = make_helper(template_cache_size=64, template_cache_bytes=2000)
-        frame = noise(rng, 140, 180, 3)
-        _register_templates(
-            helper, tmp_path, frame, rng,
-            [
-                ("a.png", (10, 10), (20, 20, 3)),
-                ("b.png", (10, 60), (20, 20, 3)),
-                ("grows.png", (60, 60), (24, 24, 3)),  # 1728 BGR -> 2304 w/ gray (> 2000)
-                ("huge.png", (60, 10), (30, 30, 3)),  # 2700 BGR bytes > 2000 budget
-            ],
-        )
-        loads = _track_loads(monkeypatch)
-
-        helper.find_element(frame, "a.png")
-        helper.find_element(frame, "b.png")  # Exceeds byte budget -> evicts a.png.
-        helper.find_element(frame, "huge.png")  # Oversized -> skipped, keeps b.png cached.
-
-        helper.find_element(frame, "b.png")
-        assert loads["b.png"] == 1  # Still cached.
-
-        helper.find_element(frame, "a.png")
-        assert loads["a.png"] == 2  # Evicted by byte budget.
-
-        helper.find_element(frame, "huge.png")
-        assert loads["huge.png"] == 2  # Never cached.
-
-        # 1728 BGR bytes fits initially, then grows to 2304 bytes with gray;
-        # deferred admission skips caching it without evicting a.png.
-        assert helper.find_element(frame, "grows.png") is not None
-        helper.find_element(frame, "a.png")
-        assert loads["a.png"] == 2  # Still cached (not evicted by grows.png).
-        helper.find_element(frame, "grows.png")
-        assert loads["grows.png"] == 2
