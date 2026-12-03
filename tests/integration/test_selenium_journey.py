@@ -218,3 +218,22 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_press_reaches_a_button_that_scrolling_left_under_a_fixed_bar(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'fixed_bar.html').as_uri()}",
+        "Press Element,css=#save",
+        "Assert Presence,Saved the draft,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_press_on_a_button_that_stays_covered_still_fails(tmp_path, server_url):
+    page = (FIXTURE / "fixed_bar.html").read_text(encoding="utf-8").replace("height: 80px", "top: 0")
+    covered = tmp_path / "covered.html"
+    covered.write_text(page, encoding="utf-8")
+    project = _project(tmp_path, server_url, [f"Launch Other App,{covered.as_uri()}", "Press Element,css=#save"])
+
+    assert run_project(project, use_printer=False) is False
+    assert "element click intercepted" in (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")

@@ -1,5 +1,5 @@
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
+from selenium.common.exceptions import ElementClickInterceptedException, InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
@@ -288,7 +288,7 @@ class SeleniumDriver(DriverInterface):
             timestamp = None
             for _ in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
-                element.click()
+                self._click(element)
             internal_logger.debug(
                 f"Pressed element {repeat} times with event: {event_name}")
             if event_name and timestamp is not None:
@@ -297,6 +297,17 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to press element: {e}")
             raise
 
+
+    @staticmethod
+    def _click(element) -> None:
+        try:
+            element.click()
+        except ElementClickInterceptedException:
+            # WebDriver scrolls an element only just into view, which can leave it under a bar fixed to that edge.
+            element.parent.execute_script(
+                "arguments[0].scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});", element,
+            )
+            element.click()
 
     # Placeholder implementations for remaining abstract methods
     def get_app_version(self) -> str:
