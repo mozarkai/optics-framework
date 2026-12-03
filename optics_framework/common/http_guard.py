@@ -2,9 +2,10 @@
 import hmac
 import ipaddress
 import os
+from contextlib import contextmanager
 from contextvars import ContextVar
 from fnmatch import fnmatchcase
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
@@ -132,6 +133,16 @@ def api_callers() -> dict[str, str]:
 def current_caller() -> Optional[str]:
     """The caller that ``OPTICS_API_TOKENS`` names for the request being served; None without named callers."""
     return _CALLER.get()
+
+
+@contextmanager
+def acting_as(caller: Optional[str]) -> Iterator[None]:
+    """Run in process work for ``caller``, as when a server ends a session that another caller's request found idle."""
+    reset = _CALLER.set(caller)
+    try:
+        yield
+    finally:
+        _CALLER.reset(reset)
 
 
 class TokenGuard:
