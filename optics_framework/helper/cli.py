@@ -4,6 +4,7 @@ import sys
 from typing import Literal, NoReturn, Optional
 
 from optics_framework.helper.abort import MissingExtraError, abort_with_panel, reinstall_guidance
+from optics_framework.helper.console import install_replacing_stdout
 
 
 def _abort_on_import_error(exc: ImportError) -> NoReturn:
@@ -601,6 +602,7 @@ def main():
     This function sets up the argument parser, registers all commands, parses the
     command-line arguments, and dispatches the appropriate command function.
     """
+    install_replacing_stdout()
     parser = argparse.ArgumentParser(prog="optics", description="Optics Framework CLI")
 
     # Handle the --version argument directly on the main parser

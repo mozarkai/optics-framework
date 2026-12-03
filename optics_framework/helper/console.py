@@ -19,6 +19,24 @@ class _StdoutReplacingUnencodable:
         return sys.stdout.fileno()
 def safe_console() -> Console:
     return Console(file=_StdoutReplacingUnencodable())  # type: ignore[arg-type]
+
+def install_replacing_stdout() -> None:
+    """Make plain ``print()`` (and every rich Console) survive a non-UTF-8 stdout.
+
+    Switches ``sys.stdout`` to replace unencodable characters with ``?``
+    instead of raising ``UnicodeEncodeError``. Safe to call more than once,
+    and a no-op when stdout has no ``reconfigure``.
+    """
+    stream = sys.stdout
+    if stream is None:
+        return
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is None:
+        return
+    try:
+        reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        return
 def can_encode(console: Console, text: str) -> bool:
     try:
         text.encode(console.encoding)
