@@ -119,8 +119,11 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         }
         keys = list(fallback_lists.keys())
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
+        element_pool = fallback_lists.get("element")
 
         def attempt(combo: tuple[str, ...]) -> Any:
+            if element_pool and len(element_pool) > 1:
+                fallback.bind_alternatives("element", element_pool)
             return func(self, **{**call_args, **dict(zip(keys, combo)), **non_fallback})
 
         return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
