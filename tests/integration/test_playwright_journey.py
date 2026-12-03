@@ -216,8 +216,8 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
 
 @pytest.mark.parametrize("page, fill, locator, shown, other", [
     ("fields.html", "Enter Text,Mobile Number,9876543210", 'css=input[type="tel"]', "9876543210", "1234567890"),
-    # A select shows its option's label; the option's value is never on the screen.
-    ("state.html", "Select Dropdown Option,css=#size,Large", "css=#size", "Large", "L"),
+    # A select shows the chosen option's label, which a label attribute overrides, and never its value.
+    ("state.html", "Select Dropdown Option,css=#size,Extra large", "css=#size", "Extra large", "XL"),
 ])
 def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path, page, fill, locator, shown, other):
     steps = [f"Launch App,{(FIXTURE / page).as_uri()}", fill]
@@ -450,7 +450,7 @@ async def test_mcp_selects_only_options_of_the_native_list():
         session_id = await _core_session(client, "state.html", element_timeout_ms=700)
         try:
             chosen = await client.call_tool(
-                "run_keyword", {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Large"}},
+                "run_keyword", {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Extra large"}},
             )
             missing = await client.call_tool(
                 "run_keyword",
@@ -461,10 +461,10 @@ async def test_mcp_selects_only_options_of_the_native_list():
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
-    assert '= "Large"' in chosen.content[0].text
+    assert '= "Extra large"' in chosen.content[0].text
     assert missing.is_error
     assert "E0201" in missing.content[0].text
-    assert '= "Large"' in seen.content[0].text
+    assert '= "Extra large"' in seen.content[0].text
     assert 'button "Size guide"' in seen.content[0].text
 
 

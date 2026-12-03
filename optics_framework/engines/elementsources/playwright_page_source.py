@@ -70,7 +70,7 @@ BOUNDS_JS = r"""
         if (aria === 'true' || aria === 'false') return {checked: aria === 'true'};
         if (el.tagName === 'SELECT') {
             const option = el.selectedOptions[0];
-            return option ? {value: option.text.trim().slice(0, 80)} : {};
+            return option ? {value: option.label.trim().slice(0, 80)} : {};
         }
         if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' || !el.value) return {};
         return type === 'password' ? {filled: true} : {value: String(el.value).slice(0, 2000)};
