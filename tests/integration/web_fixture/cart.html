@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Cart</title></head>
+<body>
+  <nav style="display: none">
+    <a href="#">Checkout</a>
+    <button>Remove</button>
+    <span class="total">$0.00</span>
+    <a href="#">Saved carts</a>
+  </nav>
+  <h1>Cart</h1>
+  <ul>
+    <li>Tea <button onclick="show('Removed Tea')">Remove</button></li>
+    <li>Cake <button onclick="show('Removed Cake')">Remove</button></li>
+  </ul>
+  <p>Total <span class="total">$25.00</span></p>
+  <button onclick="show('Checking out')">Checkout</button>
+  <p id="status"></p>
+  <script>
+    function show(text) {
+      document.getElementById("status").textContent = text;
+    }
+  </script>
+</body>
+</html>
