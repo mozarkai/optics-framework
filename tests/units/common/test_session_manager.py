@@ -1649,8 +1649,8 @@ def test_greptile_p1_step_secrets_disabled_driver_index_state_rollback_and_busy_
         Config(
             driver_sources=[
                 {"selenium": {"enabled": False}},
-                {"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}},
-                {"appium": {"enabled": True, "url": "http://127.0.0.1:4724"}},
+                {"appium": {"enabled": True, "url": "http://appium-a.test:4723"}},
+                {"appium": {"enabled": True, "url": "http://appium-b.test:4724"}},
             ],
             execution_output_path=str(tmp_path / "out-dis"),
         ),
