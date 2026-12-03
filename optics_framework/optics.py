@@ -894,15 +894,29 @@ class Optics:
         element: fallback_str,
         duration: fallback_str = "1000",
         index: fallback_str = "0",
+        aoi_x: Optional[fallback_str] = None,
+        aoi_y: Optional[fallback_str] = None,
+        aoi_width: Optional[fallback_str] = None,
+        aoi_height: Optional[fallback_str] = None,
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press and hold an element for ``duration`` milliseconds."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
+
+        def _parse_aoi_value(val: Optional[str], default: str) -> str:
+            if val is not None and str(val).strip() not in ('', 'None', 'none'):
+                return str(val)
+            return default
+
         self.action_keyword.long_press_element(
             element=cast(str, element),
             duration=cast(str, duration),
             index=cast(str, index),
+            aoi_x=_parse_aoi_value(aoi_x, "0"),
+            aoi_y=_parse_aoi_value(aoi_y, "0"),
+            aoi_width=_parse_aoi_value(aoi_width, "100"),
+            aoi_height=_parse_aoi_value(aoi_height, "100"),
             event_name=cast(Optional[str], event_name),
         )
 
@@ -913,15 +927,31 @@ class Optics:
         element: fallback_str,
         direction: fallback_str = "out",
         percent: fallback_str = "50",
+        index: fallback_str = "0",
+        aoi_x: Optional[fallback_str] = None,
+        aoi_y: Optional[fallback_str] = None,
+        aoi_width: Optional[fallback_str] = None,
+        aoi_height: Optional[fallback_str] = None,
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Pinch an element in or out, to zoom."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
+
+        def _parse_aoi_value(val: Optional[str], default: str) -> str:
+            if val is not None and str(val).strip() not in ('', 'None', 'none'):
+                return str(val)
+            return default
+
         self.action_keyword.pinch_element(
             element=cast(str, element),
             direction=cast(str, direction),
             percent=cast(str, percent),
+            index=cast(str, index),
+            aoi_x=_parse_aoi_value(aoi_x, "0"),
+            aoi_y=_parse_aoi_value(aoi_y, "0"),
+            aoi_width=_parse_aoi_value(aoi_width, "100"),
+            aoi_height=_parse_aoi_value(aoi_height, "100"),
             event_name=cast(Optional[str], event_name),
         )
 

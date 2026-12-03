@@ -1456,10 +1456,18 @@ class Appium(DriverInterface):
         event_name: Optional[str] = None
     ) -> None:
         area = self.app_area()
-        side = min(area["width"], area["height"])
-        left = min(max(area["x"], int(x_coor) - side // 2), area["x"] + area["width"] - side)
-        top = min(max(area["y"], int(y_coor) - side // 2), area["y"] + area["height"] - side)
-        rect = {"x": left, "y": top, "width": side, "height": side}
+        # The square stays centred on the requested point: near an edge it
+        # shrinks instead of sliding elsewhere, so the pinch hits its target.
+        half = min(
+            min(area["width"], area["height"]) // 2,
+            int(x_coor) - area["x"],
+            area["x"] + area["width"] - int(x_coor),
+            int(y_coor) - area["y"],
+            area["y"] + area["height"] - int(y_coor),
+        )
+        if half <= 0:
+            raise OpticsError(Code.E0403, message=f"Pinch centre ({x_coor}, {y_coor}) is outside the app area.")
+        rect = {"x": int(x_coor) - half, "y": int(y_coor) - half, "width": 2 * half, "height": 2 * half}
         self._pinch_by_touch(direction, int(percent), event_name, rect=rect)
 
     @supported_on(*MOBILE)
@@ -1507,8 +1515,11 @@ class Appium(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
+        except OpticsError:
+            raise
         except Exception as e:
-            internal_logger.debug(f"Failed pinch ({direction}, {percent}%): {e}")
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, message=f"Failed pinch ({direction}, {percent}%): {e}") from e
 
     def _pinch_ios(self, driver: WebDriver, rect: dict, direction: str, percent: int) -> None:
         cx, cy = rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2

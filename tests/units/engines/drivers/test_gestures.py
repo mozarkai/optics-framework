@@ -54,11 +54,20 @@ def test_selenium_offers_a_mouse_drag_and_a_hold_but_no_pinch(capability, offere
 
 
 @pytest.mark.parametrize("capability", GESTURES)
-def test_a_bluetooth_keyboard_and_mouse_defines_no_gesture(capability):
+def test_a_bluetooth_keyboard_and_mouse_refuses_every_gesture(capability):
     # A BLE driver is a keyboard and pointer with no touch screen; it cannot
-    # be built here without a dongle, so the check is structural: none of the
-    # gesture methods is defined on it, so the interface's E0105 default stands.
-    assert capability not in BLEDriver.__dict__
+    # be built here without a dongle, so the refusal is checked as behaviour:
+    # calling the gesture is refused with E0105, whatever the driver defines.
+    driver = object.__new__(BLEDriver)
+    call = {
+        "long_press": lambda: driver.long_press((10, 10), 1000),
+        "drag": lambda: driver.drag((10, 10), (50, 50), 1000),
+        "pinch": lambda: driver.pinch(10, 10, "out", 50),
+        "pinch_element": lambda: driver.pinch_element("Photo", "out", 50),
+    }[capability]
+    with pytest.raises(OpticsError) as failure:
+        call()
+    assert failure.value.code == Code.E0105
 
 
 # ---------------------------------------------------------------------------
@@ -194,12 +203,88 @@ def test_a_point_the_element_does_not_cover_is_refused():
     assert driver.page.mouse.log == []
 
 
+def test_a_long_press_on_an_element_an_overlay_covers_is_refused():
+    driver = _playwright(boxes={"Menu": FakeLocator({"x": 10, "y": 20, "width": 20, "height": 20}, hit=False)})
+    with pytest.raises(OpticsError) as failure:
+        driver.long_press("Menu", 1000)
+    assert failure.value.code == Code.E0401
+    assert driver.page.mouse.log == []
+
+
+def test_a_drag_may_still_drop_on_an_element_an_overlay_covers():
+    boxes = {
+        "Milk": FakeLocator({"x": 10, "y": 20, "width": 20, "height": 20}),
+        "Bread": FakeLocator({"x": 70, "y": 80, "width": 20, "height": 20}, hit=False),
+    }
+    driver = _playwright(boxes=boxes)
+    driver.drag("Milk", "Bread", 500)
+    moves = [entry for entry in driver.page.mouse.log if entry[0] == "move"]
+    assert (moves[0][1], moves[0][2]) == (20, 30)
+    assert (moves[-1][1], moves[-1][2]) == (80, 90)
+
+
+class FakeActionChains:
+    last = None
+
+    def __init__(self, driver):
+        self.calls = []
+        FakeActionChains.last = self
+
+    def click_and_hold(self, element=None):
+        self.calls.append(("click_and_hold", element))
+        return self
+
+    def move_by_offset(self, x, y):
+        self.calls.append(("move_by_offset", x, y))
+        return self
+
+    def pause(self, seconds):
+        self.calls.append(("pause", seconds))
+        return self
+
+    def release(self):
+        self.calls.append(("release",))
+        return self
+
+    def perform(self):
+        self.calls.append(("perform",))
+        return self
+
+
+def test_a_selenium_drag_holds_and_moves_in_steps_over_the_duration(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.ActionChains", FakeActionChains)
+    driver = object.__new__(SeleniumDriver)
+    driver.driver = object()
+    source = SimpleNamespace(rect={"x": 10, "y": 20, "width": 20, "height": 20})
+    target = SimpleNamespace(rect={"x": 70, "y": 80, "width": 20, "height": 20})
+    driver.drag(source, target, 500)
+    calls = FakeActionChains.last.calls
+    assert calls[0] == ("click_and_hold", source)
+    assert calls[-2:] == [("release",), ("perform",)]
+    moves = [call for call in calls if call[0] == "move_by_offset"]
+    pauses = [call for call in calls if call[0] == "pause"]
+    assert len(moves) == 25
+    assert all(move == ("move_by_offset", 2.4, 2.4) for move in moves)
+    assert len(pauses) == 25
+    assert all(pause == ("pause", 0.02) for pause in pauses)
+
+
+def test_a_selenium_drag_from_a_point_is_refused():
+    driver = object.__new__(SeleniumDriver)
+    driver.driver = object()
+    with pytest.raises(OpticsError) as failure:
+        driver.drag((10, 20), (80, 90), 500)
+    assert failure.value.code == Code.E0105
+
+
 def test_a_pinch_out_opens_two_fingers_from_the_centre():
     driver = _playwright()
     driver.pinch(110, 110, "out", 50)
     sent = driver.page.context.session.sent
     assert sent[0][1]["touchPoints"] == [{"x": 110, "y": 110, "id": 0}, {"x": 110, "y": 110, "id": 1}]
-    assert sent[-2][1]["touchPoints"] == [{"x": -250, "y": 110, "id": 0}, {"x": 470, "y": 110, "id": 1}]
+    assert sent[-2][1]["touchPoints"] == [{"x": -70, "y": 110, "id": 0}, {"x": 290, "y": 110, "id": 1}]
     assert sent[-1] == ("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
     assert driver.page.context.session.detached == [True]
 
@@ -208,7 +293,7 @@ def test_a_pinch_element_finds_the_element_then_pinches_it():
     driver = _playwright()
     driver.pinch_element("Map", "in", 50)
     sent = driver.page.context.session.sent
-    assert sent[0][1]["touchPoints"] == [{"x": -250, "y": 110, "id": 0}, {"x": 470, "y": 110, "id": 1}]
+    assert sent[0][1]["touchPoints"] == [{"x": 105, "y": 110, "id": 0}, {"x": 115, "y": 110, "id": 1}]
     assert sent[-2][1]["touchPoints"] == [{"x": 110, "y": 110, "id": 0}, {"x": 110, "y": 110, "id": 1}]
     assert driver.page.context.session.detached == [True]
 

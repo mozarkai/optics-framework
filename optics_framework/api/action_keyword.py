@@ -1345,17 +1345,25 @@ class ActionKeyword:
         def found_by(located: Any) -> Tuple[Any, Any]:
             """The target and, for an element handle, the one driver that found it: only that driver can use it."""
             drivers = self.driver.instances
-            return located, None if isinstance(located, tuple) or len(drivers) != 1 else drivers[0]
+            return located, drivers[0] if len(drivers) == 1 else None
 
         def act(located: Any) -> None:
+            # The drop was located before the source, and locating the source
+            # may have scrolled the page: measure the drop again against the
+            # page as it is now. The re-locate runs inside the source's
+            # routing, so its driver is not trusted; the guard still uses the
+            # driver the first locate found.
+            fresh_drop, _ = self._locate_and_act(
+                target_element, "drag_element", found_by, index=target_index, allow_covered=True
+            )
             if drop_driver is not None and not any(d is drop_driver for d in self.driver.instances):
                 raise OpticsError(Code.E0401, message=f"{element_label(target_element)} was found by another driver than {element_label(element)}")
             with self.driver.routed_to(drop_driver):
-                self.driver.drag(located, drop, move_ms, event_name=event_name)
+                self.driver.drag(located, fresh_drop, move_ms, event_name=event_name)
 
         with self._without_self_heal():
             # The element being dragged may sit over the drop place, so the target is found even when covered.
-            drop, drop_driver = self._locate_and_act(target_element, "drag_element", found_by, index=target_index, allow_covered=True)
+            _, drop_driver = self._locate_and_act(target_element, "drag_element", found_by, index=target_index, allow_covered=True)
             self._locate_and_act(element, "drag_element", act, (target_element, duration), index=index)
 
     def pinch_element(self, element: str, direction: str = "out", percent: str = "50", index: str = "0",

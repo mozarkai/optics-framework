@@ -45,6 +45,27 @@ def test_android_pinch_at_a_point_gestures_over_a_square_around_it(monkeypatch):
         "percent": 0.5, "left": 0, "top": 500, "width": 1000, "height": 1000})]
 
 
+def test_android_pinch_near_an_edge_stays_centred_on_the_point(monkeypatch):
+    server = AppiumServer()
+    started_driver(monkeypatch, server, ANDROID).pinch(100, 1000, "out", 50)
+    assert server.commands(*PINCHES) == [("mobile: pinchOpenGesture", {
+        "percent": 0.5, "left": 0, "top": 900, "width": 200, "height": 200})]
+
+
+def test_ios_pinch_near_an_edge_stays_centred_on_the_point(monkeypatch):
+    server = AppiumServer()
+    started_driver(monkeypatch, server, IOS).pinch(100, 1000, "out", 50)
+    assert _finger_moves(server) == {"finger1": [(90, 1000), (50, 1000)], "finger2": [(110, 1000), (150, 1000)]}
+
+
+def test_a_failed_android_pinch_is_reported_instead_of_passing_silently(monkeypatch):
+    server = AppiumServer(answers={"mobile: pinchOpenGesture": RuntimeError("gesture rejected")})
+    driver = started_driver(monkeypatch, server, ANDROID)
+    with pytest.raises(OpticsError) as failure:
+        driver.pinch(500, 1000, "out", 50)
+    assert failure.value.code == Code.E0401
+
+
 def test_ios_pinch_out_on_an_element_spreads_two_fingers_from_its_centre(monkeypatch):
     server = AppiumServer(page=PHOTO)
     started_driver(monkeypatch, server, IOS).pinch_element(_photo(server), "out", 50)

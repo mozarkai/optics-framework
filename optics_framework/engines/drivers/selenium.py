@@ -15,6 +15,14 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError
 
 
+_DRAG_STEP_MS = 20
+
+
+def _element_centre(element) -> tuple[float, float]:
+    rect = element.rect
+    return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+
+
 class SeleniumDriver(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "selenium"
@@ -422,7 +430,18 @@ class SeleniumDriver(DriverInterface):
         try:
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            ActionChains(self.driver).drag_and_drop(source, target).perform()
+            # drag_and_drop jumps straight to the target, so a page that
+            # reorders on pointer moves never sees the path: hold the source
+            # and move to the target in steps over the duration instead.
+            start = _element_centre(source)
+            end = _element_centre(target)
+            steps = max(1, int(duration_ms) // _DRAG_STEP_MS)
+            chain = ActionChains(self.driver)
+            chain.click_and_hold(source)
+            for _ in range(steps):
+                chain.move_by_offset((end[0] - start[0]) / steps, (end[1] - start[1]) / steps)
+                chain.pause(int(duration_ms) / 1000 / steps)
+            chain.release().perform()
             internal_logger.debug(f"Dragged element onto target with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to drag element: {e}")
@@ -434,7 +453,6 @@ class SeleniumDriver(DriverInterface):
         try:
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            # A click-and-hold is a long press; the pause keeps it held.
             ActionChains(self.driver).click_and_hold(target).pause(int(duration_ms) / 1000).release().perform()
             internal_logger.debug(f"Long-pressed element with event: {event_name}")
         except Exception as e:

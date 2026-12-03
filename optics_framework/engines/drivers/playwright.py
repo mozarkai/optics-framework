@@ -1041,7 +1041,7 @@ class Playwright(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     async def _drag_async(self, source: Any, target: Any, duration_ms: int) -> None:
-        (x0, y0), (x1, y1) = await self._centres(source, target)
+        (x0, y0), (x1, y1) = await self._centres(source, target, covered_ok=(1,))
         page = self.page
         await page.mouse.move(x0, y0)
         await page.mouse.down()
@@ -1054,9 +1054,11 @@ class Playwright(DriverInterface):
         finally:
             await page.mouse.up()
 
-    async def _centres(self, *targets: Any) -> list[tuple[float, float]]:
+    async def _centres(self, *targets: Any, covered_ok: tuple[int, ...] = ()) -> list[tuple[float, float]]:
         """The centre of each target in viewport pixels. Elements are scrolled into view, the last first, before any
-        is measured; with a point among the targets nothing scrolls, since the point is where the screen showed it."""
+        is measured; with a point among the targets nothing scrolls, since the point is where the screen showed it.
+        Each element target is hit-tested at its centre, so a gesture never presses through covering content; a
+        ``covered_ok`` target only needs to be on screen, and a point has nothing to hit-test."""
         timeout_ms = self.element_timeout_s() * 1000
         locators = [None if isinstance(t, tuple) else self._as_locator(t) for t in targets]
         has_point = None in locators
@@ -1065,7 +1067,7 @@ class Playwright(DriverInterface):
                 await locator.scroll_into_view_if_needed(timeout=timeout_ms)
         viewport = await self._viewport()
         centres = []
-        for target, locator in zip(targets, locators):
+        for index, (target, locator) in enumerate(zip(targets, locators)):
             if locator is None:
                 centres.append((float(target[0]), float(target[1])))
                 continue
@@ -1073,13 +1075,17 @@ class Playwright(DriverInterface):
             if box is None:
                 raise OpticsError(Code.E0401, message="The element has no box on the page to press.")
             x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-            # Unscrolled, a box inside the window can still be clipped by a scrolling parent, so ask what the point hits.
-            reachable = await locator.evaluate(_HIT_AT_JS, [x, y]) if has_point else (
-                0 <= x < viewport["width"] and 0 <= y < viewport["height"])
-            if not reachable:
+            if not await self._centre_reachable(locator, x, y, viewport, index not in covered_ok):
                 raise OpticsError(Code.E0401, message="The element is not shown at its centre, so the gesture cannot reach it.")
             centres.append((x, y))
         return centres
+
+    async def _centre_reachable(self, locator, x: float, y: float, viewport: dict, hit_test: bool) -> bool:
+        # Unscrolled, a box inside the window can still be clipped by a scrolling parent, so ask what the point hits.
+        # A target that may stay covered only needs to be on screen.
+        if hit_test:
+            return await locator.evaluate(_HIT_AT_JS, [x, y])
+        return 0 <= x < viewport["width"] and 0 <= y < viewport["height"]
 
     def _refuse_touch_gesture(self, capability: str) -> None:
         # Playwright's touchscreen only taps, and mobile WebKit ignores mouse presses.
@@ -1103,24 +1109,20 @@ class Playwright(DriverInterface):
             "touchPoints": [{"x": x, "y": y, "id": i} for i, (x, y) in enumerate(points)],
         })
 
-    async def _element_centre_async(self, element) -> tuple[float, float]:
-        locator = self._as_locator(element)
-        box = await locator.bounding_box(timeout=self.element_timeout_s() * 1000)
-        if box is None:
-            raise OpticsError(Code.E0201, message="Element has no visible box to drag from.")
-        return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-
-    async def _pinch_async(self, centre: tuple[float, float], direction: str, percent: int, duration_ms: int) -> None:
+    async def _pinch_async(self, centre: tuple[float, float], direction: str, percent: int, duration_ms: int,
+                           side: float | None = None) -> None:
         if str(direction).lower() not in ("in", "out"):
             raise OpticsError(Code.E0403, message=f"'direction' must be 'in' or 'out', got '{direction}'")
         # Two fingers, one CDP touch event each step, so they move together.
-        # ``percent`` is the pinch size as a percentage of the viewport's
-        # smaller side: "out" starts close and opens up (zoom in), "in"
-        # starts wide and closes onto the centre (zoom out).
-        viewport = await self._viewport()
-        side = min(viewport["width"], viewport["height"])
+        # ``percent`` is the pinch size as a percentage of the smaller side of
+        # the element, or of the viewport when pinching coordinates: "out"
+        # starts close and opens up (zoom in), "in" starts wide and closes
+        # onto the centre (zoom out). Each finger moves by half the span.
+        if side is None:
+            viewport = await self._viewport()
+            side = min(viewport["width"], viewport["height"])
         span = side * int(percent) / 100
-        start_gap, end_gap = (span, 0) if direction == "in" else (0, span)
+        start_gap, end_gap = (span / 2, 0) if direction == "in" else (0, span / 2)
         session = await self._cdp_session_async()
         try:
             x, y = centre
@@ -1148,9 +1150,15 @@ class Playwright(DriverInterface):
         )
 
     async def _pinch_async_wrapper(self, centre, direction, percent, event_name, element=None) -> None:
+        side = None
         if centre is None:
-            centre = await self._element_centre_async(element)
-        await self._pinch_async(centre, direction, percent, 500)
+            locator = self._as_locator(element)
+            box = await locator.bounding_box(timeout=self.element_timeout_s() * 1000)
+            if box is None:
+                raise OpticsError(Code.E0201, message="Element has no visible box to pinch.")
+            centre = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            side = min(box["width"], box["height"])
+        await self._pinch_async(centre, direction, percent, 500, side=side)
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
 
