@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Late state</title></head>
+<body>
+  <input id="code" aria-label="Code" disabled>
+  <button id="enable" onclick="later('code', field => field.disabled = false)">Enable</button>
+  <button id="save">Save</button>
+  <button id="disable" onclick="later('save', button => button.disabled = true)">Disable</button>
+  <input id="news" type="checkbox" aria-label="News">
+  <button id="check" onclick="later('news', box => box.checked = true)">Check</button>
+  <input id="ads" type="checkbox" aria-label="Ads" checked>
+  <button id="uncheck" onclick="later('ads', box => box.checked = false)">Uncheck</button>
+  <script>
+    function later(id, change) {
+      setTimeout(() => change(document.getElementById(id)), 1000);
+    }
+  </script>
+</body>
+</html>
