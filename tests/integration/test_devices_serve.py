@@ -16,6 +16,7 @@ from selenium.common.exceptions import WebDriverException
 from optics_framework.common import expose_api
 from optics_framework.common.eventSDK import EventSDK
 from tests.integration.test_devices_sdk import KEEP_ALIVE, PHONES, RATE_US, RIDE, RIDERS, STORE, _until
+from tests.integration.test_workspace_stream import first_frame, serving
 from tests.units.popup_helpers import rule_dict
 
 pytestmark = pytest.mark.black_box
@@ -62,13 +63,10 @@ def _stream(client, session_id):
 
 
 def _workspace(client, session_id):
-    """The first event of the session's workspace stream, which ends when the session is stopped."""
-    reader, replies = _stream(client, session_id)
-    _until(lambda: session_id in expose_api.workspace_hashes)
-    stopped = client.delete(f"/v1/sessions/{session_id}/stop").status_code
-    reader.join(timeout=30)
-    event = next(line for line in replies[0].text.splitlines() if line.startswith("data:"))
-    return stopped, json.loads(event.removeprefix("data:"))
+    """The first screen of the session's workspace stream, read over HTTP, and the status of stopping the session."""
+    with serving(expose_api.app) as url:
+        screen = first_frame(url, session_id)
+    return client.delete(f"/v1/sessions/{session_id}/stop").status_code, screen
 
 
 def _start(client, body):
