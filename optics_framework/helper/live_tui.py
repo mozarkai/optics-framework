@@ -1099,16 +1099,14 @@ class LiveTUI:
             loop = asyncio.get_running_loop()
             baseline = await _poll_devices(loop)
             self._known_devices = baseline or []
+            if baseline is None and self.controller.active_target_label:
+                self._known_devices.append(self.controller.active_target_label)
             while True:
                 await asyncio.sleep(3)
                 devices = await _poll_devices(loop)
                 if devices is None:
                     continue
-                if baseline is None:
-                    self._known_devices = devices
-                    baseline = devices
-                else:
-                    self._handle_connected_devices(devices, app)
+                self._handle_connected_devices(devices, app)
 
         app.create_background_task(_monitor())
 
