@@ -52,7 +52,12 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import (
+    bind_params,
+    split_params_by_signature,
+    step_arguments,
+    step_candidates,
+)
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, utils
@@ -64,6 +69,147 @@ from optics_framework.common.error_detection import (
     extract_visible_text,
     detect_errors_in_text,
 )
+
+
+_MODULE_TARGET_PARAMS = {"execute_module": "module_name", "run_loop": "target"}
+
+
+def _validate_module_references(
+    keyword: str,
+    params: List[str],
+    parent_module: str,
+    modules: Any,
+    keyword_map: Dict[str, Callable[..., Any]],
+    elements: ElementData,
+    runtime_placeholders: set[str],
+) -> set[str]:
+    """Validate statically known Execute Module and Run Loop targets without invoking keywords."""
+    module_definitions = getattr(modules, "modules", None)
+    if not isinstance(module_definitions, dict):
+        return set()
+
+    def run_loop_variables(step_name: str, step_params: List[str]) -> set[str]:
+        if "_".join(step_name.split()).lower() != "run_loop":
+            return set()
+        method = keyword_map.get("run_loop")
+        if method is None:
+            return set()
+        params, _ = utils.split_store_as(step_params)
+        positional, named = split_params_by_signature(method, params)
+        target_param = _MODULE_TARGET_PARAMS["run_loop"]
+        loop_args = positional if target_param in named else positional[1:]
+        if len(loop_args) <= 1 or len(loop_args) % 2:
+            return set()
+        return {
+            utils.whole_var_name(str(variable)) or str(variable).strip()
+            for variable in loop_args[::2]
+            if str(variable).strip()
+        }
+
+    def step_outputs(step_name: str, step_params: List[str]) -> set[str]:
+        params, store_as = utils.split_store_as(step_params)
+        outputs = {store_as} if store_as else set()
+        method = keyword_map.get("_".join(step_name.split()).lower())
+        if method is not None and getattr(method, "_defines_variable", False) and params:
+            name = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
+            if name:
+                outputs.add(name)
+        outputs.update(run_loop_variables(step_name, step_params))
+        return outputs
+
+    def inspect_step(
+        step_name: str,
+        step_params: List[str],
+        path: tuple[str, ...],
+        active: set[str],
+        runtime_names: set[str],
+    ) -> set[str]:
+        func_name = "_".join(step_name.split()).lower()
+        target_param = _MODULE_TARGET_PARAMS.get(func_name)
+        method = keyword_map.get(func_name)
+        if target_param is None or method is None:
+            return set()
+
+        step_params, _ = utils.split_store_as(step_params)
+        positional_source, named_source = split_params_by_signature(method, step_params)
+        target_source = named_source.get(target_param)
+        if target_source is None and positional_source:
+            target_source = positional_source[0]
+        bind_params(step_name, method, positional_source, named_source)
+        loop_variables = run_loop_variables(step_name, step_params)
+        nested_runtime_names = runtime_names | loop_variables
+        if target_source is not None and any(
+            not reference.escaped and reference.name.strip() in runtime_names
+            for reference in utils.var_refs(str(target_source))
+        ):
+            return loop_variables
+
+        step_params = utils.substitute_inline(method, step_params, elements)
+        positional, named = step_arguments(method, step_params, elements)
+
+        target = named.get(target_param)
+        if target is None and positional:
+            target = positional[0]
+        if target is None:
+            raise OpticsError(Code.E0403, message=f"{step_name} requires a module target.")
+
+        target = str(target).strip()
+        return visit_module(target, path, active, nested_runtime_names) | loop_variables
+
+    def visit_module(
+        module_name: str,
+        path: tuple[str, ...],
+        active: set[str],
+        runtime_names: set[str],
+    ) -> set[str]:
+        module_path = (*path, module_name)
+        if module_name in active:
+            raise OpticsError(
+                Code.E0401,
+                message=f"Cyclic module reference: {' -> '.join(module_path)}.",
+            )
+
+        path_text = " -> ".join(module_path)
+        module_definition = module_definitions.get(module_name)
+        if module_definition is None:
+            raise OpticsError(
+                Code.E0601,
+                message=f"Module '{module_name}' not found in module path '{path_text}'.",
+            )
+        if not module_definition:
+            raise OpticsError(
+                Code.E0601,
+                message=f"No definition found for module '{module_name}' in module path '{path_text}'.",
+            )
+
+        active.add(module_name)
+        local_runtime_names = set(runtime_names)
+        produced_names: set[str] = set()
+        try:
+            for step_name, step_params in module_definition:
+                produced_names.update(
+                    inspect_step(
+                        step_name,
+                        step_params,
+                        module_path,
+                        active,
+                        local_runtime_names,
+                    )
+                )
+                outputs = step_outputs(step_name, step_params)
+                local_runtime_names.update(outputs)
+                produced_names.update(outputs)
+        finally:
+            active.remove(module_name)
+        return produced_names
+
+    return inspect_step(
+        keyword,
+        params,
+        (parent_module,),
+        {parent_module},
+        runtime_placeholders,
+    )
 
 
 class Runner:
@@ -231,6 +377,7 @@ class TestRunner(Runner):
         self.test_cases = self.session.test_cases
         self.modules = self.session.modules
         self.elements = self.session.elements if self.session.elements is not None else ElementData()
+        self._dry_run_placeholders: set[str] = set()
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
@@ -1009,21 +1156,17 @@ class TestRunner(Runner):
         )
         return test_case_result
 
-    def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any) -> None:
+    def _dry_run_keyword(
+        self, keyword_node: KeywordNode, keyword_result: Any, module_name: str
+    ) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
-        # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
-            self.elements.store(store_as, f"<{store_as}>")
-        if getattr(method, "_defines_variable", False) and params:
-            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
-            self.elements.remove_element(defined)
-            self.elements.add_element(defined, f"<{defined}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
@@ -1031,6 +1174,25 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
+        produced_names = _validate_module_references(
+            keyword_node.name,
+            written,
+            module_name,
+            self.modules,
+            self.keyword_map,
+            self.elements,
+            self._dry_run_placeholders,
+        )
+        # Nothing runs here, so define the names a run would set after validation.
+        if store_as is not None:
+            self.elements.store(store_as, f"<{store_as}>")
+            self._dry_run_placeholders.add(store_as)
+        if getattr(method, "_defines_variable", False) and params:
+            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
+            self.elements.remove_element(defined)
+            self.elements.add_element(defined, f"<{defined}>")
+            self._dry_run_placeholders.add(defined)
+        self._dry_run_placeholders.update(produced_names)
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
         """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
@@ -1091,7 +1253,7 @@ class TestRunner(Runner):
             self._update_status(keyword_result, "RUNNING", 0.0, test_case_result.name)
 
             try:
-                self._dry_run_keyword(keyword_current, keyword_result)
+                self._dry_run_keyword(keyword_current, keyword_result, module_node.name)
             except (ValueError, OpticsError) as e:
                 explanation = explain(e)
                 reason = explanation.summary
@@ -1213,6 +1375,7 @@ class PytestRunner(Runner):
             self.session.elements if self.session and isinstance(self.session.elements, ElementData)
             else ElementData()
         )
+        self._dry_run_placeholders: set[str] = set()
         self.apis = self.session.apis if self.session and hasattr(self.session, "apis") and self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self.result_printer = NullResultPrinter()
@@ -1248,7 +1411,9 @@ class PytestRunner(Runner):
         func_name = "_".join(keyword.split()).lower()
 
         if dry_run:
-            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id)
+            return self._execute_keyword_dry_run(
+                keyword, func_name, keyword_id, module_id, params, module_name
+            )
 
         self._queue_event_running(keyword, keyword_id, module_id)
         method = self.keyword_map.get(func_name)
@@ -1268,9 +1433,32 @@ class PytestRunner(Runner):
                     self.event_manager,
                 )
 
-    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id):
+    def _execute_keyword_dry_run(
+        self, keyword, func_name, keyword_id, module_id, params, module_name
+    ):
         if not self.keyword_map.get(func_name):
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
+        if module_name is not None:
+            try:
+                produced_names = _validate_module_references(
+                    keyword,
+                    params,
+                    module_name,
+                    self.modules,
+                    self.keyword_map,
+                    self.elements,
+                    self._dry_run_placeholders,
+                )
+            except (ValueError, OpticsError) as error:
+                self._handle_keyword_fail(keyword, keyword_id, module_id, error)
+            self._dry_run_placeholders.update(produced_names)
+        written, store_as = utils.split_store_as(params)
+        if store_as is not None:
+            self._dry_run_placeholders.add(store_as)
+        method = self.keyword_map.get(func_name)
+        if getattr(method, "_defines_variable", False) and written:
+            defined = utils.whole_var_name(str(written[0])) or str(written[0]).strip()
+            self._dry_run_placeholders.add(defined)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,

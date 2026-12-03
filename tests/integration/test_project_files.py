@@ -1,4 +1,6 @@
 """optics dry_run on a project folder whose files are written wrong: the run stops and names the file to fix."""
+from xml.etree import ElementTree
+
 import pytest
 
 pytestmark = pytest.mark.black_box
@@ -58,6 +60,193 @@ def test_a_step_without_the_params_its_keyword_needs_fails(project, dry_run):
     junit = (project / "execution_output" / "junit_output.xml").read_text()
     assert "E0403" in junit
     assert "'element'" in junit
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+def test_dry_run_fails_for_a_missing_nested_run_loop_module(project, cli, runner_args):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        "Entry,Execute Module,Checkout Steps,\n"
+        "Checkout Steps,Run Loop,Confirm Order,1\n"
+    )
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode != 0, result.stderr
+    failure = ElementTree.parse(
+        project / "execution_output" / "junit_output.xml"
+    ).find(".//failure")
+    assert failure is not None
+    assert failure.get("code") == "E0601"
+    assert "Checkout Steps -> Confirm Order" in (failure.text or "")
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+def test_dry_run_does_not_treat_a_runtime_module_target_as_a_literal(project, cli, runner_args):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        "Entry,Press Element,${Seven},store_as=target\n"
+        "Entry,Execute Module,${target},\n"
+    )
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_dry_run_stops_on_a_cyclic_module_reference(project, dry_run):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        "Entry,Execute Module,Checkout Steps,\n"
+        "Checkout Steps,Run Loop,Entry,1\n"
+    )
+
+    result = dry_run(project)
+
+    assert result.returncode != 0, result.stderr
+    failure = ElementTree.parse(
+        project / "execution_output" / "junit_output.xml"
+    ).find(".//failure")
+    assert failure is not None
+    assert failure.get("code") == "E0401"
+    assert "Entry -> Checkout Steps -> Entry" in (failure.text or "")
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+@pytest.mark.parametrize(
+    ("target", "error_code"),
+    [("${missing_module}", "E0201"), ("Missing ${module_suffix}", "E0403")],
+    ids=["whole-variable", "inline-variable"],
+)
+def test_dry_run_rejects_an_undefined_nested_module_target(project, cli, runner_args, target, error_code):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1\n"
+        "Entry,Execute Module,Checkout Steps\n"
+        f"Checkout Steps,Execute Module,{target}\n"
+    )
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode != 0, result.stderr
+    failure = ElementTree.parse(
+        project / "execution_output" / "junit_output.xml"
+    ).find(".//failure")
+    assert failure is not None
+    assert failure.get("code") == error_code
+    assert "missing_module" in (failure.text or "") or "module_suffix" in (failure.text or "")
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+def test_dry_run_validates_a_module_target_before_same_step_store_as(project, cli, runner_args):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        "Entry,Execute Module,${target},store_as=target\n"
+    )
+    (project / "elements.csv").write_text(
+        "Element_Name,Element_ID\ntarget,Missing Checkout Steps\n"
+    )
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode != 0, result.stderr
+    failure = ElementTree.parse(
+        project / "execution_output" / "junit_output.xml"
+    ).find(".//failure")
+    assert failure is not None
+    assert failure.get("code") == "E0601"
+    assert "Missing Checkout Steps" in (failure.text or "")
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+def test_dry_run_does_not_resolve_a_run_loop_variable_from_static_elements(project, cli, runner_args):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2,param_3\n"
+        "Entry,Run Loop,Checkout Steps,${module_name},Valid Order|Valid Returns\n"
+        "Checkout Steps,Execute Module,${module_name},,\n"
+        "Valid Order,Press Element,${Seven},,\n"
+        "Valid Returns,Press Element,${Seven},,\n"
+    )
+    (project / "elements.csv").write_text(
+        "Element_Name,Element_ID\n"
+        "module_name,Missing Order\n"
+        "Seven,//button[@id='Seven']\n"
+    )
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+def test_dry_run_accepts_a_named_execute_module_target(project, cli, runner_args):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1\n"
+        "Entry,Execute Module,module_name=Checkout Steps\n"
+        "Checkout Steps,Press Element,${Seven}\n"
+    )
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+def test_dry_run_accepts_a_named_run_loop_target(project, cli, runner_args):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1\n"
+        "Entry,Run Loop,target=Checkout Steps\n"
+        "Checkout Steps,Press Element,${Seven}\n"
+    )
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "runner_args", [(), ("--runner", "pytest")], ids=["standard-runner", "pytest-runner"]
+)
+def test_dry_run_accepts_shared_nested_modules_in_sibling_branches(project, cli, runner_args):
+    (project / "test_cases.csv").write_text("test_case,test_step\nCheckout,Entry\n")
+    (project / "modules.csv").write_text(
+        "module_name,module_step,param_1\n"
+        "Entry,Execute Module,Branch One\n"
+        "Entry,Execute Module,Branch Two\n"
+        "Branch One,Execute Module,Shared Steps\n"
+        "Branch Two,Execute Module,Shared Steps\n"
+        "Shared Steps,Execute Module,Leaf\n"
+        "Leaf,Press Element,${Seven}\n"
+    )
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+
+    result = cli("dry_run", str(project), *runner_args, "--no-use-printer")
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_quoted_csv_headers_are_discovered(project, dry_run):
