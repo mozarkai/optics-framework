@@ -159,6 +159,31 @@ def colour_blocks(seed: int, h: int, w: int, hue_turn: float = 0.0) -> np.ndarra
     return cv2.resize(cells, (w, h), interpolation=cv2.INTER_NEAREST)
 
 
+def dark_icon(bgr: tuple[int, int, int]) -> np.ndarray:
+    """A dark-mode icon: a coloured ring on black, with no light neutral pixel to read a tint from."""
+    icon = np.zeros((48, 48, 3), np.uint8)
+    cv2.circle(icon, (24, 24), 16, bgr, 6)
+    cv2.rectangle(icon, (21, 12), (27, 36), bgr, -1)
+    return icon
+
+
+def two_tone(outer: tuple[int, int, int], inner: tuple[int, int, int]) -> np.ndarray:
+    """A control with no neutral pixel at all."""
+    tile = np.full((60, 120, 3), outer, np.uint8)
+    cv2.rectangle(tile, (20, 15), (100, 45), inner, -1)
+    cv2.circle(tile, (60, 30), 10, outer, -1)
+    return tile
+
+
+def badge(bgr: tuple[int, int, int]) -> np.ndarray:
+    """A grey glyph on white whose only colour is a small status dot."""
+    icon = np.full((96, 96, 3), 255, np.uint8)
+    cv2.rectangle(icon, (14, 14), (82, 82), (90, 90, 90), 3)
+    cv2.line(icon, (30, 48), (66, 48), (90, 90, 90), 3)
+    cv2.circle(icon, (72, 24), 4, bgr, -1)
+    return icon
+
+
 BLUE_BUTTON_CENTRE = (390, 248)
 
 
@@ -174,6 +199,13 @@ class TestColour:
             pytest.param(colour_button(BLUE), checkout_screen((colour_button(ORANGE), 220, 300)), None, id="other hue"),
             pytest.param(colour_button(BLUE), checkout_screen((colour_button(GRAY), 220, 300)), None, id="grey disabled state"),
             pytest.param(bell((50, 50, 210)), checkout_screen((bell((60, 170, 60)), 220, 300)), None, id="mostly white icon of another hue"),
+            pytest.param(dark_icon((0, 200, 0)), checkout_screen((dark_icon((0, 200, 0)), 220, 300)), (324, 244), id="dark-mode icon"),
+            pytest.param(
+                two_tone((200, 150, 120), (160, 120, 96)),
+                checkout_screen((two_tone((150, 150, 150), (120, 120, 120)), 220, 300)),
+                None, id="grey copy of a control with no neutral pixel",
+            ),
+            pytest.param(badge((0, 0, 230)), checkout_screen((badge((0, 160, 0)), 220, 300)), None, id="small status dot of another hue"),
         ],
     )
     def test_match_requires_the_template_colour(self, template, screen, centre):
@@ -208,6 +240,10 @@ class TestColour:
         [
             pytest.param(checkout_screen((colour_button(ORANGE), 120, 300), (colour_button(BLUE), 320, 300)), (390, 348), id="skips a wrong-coloured match"),
             pytest.param(checkout_screen((colour_button(ORANGE), 220, 300)), None, id="no same-coloured match"),
+            pytest.param(
+                checkout_screen((colour_button(ORANGE), 120, 300), (cv2.resize(colour_button(BLUE), (207, 64)), 320, 300)),
+                (404, 351), id="a same-coloured match at another scale",
+            ),
         ],
     )
     def test_index_counts_only_same_coloured_matches(self, tmp_path, screen, centre):

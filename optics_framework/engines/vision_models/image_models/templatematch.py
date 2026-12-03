@@ -25,6 +25,15 @@ class _IndexMiss:
 
 _INDEX_MISS = _IndexMiss()
 
+
+@dataclass(frozen=True)
+class _ColourMiss:
+    """Shapes were found, but none has the template's colours; another scale or SIFT may still find one that has."""
+
+    boxes: tuple[tuple[int, int, int, int], ...]
+
+# Wrong-coloured shapes are blanked out and the scale sweep is run again, at most this many times.
+_COLOUR_RETRIES = 2
 _PEAK_CANDIDATE_CAP = 4096
 _REFINE_CAP = 64
 _COARSE_SIDE = 24
@@ -46,9 +55,17 @@ _DEFAULT_MAX_CHROMA_DISTANCE = 40.0
 _TINT_GAIN_RANGE = (0.7, 1.4)
 _COLOURFUL_CHROMA = 15.0
 _MIN_COLOURFUL_SHARE = 0.02
+# A small accent (a coloured dot on a white icon) is checked on its own pixels when it has at least this many.
+_MIN_ACCENT_PIXELS = 16
 _MIN_NEUTRAL_SHARE = 0.05
+# Black shows no tint, so only neutral pixels at least this light (CIELAB L*) are used to estimate one.
+_MIN_NEUTRAL_LIGHTNESS = 15.0
 # A grey (disabled) copy of a coloured control keeps its hue-free shape; cameras keep at least half the chroma.
 _MIN_CHROMA_KEPT = 0.3
+# Without a neutral reference the tint is fitted on coloured pixels, which can put the colour back into a grey
+# copy, so the capture as taken is checked too. A grey screenshot keeps under 1 % of the chroma, a camera
+# capture under a strong tint about 20 %.
+_MIN_RAW_CHROMA_KEPT = 0.1
 
 
 @dataclass
@@ -182,6 +199,14 @@ def _coarse_scan(
     return best
 
 
+def _blank(gray: np.ndarray, boxes: tuple[tuple[int, int, int, int], ...]) -> np.ndarray:
+    """``gray`` with each ``(x, y, w, h)`` box filled flat, so no template correlates there."""
+    blanked = gray.copy()
+    for x, y, w, h in boxes:
+        blanked[y : y + h, x : x + w] = int(np.median(gray))
+    return blanked
+
+
 def _refine(frame: np.ndarray, template: np.ndarray, center: tuple[float, float], margin: int) -> _Hit | None:
     """Best full-resolution placement of ``template`` within ``margin`` px of ``center``."""
     th, tw = template.shape[:2]
@@ -214,22 +239,33 @@ def _chroma_distance(template: np.ndarray, region: np.ndarray) -> float | None:
         region = cv2.resize(region, (tw, th), interpolation=cv2.INTER_AREA)
     expected = cv2.GaussianBlur(template, (3, 3), 0).astype(np.float32)
     seen = cv2.GaussianBlur(region, (3, 3), 0).astype(np.float32)
-    expected_ab = cv2.cvtColor(expected / 255, cv2.COLOR_BGR2LAB)[:, :, 1:]
-    # A tint shows on what the template has neutral (white text, grey backgrounds); fitting it on coloured
-    # pixels would recolour a grey copy towards the template. Without neutral pixels, fit on all of them.
-    neutral = np.linalg.norm(expected_ab, axis=2) < _COLOURFUL_CHROMA / 3
-    basis = neutral if neutral.mean() >= _MIN_NEUTRAL_SHARE else np.ones(neutral.shape, bool)
+    expected_lab = cv2.cvtColor(expected / 255, cv2.COLOR_BGR2LAB)
+    expected_ab = expected_lab[:, :, 1:]
+    expected_chroma = np.linalg.norm(expected_ab, axis=2)
+    # A tint shows on what the template has light and neutral (white text, grey backgrounds); fitting it on
+    # coloured pixels would recolour a grey copy towards the template. Without such pixels, fit on all of them.
+    neutral = (expected_chroma < _COLOURFUL_CHROMA / 3) & (expected_lab[:, :, 0] >= _MIN_NEUTRAL_LIGHTNESS)
+    has_reference = neutral.mean() >= _MIN_NEUTRAL_SHARE
+    basis = neutral if has_reference else np.ones(neutral.shape, bool)
     gains = (expected[basis] * seen[basis]).sum(axis=0) / np.maximum((expected[basis] ** 2).sum(axis=0), 1e-6)
-    tint = np.clip(gains / gains.mean(), *_TINT_GAIN_RANGE)
+    tint = np.clip(gains / gains.mean(), *_TINT_GAIN_RANGE) if gains.mean() > 1e-6 else np.ones(3, np.float32)
+    raw_ab = cv2.cvtColor(seen / 255, cv2.COLOR_BGR2LAB)[:, :, 1:]
     seen = np.clip(seen / tint, 0, 255)
     seen_ab = cv2.cvtColor(seen / 255, cv2.COLOR_BGR2LAB)[:, :, 1:]
-    colourful = (np.linalg.norm(expected_ab, axis=2) > _COLOURFUL_CHROMA) | (np.linalg.norm(seen_ab, axis=2) > _COLOURFUL_CHROMA)
+    template_colourful = expected_chroma > _COLOURFUL_CHROMA
+    colourful = template_colourful | (np.linalg.norm(seen_ab, axis=2) > _COLOURFUL_CHROMA)
     if colourful.mean() < _MIN_COLOURFUL_SHARE:
-        return 0.0
-    expected_chroma = float(np.median(np.linalg.norm(expected_ab, axis=2)[colourful]))
-    seen_chroma = float(np.median(np.linalg.norm(seen_ab, axis=2)[colourful]))
-    if expected_chroma > _COLOURFUL_CHROMA and seen_chroma < _MIN_CHROMA_KEPT * expected_chroma:
-        return float("inf")
+        if template_colourful.sum() < _MIN_ACCENT_PIXELS:
+            return 0.0
+        colourful = template_colourful
+    template_chroma = float(np.median(expected_chroma[colourful]))
+    if template_chroma > _COLOURFUL_CHROMA:
+        kept = float(np.median(np.linalg.norm(seen_ab, axis=2)[colourful]))
+        raw_kept = float(np.median(np.linalg.norm(raw_ab, axis=2)[colourful]))
+        if kept < _MIN_CHROMA_KEPT * template_chroma or (
+            not has_reference and raw_kept < _MIN_RAW_CHROMA_KEPT * template_chroma
+        ):
+            return float("inf")
     return float(np.median(np.linalg.norm(expected_ab - seen_ab, axis=2)[colourful]))
 
 
@@ -336,15 +372,16 @@ class TemplateMatchingHelper(ImageInterface):
     def _match_template_fast(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, prepared: _PreparedTemplate | None = None,
-    ) -> _MatchResult | _IndexMiss | None:
+    ) -> _MatchResult | _IndexMiss | _ColourMiss | None:
         """Locate ``template`` in ``frame`` via normalised cross-correlation.
 
         Returns the match tuple on success, ``None`` when nothing clears
-        ``confidence_level`` (caller may fall back to SIFT), or ``_INDEX_MISS``
-        when distinct matches exist but ``index`` selects none. ``index=None``
+        ``confidence_level`` (caller may fall back to SIFT), ``_INDEX_MISS``
+        when distinct matches exist but ``index`` selects none, or a ``_ColourMiss``
+        when every shape match has the wrong colour. ``index=None``
         takes the strongest match; an integer takes the n-th distinct match in
         reading order. The first pass matches at the template's own size; only
-        when it finds nothing does a second pass sweep ``scale_range``. That
+        when it finds nothing of the template's colour does a second pass sweep ``scale_range``. That
         pass runs on contrast-equalised images, which keeps the many trial
         scales from lifting look-alike icons over the bar.
         """
@@ -357,10 +394,16 @@ class TemplateMatchingHelper(ImageInterface):
         found = self._search(
             frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), prepared.get_coarse_factor(), colour
         )
-        if found is None:
-            found = self._search(
-                _equalize(frame_gray), prepared.get_equalized(), confidence_level, index, self._scales, prepared.get_eq_coarse_factor(), colour
-            )
+        if found is not None and not isinstance(found, _ColourMiss):
+            return found
+        swept_frame, swept_template = _equalize(frame_gray), prepared.get_equalized()
+        for _ in range(_COLOUR_RETRIES + 1):
+            if isinstance(found, _ColourMiss):
+                swept_frame = _blank(swept_frame, found.boxes)
+            swept = self._search(swept_frame, swept_template, confidence_level, index, self._scales, prepared.get_eq_coarse_factor(), colour)
+            if not isinstance(swept, _ColourMiss):
+                return found if swept is None else swept
+            found = swept
         return found
 
     def _same_coloured(self, hits: list[_Hit], index: int | None, frame: np.ndarray, template: np.ndarray) -> list[_Hit]:
@@ -397,7 +440,7 @@ class TemplateMatchingHelper(ImageInterface):
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, scales: tuple[float, ...], factor: float | None = None,
         colour: tuple[np.ndarray, np.ndarray] | None = None,
-    ) -> _MatchResult | _IndexMiss | None:
+    ) -> _MatchResult | _IndexMiss | _ColourMiss | None:
         """Pick the best scale on a coarse copy, then score each instance at full resolution.
 
         ``colour`` is the ``(frame, template)`` pair in BGR; when given, hits whose colours differ from
@@ -422,9 +465,8 @@ class TemplateMatchingHelper(ImageInterface):
         if colour is not None:
             shape_hits = hits
             hits = self._same_coloured(hits, index, *colour)
-            if shape_hits and not hits and index is not None:
-                # Every instance has the wrong colour; SIFT has no index and would raise instead of reporting a miss.
-                return _INDEX_MISS
+            if shape_hits and not hits:
+                return _ColourMiss(tuple((h.x, h.y, h.w, h.h) for h in shape_hits))
         hit = _pick(hits, index)
         if not isinstance(hit, _Hit):
             return hit
@@ -589,12 +631,26 @@ class TemplateMatchingHelper(ImageInterface):
                 index,
             )
             return None
-        if fast is not None:
+        if isinstance(fast, _ColourMiss) and index is not None:
+            return self._sift_after_colour_miss(input_data, template, confidence_level, min_inliers, index)
+        if isinstance(fast, tuple):
             return fast
 
         center_x, center_y, top_left, bottom_right = self._sift_match(
             input_data, template, confidence_level, min_inliers, prepared=prepared
         )
+        return True, (center_x, center_y), (top_left, bottom_right)
+
+    def _sift_after_colour_miss(
+        self, frame: np.ndarray, template: np.ndarray, confidence_level: float, min_inliers: int, index: int
+    ) -> _MatchResult | None:
+        """Every shape match had the wrong colour: SIFT may still find a rotated one, but cannot count, so only for ``index`` 0."""
+        if index != 0:
+            return None
+        try:
+            center_x, center_y, top_left, bottom_right = self._sift_match(frame, template, confidence_level, min_inliers)
+        except RuntimeError:
+            return None
         return True, (center_x, center_y), (top_left, bottom_right)
 
     def assert_elements(self, input_data, elements, rule="any"):
@@ -662,7 +718,7 @@ class TemplateMatchingHelper(ImageInterface):
             raise ValueError("Input image and reference image must be provided.")
 
         fast = self._match_template_fast(input_data, reference_data, confidence_level, None)
-        if fast is not None:
+        if isinstance(fast, tuple):
             _, center, (top_left, bottom_right) = fast
             return self._apply_offset(center, top_left, bottom_right, offset)
 
