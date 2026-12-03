@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -19,6 +20,7 @@ import pytest
 
 playwright_api = pytest.importorskip("playwright.async_api")
 
+from optics_framework.common.llm_interface import LLMInterface  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -840,3 +842,167 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+def _trajectory_steps(doc):
+    """Each agent step's call as (keyword, passed), with its observation paired to the call by id."""
+    calls = []
+    for step in doc["steps"]:
+        if step["source"] == "agent" and "tool_calls" in step:
+            [call], [result] = step["tool_calls"], step["observation"]["results"]
+            assert result["source_call_id"] == call["tool_call_id"]
+            calls.append((call["function_name"], step["extra"]["ok"]))
+    return calls
+
+
+async def test_mcp_session_reads_as_a_trajectory_that_never_holds_a_secret_it_typed():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "state.html")
+        try:
+            await client.call_tool("type_text", {"target": "css=#city", "text": "Paris"})
+            await client.call_tool("type_text", {"target": "css=#pin", "text": "hunter2"})
+            await client.call_tool("tap", {"target": "css=#missing"}, raise_on_error=False)
+            during = await client.read_resource(f"optics://session/{session_id}/trajectory")
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+        after = await client.read_resource(f"optics://session/{session_id}/trajectory")
+
+    doc = json.loads(during[0].text)
+    calls = _trajectory_steps(doc)
+    assert doc["schema_version"] == "ATIF-v1.8"
+    assert {step["extra"]["origin"] for step in doc["steps"]} == {"mcp"}
+    assert calls[-1] == ("press_element", False)
+    assert all(ok for _, ok in calls[:-1])
+    assert "Paris" in during[0].text
+    assert "hunter2" not in during[0].text
+    assert "Screen after the call" in doc["steps"][0]["observation"]["results"][0]["content"]
+    assert json.loads(after[0].text)["steps"] == doc["steps"]
+
+
+def test_live_exports_every_typed_keyword_with_the_screen_it_left_until_a_secret_is_typed(tmp_path):
+    from optics_framework.helper.live import LiveController
+    controller = LiveController(_project(tmp_path, []))
+    try:
+        controller.run_keyword(f"launch_app {STORE_URL}")
+        controller.run_keyword("enter_text ${email_field} ava@example.com")
+        controller.run_keyword("press_element css=#no-such-button")
+        controller.run_keyword("enter_text ${password_field} @:secret")
+        controller.run_keyword("press_element ${sign_in}")
+        written = pathlib.Path(controller.export("exported"))
+    finally:
+        controller.teardown()
+
+    doc = json.loads(written.read_text(encoding="utf-8"))
+    steps = doc["steps"]
+    images = [step["observation"]["results"][0]["content"] for step in steps]
+    assert written == tmp_path / "exported" / "trajectory.json"
+    assert _trajectory_steps(doc) == [
+        ("launch_app", True), ("enter_text", True), ("press_element", False), ("enter_text", True), ("press_element", True),
+    ]
+    assert all(step["llm_call_count"] == 0 and step["extra"]["origin"] == "typed" for step in steps)
+    assert [isinstance(content, list) for content in images] == [True, True, True, False, False]
+    assert all((written.parent / content[1]["source"]["path"]).is_file() for content in images[:3])
+    assert "ava@example.com" in written.read_text(encoding="utf-8")
+    assert "secret" not in json.dumps(steps[3:])
+
+
+class _ScriptedAgent(LLMInterface):
+    """Taps the button the SCREEN shows, then says done: a model running an instruction in live."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def generate(self, prompt, images=None, system=None, response_schema=None, *, temperature=None):
+        self.prompts.append(prompt)
+        if len(self.prompts) > 1:
+            return json.dumps({"last_step": "pass", "thought": "The page answered.", "action": "done",
+                               "expect_present": ["Wrong password"]})
+        button = re.search(r'(e\d+) button "Sign in"', prompt.split("SCREEN", 1)[-1])[1]
+        return json.dumps({"last_step": "none", "thought": "Press Sign in.", "action": "tap", "target": button,
+                           "expect_present": ["Wrong password"]})
+
+
+def test_live_exports_an_instruction_as_a_user_step_then_the_keywords_the_model_ran(tmp_path):
+    from optics_framework.common.base_factory import InstanceFallback
+    from optics_framework.helper.live import LiveController, NLRunStatus
+    controller = LiveController(_project(tmp_path, []))
+    model = _ScriptedAgent()
+    controller.session.optics.get_llm = lambda: InstanceFallback([model])
+    try:
+        controller.run_keyword(f"launch_app {STORE_URL}")
+        summary = controller.run_natural_language("Sign in without a password", on_step=lambda step: None)
+        written = pathlib.Path(controller.export())
+    finally:
+        controller.teardown()
+
+    doc = json.loads(written.read_text(encoding="utf-8"))
+    launch, ask, pressed = doc["steps"]
+    assert summary.status is NLRunStatus.PASS
+    assert written.parent.parent == tmp_path / "traces"
+    assert launch["extra"]["origin"] == "typed"
+    assert ask["source"] == "user"
+    assert ask["message"] == "Sign in without a password"
+    assert _trajectory_steps(doc) == [("launch_app", True), ("press_element", True)]
+    assert pressed["extra"]["origin"] == "natural_language"
+    assert pressed["reasoning_content"] == "Press Sign in."
+    assert "llm_call_count" not in pressed
+    assert "Wrong password" in pressed["observation"]["results"][0]["content"]
+
+
+class _ScriptedHealer:
+    """Uses the field or button a stale locator meant, found by its text as a model reading the screen would."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def generate_json(self, prompt, schema, images=None, system=None):
+        self.prompts.append(prompt)
+        if "stale-sign-in-id" in prompt:
+            return {"reason": "The button reads Sign in.", "action": "keyword", "keyword": "press_element",
+                    "target": "Sign in", "params": [], "completed": True}
+        field = re.search(r'(e\d+) input "Email"', prompt)[1]
+        return {"reason": "The field reads Email.", "action": "keyword", "keyword": "enter_text",
+                "target": field, "params": [], "completed": True}
+
+
+def test_each_heal_is_written_as_a_trajectory_with_no_screen_after_a_secret(tmp_path):
+    from optics_framework import Optics
+    from optics_framework.common.base_factory import InstanceFallback
+    optics = Optics()
+    optics.setup(config={**WEB_CONFIG, "ai_self_heal": True, "export_trajectory": True, "execution_output_path": str(tmp_path)})
+    healer = _ScriptedHealer()
+    try:
+        optics.launch_app(STORE_URL)
+        optics.action_keyword._llm = InstanceFallback([healer])
+        optics.enter_text("css=#stale-email", "ava@example.com")
+        optics.enter_text('[data-testid="password"]', "@:secret")
+        optics.press_element("css=#stale-sign-in-id")
+        optics.assert_presence("Welcome, ava@example.com", timeout="10")
+    finally:
+        optics.quit()
+
+    written = tmp_path / "trajectory" / "trajectory.json"
+    doc = json.loads(written.read_text(encoding="utf-8"))
+    email_ask, typing, email_verdict, press_ask, press, press_verdict = doc["steps"]
+    assert len(healer.prompts) == 2
+    assert _trajectory_steps(doc) == [("enter_text", True), ("press_element", True)]
+    assert {step["extra"]["origin"] for step in doc["steps"]} == {"self_heal"}
+    assert email_ask["source"] == "user"
+    assert "css=#stale-email <value>" in email_ask["message"][0]["text"]
+    assert (written.parent / email_ask["message"][1]["source"]["path"]).is_file()
+    assert "<value>" in typing["tool_calls"][0]["arguments"]["params"]
+    assert "ava@example.com" not in json.dumps(typing)
+    assert email_verdict["message"].startswith("Recovered")
+    assert isinstance(press_ask["message"], str)
+    assert "css=#stale-sign-in-id" in press_ask["message"]
+    assert press["reasoning_content"] == "The button reads Sign in."
+    assert press_verdict["message"].startswith("Recovered")
+    assert "secret" not in written.read_text(encoding="utf-8")
+
+
+WEB_CONFIG = {
+    "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True, "element_timeout_ms": 3000}}}],
+    "elements_sources": [{name: {"enabled": True}} for name in ("playwright_find_element", "playwright_page_source", "playwright_screenshot")],
+}
