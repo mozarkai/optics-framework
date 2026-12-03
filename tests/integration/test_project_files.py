@@ -98,6 +98,9 @@ API_FILE = """api:
           endpoint: /login
           request:
             method: GET
+          expected_result:
+            extract:
+              profile_id: $.id
         discover:
           name: Discover
           endpoint: /discover
@@ -117,13 +120,15 @@ API_FILE = """api:
     ("Evaluate,${name},'login'\nPress Seven,Invoke API,shop.${name}", set(), ""),
     ("Invoke API,shop.discover\nPress Seven,Invoke API,${bad_id}", set(), ""),
     ("Invoke API,shop.discover\nPress Seven,Enter Text Direct,${session_token}", set(), ""),
+    ("Evaluate,${picked},'shop.discover'\nPress Seven,Invoke API,${picked}\nPress Seven,Invoke API,${bad_id}", set(), ""),
+    ("Invoke API,shop.discover\nPress Seven,Invoke API,${bad_id}\nPress Seven,Enter Text Direct,${profile_id}", set(), ""),
     ("Invoke API,shop.logn", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
     ("Invoke API,${bad_id}", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
     ("Invoke API,${bad_id},store_as=bad_id", {"E0601"}, "API 'logn' not found in collection 'shop'. Did you mean 'login'?"),
     ("Invoke API,shopp.login", {"E0601"}, "API collection 'shopp' not found. Did you mean 'shop'?"),
     ("Invoke API,shop", {"E0403"}, "Invalid API identifier format: 'shop'"),
 ], ids=["known", "variable", "defined_during_the_run", "built_from_a_name_defined_during_the_run", "named_by_an_earlier_extract",
-    "an_extract_needs_no_elements_row", "unknown_api", "variable_naming_unknown_api", "stored_into_the_variable_it_reads", "unknown_collection", "no_dot"])
+    "an_extract_needs_no_elements_row", "an_api_dry_run_cannot_know_may_set_any_extract", "chained_extracts", "unknown_api", "variable_naming_unknown_api", "stored_into_the_variable_it_reads", "unknown_collection", "no_dot"])
 def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, codes, message):
     (project / "api.yaml").write_text(API_FILE)
     (project / "elements.csv").write_text("Element_Name,Element_ID\ngood_id,shop.login\nbad_id,shop.logn\n")

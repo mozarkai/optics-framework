@@ -243,17 +243,22 @@ def resolve_scalar_param(session: Any, param: str) -> str:
     return str(value[0])
 
 
-def checked_in_dry_run(param: str, check: Callable[[Any, Any], Iterable[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """A dry run calls ``check(instance, value)`` with the value bound to ``param``; what it raises fails the step, and it returns the names the step defines."""
+def checked_in_dry_run(
+    param: str, check: Callable[[Any, Any], Iterable[str]], unknown: Optional[Callable[[Any], Iterable[str]]] = None,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``check(instance, value)`` with the value bound to ``param``; what it raises fails the step, and it returns the names the step defines.
+
+    When only the run defines that value, ``unknown(instance)`` gives the names the step may define instead.
+    """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        func._dry_run_check = (param, check)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        func._dry_run_check = (param, check, unknown)  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
 
 
 def dry_run_check(method: Any, params: List[Any], elements: Any) -> Callable[[], Iterable[str]]:
     """The keyword's ``checked_in_dry_run`` check on the value its params hold before the step defines its own names."""
-    param, check = getattr(method, "_dry_run_check", (None, None))
+    param, check, unknown = getattr(method, "_dry_run_check", (None, None, None))
     signature = readable_signature(method) if check is not None else None
     try:
         positional, keywords = step_arguments(method, params, elements)
@@ -261,8 +266,10 @@ def dry_run_check(method: Any, params: List[Any], elements: Any) -> Callable[[],
     except (OpticsError, TypeError):
         # The step fails on these params anyway, after it defines its names.
         return lambda: ()
-    if value is None or _dry_run_placeholder(value, elements):
+    if value is None:
         return lambda: ()
+    if _dry_run_placeholder(value, elements):
+        return (lambda: unknown(method.__self__)) if unknown is not None else (lambda: ())
     return lambda: check(method.__self__, value)
 
 

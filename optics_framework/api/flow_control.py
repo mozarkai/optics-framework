@@ -1032,7 +1032,7 @@ class FlowControl:
         self._get_or_create_session_elements().store(var_name, result)
         return result
 
-    @checked_in_dry_run("api_identifier", lambda self, identifier: self._extract_names(identifier))
+    @checked_in_dry_run("api_identifier", lambda self, identifier: self._extract_names(identifier), lambda self: self._every_extract_name())
     def invoke_api(self, api_identifier: str) -> dict[str, Any]:
         """Invokes an API call based on a definition from the session's API data.
 
@@ -1080,6 +1080,12 @@ class FlowControl:
         """The names the API ``identifier`` names extracts; raises as ``invoke_api`` would for an API the project lacks."""
         expected = self._api(identifier)[1].expected_result
         return list(expected.extract) if expected and expected.extract else []
+
+    def _every_extract_name(self) -> list[str]:
+        """Every name an API of the project extracts: what a call may define when dry run cannot know which API it names."""
+        apis = getattr(self.session, "apis", None)
+        definitions = [api for collection in (apis.collections.values() if apis else ()) for api in collection.apis.values()]
+        return [name for api in definitions if api.expected_result and api.expected_result.extract for name in api.expected_result.extract]
 
     def _parse_api_identifier(self, identifier: str) -> Tuple[str, str]:
         """Parses 'collection.api' into a tuple."""
