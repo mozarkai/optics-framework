@@ -983,16 +983,20 @@ class LiveController:
         self._write_rows(path, list(header), rows)
 
     def _test_case_header(self, path: str) -> List[str]:
-        """The columns of test_cases.csv as the runner keys them; empty when there is no header yet.
+        """The columns of test_cases.csv as the runner keys them; empty for a missing or blank file.
 
         Read before /save writes anything, so a file the runner would not read as test cases
-        is refused with nothing changed.
+        is refused with nothing changed. The runner takes the first line as the header even
+        when it is blank, so only a file with nothing but whitespace counts as having no header.
         """
         if not os.path.isfile(path):
             return []
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            header = [h.strip().lower() for h in next(csv.reader(fh), [])]
-        if header and not {"test_case", "test_step"}.issubset(header):
+            text = fh.read()
+        if not text.strip():
+            return []
+        header = [h.strip().lower() for h in next(csv.reader(text.splitlines()), [])]
+        if not {"test_case", "test_step"}.issubset(header):
             raise OpticsError(Code.E0503, message=f"{path} has no test_case and test_step columns, so /save cannot add a test case to it")
         if header and self.device and "device" not in header:
             raise OpticsError(Code.E0503, message=f"{path} has no device column, so /save cannot say which device runs the case; add a device column to it")
@@ -1001,16 +1005,17 @@ class LiveController:
     def _append_test_case_csv(self, path: str, header: List[str], test_case: str, module_name: str) -> None:
         """Append the step, for the selected device of a devices block, under the file's own columns; an exact duplicate is skipped.
 
-        The file is appended to, never rewritten, so its other columns and cells stay as they are.
+        A file with a header is appended to, never rewritten, so its other columns and cells
+        stay as they are. A missing or blank file holds nothing to keep and is written fresh.
         """
         values = {"test_case": test_case, "test_step": module_name, **({"device": self.device} if self.device else {})}
+        if not header:
+            self._write_rows(path, list(values), [values])
+            return
         for row in self._read_rows(path):
             if module_name in test_steps(row) and all((row.get(column) or "").strip() == cell for column, cell in values.items() if column != "test_step"):
                 return
-        columns = header or list(values)
-        rows = [] if header else [columns]
-        rows.append([values.get(column, "") for column in columns])
-        self._append_csv_rows(path, rows)
+        self._append_csv_rows(path, [[values.get(column, "") for column in header]])
 
     @staticmethod
     def _append_csv_rows(path: str, rows: Iterable[Sequence[str]]) -> None:
