@@ -50,6 +50,49 @@ class TestPressElement:
         assert (missed.value.code, fake_time.now > 1, phone.taps) == (Code.E0201, waited, [])
 
 
+class TestDetectAndPress:
+    PAY, CANCEL = Node("Pay", (60, 80)), Node("Cancel", (20, 80))
+    LOGO = Node("", (40, 40), image="logo.png")
+
+    @pytest.mark.parametrize(("shown", "element", "taps"), [
+        pytest.param([PAY], "Pay", [(60, 80)], id="one locator, shown"),
+        pytest.param([PAY], "Pay|Cancel", [(60, 80)], id="the first of a list shown"),
+        pytest.param([PAY], "Cancel|Pay", [(60, 80)], id="a later one of a list shown"),
+        pytest.param([PAY], "Cancel|Back", [], id="none of a list shown"),
+        pytest.param([PAY, CANCEL], "Pay|Cancel", [(60, 80)], id="both shown, the first listed pressed"),
+        pytest.param([PAY, CANCEL], "Cancel|Pay", [(20, 80)], id="both shown, the other order"),
+        pytest.param([PAY, LOGO], "logo.png|Pay", [(40, 40)], id="both shown, an image listed before a text"),
+        pytest.param([PAY, LOGO], "Pay|logo.png", [(60, 80)], id="both shown, a text listed before an image"),
+        pytest.param([PAY], "logo.png|Pay", [(60, 80)], id="an image listed first, only the text shown"),
+    ])
+    def test_it_presses_the_locator_on_the_screen_or_nothing(self, keywords, shown, element, taps):
+        phone, action = keywords(*shown, images=True)
+        action.detect_and_press(element, "0")
+        assert phone.taps == taps
+
+    def test_a_target_gone_before_the_press_is_not_pressed(self, keywords, monkeypatch):
+        phone, action = keywords(self.PAY)
+        find = phone.find
+
+        def gone_once_seen(text, index=0):
+            node = find(text, index)
+            if node is not None:
+                phone.app.clear()
+            return node
+
+        monkeypatch.setattr(phone, "find", gone_once_seen)
+        action.detect_and_press("Pay|Cancel", "0")
+        assert (phone.taps, phone.lookups.count("Pay")) == ([], 2)
+
+    def test_a_list_takes_no_more_camera_frames_than_the_one_locator_it_presses(self, keywords):
+        runs = {}
+        for element in ("Pay", "Cancel|Pay"):
+            phone, action = keywords(self.PAY, camera=True, ocr=True)
+            action.detect_and_press(element, "0")
+            runs[element] = (phone.taps, phone.captures)
+        assert (runs["Cancel|Pay"], runs["Pay"][0]) == (runs["Pay"], [(60, 80)])
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 

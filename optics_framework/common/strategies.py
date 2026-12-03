@@ -1032,11 +1032,16 @@ class StrategyManager:
 
     def assert_presence(self, elements: list, element_type: str, timeout: int = 30, rule: str = 'any'):
         """Assert elements are present -- possibly off-screen, anywhere in the page/DOM."""
-        return self._assert(elements, element_type, timeout, rule, method_name="assert_elements")
+        return self.look(elements, element_type, timeout, rule)[0]
 
     def assert_visibility(self, elements: list, element_type: str, timeout: int = 30, rule: str = 'any'):
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
-        return self._assert(elements, element_type, timeout, rule, method_name="assert_elements_visible")
+        return self.look(elements, element_type, timeout, rule, visible=True)[0]
+
+    def look(self, elements: list, element_type: str, timeout: int, rule: str, visible: bool = False):
+        """``assert_presence``, or ``assert_visibility`` when ``visible``, and the ``elements`` the passing look saw, in their order."""
+        method_name = "assert_elements_visible" if visible else "assert_elements"
+        return self._assert(elements, element_type, timeout, rule, method_name)
 
     def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
@@ -1073,7 +1078,7 @@ class StrategyManager:
             round_start = time.monotonic()
             result = self._assert_round(state)
             if result is not None:
-                return result
+                return result, [element for element, looked in zip(elements, effective_elements) if state.found[looked]]
             state.first_round = False
             now = time.monotonic()
             if now >= state.deadline:

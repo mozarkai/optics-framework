@@ -907,23 +907,30 @@ class ActionKeyword:
         (it does not raise), so use it for optional taps such as dismissing a popup that may
         not show. Use ``press_element`` when the target must be present.
 
-        :param element: The element to be detected and pressed (Image template, OCR template, or XPath).
+        :param element: The element to be detected and pressed (Image template, OCR template, or XPath), or several
+            separated by "|", of which the first on the screen is pressed.
         :param timeout: Seconds to wait for the element to appear.
         :param event_name: The event triggering the press.
         """
         try:
-            result = self.verifier.validate_screen(
-                element, timeout, rule="any")
+            shown = self.verifier._screen_shows(element, timeout)
         except Exception as e:
             if isinstance(e, OpticsError) and is_element_not_found(e.code) and e.code != Code.E0205 and fallback.more_to_try():
                 raise
             internal_logger.error(f"Error in detect_and_press: {e}")
-            result = False
-        if result:
-            internal_logger.info(f'Element {element} detected. Performing Press ... ')
-            self.press_element(element, event_name=event_name)
-        else:
+            shown = None
+        if shown is None:
             internal_logger.info(f'Element {element} not found. Press is not performed.')
+            return
+        # Press Element takes one locator: the first the check saw, so a camera takes no second frame to pick it.
+        target = shown[0] if shown else element
+        internal_logger.info(f'Element {target} detected. Performing Press ... ')
+        try:
+            self.press_element(target, event_name=event_name)
+        except OpticsError as e:
+            if not is_element_not_found(e.code) or e.code in (Code.X0201, Code.E0205, *_POPUP_STOPS) or fallback.more_to_try():
+                raise
+            internal_logger.info(f'Element {target} went before the press. Press is not performed.')
 
     def press_checkbox(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                        aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:
