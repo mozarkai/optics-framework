@@ -250,10 +250,21 @@ class SeleniumDriver(DriverInterface):
         if element.tag_name.lower() != "select":
             return False
         timestamp = self.event_sdk.get_current_time_for_events()
+        select = Select(element)
         try:
-            Select(element).select_by_visible_text(option)
+            select.select_by_visible_text(option)
         except NoSuchElementException as exc:
-            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
+            labelled_index = next(
+                (
+                    index
+                    for index, candidate in enumerate(select.options)
+                    if candidate.get_dom_attribute("label") == option
+                ),
+                None,
+            )
+            if labelled_index is None:
+                raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
+            select.select_by_index(labelled_index)
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True

@@ -149,6 +149,10 @@ def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, se
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
         "Select Dropdown Option,css=#size,Large",
         "Assert Text,css=#size,Large,2",
+        "Select Dropdown Option,css=#size,Extra large",
+        "Assert Text,css=#size,XL,2",
+        "Select Dropdown Option,css=#size,Compact",
+        "Assert Text,css=#size,S,2",
         "Select Dropdown Option,css=#size,Size guide,1",
     ])
 
