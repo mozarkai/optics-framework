@@ -1024,12 +1024,16 @@ class FlowControl:
 
         # Parse and apply expression
         expr = expression.lower()
-        if expr.startswith(("+", "-")):
-            number, unit = expr[1:].split()
-            days = int(number)
-            if not unit.startswith("day"):
-                raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
-            base_date += timedelta(days=days if expr[0] == "+" else -days)
+        if expr[:1] in ("+", "-"):
+            match = re.fullmatch(r"([+-])\s*(\d+)\s+days?", expr)
+            if not match:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Unsupported expression format: {expression}",
+                    hint="Use '+N days', '-N days', 'today' or 'now'.",
+                )
+            days = int(match.group(2))
+            base_date += timedelta(days=days if match.group(1) == "+" else -days)
         elif expr not in ("today", "now"):
             raise OpticsError(Code.E0403, message=f"Unsupported expression format: {expression}")
 
