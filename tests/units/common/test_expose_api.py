@@ -52,6 +52,21 @@ def test_loggable_masks_storage_state():
     assert state["cookies"][0]["value"] == "secret-session"
 
 
+def test_a_remote_callers_project_path_is_refused_before_any_folder_is_read(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    read = []
+    monkeypatch.setattr(expose_api, "discover_templates", lambda path, *args, **kwargs: read.append(path))
+    before = set(expose_api.session_manager.sessions)
+
+    resp = client.post("/v1/sessions/start", json={"driver_sources": ["playwright"], "project_path": str(tmp_path)})
+
+    assert resp.status_code == OpticsError(Code.E0501, "").status_code
+    assert "E0501" in resp.text
+    assert read == []
+    assert set(expose_api.session_manager.sessions) == before
+
+
 @pytest.fixture
 def client():
     return TestClient(expose_api.app)
