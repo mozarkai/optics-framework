@@ -98,8 +98,8 @@ def _project(tmp_path, emulator, link, steps):
     modules = [
         "module_name,module_step,param_1,param_2",
         f"Open Messages,Launch App,{MESSAGES}",
-        # Messages and Chrome take up to half a minute to show first-run screens after a wipe.
-        "Open Messages,Detect And Press,Use Messages without an account,40",
+        # Messages and Chrome take a while to show first-run screens on a loaded runner.
+        "Open Messages,Detect And Press,Use Messages without an account,60",
         # Messages lists the conversation before it has read the message back in.
         f"Journey,Assert Presence,{link},40",
         f"Journey,Press Element,{link}",

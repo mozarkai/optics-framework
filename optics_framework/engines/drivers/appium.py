@@ -113,6 +113,12 @@ _ONE_PAGE_ON_SCREEN = frozenset({_SAFARI_VIEW_SERVICE, "com.apple.mobilesafari"}
 _PAGE_SHOWN_JS = "return document.visibilityState === 'visible' && innerWidth > 0 && innerHeight > 0;"
 _KEYBOARD_TIMEOUT_S = 2.0
 _POLL_S = 0.1
+# Safari keeps a page field's focus inside its web process, where XCUITest's active element does not see it.
+_FOCUSED_FIELD_JS = (
+    "const a = document.activeElement;"
+    "return !!a && a.matches('input:not([type=button]):not([type=submit]), textarea, select, "
+    "[contenteditable]:not([contenteditable=false])');"
+)
 _PROBE_TIMEOUT_S = 2.0
 _WEB_VIEW_CLASS = {"android": "android.webkit.WebView", "ios": "XCUIElementTypeWebView"}
 
@@ -1651,6 +1657,8 @@ class Appium(DriverInterface):
             except WebDriverException as e:
                 # A tap raises the keyboard a moment after it lands, so focus can follow it by a beat.
                 if time.monotonic() >= deadline:
+                    if self._type_in_focused_web_page(driver, keys):
+                        return
                     raise OpticsError(
                         Code.E0401, message="No element has keyboard focus on iOS; tap the field before entering text",
                         cause=e,
@@ -1659,6 +1667,18 @@ class Appium(DriverInterface):
         focused.send_keys(keys)
         if not isinstance(text, SpecialKey):
             self._wait_for_keyboard(driver)
+
+    def _type_in_focused_web_page(self, driver: WebDriver, keys: str) -> bool:
+        """Type into the field the front page has focused when the native active element is out of reach."""
+        try:
+            with self.web_context() as web:
+                if not web.execute_script(_FOCUSED_FIELD_JS):
+                    return False
+                web.switch_to.active_element.send_keys(keys)
+                return True
+        except (WebDriverException, OpticsError) as e:
+            internal_logger.debug(f"Could not read keyboard focus from the web page: {e}")
+            return False
 
     @staticmethod
     def _wait_for_keyboard(driver: WebDriver) -> None:
