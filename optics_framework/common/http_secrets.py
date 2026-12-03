@@ -1,0 +1,92 @@
+"""Which values of an HTTP exchange are credentials: one set of rules for every caller that reads a request or a response."""
+import re
+from typing import Any, Optional
+from urllib.parse import unquote_plus
+
+import requests
+from jsonpath_ng import parse as jsonpath_parse
+
+from optics_framework.common.logging_config import is_secret_name
+
+# For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
+LEARNED_SECRET_MIN_LENGTH = 8
+AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
+# A word or phrase under a secret-looking key ("key": "environment") names a thing; a credential mixes in digits, symbols or case.
+PLAIN_WORDS = re.compile(r"(?:[A-Z]?[a-z]+|[A-Z]+)(?:[ ._-](?:[A-Z]?[a-z]+|[A-Z]+))*")
+
+
+def scalar_text(value: Any) -> Optional[str]:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def secret_texts(value: Any, secret: bool = False) -> set[str]:
+    """Each value whose own key reads as a secret, unless it is plain words; a ``Bearer <token>`` also yields the token."""
+    if isinstance(value, dict):
+        return {text for key, item in value.items() for text in secret_texts(item, is_secret_name(str(key)))}
+    if isinstance(value, list):
+        return {text for item in value for text in secret_texts(item, secret)}
+    text = scalar_text(value)
+    if not secret or text is None:
+        return set()
+    scheme, _, credential = text.strip().partition(" ")
+    # After a scheme, a value is a credential however it reads, all letters included.
+    if scheme.lower() in AUTH_SCHEMES:
+        return {text, credential.strip()} if credential.strip() else set()
+    return set() if PLAIN_WORDS.fullmatch(text.strip()) else {text}
+
+
+def named_texts(value: Any) -> set[str]:
+    """Every text and number in a value the test stores under a secret name."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return {text for item in value for text in named_texts(item)}
+    text = scalar_text(value)
+    return set() if text is None else {text}
+
+
+def sent_secrets(headers: dict, body: Any) -> set[str]:
+    """What a request sends under a secret-looking key, and its cookies."""
+    found = {*secret_texts(headers), *secret_texts(body)}
+    for name, value in headers.items():
+        if name.lower() == "cookie":
+            for pair in str(value).split(";"):
+                found |= cookie_value(pair)
+    return found
+
+
+def cookie_value(pair: str) -> set[str]:
+    """A cookie's value as sent, and without the quotes RFC 6265 allows."""
+    value = pair.partition("=")[2].strip()
+    return {value, value.strip('"')}
+
+
+def received_secrets(response: requests.Response, body: Any) -> set[str]:
+    """What a response holds under a secret-looking key, and each cookie it sets; ``body`` is the response's JSON or text."""
+    if isinstance(body, str) and "x-www-form-urlencoded" in response.headers.get("Content-Type", "").lower():
+        fields: dict[str, list[str]] = {}
+        # As sent and decoded, since the returned body keeps the encoded text.
+        for name, _, value in (pair.partition("=") for pair in body.split("&")):
+            fields.setdefault(unquote_plus(name), []).extend({value, unquote_plus(value)})
+        body = fields
+    found = {*secret_texts(dict(response.headers)), *secret_texts(body)}
+    # The raw headers, since the cookie jar drops a cookie it refuses while its header still reaches the logs.
+    for answer in (*getattr(response, "history", ()), response):
+        raw = getattr(getattr(answer, "raw", None), "headers", None)
+        set_cookies = raw.getlist("Set-Cookie") if hasattr(raw, "getlist") else [answer.headers.get("Set-Cookie", "")]
+        # A folded line holds several cookies; an Expires date's comma yields a piece with no value.
+        for piece in (piece for header in set_cookies for piece in header.split(",")):
+            found |= cookie_value(piece.split(";", 1)[0])
+    return found
+
+
+def read_quietly(data: Any, path: str) -> list[Any]:
+    """What ``path`` matches, or nothing when it does not parse; the extract itself reports that."""
+    try:
+        return [match.value for match in jsonpath_parse(path if path.lstrip().startswith("$") else f"$.{path}").find(data)]
+    except Exception:
+        return []
