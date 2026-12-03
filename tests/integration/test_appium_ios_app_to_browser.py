@@ -35,6 +35,8 @@ driver_sources:
         # A cold runner builds WebDriverAgent on the first session; the default
         # one-minute launch window is shorter than a first build.
         wdaLaunchTimeout: 240000
+        # A shared runner can take longer than the two-minute default to boot the simulator.
+        simulatorStartupTimeout: 300000
         processArguments:
           args: ["-fixtureURL", "{site}/{page}", "-inspectable", "YES"]
 elements_sources:
