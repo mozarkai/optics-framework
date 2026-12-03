@@ -34,8 +34,8 @@ def test_the_session_keeps_the_rules_and_permissions_it_was_started_with(monkeyp
     assert config.permissions == {"camera": "allow", "sms": "deny"}
 
 
-@pytest.mark.parametrize(("fields", "expected"), [({}, False), ({"ocr_while_waiting": True}, True)], ids=["omitted", "on"])
-def test_the_session_reads_text_while_waiting_only_when_asked(monkeypatch, fields, expected):
+@pytest.mark.parametrize(("fields", "expected"), [({}, True), ({"ocr_while_waiting": False}, False)], ids=["omitted", "off"])
+def test_the_session_reads_text_while_waiting_unless_turned_off(monkeypatch, fields, expected):
     assert _start(monkeypatch, **fields).ocr_while_waiting is expected
 
 

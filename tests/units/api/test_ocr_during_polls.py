@@ -58,9 +58,10 @@ def web(tmp_path, fake_time, monkeypatch):
 
     monkeypatch.setattr(PhoneOCR, "detect_text", counted)
 
-    def build(*nodes, extra_sources=(), remote=False, polling_cls=None, setting=True, **polling):
+    def build(*nodes, extra_sources=(), remote=False, polling_cls=None, setting=None, **polling):
         phone = Phone(list(nodes))
-        config = Config(execution_output_path=str(tmp_path), ocr_while_waiting=setting)
+        extra = {} if setting is None else {"ocr_while_waiting": setting}
+        config = Config(execution_output_path=str(tmp_path), **extra)
         builder = PhoneBuilder(phone, config, ocr=True)
         builder._ocr.instances[0].runs_locally = not remote
         driver = builder._driver.instances[0]
