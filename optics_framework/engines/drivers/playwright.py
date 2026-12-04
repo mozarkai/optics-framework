@@ -11,9 +11,11 @@ from typing import Optional, Any
 from urllib.parse import urlsplit
 from playwright.async_api import (
     async_playwright,
+    ConsoleMessage,
     Dialog,
     Download,
     Page,
+    WebError,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
@@ -24,6 +26,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
+from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
@@ -44,6 +47,7 @@ _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
+_CONSOLE_LEVELS = {"error": "error", "assert": "error", "warning": "warning", "debug": "debug", "trace": "debug"}
 # The only field in the nearest container that holds one; none when that container holds several.
 _NEARBY_FIELD_JS = """(el, selector) => {
     for (let node = el; node; node = node.parentElement) {
@@ -172,6 +176,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._logs = SessionLog()
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -283,6 +288,8 @@ class Playwright(DriverInterface):
             raise OpticsError(Code.E0102, str(e), cause=e)
 
     async def _start_browser(self):
+        # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
+        self._logs = SessionLog()
         unknown = sorted(set(self.config.get("capabilities") or {}) - self._CAPABILITIES)
         if unknown:
             internal_logger.warning("[Playwright] Ignoring capabilities it does not use: %s", ", ".join(unknown))
@@ -308,6 +315,9 @@ class Playwright(DriverInterface):
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
         self._context.on("page", self._on_page_opened)
+        # On the context, not each page: a popup logs while it loads, before _on_page_opened runs.
+        self._context.on("console", self._on_console)
+        self._context.on("weberror", self._on_web_error)
         for page in self._context.pages:
             self._watch(page)
 
@@ -322,6 +332,12 @@ class Playwright(DriverInterface):
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
+
+    def _on_console(self, message: ConsoleMessage):
+        self._logs.add([log_record("console", _CONSOLE_LEVELS.get(message.type, "info"), message.text)])
+
+    def _on_web_error(self, web_error: WebError):
+        self._logs.add([log_record("pageerror", "error", web_error.error.stack or web_error.error.message)])
 
     async def _on_dialog(self, dialog: Dialog):
         accept, text = self._dialog_answer
@@ -620,6 +636,9 @@ class Playwright(DriverInterface):
 
     def dialog_message(self) -> Optional[str]:
         return self._dialog_message
+
+    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        return self._logs.read(since_last_call)
 
     def upload_files(self, element: Any, paths: list[str]) -> None:
         self.run(self._upload_files_async(element, paths), timeout_s=self._call_budget_s(self.element_timeout_s()))

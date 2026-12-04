@@ -1,3 +1,4 @@
+import json
 import logging
 import queue
 import time
@@ -218,6 +219,46 @@ def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
     text = _QUERY_PARAM.sub(_mask_secret_param, text)
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}****", text)
+
+
+def mask_log_secrets(text: str, cut: bool = False) -> str:
+    """``text``, a log line, with every known secret masked, both as typed and as JSON writes it inside a string
+    (``pa\\"ss`` for ``pa"ss``), since a browser console log sends its arguments as JSON.
+
+    The spans are found in ``text`` as it is and merged before any is replaced, so a secret that overlaps another is
+    masked whole. With ``cut``, ``text`` was cut from a longer line, and an end that is how a known secret starts is
+    masked too: the cut may have run through that secret, which leaves a prefix no exact match finds. Even a short
+    such end is masked, since one character of a password is still one.
+    """
+    forms = {form for secret in {*(_active_secrets.get() or ()), *_process_order} if secret for form in _written_forms(secret)}
+    spans = [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
+    end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
+    if end:
+        spans.append((len(text) - end, len(text)))
+    masked, at = [], 0
+    for start, stop in sorted(spans):
+        if start > at or not masked:
+            masked += [text[at:start], "****"]
+        at = max(at, stop)
+    return mask_secrets("".join([*masked, text[at:]]))
+
+
+def _written_forms(secret: str) -> set[str]:
+    """``secret`` as typed, and as a JSON string holds it, with and without its non-ASCII and ``<`` escaped."""
+    escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
+    return {secret, escaped, json.dumps(secret)[1:-1], escaped.replace("<", "\\u003C")}
+
+
+def _occurrences(text: str, form: str):
+    start = text.find(form)
+    while start != -1:
+        yield start
+        start = text.find(form, start + 1)
+
+
+def _cut_prefix(text: str, secret: str) -> int:
+    """The length of the longest start of ``secret``, shorter than all of it, that ``text`` ends with."""
+    return next((n for n in range(min(len(secret) - 1, len(text)), 0, -1) if text.endswith(secret[:n])), 0)
 
 
 def escape_control(text: str) -> str:

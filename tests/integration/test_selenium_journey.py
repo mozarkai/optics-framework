@@ -186,8 +186,6 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
-
-
 def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
     from selenium.webdriver.common.by import By
 
@@ -207,3 +205,25 @@ def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
         assert (failed.value.code, browser.find_element(By.ID, "buttons").text) == (Code.E0401, "down up")
     finally:
         driver.terminate()
+
+
+def test_get_logs_reads_chromes_console_and_page_errors(tmp_path, server_url):
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+        "elements_sources": [{"selenium_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"),
+    })
+    try:
+        optics.launch_app((FIXTURE / "console.html").as_uri())
+        optics.assert_presence("Console ready")
+        errors = optics.get_logs(level="error", since_last_call="true")
+        again = optics.get_logs(level="error", since_last_call="true")
+    finally:
+        optics.quit()
+
+    assert ("console", "checkout failed") in {(r["source"], r["message"]) for r in errors}
+    assert any(r["source"] == "pageerror" and "late failure" in r["message"] for r in errors)
+    assert again == []

@@ -1162,6 +1162,11 @@ def _add_resources(mcp: "FastMCP") -> None:
         """Captured screen elements for the current screen."""
         return await _observe(session_id, "get_screen_elements")
 
+    @mcp.resource("optics://session/{session_id}/logs", mime_type="application/json")
+    async def session_logs(session_id: str) -> Any:
+        """The browser's newest 200 warning and error log lines as {timestamp, level, source, message}, secrets masked; run_keyword get_logs reads other levels and filters."""
+        return await _observe(session_id, "get_logs", {"level": "warning", "max_lines": "200"})
+
     @mcp.resource("optics://session/{session_id}/steps", mime_type="application/json")
     def session_steps(session_id: str) -> dict[str, Any]:
         """The steps this session ran, with the module and element CSV rows to replay them; kept after it ends."""

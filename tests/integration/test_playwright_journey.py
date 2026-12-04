@@ -21,6 +21,7 @@ import pytest
 
 playwright_api = pytest.importorskip("playwright.async_api")
 
+from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -1098,3 +1099,116 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_get_logs_reads_the_console_of_each_page_and_frame(tmp_path, engine):
+    from datetime import datetime
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True, "browser": engine}}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"),
+    })
+    try:
+        optics.launch_app((FIXTURE / "console.html").as_uri())
+        optics.assert_presence("Console ready")
+        first = optics.get_logs(level="all", since_last_call="true")
+        optics.press_element("Open popup")
+        optics.assert_presence("Popup ready")
+        later = optics.get_logs(level="error", since_last_call="true")
+        newest_warning = optics.get_logs(level="warning", contains="CART", max_lines="1")
+    finally:
+        optics.quit()
+
+    assert {(r["source"], r["level"], r["message"]) for r in first} >= {
+        ("console", "info", "page ready"),
+        ("console", "warning", "cart is almost full"),
+        ("console", "error", "checkout failed"),
+        ("console", "error", "frame says hi"),
+    }
+    assert any(r["source"] == "pageerror" and r["level"] == "error" and "late failure" in r["message"] for r in first)
+    assert [r["message"] for r in later] == ["popup says hi"]
+    assert [r["message"] for r in newest_warning] == ["cart is almost full"]
+    assert all(datetime.fromisoformat(r["timestamp"]).tzinfo is not None for r in first + later)
+
+
+def _console_page(tmp_path):
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"),
+    })
+    optics.launch_app((FIXTURE / "console.html").as_uri())
+    optics.assert_presence("Console ready")
+    return optics
+
+
+def test_get_logs_masks_a_secret_that_the_line_length_limit_cuts(tmp_path):
+    optics = _console_page(tmp_path)
+    try:
+        optics.enter_text("css=#password", "@:hunter-two-secret")
+        optics.press_element("Save draft")
+        drafts = [r["message"] for r in optics.get_logs(contains="....")]
+    finally:
+        optics.quit()
+
+    # The secret starts at character 1990, so the 2000-character limit cuts through it.
+    assert drafts
+    assert all(message.startswith("." * 1990) for message in drafts)
+    assert not any("hunter" in message for message in drafts)
+
+
+def test_a_new_browser_session_starts_a_new_log(tmp_path):
+    optics = _console_page(tmp_path)
+    try:
+        optics.execute_script("console.warn('from the first browser')")
+        first = optics.get_logs(contains="first browser")
+        optics.close_and_terminate_app()
+        optics.launch_app((FIXTURE / "console.html").as_uri())
+        optics.assert_presence("Console ready")
+        second = optics.get_logs(contains="first browser")
+    finally:
+        optics.quit()
+
+    assert [r["message"] for r in first] == ["from the first browser"]
+    assert second == []
+
+
+@pytest.mark.parametrize(("option", "value"), [("max_lines", "0"), ("level", "loud")])
+def test_a_refused_get_logs_leaves_its_lines_for_the_next_read(tmp_path, option, value):
+    optics = _console_page(tmp_path)
+    try:
+        with pytest.raises(OpticsError) as refused:
+            optics.get_logs(**{"level": "error", "since_last_call": "true", option: value})
+        unread = optics.get_logs(level="error", since_last_call="true")
+    finally:
+        optics.quit()
+
+    assert refused.value.code == Code.E0403
+    assert "checkout failed" in [r["message"] for r in unread]
+
+
+async def test_mcp_reads_the_session_logs_without_the_typed_password():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "console.html")
+        try:
+            await client.call_tool("check", {"present": ["Console ready"]})
+            await client.call_tool("type_text", {"target": "css=#password", "text": "hunter-two-secret"})
+            await client.call_tool("tap", {"target": "Sign in"})
+            signing_in = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"contains": "signing in"}})
+            resource = json.loads((await client.read_resource(f"optics://session/{session_id}/logs"))[0].text)
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert "signing in with ****" in signing_in.content[0].text
+    assert "hunter-two-secret" not in signing_in.content[0].text
+    assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
+    assert all(r["level"] in ("warning", "error") for r in resource)
