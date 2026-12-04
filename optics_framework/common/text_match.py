@@ -29,8 +29,12 @@ class _Token(NamedTuple):
     order: int
 
 
+# NFKC keeps typographic quotes, so a locator typed as ``Don't`` would never find ``Don’t`` on the screen.
+_PLAIN_QUOTES = str.maketrans("‘’‛“”„‟", "'''\"\"\"\"")
+
+
 def _normalized(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).strip()
+    return unicodedata.normalize("NFKC", text).translate(_PLAIN_QUOTES).strip()
 
 
 def _in_word(char: str) -> bool:
@@ -47,7 +51,7 @@ def _joins_word(char: str) -> bool:
 
 def _word_goes_on(text: str, i: int) -> bool:
     """A letter, or an apostrophe between letters as in ``can't``."""
-    return _joins_word(text[i]) or (text[i] in "'’" and i + 1 < len(text) and _joins_word(text[i + 1]))
+    return _joins_word(text[i]) or (text[i] == "'" and i + 1 < len(text) and _joins_word(text[i + 1]))
 
 
 def _bidi_class(char: str) -> str:
