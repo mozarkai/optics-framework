@@ -2039,3 +2039,47 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+def test_serve_reads_a_sessions_logs_over_rest(fixture_site):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    def act(keyword, params):
+        ran = client.post(f"/v1/sessions/{session_id}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
+        assert ran.status_code == 200, ran.text
+        return ran.json()["data"]["result"]
+
+    def logs(**query):
+        read = client.get(f"/v1/sessions/{session_id}/logs", params=query)
+        return read.status_code, read.json()
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
+            "elements_sources": ["playwright_find_element"],
+        })
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+        try:
+            act("Launch App", [f"{fixture_site}/console.html"])
+            act("Assert Presence", ["Console ready"])
+            _, errors = logs(level="error")
+            _, none_text = logs(contains="None")
+            _, first = logs(level="all", since_last_call="true")
+            act("Press Element", ["Open popup"])
+            act("Assert Presence", ["Popup ready"])
+            _, later = logs(level="all", since_last_call="true")
+            refused, _ = logs(max_lines=0)
+            by_action = act("Get Logs", {"level": "warning"})
+        finally:
+            client.delete(f"/v1/sessions/{session_id}/stop")
+
+    error_lines = errors["data"]["result"]
+    assert {"checkout failed", "frame says hi"} <= {r["message"] for r in error_lines}
+    assert all(r["level"] == "error" for r in error_lines)
+    assert none_text["data"]["result"] == []
+    assert "page ready" in [r["message"] for r in first["data"]["result"]]
+    assert [r["message"] for r in later["data"]["result"]] == ["popup says hi"]
+    assert refused == 422
+    assert {("warning", "cart is almost full"), ("error", "checkout failed")} <= {(r["level"], r["message"]) for r in by_action}

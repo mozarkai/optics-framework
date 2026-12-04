@@ -1451,6 +1451,36 @@ async def screen_elements(session_id: str):
     return await run_keyword_endpoint(session_id, "get_screen_elements")
 
 @app.get(
+    "/v1/sessions/{session_id}/logs",
+    responses={
+        400: {"description": MSG_INVALID_KEYWORD_REQUEST},
+        404: {"description": SESSION_NOT_FOUND},
+        500: {"description": MSG_KEYWORD_FAILED},
+    },
+)
+async def get_logs(
+    session_id: str,
+    level: str = Query("info", description="The lowest level to return: error, warning, info or all"),
+    since_last_call: bool = Query(False, description="Only lines that arrived after the last read that set it; lines that read filters out are not returned later"),
+    contains: Optional[str] = Query(None, description="Only lines that hold this text, ignoring case"),
+    max_lines: int = Query(100, ge=1, description="At most this many lines, the newest"),
+):
+    """
+    Get the app's or browser's log lines from this session, as the Get Logs keyword does:
+    logcat or the iOS system and crash logs through Appium, the console and page errors on
+    Playwright, and Chrome's browser log on Selenium. Secrets are masked.
+
+    Returns ExecutionResponse with the lines in data.result, oldest first, each as
+    {timestamp, level, source, message}.
+    """
+    params: Dict[str, str | List[str]] = {"level": level, "max_lines": str(max_lines)}
+    if since_last_call:
+        params["since_last_call"] = "true"
+    if contains is not None:
+        params["contains"] = contains
+    return await run_keyword_endpoint(session_id, "get_logs", params)
+
+@app.get(
     "/v1/sessions/{session_id}/events",
     responses={
         404: {"description": SESSION_NOT_FOUND},
