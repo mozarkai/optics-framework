@@ -1,4 +1,5 @@
 """Playwright launch, input, and tap diagnostics."""
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -84,6 +85,20 @@ def test_a_missing_storage_state_file_fails_the_launch_and_closes_the_browser(pr
         driver.launch_app()
     assert caught.value.code == Code.E0501
     assert process.log == ["start", "launch firefox", "close", "stop"]
+
+
+def test_a_browser_that_does_not_close_is_ended_by_stopping_playwright(process):
+    class StalledBrowser:
+        async def close(self):
+            process.log.append("close")
+            await asyncio.Event().wait()
+
+    driver = Playwright({"capabilities": {"action_timeout_ms": 200}})
+    driver._pw, driver._browser = process, StalledBrowser()
+
+    driver.terminate()
+
+    assert process.log == ["close", "stop"]
 
 
 def test_storage_state_is_refused_with_the_browsers_own_context(process):

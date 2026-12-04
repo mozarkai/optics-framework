@@ -100,6 +100,8 @@ class Playwright(DriverInterface):
     DEFAULT_SETTLE_TIMEOUT_MS = 3000
     DEFAULT_ACTION_TIMEOUT_MS = 15000
     DEFAULT_CONNECT_TIMEOUT_MS = 90000
+    # Asked to stop, Playwright's driver exits at most this long after, killing a browser that has not closed.
+    DRIVER_EXIT_S = 30
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
@@ -1084,7 +1086,8 @@ class Playwright(DriverInterface):
         self._unsupported("force_terminate_app")
 
     def terminate(self):
-        self.run(self._terminate_async())
+        # Closing the browser waits at most action_timeout_ms; stopping Playwright then ends one that did not close.
+        self.run(self._terminate_async(), timeout_s=self._call_budget_s(self._action_timeout_s() + self.DRIVER_EXIT_S))
 
     async def _cleanup_resources(self):
         """Close the browser, ending any remote session but leaving an adopted context's tabs open, then stop Playwright."""
@@ -1093,7 +1096,9 @@ class Playwright(DriverInterface):
         self._downloads = []
         try:
             if browser is not None:
-                await browser.close()
+                await asyncio.wait_for(browser.close(), self._action_timeout_s())
+        except TimeoutError:
+            internal_logger.warning("[Playwright] The browser did not close in %gs; stopping Playwright ends it", self._action_timeout_s())
         except Exception as e:
             internal_logger.warning("[Playwright] Error closing the browser: %s", e)
         finally:
