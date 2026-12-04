@@ -1,6 +1,9 @@
 import importlib
 import pkgutil
+from copy import deepcopy
 from typing import List
+
+from pydantic import Field
 
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.base_factory import GenericFactory
@@ -9,6 +12,8 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
 
 
 class DeviceFactory(GenericFactory[DriverInterface]):
@@ -113,10 +118,45 @@ class TextFactory(GenericFactory[TextInterface]):
         return InstanceFallback(instances)
 
 
+class LLMFallback(InstanceFallback[LLMInterface]):
+    """A fallback whose initialized providers retain their own settings."""
+
+    provider_configs: list[tuple[LLMInterface, dict | None]] = Field(exclude=True, repr=False)
+
+    def with_model(self, model: str) -> LLMInterface | None:
+        """Rebuild the first working provider without changing its primary settings."""
+        if not model or not self.provider_configs:
+            return None
+        provider, original = self.provider_configs[0]
+        config = deepcopy(original or {})
+        config["capabilities"] = {**(config.get("capabilities") or {}), "model": model}
+        return type(provider)(config=config)
+
+
 class LLMFactory(GenericFactory[LLMInterface]):
     DEFAULT_PACKAGE = "optics_framework.engines.llm_models"
 
     @classmethod
-    def get_driver(cls, name: List[dict]) -> InstanceFallback[LLMInterface]:
-        instances = [cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE) for config_dict in name]
-        return InstanceFallback(instances)
+    def get_driver(cls, name: List[dict]) -> LLMFallback:
+        """Initialize available LLM engines in configured fallback order."""
+        providers = []
+        last_error = None
+        config_error = None
+        for config_dict in name:
+            try:
+                instance = cls.create_instance_dynamic(config_dict, LLMInterface, cls.DEFAULT_PACKAGE)
+                providers.append((instance, next(iter(config_dict.values()))))
+            except OpticsError as exc:
+                last_error = exc
+                if exc.code == Code.E0501 and config_error is None:
+                    config_error = exc
+                provider = next(iter(config_dict), "unknown") if isinstance(config_dict, dict) else "unknown"
+                _log_skipped_llm(provider, exc)
+        if not providers and last_error is not None:
+            # ActionKeyword treats E0501 as fatal, unlike an unavailable provider.
+            raise config_error or last_error
+        return LLMFallback([instance for instance, _ in providers], provider_configs=providers)
+
+
+def _log_skipped_llm(provider: str, error: OpticsError) -> None:
+    internal_logger.warning("Skipping LLM engine '%s' (%s)", provider, error.code)

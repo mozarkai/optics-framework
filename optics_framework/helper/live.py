@@ -1222,23 +1222,9 @@ class LiveController:
             max_steps=settings.max_steps,
             curate_on_done=True,
             vision=settings.vision,
-            escalation_llm=self._escalation_llm(llm, settings.escalation_model),
+            escalation_llm=llm.with_model(settings.escalation_model) if settings.escalation_model else None,
         )
         return self._nl_agent
-
-    def _escalation_llm(self, llm: Any, model: str) -> Any | None:
-        """The first enabled engine rebuilt with ``model``; built directly because the factory caches one instance per engine."""
-        if not model:
-            return None
-        entry = next(
-            (details for item in self.config.llm_models for _name, details in item.items() if details.enabled),
-            None,
-        )
-        if entry is None:
-            return None
-        config = entry.model_dump()
-        config["capabilities"] = {**config.get("capabilities", {}), "model": model}
-        return type(llm.instances[0])(config)
 
     @staticmethod
     def _nl_action_result(step: AgentStep) -> ActionResult:
