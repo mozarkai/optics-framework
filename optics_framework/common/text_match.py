@@ -1,4 +1,5 @@
 """Exact matching of a text locator against OCR detections, the same for every OCR engine."""
+import math
 import unicodedata
 from collections.abc import Iterable, Sequence
 from itertools import accumulate
@@ -19,6 +20,17 @@ class TextMatch(NamedTuple):
     box: tuple[Point, Point]
 
 
+class _Band(NamedTuple):
+    """Where a detection's text runs: its midline, ``y = start + slope * x``, and how tall the text is across it."""
+    start: float
+    slope: float
+    height: float
+
+    def at(self, x: float) -> tuple[float, float]:
+        middle = self.start + self.slope * x
+        return middle - self.height / 2, middle + self.height / 2
+
+
 class _Token(NamedTuple):
     text: str
     left: float
@@ -27,8 +39,7 @@ class _Token(NamedTuple):
     bottom: float
     detection: int
     order: int
-    # (offset, slope): a tilted box's midline runs offset + slope * x below the box's middle, so a tap follows it.
-    tilt: tuple[float, float] = (0.0, 0.0)
+    band: _Band
 
 
 def _normalized(text: str) -> str:
@@ -123,12 +134,23 @@ def _spans(text: str) -> Iterable[tuple[int, int]]:
         yield start, end
 
 
-def _tilt(bbox: Sequence[Sequence[float]], top: float, bottom: float) -> tuple[float, float]:
-    """The box's midline, from the middle of its left edge to the middle of its right edge, as ``_Token.tilt``."""
-    by_x = sorted(bbox, key=itemgetter(0))
-    (left_x, left_y), (right_x, right_y) = [[sum(c) / len(edge) for c in zip(*edge)] for edge in (by_x[:2], by_x[-2:])]
-    slope = (right_y - left_y) / (right_x - left_x) if right_x > left_x else 0.0
-    return left_y - (top + bottom) / 2 - slope * left_x, slope
+def _band(bbox: Sequence[Sequence[float]], top: float, bottom: float) -> _Band:
+    """The text's band in a four-corner box, from the box's shape alone, so the order its corners come in does not matter."""
+    level = _Band((top + bottom) / 2, 0.0, bottom - top)
+    if len(bbox) != 4:
+        return level
+    centre_x, centre_y = sum(p[0] for p in bbox) / 4, sum(p[1] for p in bbox) / 4
+    ring = sorted(bbox, key=lambda p: math.atan2(p[1] - centre_y, p[0] - centre_x))
+    edges = [(ring[i], ring[(i + 1) % 4]) for i in range(4)]
+    middles = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in edges]
+    # The text's two ends are the opposite edges whose middles lie furthest apart across the frame.
+    ends = min((0, 2), (1, 3), key=lambda pair: (-abs(middles[pair[0]][0] - middles[pair[1]][0]), abs(middles[pair[0]][1] - middles[pair[1]][1])))
+    (left_x, left_y), (right_x, right_y) = sorted(middles[i] for i in ends)
+    if right_x <= left_x:
+        return level
+    slope = (right_y - left_y) / (right_x - left_x)
+    height = sum(abs(edges[i][0][1] - edges[i][1][1]) for i in ends) / 2
+    return _Band(left_y - slope * left_x, slope, height)
 
 
 def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
@@ -140,11 +162,11 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
     step = (right - left) / len(text)
     slots = _slots(text)
-    tilt = _tilt(bbox, top, bottom)
+    band = _band(bbox, top, bottom)
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order, tilt))
+        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order, band))
     return tokens
 
 
@@ -260,8 +282,9 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             # A wrapped match's middle falls between its lines, so the tap goes to the middle of its first line.
             line = [w for w in words if _same_row(w, words[0])]
             x = (min(w.left for w in line) + max(w.right for w in line)) / 2
-            offset, slope = line[0].tilt
-            y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2 + offset + slope * x
+            # Each word's text band is read where the tap goes, so a tap on a tilted line stays on it.
+            tops, bottoms = zip(*(w.band.at(x) for w in line))
+            y = (min(tops) + max(bottoms)) / 2
             yield whole, words[0], TextMatch((round(x), round(y)), box)
         at = joined.find(wanted, at + 1)
 
