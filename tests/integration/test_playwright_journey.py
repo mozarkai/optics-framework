@@ -483,6 +483,17 @@ def test_a_step_fails_on_what_its_area_or_the_page_does_not_hold(tmp_path, step)
     assert run_project(_icon_project(tmp_path, [step]), use_printer=False) is False
 
 
+# The page sets no meta viewport, so a phone profile zooms it out to fit: the area holds what the screen shows there.
+@pytest.mark.parametrize("engine,device", TOUCH_PROFILES)
+def test_a_zoomed_phone_page_presses_inside_an_area(tmp_path, engine, device):
+    project = _project(tmp_path, [
+        f"Launch App,{CORNERS_URL}",
+        f"Press Element,Add to cart,index=1,{BOTTOM_RIGHT}",
+        "Assert Presence,1 bottom button",
+    ], config=_browser_config(engine, device))
+    assert run_project(project, use_printer=False) is True
+
+
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
 @pytest.mark.parametrize(("engine", "device", "page", "button", "webkit_reason"), [
     pytest.param("chromium", None, "covered.html", "Pay", "No tested point can receive a tap.", id="covered-chromium-None"),
