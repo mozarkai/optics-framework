@@ -463,12 +463,26 @@ def to_bool(value: Any, default: bool = False) -> bool:
 
 
 def redact_url(url: str) -> str:
-    """``url`` cut to scheme and host for logs, since credentials can ride in the userinfo, path or query."""
+    """``url`` cut to scheme, host and port for logs, since credentials can ride in the userinfo, path or query.
+
+    A log line must never fail because of the value it logs, and an IPv6 host stays bracketed so the
+    result is still a URL a reader can paste.
+    """
+    if not isinstance(url, str):
+        return "<unparsable url>"
     try:
         parts = urlsplit(url)
     except ValueError:
         return "<unparsable url>"
-    return f"{parts.scheme}://{parts.hostname}"
+    host = parts.hostname
+    if not parts.scheme or not host:
+        return "<unparsable url>"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    shown = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme}://{shown}{f':{port}' if port is not None else ''}"
 
 
 def get_timestamp():
