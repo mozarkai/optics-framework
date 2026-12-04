@@ -317,7 +317,7 @@ def test_a_suite_signs_in_as_each_user_from_its_data(tmp_path):
     (tmp_path / "test_data" / "users.csv").write_text(
         "email,password,tier\nana@example.com,secret,gold\nben@example.com,secret,basic\n", encoding="utf-8")
     project = _project(tmp_path, [
-        "Evaluate,0,store_as=gold_users",
+        "Evaluate,${gold_users},0",
         "Run Loop,Sign In As,${email},ana@example.com|ben@example.com,${password},secret|secret",
         "Assert Equality,${gold_users},1",
         "Assert Equality,${email},ben@example.com",
@@ -327,9 +327,9 @@ def test_a_suite_signs_in_as_each_user_from_its_data(tmp_path):
         "Sign In As,Enter Text,${password_field},${password}",
         "Sign In As,Press Element,${sign_in}",
         'Sign In As,Assert Presence,"Welcome, ${email}"',
-        "Sign In As,Read Data,test_data/users.csv,email == ${email};select=tier,store_as=tier",
+        "Sign In As,Read Data,${tier},test_data/users.csv,email == ${email};select=tier",
         "Sign In As,Condition,${tier} == 'gold',Count Gold User",
-        "Count Gold User,Evaluate,${gold_users} + 1,store_as=gold_users",
+        "Count Gold User,Evaluate,${gold_users},${gold_users} + 1",
     ])
     assert run_project(project, use_printer=False) is True
 
