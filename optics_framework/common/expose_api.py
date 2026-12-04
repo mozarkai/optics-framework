@@ -27,6 +27,7 @@ from optics_framework.common.execution import (
 )
 from optics_framework.common.logging_config import internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets
 from optics_framework.common.http_guard import add_http_guards, current_caller
+from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -123,6 +124,7 @@ DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
 add_http_guards(app)
+add_metrics(app, lambda: len(session_manager.sessions), VERSION)
 
 
 class AppiumUpdateRequest(BaseModel):
@@ -1119,9 +1121,10 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             raise keyword_not_found(request.keyword, keywords.keyword_map)
         _reject_server_env_read(keyword_slug, request.params)
 
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
+        with observe_keyword(keyword_slug):
+            result = await _execute_keyword_with_fallback(
+                engine, session_id, request.keyword, request.params, method
+            )
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
