@@ -963,7 +963,7 @@ class LiveTUI:
                 pending.status = ActionStatus.FAIL
                 pending.message = f"Export failed: {exc}"
             finally:
-                self._finish_command()
+                self._finish_command(pending.status == ActionStatus.FAIL)
 
         app.create_background_task(task())
         app.invalidate()
