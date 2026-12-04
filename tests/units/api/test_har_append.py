@@ -163,6 +163,49 @@ def test_a_file_cut_off_inside_an_entry_is_replaced_not_corrupted(tmp_path):
     assert _entries(path) == [{"n": 3}]
 
 
+_META = {"version": "1.2", "creator": {"name": "other", "version": "9"}}
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param(" " * 100 + json.dumps({"log": {**_META, "entries": [{"n": 1}]}}), id="leading-blanks"),
+        pytest.param(json.dumps({"log": {**_META, "entries": [{"n": 1}]}}, separators=(",", ":")), id="compact"),
+        pytest.param(json.dumps({"log": {**_META, "entries": []}}, indent=2), id="empty-entries"),
+        pytest.param(json.dumps({"log": {**_META, "entries": [{"n": 1}], "pages": [{"id": "p"}]}}), id="pages-last"),
+        pytest.param(json.dumps({"log": {**_META, "entries": [{"n": 1}]}}, sort_keys=True), id="sorted-keys"),
+        pytest.param(json.dumps({"_note": 1, "log": {**_META, "entries": [{"n": 1}]}}), id="key-before-log"),
+    ],
+)
+def test_any_valid_har_keeps_its_entries_and_metadata(tmp_path, document):
+    path = tmp_path / "api_details.har"
+    path.write_text(document)
+    expected = json.loads(document)
+    expected["log"]["entries"] += [{"n": 2}, {"n": 3}]
+
+    _append_har_entry(str(path), _entry(2))
+    _append_har_entry(str(path), _entry(3))
+
+    assert json.loads(path.read_bytes()) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(HAR_HEADER + b'{"comment":"unfinished text } ]}}', id="cut-off-in-string"),
+        pytest.param(json.dumps({"log": {**_META, "other": [{"x": 1}]}}).encode(), id="no-entries"),
+    ],
+)
+def test_an_unreadable_har_is_moved_aside_not_lost(tmp_path, raw):
+    path = tmp_path / "api_details.har"
+    path.write_bytes(raw)
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 3}]
+    assert [p.read_bytes() for p in tmp_path.glob("*.bak")] == [raw]
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - the name http.server looks up
         body = b'{"ok": true}'
