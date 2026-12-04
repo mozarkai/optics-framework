@@ -189,6 +189,14 @@ def _add_heal(element: ET.Element, event: Event) -> None:
             ET.SubElement(step_element, "arg").text = str(param)
 
 
+def _add_lookups(element: ET.Element, event: Event) -> None:
+    """List the seconds a keyword spent in each locate strategy, so a slow step shows where it waited."""
+    if not event.extra or "lookup_times" not in event.extra:
+        return
+    for strategy, seconds in json.loads(event.extra["lookup_times"]).items():
+        ET.SubElement(element, "lookup", strategy=strategy, time=f"{seconds:.3f}")
+
+
 class JUnitEventHandler(EventSubscriber):
     def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None):
         self.output_path = output_path
@@ -315,6 +323,7 @@ class JUnitEventHandler(EventSubscriber):
             self.active_keyword_elements[event.entity_id] = kw_element
         _set_step_result(kw_element, event)
         _add_heal(kw_element, event)
+        _add_lookups(kw_element, event)
 
         if event.args:
             args_element = ET.SubElement(kw_element, "arguments")
