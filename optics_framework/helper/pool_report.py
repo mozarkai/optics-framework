@@ -5,6 +5,7 @@ from the run's ``junit_output.xml``, whose messages are already masked, and is e
 """
 import base64
 import glob
+from fnmatch import fnmatchcase
 from dataclasses import dataclass, field
 from datetime import datetime
 from html import escape
@@ -72,42 +73,47 @@ def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
             code=problem.get("code", "") if problem is not None else "",
             moved_from=case.get("moved_from", ""),
         )
-        if found[name].status in _PROBLEMS:
-            found[name].captures = _captures(run.output_dir, device, found[name], solo=run.solo)
+    failed = [outcome for outcome in found.values() if outcome.status in _PROBLEMS]
+    for outcome in failed:
+        outcome.captures = _captures(run.output_dir, device, outcome, failed, solo=run.solo)
     return found
 
 
-def _captures(output_dir: Path, device: str, outcome: Outcome, *, solo: bool = False) -> list[str]:
+def _captures(output_dir: Path, device: str, outcome: Outcome, failed: list[Outcome], *, solo: bool = False) -> list[str]:
     """The screenshot a device saved when a case failed there, inside the report so it travels with the one file,
     and a link to its page source, which stays beside it.
 
     A run of one session also names each device of a devices block after the case. Names that differ only in
-    punctuation share a capture label, so only captures taken while the case ran are its own."""
+    punctuation share a capture label: such a capture is the case's own when it is the last of them to start
+    before the capture was taken, as one session runs its cases one at a time."""
     if not device and not solo:
         return []
-    label = glob.escape(capture_file_label("_".join(filter(None, (f"failure_{outcome.name}", device)))))
-    patterns = [f"*-{label}.*", *([f"*-{label}_*.*"] if solo else [])]
-    paths = sorted({path for pattern in patterns for path in (output_dir / device).glob(pattern) if _during(path, outcome)})
+    paths = sorted({path for pattern in _capture_patterns(device, outcome, solo) for path in (output_dir / device).glob(pattern)})
+    rivals = {other.name: _capture_patterns(device, other, solo) for other in failed}
     return [f"data:image/jpeg;base64,{base64.b64encode(path.read_bytes()).decode()}" if path.suffix == ".jpg"
-            else quote(f"{device}/{path.name}" if device else path.name) for path in paths]
+            else quote(f"{device}/{path.name}" if device else path.name)
+            for path in paths if _owner(path, failed, rivals) is outcome]
+
+
+def _capture_patterns(device: str, outcome: Outcome, solo: bool) -> list[str]:
+    label = glob.escape(capture_file_label("_".join(filter(None, (f"failure_{outcome.name}", device)))))
+    return [f"*-{label}.*", *([f"*-{label}_*.*"] if solo else [])]
 
 
 _STAMP = len("2000-01-01T00-00-00-000000")
 
 
-def _during(path: Path, outcome: Outcome) -> bool:
-    """Whether the capture's time stamp falls while ``outcome`` ran; a capture or case without a time counts."""
-    if outcome.start is None:
-        return True
+def _owner(path: Path, failed: list[Outcome], rivals: dict[str, list[str]]) -> Optional[Outcome]:
+    """The failed case a capture file belongs to; None when its name fits several and its time cannot tell them apart."""
+    named = [other for other in failed if any(fnmatchcase(path.name, pattern) for pattern in rivals[other.name])]
+    if len(named) == 1:
+        return named[0]
     try:
         taken = datetime.strptime(path.name[:_STAMP], "%Y-%m-%dT%H-%M-%S-%f").timestamp()
     except ValueError:
-        return True
-    return outcome.start - _CLOCK_SLACK_S <= taken <= outcome.start + outcome.time + _CLOCK_SLACK_S
-
-
-# The case's time stamp is in milliseconds and its time rounded to the hundredth.
-_CLOCK_SLACK_S = 0.01
+        return None
+    started = [other for other in named if other.start is not None and other.start <= taken]
+    return max(started, key=lambda other: other.start) if started else None
 
 
 def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]]) -> str:
