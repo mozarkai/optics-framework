@@ -1047,16 +1047,16 @@ class Playwright(DriverInterface):
         if self._context is not None:
             return self._touch
         device = self._setting("device", None)
-        return bool(device) and bool(self._devices().get(device, {}).get("has_touch"))
+        return bool(device) and bool(self._device_profiles().get(device, {}).get("has_touch"))
 
-    def _devices(self) -> dict:
+    def _device_profiles(self) -> dict:
         """Playwright's device profiles, which only its driver holds, read once per process."""
         if Playwright._DEVICES is None:
-            Playwright._DEVICES = self.run(self._read_devices(), timeout_s=self._launch_budget_s())
+            Playwright._DEVICES = self.run(self._read_device_profiles(), timeout_s=self._launch_budget_s())
         return Playwright._DEVICES
 
     @staticmethod
-    async def _read_devices() -> dict:
+    async def _read_device_profiles() -> dict:
         pw = await async_playwright().start()
         try:
             return dict(pw.devices)
