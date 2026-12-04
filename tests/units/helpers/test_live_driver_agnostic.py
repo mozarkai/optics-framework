@@ -130,7 +130,8 @@ class TestApiOnlyLiveMode:
                 from optics_framework.common.runner.data_reader import YAMLDataReader
 
                 ctrl.session.apis = YAMLDataReader().read_api_data(api_path)
-                assert ctrl.active_target() == "api-only"
+                assert ctrl.has_driver is False
+                assert ctrl.active_target() == "no-driver"
                 names = ctrl.keyword_names()
                 assert "invoke_api" in names
                 assert "evaluate" in names
@@ -226,7 +227,7 @@ class TestApiOnlyLiveMode:
             with pytest.raises(OpticsError) as exc:
                 ctrl.switch_device("emulator-5554")
             assert exc.value.code == Code.E0501
-            assert "this session uses api-only." in exc.value.message
+            assert "this session uses no-driver." in exc.value.message
 
             tui = live_tui.LiveTUI(ctrl)
             monkeypatch.setattr(live_tui, "get_app", lambda: SimpleNamespace(invalidate=lambda: None))
@@ -255,12 +256,32 @@ class TestApiOnlyLiveMode:
 
             assert ran_keywords == []
             status_text = "".join(text for _, text in tui._render_status())
-            assert "api-only" in status_text
-            assert "Ctrl-N AI mode" in status_text
+            assert "no-driver" in status_text
+            assert "Ctrl-N AI mode" not in status_text
             messages = [entry.message or entry.raw for entry in tui.entries]
             assert any("needs an enabled driver" in msg for msg in messages)
             assert not any("No LLM engine is enabled" in msg for msg in messages)
-            assert any("this session uses api-only." in msg for msg in messages)
+            assert any("this session uses no-driver." in msg for msg in messages)
+        finally:
+            ctrl.teardown()
+
+    def test_build_keywords_derives_driverless_and_excludes_future_non_driver_sources(self, monkeypatch):
+        from optics_framework.api import keywords as keywords_mod
+
+        class _FutureDatabase:
+            def run_query(self, sql: str) -> str:
+                return sql
+
+        monkeypatch.setattr(keywords_mod, "KEYWORD_SOURCES", (*keywords_mod.KEYWORD_SOURCES, _FutureDatabase))
+        assert "run_query" not in keywords_mod.device_keyword_names()
+        assert "press_element" in keywords_mod.device_keyword_names()
+
+        ctrl = LiveController(_project(self._API_ONLY))
+        try:
+            built = keywords_mod.build_keywords(ctrl.session)
+            assert built.action_keyword is None
+            assert "invoke_api" in built.keyword_map
+            assert "press_element" not in built.keyword_map
         finally:
             ctrl.teardown()
 

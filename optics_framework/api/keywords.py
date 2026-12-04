@@ -10,7 +10,8 @@ from optics_framework.api.verifier import Verifier
 from optics_framework.common.runner.keyword_register import KeywordRegistry
 from optics_framework.common.session_manager import Session
 
-KEYWORD_SOURCES = (ActionKeyword, AppManagement, FlowControl, Verifier)
+DEVICE_KEYWORD_SOURCES = (ActionKeyword, AppManagement, Verifier)
+KEYWORD_SOURCES = (*DEVICE_KEYWORD_SOURCES, FlowControl)
 
 
 @dataclass
@@ -22,8 +23,10 @@ class Keywords:
     verifier: Optional[Verifier] = None
 
 
-def build_keywords(session: Session, device: bool = True) -> Keywords:
+def build_keywords(session: Session, device: Optional[bool] = None) -> Keywords:
     """Register the API classes; without ``device`` only FlowControl. A popup rule's module runs through this FlowControl."""
+    if device is None:
+        device = getattr(session, "driver", True) is not None
     registry = KeywordRegistry()
     action_keyword = app_management = verifier = None
     if device:
@@ -45,11 +48,10 @@ def build_keywords(session: Session, device: bool = True) -> Keywords:
 
 
 def device_keyword_names() -> frozenset[str]:
-    """Public method names on device-requiring keyword classes (excluding FlowControl)."""
+    """Public method names on device-requiring keyword classes."""
     return frozenset(
         name
-        for cls in KEYWORD_SOURCES
-        if cls is not FlowControl
+        for cls in DEVICE_KEYWORD_SOURCES
         for name, _ in inspect.getmembers(cls, predicate=inspect.isfunction)
         if not name.startswith("_")
     )

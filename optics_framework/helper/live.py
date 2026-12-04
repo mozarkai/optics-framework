@@ -82,6 +82,7 @@ from optics_framework.helper.execute import (
 # Canonical optics logger names, referenced in several handler-management helpers.
 _INTERNAL_LOGGER_NAME = "optics.internal"
 _EXECUTION_LOGGER_NAME = "optics.execution"
+_NO_DRIVER_LABEL = "no-driver"
 Typing = tuple[dict[str, Value], Field | None, Field | None]
 
 
@@ -276,9 +277,9 @@ def _compose_config(folder_path: Optional[str]) -> Config:
         raise OpticsError(
             Code.E0501,
             message=(
-                "optics live needs a config.yaml with an enabled driver and elements source "
-                "in the project folder. See optics_framework/samples/ "
-                "(android=appium, browser=playwright)."
+                "optics live needs a config.yaml in the project folder "
+                "(with one enabled driver and elements source, or no driver for API/flow-only projects). "
+                "See optics_framework/samples/ (android=appium, browser=playwright)."
             ),
         )
     drivers = _enabled_drivers(config)
@@ -443,7 +444,7 @@ class LiveController:
 
     def _build_registry(self) -> None:
         """Build the keyword map exactly as the normal runner does (RunnerFactory)."""
-        keywords = build_keywords(self.session, device=self.session.driver is not None)
+        keywords = build_keywords(self.session)
         self.keyword_map = keywords.keyword_map
         self._action_keyword = keywords.action_keyword
 
@@ -1020,6 +1021,11 @@ class LiveController:
             return caps.get("serial") or caps.get("port") or caps.get("platform")
         return None
 
+    @property
+    def has_driver(self) -> bool:
+        """True when the session has an enabled device driver."""
+        return bool(self.driver_type)
+
     def active_target(self) -> str:
         """Human-readable label of the live target for the status bar.
 
@@ -1028,7 +1034,7 @@ class LiveController:
         label = self.active_target_label
         if label:
             return f"{self.driver_type}:{label}"
-        return self.driver_type or "api-only"
+        return self.driver_type or _NO_DRIVER_LABEL
 
     def supports_device_switching(self) -> bool:
         """True for Appium sessions (Android or iOS) — devices are targeted by ``udid``.
@@ -1120,7 +1126,7 @@ class LiveController:
                 Code.E0501,
                 message=(
                     f"Device switching is available for Appium sessions only; "
-                    f"this session uses {self.driver_type or 'api-only'}."
+                    f"this session uses {self.driver_type or _NO_DRIVER_LABEL}."
                 ),
             )
         caps = self._enabled_driver_caps()
