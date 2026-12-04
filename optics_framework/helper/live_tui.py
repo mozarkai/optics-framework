@@ -795,6 +795,10 @@ class LiveTUI:
         if self._nl_running:
             self._info("Can't switch modes while a natural-language run is active (Ctrl-X to abort).")
             return
+        if not self._nl_mode and getattr(self.controller, "driver_type", None) == "":
+            self._info("Natural-language mode needs an enabled driver in config.yaml's driver_sources.")
+            get_app().invalidate()
+            return
         self._nl_mode = not self._nl_mode
         self.input_buffer.cancel_completion()
         if self._nl_mode:
@@ -951,7 +955,7 @@ class LiveTUI:
         if not self.controller.supports_device_switching():
             self._info(
                 f"Device switching is available for Appium sessions only — this session "
-                f"uses {self.controller.driver_type}."
+                f"uses {self.controller.driver_type or 'api-only'}."
             )
             return
         if arg:
@@ -1112,7 +1116,8 @@ class LiveTUI:
         log_path = getattr(self.controller, "live_log_path", None)
         if log_path:
             self._info(f"Session log: {log_path}")
-        self._run_keyword_async("launch_app")
+        if getattr(self.controller, "driver_type", None) != "":
+            self._run_keyword_async("launch_app")
         # adb hot-plug auto-init only applies to Android Appium sessions; iOS devices
         # are still listed/switchable via /device.
         if self.controller.supports_adb_hotplug():

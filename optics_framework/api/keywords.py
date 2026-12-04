@@ -1,5 +1,6 @@
 """The one place a session's keywords are built, so every entry point gets the same keywords wired the same way."""
 from dataclasses import dataclass
+import inspect
 from typing import Any, Callable, Dict, Optional
 
 from optics_framework.api.action_keyword import ActionKeyword
@@ -32,8 +33,23 @@ def build_keywords(session: Session, device: bool = True) -> Keywords:
         verifier._popup_step = action_keyword._assert_step
         for instance in (action_keyword, app_management, verifier):
             registry.register(instance)
-    flow_control = FlowControl(session=session, keyword_map=registry.keyword_map)
+    flow_control = FlowControl(
+        session=session,
+        keyword_map=registry.keyword_map,
+        device_keywords=frozenset() if device else device_keyword_names(),
+    )
     registry.register(flow_control)
     if action_keyword is not None:
         action_keyword._module_runner = flow_control.execute_module
     return Keywords(registry.keyword_map, flow_control, action_keyword, app_management, verifier)
+
+
+def device_keyword_names() -> frozenset[str]:
+    """Public method names on device-requiring keyword classes (excluding FlowControl)."""
+    return frozenset(
+        name
+        for cls in KEYWORD_SOURCES
+        if cls is not FlowControl
+        for name, _ in inspect.getmembers(cls, predicate=inspect.isfunction)
+        if not name.startswith("_")
+    )

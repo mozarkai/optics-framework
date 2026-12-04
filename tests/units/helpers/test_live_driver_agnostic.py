@@ -1,8 +1,12 @@
+import http.server
 import os
 import tempfile
 import textwrap
+import threading
+from types import SimpleNamespace
 
 import pytest
+from prompt_toolkit.keys import Keys
 
 from optics_framework.helper import live as live_mod
 from optics_framework.helper.live import LiveController
@@ -63,6 +67,202 @@ popup_rules:
         error = capsys.readouterr().err
         assert "popup_rules['Rate Us'].action.type" in error
         assert "'swipe'" in error
+
+
+class TestApiOnlyLiveMode:
+    _API_ONLY = """
+    driver_sources:
+      - playwright: {enabled: false}
+    elements_sources:
+      - playwright_find_element: {enabled: false}
+    """
+
+    def test_api_only_live_session_runs_flow_and_api_keywords(self, monkeypatch):
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+        monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok": true}')
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            project_dir = _project(self._API_ONLY)
+            port = server.server_address[1]
+            api_path = os.path.join(project_dir, "api.yaml")
+            with open(api_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    textwrap.dedent(
+                        f"""
+                        api:
+                          collections:
+                            health:
+                              name: "Health API"
+                              base_url: "http://127.0.0.1:{port}"
+                              apis:
+                                ping:
+                                  name: "Ping"
+                                  endpoint: "/ping"
+                                  request:
+                                    method: GET
+                                  expected_result:
+                                    expected_status: 200
+                        """
+                    )
+                )
+            with open(os.path.join(project_dir, "modules.yaml"), "w", encoding="utf-8") as fh:
+                fh.write(
+                    "Modules:\n"
+                    "  - CallPing:\n"
+                    "      - Invoke API health.ping\n"
+                    "  - Tap:\n"
+                    "      - Press Element login\n"
+                )
+            ctrl = LiveController(project_dir)
+            try:
+                from optics_framework.common.runner.data_reader import YAMLDataReader
+
+                ctrl.session.apis = YAMLDataReader().read_api_data(api_path)
+                assert ctrl.active_target() == "api-only"
+                names = ctrl.keyword_names()
+                assert "invoke_api" in names
+                assert "evaluate" in names
+                assert "condition" in names
+                assert "press_element" not in names
+
+                eval_res = ctrl.run_keyword("evaluate ${val} 1+1")
+                assert eval_res.status == live_mod.ActionStatus.PASS
+                assert eval_res.value == 2
+
+                cond_res = ctrl.run_keyword("condition True CallPing")
+                assert cond_res.status == live_mod.ActionStatus.PASS
+
+                api_res = ctrl.run_keyword("invoke_api health.ping")
+                assert api_res.status == live_mod.ActionStatus.PASS
+                assert api_res.value["status_code"] == 200
+                assert api_res.value["body"] == {"ok": True}
+
+                mod_res = ctrl.run_keyword("condition True Tap")
+                assert mod_res.status != live_mod.ActionStatus.PASS
+                assert "needs an enabled driver" in mod_res.message
+            finally:
+                ctrl.teardown()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    @pytest.mark.parametrize(
+        ("cmd", "expected_kw"),
+        [
+            ("press_element", "press_element"),
+            ("press_element ${login}", "press_element"),
+            ("Press Element login", "press_element"),
+            ("launch_app", "launch_app"),
+            ("validate_element", "validate_element"),
+            ("Press By Coordinates 10 20", "press_by_coordinates"),
+            ("Get Interactive Elements", "get_interactive_elements"),
+            ("Swipe Until Element Appears x", "swipe_until_element_appears"),
+        ],
+    )
+    def test_no_driver_screen_keyword_says_needs_driver(self, cmd, expected_kw):
+        ctrl = LiveController(_project(self._API_ONLY))
+        try:
+            res = ctrl.run_keyword(cmd)
+            assert res.status != live_mod.ActionStatus.PASS
+            assert expected_kw in res.message
+            assert "needs an enabled driver" in res.message
+            assert "Unknown keyword" not in res.message
+        finally:
+            ctrl.teardown()
+
+    def test_no_driver_screenshot_and_nl_say_need_driver(self):
+        ctrl = LiveController(
+            _project(
+                self._API_ONLY.rstrip()
+                + "\n    llm_models:\n      - openai: {enabled: true}\n"
+            )
+        )
+        try:
+            assert ctrl.natural_language_available() is False
+            with pytest.raises(OpticsError) as exc:
+                ctrl.capture_screenshot()
+            assert exc.value.code == Code.E0501
+            assert "needs an enabled driver" in exc.value.message
+
+            summary = ctrl.run_natural_language("tap login", lambda _step: None)
+            assert summary.status == live_mod.NLRunStatus.FAIL
+            assert "needs an enabled driver" in summary.message
+        finally:
+            ctrl.teardown()
+
+    @pytest.mark.parametrize("cmd", ["SCREENSHOT_DISABLED_MSG", "XPAHT_NOT_SUPPORTED_MSG"])
+    def test_excluded_constants_remain_unknown_keywords(self, cmd):
+        ctrl = LiveController(_project(self._API_ONLY))
+        try:
+            res = ctrl.run_keyword(cmd)
+            assert res.status != live_mod.ActionStatus.PASS
+            assert "Unknown keyword" in res.message
+            assert "needs an enabled driver" not in res.message
+        finally:
+            ctrl.teardown()
+
+    def test_no_driver_switch_device_and_tui_gates(self, monkeypatch):
+        from optics_framework.helper import live_tui
+
+        ctrl = LiveController(
+            _project(
+                self._API_ONLY.rstrip()
+                + "\n    llm_models:\n      - openai: {enabled: true}\n"
+            )
+        )
+        try:
+            with pytest.raises(OpticsError) as exc:
+                ctrl.switch_device("emulator-5554")
+            assert exc.value.code == Code.E0501
+            assert "this session uses api-only." in exc.value.message
+
+            tui = live_tui.LiveTUI(ctrl)
+            monkeypatch.setattr(live_tui, "get_app", lambda: SimpleNamespace(invalidate=lambda: None))
+            ran_keywords = []
+            monkeypatch.setattr(ctrl, "run_keyword", lambda raw: ran_keywords.append(raw))
+
+            def _run_with_inputs(pre_run=None):
+                if pre_run is not None:
+                    pre_run()
+                ctrl_n = [
+                    b
+                    for b in tui.app.key_bindings.get_bindings_for_keys((Keys.ControlN,))
+                    if b.filter()
+                ][-1]
+                ctrl_n.handler(SimpleNamespace())
+                tui.input_buffer.text = "/device"
+                enter = [
+                    b
+                    for b in tui.app.key_bindings.get_bindings_for_keys((Keys.Enter,))
+                    if b.filter()
+                ][-1]
+                enter.handler(SimpleNamespace())
+
+            monkeypatch.setattr(tui.app, "run", _run_with_inputs)
+            tui.run()
+
+            assert ran_keywords == []
+            status_text = "".join(text for _, text in tui._render_status())
+            assert "api-only" in status_text
+            assert "Ctrl-N AI mode" in status_text
+            messages = [entry.message or entry.raw for entry in tui.entries]
+            assert any("needs an enabled driver" in msg for msg in messages)
+            assert not any("No LLM engine is enabled" in msg for msg in messages)
+            assert any("this session uses api-only." in msg for msg in messages)
+        finally:
+            ctrl.teardown()
 
 
 def _shell(driver: str, caps: dict) -> LiveController:
