@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Draft name</title></head>
+<body>
+  <button onclick="renameItem('draft')">Rename draft</button>
+  <button onclick="renameItem('folder')">Rename folder</button>
+  <p id="result">Not renamed</p>
+  <script>
+    function renameItem(kind) {
+      const name = prompt(`Name for the ${kind}?`);
+      document.getElementById("result").textContent = name === null ? "Cancelled" : `Saved as ${name || '(empty)'}`;
+    }
+  </script>
+</body>
+</html>

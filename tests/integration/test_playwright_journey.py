@@ -840,3 +840,28 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_answers_prompts_and_can_change_its_dialog_policy(tmp_path, engine):
+    config = _browser_config(engine).replace("        headless: true", "        headless: true\n        action_timeout_ms: 60000")
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'prompts.html').as_uri()}",
+        "Press Element,Rename draft",
+        "Assert Text,css=#result,Cancelled,1",
+        'Handle Dialogs,accept,"Ava, ""QA"""',
+        "Press Element,Rename draft",
+        'Assert Text,css=#result,"Saved as Ava, ""QA""",1',
+        "Get Dialog Message,store_as=message",
+        "Assert Equality,${message},Name for the draft?",
+        "Handle Dialogs,accept",
+        "Press Element,Rename folder",
+        "Assert Text,css=#result,Saved as (empty),1",
+        "Get Dialog Message,store_as=message",
+        "Assert Equality,${message},Name for the folder?",
+        "Handle Dialogs,dismiss",
+        "Press Element,Rename folder",
+        "Assert Text,css=#result,Cancelled,1",
+    ], config=config)
+
+    assert run_project(project, use_printer=False) is True
