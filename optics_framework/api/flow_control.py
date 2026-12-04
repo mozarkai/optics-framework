@@ -8,6 +8,7 @@ import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
+import time
 import csv
 import pandas as pd
 from io import StringIO
@@ -104,29 +105,48 @@ def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
-    """Add ``entry`` to the HAR at ``path`` by rewriting only its closing ``]}}``, wherever whitespace sits in or around it."""
-    if os.path.exists(path):
+    """Add ``entry`` to ``log.entries`` of the HAR at ``path``.
+
+    A file still laid out as written here is extended in place, so each call costs one entry. Any other
+    layout is parsed and rewritten. A file that is not a HAR is moved aside, never discarded.
+    """
+    tail = b"}" + HAR_TRAILER
+    try:
         with open(path, "r+b") as f:
-            size, window = f.seek(0, os.SEEK_END), 4096
-            while True:  # look back, doubling the view, until the end of the last entry is in it
-                start = max(0, size - window)
-                f.seek(start)
-                tail = f.read()
-                closing = re.search(rb"\]\s*\}\s*\}\s*\Z", tail)
-                last = tail[: closing.start()].rstrip() if closing else b""  # up to the end of the last entry
-                if last or not start:
-                    break
-                window *= 2
-            f.seek(0)
-            is_har = re.match(rb'(?:\xef\xbb\xbf)?\s*\{\s*"log"\s*:', f.read(64)) is not None
-            end = start + len(last)
-            if is_har and last.endswith(b"}") and end >= len(HAR_HEADER):  # an entry is an object; half an entry is not
-                f.seek(end)
-                f.write(b",\n" + entry + HAR_TRAILER)
-                f.truncate()
-                return
-    with open(path, "wb") as f:
-        f.write(HAR_HEADER + entry + HAR_TRAILER)
+            if f.read(len(HAR_HEADER)) == HAR_HEADER:
+                f.seek(-len(tail), os.SEEK_END)
+                if f.read() == tail:  # json.dumps writes no raw newline, so a cut-off entry cannot end like this
+                    f.seek(-len(HAR_TRAILER), os.SEEK_END)
+                    f.write(b",\n" + entry + HAR_TRAILER)
+                    return
+        _rewrite_har(path, entry)
+    except FileNotFoundError:
+        with open(path, "wb") as f:
+            f.write(HAR_HEADER + entry + HAR_TRAILER)
+
+
+def _rewrite_har(path: str, entry: bytes) -> None:
+    """The slow path of ``_append_har_entry``: parse the whole file, append, and replace it atomically."""
+    empty = json.loads(HAR_HEADER + HAR_TRAILER)
+    try:
+        with open(path, "rb") as f:
+            har = json.loads(f.read().decode("utf-8-sig"))
+        entries = har["log"]["entries"]
+        if not isinstance(entries, list):
+            raise ValueError("log.entries is not a list")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        backup = f"{path}.{time.time_ns()}.bak"
+        os.replace(path, backup)
+        internal_logger.warning(f"{path} is not a readable HAR; kept it as {backup} and started a new one.")
+        har, entries = empty, empty["log"]["entries"]
+    entries.append(json.loads(entry))
+    if {**har, "log": {**har["log"], "entries": []}} == json.loads(HAR_HEADER + HAR_TRAILER):
+        data = HAR_HEADER + b",\n".join(json.dumps(e).encode("utf-8") for e in entries) + HAR_TRAILER
+    else:  # someone else's metadata or pages: keep them
+        data = json.dumps(har).encode("utf-8")
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(path + ".tmp", path)
 
 
 class StepFailed(OpticsError):
