@@ -52,6 +52,8 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  [match((50, 10), (0, 0), (100, 20))], id="a curly apostrophe on the screen"),
     pytest.param([detection("Don't Allow", 0, 0, 220, 20)], "Don’t", True,
                  [match((50, 10), (0, 0), (100, 20))], id="a curly apostrophe in the locator"),
+    pytest.param([detection("Don’t Allow", 0, 0, 220, 20)], "Don't", False,
+                 [match((50, 10), (0, 0), (100, 20))], id="loose, a curly apostrophe on the screen"),
     pytest.param([detection("“Hello”", 0, 0, 140, 20)], '"Hello"', True,
                  [match((70, 10), (0, 0), (140, 20))], id="curly double quotes on the screen"),
     pytest.param([detection("東京駅", 0, 0, 60, 20)], "東京", True,
