@@ -209,15 +209,16 @@ def is_secret_value(text: str) -> bool:
     return text.startswith(SENSITIVE_PREFIX) or text in (_active_secrets.get() or ())
 
 
-def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
+def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> str:
+    """``text`` with each known secret, URL password, secret-named query value and ``@:`` value written as ``mask``."""
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
     ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
     for secret in ordered:
-        text = text.replace(secret, "****")
-    text = _URL_PASSWORD.sub(r"\1****@", text)
-    text = _QUERY_PARAM.sub(_mask_secret_param, text)
+        text = text.replace(secret, mask)
+    text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
+    text = _QUERY_PARAM.sub(lambda param: _mask_secret_param(param, mask), text)
     # A marked value logged before its keyword registers it, or in a process that never does.
-    return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}****", text)
+    return _INLINE_SECRET.sub(lambda _marked: f"{SENSITIVE_PREFIX}{mask}", text)
 
 
 def escape_control(text: str) -> str:
@@ -236,8 +237,8 @@ def mask_secret_values(value: Any) -> Any:
     return value
 
 
-def _mask_secret_param(param: re.Match[str]) -> str:
-    return f"{param.group(1)}****" if is_secret_name(param.group(2)) else param.group(0)
+def _mask_secret_param(param: re.Match[str], mask: str) -> str:
+    return f"{param.group(1)}{mask}" if is_secret_name(param.group(2)) else param.group(0)
 
 
 _held_records: ContextVar[list | None] = ContextVar("_held_records", default=None)

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Sequence
 
 from optics_framework.common import safe_fs
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
-from optics_framework.common.screen_snapshot import render_rows
+from optics_framework.common.screen_snapshot import REDACTED, render_rows
 from optics_framework.helper.version import VERSION
 
 if TYPE_CHECKING:
@@ -33,7 +33,9 @@ SCHEMA_VERSION = "ATIF-v1.8"
 AGENT_NAME = "optics"
 HEAL_AGENT_NAME = "optics-self-heal"
 FILE_NAME = "trajectory.json"
-MASK = "****"
+MASK = REDACTED
+# Written for each secret first, so no secret can cut into a MASK being written; no text holds it.
+_HOLD = "\ue000"
 # Root metadata a reader needs to trust the file: what was left out, and how secrets look.
 CONTENT_NOTE = {
     "screens": "Each observation ends with the screen as text rows; screenshots are never kept.",
@@ -154,14 +156,21 @@ class Builder:
 def masked(value: Any, secrets: Collection[str] = ()) -> Any:
     """``value`` with every text in it masked as a log line is, plus ``secrets``; ``@:`` values are masked whole.
 
-    ATIF's own fields are left as they are: a secret that reads ``agent`` must not turn a step's source into ``****``."""
+    ATIF's own fields are left as they are: a secret that reads ``agent`` must not turn a step's source into MASK."""
     if isinstance(value, str):
-        return f"{SENSITIVE_PREFIX}{MASK}" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value, secrets)
+        return _masked_text(value, secrets)
     if isinstance(value, dict):
         return {key: item if key in _PROTOCOL else masked(item, secrets) for key, item in value.items()}
     if isinstance(value, list):
         return [masked(item, secrets) for item in value]
     return value
+
+
+def _masked_text(text: str, secrets: Collection[str]) -> str:
+    """``text`` with each secret written as MASK, keeping a MASK it already holds whole, even from a secret like ``act``."""
+    if text.startswith(SENSITIVE_PREFIX):
+        return f"{SENSITIVE_PREFIX}{MASK}"
+    return MASK.join(mask_secrets(part, secrets, mask=_HOLD).replace(_HOLD, MASK) for part in text.split(MASK))
 
 
 _PROTOCOL = frozenset({

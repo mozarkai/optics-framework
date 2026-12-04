@@ -102,7 +102,7 @@ def test_an_instruction_keeps_each_step_its_agent_ran_with_the_thought_before_it
     assert (asked["source"], asked["message"]) == ("user", "add an event")
     assert tapped["reasoning_content"] == "the add button opens the form"
     assert tapped["tool_calls"][0]["function_name"] == "press_element"
-    assert "result: Signed in as **** on Pixel" in got["observation"]["results"][0]["content"]
+    assert "result: Signed in as <redacted> on Pixel" in got["observation"]["results"][0]["content"]
     assert "tok-9f3k2" not in json.dumps(document)
     assert ended["message"] == "done"
 
@@ -119,13 +119,16 @@ def test_a_marked_value_a_secret_element_and_a_typed_secret_never_reach_the_expo
     ctrl.run_keyword("enter_text //pass hunter2-secret")
     ctrl.run_keyword("enter_text //input[@type='password'] zq9")
     ctrl.run_keyword("enter_text //input[@type='password'] k7w ${undefined}")
+    ctrl.run_keyword("enter_text //input[@type='password'] act")
 
     written = Path(ctrl.export()).read_text()
+    messages = [step["message"] for step in json.loads(written)["steps"]]
 
     assert "pa55-word-x" not in written
     assert "hunter2-secret" not in written
     assert "zq9" not in written
     assert "k7w" not in written
+    assert "enter_text //input[@type=password] <redacted>" in messages
 
 
 def test_a_secret_a_failed_keyword_typed_is_masked_on_the_screen_it_left(tmp_path, monkeypatch):
@@ -197,7 +200,7 @@ def test_an_instruction_that_fails_keeps_what_its_agent_ran_and_why(tmp_path, mo
     document = _exported(ctrl)
     asked, no_agent, asked_again, tapped, _, broke = document["steps"]
 
-    assert (asked["message"], asked_again["message"]) == ("open settings", "sign in with code ****")
+    assert (asked["message"], asked_again["message"]) == ("open settings", "sign in with code <redacted>")
     assert "zq9" not in json.dumps(document)
     assert "no LLM is configured" in no_agent["message"]
     assert tapped["reasoning_content"] == "the add button opens the form"
