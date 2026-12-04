@@ -1,9 +1,10 @@
 from optics_framework.common.events import EntityType, EventSubscriber, Event, EventStatus, get_event_manager
+import copy
 import json
+import re
 import xml.etree.ElementTree as ET #nosec B405
 from pathlib import Path
-from typing import List, Dict, NamedTuple, Optional
-import xml.dom.minidom  #nosec B408
+from typing import Callable, List, Dict, NamedTuple, Optional
 import time
 from datetime import datetime
 import logging
@@ -399,11 +400,18 @@ class JUnitEventHandler(EventSubscriber):
             internal_logger.debug(f"Flushing Robot-style XML to {self.output_path}")
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
+            # Mask around each clean-up, since removing colour codes, joining surrogate pairs or replacing what XML
+            # cannot hold can each turn text into a secret.
             _mask_tree(self.testsuites)
-            # Convert ElementTree to string
-            rough_string = ET.tostring(self.testsuites, encoding="utf-8")   #nosec B318
-            reparsed = xml.dom.minidom.parseString(rough_string) #nosec B318
-            pretty_xml = reparsed.toprettyxml(indent="  ")
+            _map_tree_text(self.testsuites, _readable)
+            _mask_tree(self.testsuites)
+            _map_tree_text(self.testsuites, _xml_chars)
+            _mask_tree(self.testsuites)
+            report = copy.deepcopy(self.testsuites)
+            ET.indent(report, space="  ")
+            # ElementTree escapes tabs, newlines and carriage returns in attributes but leaves a carriage return raw in
+            # text, which XML parsing would read back as a newline.
+            pretty_xml = ET.tostring(report, encoding="unicode", xml_declaration=True).replace("\r", "&#13;")
 
             with open(self.output_path, "w", encoding="utf-8") as f:
                 f.write(pretty_xml)
@@ -510,12 +518,41 @@ def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
 
 
 def _mask_tree(root: ET.Element) -> None:
-    """Mask secrets in the report's text and messages, but not in its names, ids and times."""
+    """Mask secrets in the report's text, messages and heal summaries, but not in its names, ids and times."""
     for element in root.iter():
         if element.text:
             element.text = mask_secrets(element.text)
-        if "message" in element.attrib:
-            element.set("message", mask_secrets(element.attrib["message"]))
+        for key in ("message", "summary"):
+            if key in element.attrib:
+                element.set(key, mask_secrets(element.attrib[key]))
+
+
+_TERMINAL_COLOUR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_NOT_XML = dict.fromkeys(
+    [*range(0x09), 0x0B, 0x0C, *range(0x0E, 0x20), *range(0xD800, 0xE000), 0xFFFE, 0xFFFF], "\ufffd"
+)
+
+
+def _readable(text: str) -> str:
+    """The text without colour codes, with each surrogate pair joined into the character it encodes."""
+    joined = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    return _TERMINAL_COLOUR.sub("", joined)
+
+
+def _xml_chars(text: str) -> str:
+    """Each character XML 1.0 cannot hold shown as U+FFFD; one of them would leave the whole report unwritten."""
+    return text.translate(_NOT_XML)
+
+
+def _map_tree_text(root: ET.Element, change: Callable[[str], str]) -> None:
+    """Apply ``change`` to every text and attribute of the report."""
+    for element in root.iter():
+        if element.text:
+            element.text = change(element.text)
+        if element.tail:
+            element.tail = change(element.tail)
+        for key, value in element.attrib.items():
+            element.set(key, change(value))
 
 
 def _masked_event(event: dict) -> dict:
