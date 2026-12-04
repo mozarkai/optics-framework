@@ -193,6 +193,85 @@ class TestDryRunAll:
         ]
 
 
+class TestDryRunCheckedParametersThroughRunner:
+    @pytest.mark.parametrize(
+        "scenario",
+        ["first_reject", "second_reject", "stacked_pass", "optional_default", "no_check"],
+    )
+    async def test_checked_parameter_contract_through_runner(self, scenario):
+        from optics_framework.common.runner.step_params import checked_in_dry_run
+
+        calls = []
+
+        if scenario in {"first_reject", "second_reject", "stacked_pass"}:
+            def first(instance, value):
+                calls.append(("first", value))
+                if scenario == "first_reject":
+                    raise OpticsError(Code.E0403, message="first check rejected")
+                return ["first_output"]
+
+            def second(instance, value):
+                calls.append(("second", value))
+                if scenario == "second_reject":
+                    raise OpticsError(Code.E0403, message="second check rejected")
+                return ["second_output"]
+
+            @checked_in_dry_run("one", first)
+            @checked_in_dry_run("two", second)
+            def checked_keyword(self, one, two):
+                pass
+
+            keyword_map = {"checked_keyword": checked_keyword}
+            steps = [("Checked Keyword", ["one-value", "two-value"])]
+            expected_calls = [("first", "one-value")]
+            if scenario in {"second_reject", "stacked_pass"}:
+                expected_calls.append(("second", "two-value"))
+            if scenario == "stacked_pass":
+                def consume_outputs(self, first_output, second_output):
+                    calls.append(("consume", first_output, second_output))
+
+                keyword_map["consume_outputs"] = consume_outputs
+                steps.append(("Consume Outputs", ["${first_output}", "${second_output}"]))
+                expected_calls.append(("consume", "<first_output>", "<second_output>"))
+        elif scenario == "optional_default":
+            def optional_check(instance, value):
+                calls.append(("optional", value))
+                return []
+
+            @checked_in_dry_run("optional", optional_check)
+            def optional_keyword(self, required, optional="default-value"):
+                pass
+
+            keyword_map = {"optional_keyword": optional_keyword}
+            steps = [("Optional Keyword", ["required-value"])]
+            expected_calls = [("optional", "default-value")]
+        else:
+            def plain_keyword(self, value):
+                pass
+
+            keyword_map = {"plain_keyword": plain_keyword}
+            steps = [("Plain Keyword", ["plain-value"])]
+            expected_calls = []
+
+        runner, events = setup({"T": ["M"]}, {"M": steps}, keyword_map)
+        await runner.dry_run_all()
+
+        assert calls == expected_calls
+        records = events.records()
+        failure = next(
+            (event for event in records if event["entity_type"] == "keyword" and event["status"] == FAIL),
+            None,
+        )
+        if scenario in {"first_reject", "second_reject"}:
+            expected_message = f"{scenario.split('_')[0]} check rejected"
+            assert failure is not None
+            assert failure["code"] == Code.E0403
+            assert failure["message"] == expected_message
+        else:
+            assert failure is None
+            assert records[-1] == record("test_case", "T", PASS, extra=TEST)
+
+
 class TestCheckedInDryRun:
     def test_stacked_checks_are_all_registered_and_run_in_decorator_order(self):
         from optics_framework.common.runner.step_params import checked_in_dry_run, dry_run_names
