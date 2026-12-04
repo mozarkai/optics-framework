@@ -221,7 +221,7 @@ class TestDryRunCheckedParametersThroughRunner:
             def checked_keyword(self, one, two):
                 pass
 
-            keyword_map = {"checked_keyword": checked_keyword}
+            keyword_functions = {"checked_keyword": checked_keyword}
             steps = [("Checked Keyword", ["one-value", "two-value"])]
             expected_calls = [("first", "one-value")]
             if scenario in {"second_reject", "stacked_pass"}:
@@ -230,7 +230,7 @@ class TestDryRunCheckedParametersThroughRunner:
                 def consume_outputs(self, first_output, second_output):
                     calls.append(("consume", first_output, second_output))
 
-                keyword_map["consume_outputs"] = consume_outputs
+                keyword_functions["consume_outputs"] = consume_outputs
                 steps.append(("Consume Outputs", ["${first_output}", "${second_output}"]))
                 expected_calls.append(("consume", "<first_output>", "<second_output>"))
         elif scenario == "optional_default":
@@ -242,17 +242,19 @@ class TestDryRunCheckedParametersThroughRunner:
             def optional_keyword(self, required, optional="default-value"):
                 pass
 
-            keyword_map = {"optional_keyword": optional_keyword}
+            keyword_functions = {"optional_keyword": optional_keyword}
             steps = [("Optional Keyword", ["required-value"])]
             expected_calls = [("optional", "default-value")]
         else:
             def plain_keyword(self, value):
                 pass
 
-            keyword_map = {"plain_keyword": plain_keyword}
+            keyword_functions = {"plain_keyword": plain_keyword}
             steps = [("Plain Keyword", ["plain-value"])]
             expected_calls = []
 
+        keyword_instance = type("KeywordSet", (), keyword_functions)()
+        keyword_map = {name: getattr(keyword_instance, name) for name in keyword_functions}
         runner, events = setup({"T": ["M"]}, {"M": steps}, keyword_map)
         await runner.dry_run_all()
 
