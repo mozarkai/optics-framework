@@ -203,6 +203,16 @@ def test_closing_and_reopening_browser_flushes_events_only_on_quit(tmp_path, mon
     assert batches == [["First browser", "Second browser"]]
 
 
+def test_a_browser_that_never_answers_close_still_ends_the_run(tmp_path, monkeypatch):
+    async def never_answers(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(playwright_api.Browser, "close", never_answers)
+    config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 3000\n        action_timeout_ms: 2000")
+    project = _project(tmp_path, ["Assert Presence,Sign in,2"], config=config)
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
