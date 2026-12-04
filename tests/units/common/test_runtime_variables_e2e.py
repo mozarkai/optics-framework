@@ -140,6 +140,43 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
+@pytest.mark.parametrize("condition", [
+    "not ${over}", "not ${zero}", "not ${none}", "not ${empty}", "${one} + ${two} == 3", "${two} * ${two} == 4", "${one} - ${two} < 0", '${one} + "px" == "1px"',
+    "${two} * 1000001 == 2000002", "${two} ** 3 == 8", "${two} % 2 == 0",
+])
+def test_a_stored_value_inside_a_condition_reads_as_it_does_on_its_own(run, device, condition):
+    results = run({"Pay": [("Press Element", "#pay")], "Skip": [("Press Element", "#skip")],
+                   "M": [("Evaluate", "${over}", "50 > 100"), ("Evaluate", "${zero}", "0"),
+                         ("Evaluate", "${none}", "None"), ("Evaluate", "${empty}", "[]"),
+                         ("Evaluate", "${one}", "1"), ("Evaluate", "${two}", "2"),
+                         ("Condition", condition, "Pay", "Skip")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [call for call in device.calls if call[0] == "press_element"] == [("press_element", "#pay")]
+
+
+def test_a_stored_number_inside_a_condition_keeps_the_evaluators_size_limit(run, device):
+    results = run({"Pay": [("Press Element", "#pay")],
+                   "M": [("Evaluate", "${ten}", "10"), ("Condition", "${ten} ** 100000 > 0", "Pay")]},
+                  {"TC": ["M"]})
+
+    assert "the power grows past" in _reasons(results, "TC")[0]
+    assert ("press_element", "#pay") not in device.calls
+
+
+@pytest.mark.parametrize(("condition", "target"), [
+    ("not ${big}", "#skip"), ("(${big} + 'px') != ''", "#pay"), ("${big} == 5", "#skip"),
+])
+def test_a_stored_number_past_the_int_digit_limit_reads_as_text_inside_a_condition(run, device, condition, target):
+    results = run({"Pay": [("Press Element", "#pay")], "Skip": [("Press Element", "#skip")],
+                   "M": [("Evaluate", "${big}", "'9' * 5000"), ("Condition", condition, "Pay", "Skip")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [call for call in device.calls if call[0] == "press_element"] == [("press_element", target)]
+
+
 def test_an_unknown_name_in_an_evaluate_expression_gets_evaluates_own_error(run):
     results = run({"M": [("Evaluate", "${r}", "${never_stored} + 1")]}, {"TC": ["M"]})
 
