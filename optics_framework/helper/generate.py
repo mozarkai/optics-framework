@@ -37,6 +37,46 @@ def _sdk_parameters(method_name: str) -> Optional[frozenset]:
         return None
 
 
+_POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+
+
+@lru_cache(maxsize=None)
+def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """The positional parameter names of the runner keyword and of the Optics SDK method a step calls."""
+    try:
+        from optics_framework.api.keywords import KEYWORD_SOURCES  # deferred: pulls in the vision stack
+        from optics_framework.optics import Optics
+    except ImportError:
+        return (), ()
+
+    def names(method: Any) -> Tuple[str, ...]:
+        try:
+            parameters = inspect.signature(method).parameters.values()
+        except (TypeError, ValueError):
+            return ()
+        return tuple(p.name for p in parameters if p.name != "self" and p.kind in _POSITIONAL)
+
+    runner = next((getattr(source, method_name) for source in KEYWORD_SOURCES if hasattr(source, method_name)), None)
+    sdk = getattr(Optics, method_name, None)
+    return (names(runner) if runner else ()), (names(sdk) if sdk else ())
+
+
+def _positions_to_names(method_name: str, count: int, accepted: Optional[frozenset]) -> Tuple[int, Tuple[str, ...]]:
+    """Where a step's positional values stop lining up with the SDK method, and the runner names to pass them by.
+
+    A runner step binds its values by the keyword's positional order; where the SDK method takes the same
+    parameter at another position (its added params are keyword-only), the values from there on go by name.
+    """
+    runner, sdk = _positional_names(method_name)
+    if accepted is None:
+        return count, ()
+    for i in range(min(count, len(runner))):
+        if runner[i] in accepted and (i >= len(sdk) or sdk[i] != runner[i]):
+            rest = runner[i:count]
+            return (i, rest) if len(rest) == count - i and all(name in accepted for name in rest) else (count, ())
+    return count, ()
+
+
 def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tuple[str, str]]:
     """Split ``name=value`` when ``name`` is a parameter of the target method.
 
@@ -183,20 +223,22 @@ class TestFrameworkGenerator(ABC):
         first_named = len(params)
         while first_named and kwargs[first_named - 1]:
             first_named -= 1
+        by_name_from, names = _positions_to_names(method_name, first_named, accepted)
         return [
             _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
-            else _positional(param, elements, looks_named=bool(kwarg) and accepted is not None)
+            else _positional(param, elements, looks_named=bool(kwarg) and accepted is not None,
+                             name=names[i - by_name_from] if i >= by_name_from else None)
             for i, (param, kwarg) in enumerate(zip(params, kwargs))
         ]
 
 
-def _positional(param: str, elements: Mapping[str, Any], looks_named: bool) -> _Arg:
+def _positional(param: str, elements: Mapping[str, Any], looks_named: bool, name: Optional[str] = None) -> _Arg:
     if param.startswith("${") and param.endswith("}"):
         var_name = param[2:-1]
         if var_name not in elements:
             raise ValueError(f"Element '{var_name}' not found in elements.")
-        return _Arg(var_name, element=True)
-    return _Arg(param, looks_named=looks_named)
+        return _Arg(var_name, name=name, element=True)
+    return _Arg(param, name=name, looks_named=looks_named and name is None)
 
 
 def _popup_modules(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
@@ -300,11 +342,8 @@ class PytestGenerator(TestFrameworkGenerator):
 
     @staticmethod
     def _render(arg: _Arg) -> str:
-        if arg.element:
-            return f"ELEMENTS[{_python_literal(arg.value)}]"
-        if arg.name:
-            return f"{arg.name}={_python_literal(arg.value)}"
-        return _python_literal(arg.value)
+        value = f"ELEMENTS[{_python_literal(arg.value)}]" if arg.element else _python_literal(arg.value)
+        return f"{arg.name}={value}" if arg.name else value
 
     def _generate_module_function(
         self,
@@ -417,7 +456,8 @@ class RobotGenerator(TestFrameworkGenerator):
     @staticmethod
     def _render(arg: _Arg, keys: dict[str, str]) -> str:
         if arg.element:
-            return f"${{ELEMENTS}}[{keys[arg.value]}]"
+            element = f"${{ELEMENTS}}[{keys[arg.value]}]"
+            return f"{arg.name}={element}" if arg.name else element
         if arg.name:
             return f"{arg.name}={_robot_cell(arg.value)}"
         cell = _robot_cell(arg.value)
