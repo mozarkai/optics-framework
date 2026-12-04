@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Account</title></head>
+<body>
+  <p id="user"></p>
+  <script>document.getElementById("user").textContent = "Signed in as " + (localStorage.getItem("user") || "nobody");</script>
+</body>
+</html>

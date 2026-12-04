@@ -87,6 +87,20 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", "s.json", "select=serialId") == ["123"]
 
+    @pytest.mark.parametrize(("content", "problem"), [
+        pytest.param(b'[{"user": "Zo\xeb"}]', "it is not UTF-8 (byte 0xeb at position 13); save it as UTF-8",
+                     id="saved in a Windows code page"),
+        pytest.param(b'\xef\xbb\xbf[{"user": "Zo\xeb"}]', "it is not UTF-8 (byte 0xeb at position 16); save it as UTF-8",
+                     id="saved in a Windows code page after a byte order mark"),
+        pytest.param(b'[{"user": ', "Expecting value: line 1 column 11 (char 10)", id="cut short"),
+    ])
+    def test_a_json_file_it_cannot_read_stops_the_step_naming_the_file(self, tmp_path, flow_control, content, problem):
+        (tmp_path / "u.json").write_bytes(content)
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        with pytest.raises(OpticsError) as caught:
+            flow_control.read_data("e", "u.json")
+        assert (caught.value.code, caught.value.summary) == (Code.E0501, f"Read Data cannot read {tmp_path / 'u.json'}: {problem}")
+
     def test_2d_list(self, flow_control):
         data = [["col1", "col2"], ["a", "b"], ["c", "d"]]
         assert flow_control.read_data("e", data, "col1 == 'c';select=col2") == ["d"]
@@ -109,7 +123,7 @@ class TestReadData:
         monkeypatch.setenv("SCALAR", env_value)
         assert flow_control.read_data("e", "ENV:SCALAR") == expected
 
-    @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
+    @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "json_saved_with_a_byte_order_mark", "env_json"])
     @pytest.mark.parametrize(
         "query, expected",
         [
@@ -120,20 +134,29 @@ class TestReadData:
             ("user == 'asha';select=note", ""),
             ("user == 'ravi';select=note", "NA"),
             ("pin == '0042';select=user", "asha"),
+            ("pin == '0007';select=user", "Zoë"),
         ],
     )
     def test_a_cell_keeps_the_text_of_its_source(self, tmp_path, flow_control, monkeypatch, source, query, expected):
-        as_csv = "user,pin,phone,amount,note\nasha,0042,+919876543210,10.50,\nravi,1234,+14155550100,7,NA\n"
+        as_csv = (
+            "user,pin,phone,amount,note\nasha,0042,+919876543210,10.50,\nravi,1234,+14155550100,7,NA\n"
+            "Zoë,0007,+33612345678,3,\n"
+        )
         as_json = (
             '[{"user": "asha", "pin": "0042", "phone": "+919876543210", "amount": 10.50, "note": null},'
-            ' {"user": "ravi", "pin": "1234", "phone": "+14155550100", "amount": 7, "note": "NA"}]'
+            ' {"user": "ravi", "pin": "1234", "phone": "+14155550100", "amount": 7, "note": "NA"},'
+            ' {"user": "Zoë", "pin": "0007", "phone": "+33612345678", "amount": 3, "note": null}]'
         )
-        (tmp_path / "people.csv").write_text(as_csv)
-        (tmp_path / "people.json").write_text(as_json)
+        (tmp_path / "people.csv").write_text(as_csv, encoding="utf-8")
+        (tmp_path / "people.json").write_text(as_json, encoding="utf-8")
+        (tmp_path / "people_bom.json").write_text(as_json, encoding="utf-8-sig")
         monkeypatch.setenv("PEOPLE_CSV", as_csv)
         monkeypatch.setenv("PEOPLE_JSON", as_json)
         flow_control.session.config_handler.config.project_path = str(tmp_path)
-        path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
+        path = {
+            "csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json",
+            "json_saved_with_a_byte_order_mark": "people_bom.json", "env_json": "ENV:PEOPLE_JSON",
+        }[source]
         assert flow_control.read_data("e", path, query) == [expected]
 
     def test_env_csv_with_filter(self, flow_control, monkeypatch):
