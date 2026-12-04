@@ -376,7 +376,3 @@ def dry_run_names(method: Callable[..., Any] | None, values: list[str | None] | 
             names.extend(defines(method.__self__, value))
     return names
 
-def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
-    """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
-    _, defines = getattr(method, "_dry_run_defines", (None, None))
-    return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
