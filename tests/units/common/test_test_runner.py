@@ -243,5 +243,5 @@ class TestCheckedInDryRun:
             pass
 
         method = type("Keyword", (), {"keyword": keyword})().keyword
-        assert dry_run_value(method, ["required-value"], ElementData(), Counter()) == ["default-value"]
+        assert dry_run_value(method, ["required-value"], ElementData(), Counter()) == "default-value"
         assert seen == []
