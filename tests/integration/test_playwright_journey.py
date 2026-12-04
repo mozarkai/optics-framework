@@ -840,3 +840,56 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.fixture(scope="module")
+def saved_sign_in_site():
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(FIXTURE))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}/saved_sign_in.html"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("source", ["file", "object"])
+def test_saved_browser_state_restores_sign_in_without_leaking_to_a_fresh_session(tmp_path, engine, source, saved_sign_in_site):
+    async def sign_in():
+        async with playwright_api.async_playwright() as pw:
+            browser = await getattr(pw, engine).launch(headless=True)
+            try:
+                context = await browser.new_context()
+                page = await context.new_page()
+                await page.goto(saved_sign_in_site)
+                await page.get_by_role("button", name="Sign in").click()
+                await page.get_by_role("heading", name="Welcome, Ava").wait_for()
+                return await context.storage_state()
+            finally:
+                await browser.close()
+
+    state = asyncio.run(sign_in())
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    if source == "file":
+        (restored / "auth.json").write_text(json.dumps(state), encoding="utf-8")
+        setting = "auth.json"
+    else:
+        setting = json.dumps(state)
+    base = _browser_config(engine).replace("        headless: true", "        headless: true\n        action_timeout_ms: 60000")
+    config = base.replace("        headless: true", f"        storage_state: {setting}\n        headless: true")
+    project = _project(restored, [
+        f"Launch App,{saved_sign_in_site}",
+        'Assert Text,css=#status,"Welcome, Ava",1',
+    ], config=config)
+    assert run_project(project, use_printer=False) is True
+
+    fresh = _project(tmp_path / "fresh", [
+        f"Launch App,{saved_sign_in_site}",
+        "Assert Text,css=#status,Please sign in,1",
+        "Is Element,css=#sign-in,visible,0",
+    ], config=base)
+    assert run_project(fresh, use_printer=False) is True
