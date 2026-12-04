@@ -74,6 +74,26 @@ def test_quoted_csv_headers_are_discovered(project, dry_run):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("filename", ["test_cases.csv", "modules.csv", "elements.csv", "config.yaml"])
+def test_project_files_can_have_an_uppercase_extension(project, dry_run, cli, filename):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    path = project / filename
+    content = path.read_bytes()
+    path.unlink()
+    path.with_suffix(path.suffix.upper()).write_bytes(content)
+
+    result = dry_run(project)
+
+    assert result.returncode == 0, result.stderr
+
+    generated = cli("generate", str(project))
+    assert generated.returncode == 0, generated.stderr
+    source = (project / "generated" / "Tests" / "test_generated.py").read_text(encoding="utf-8")
+    assert "def test_add(" in source
+    assert "optics.press_element(" in source
+    assert "//button[@id='Seven']" in source
+
+
 def test_a_passed_dry_run_says_what_it_did_not_check(project, dry_run):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
     result = dry_run(project)
