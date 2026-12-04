@@ -1,9 +1,10 @@
 """StrategyManager on the fake phone: its element source, OCR engine and template matching are the ports."""
+import logging
+
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common import keyword_outcome
-from optics_framework.common import strategies as strategies_module
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
@@ -39,26 +40,30 @@ class TestLocate:
 
 
 class TestAMissLeavesAnAttemptLine:
-    @pytest.fixture
-    def attempts(self, monkeypatch):
-        seen = []
-        monkeypatch.setattr(
-            strategies_module.execution_tracer, "log_attempt",
-            lambda strategy, element, status, duration=None, error=None: seen.append(
-                (type(strategy).__name__, element, status, error)))
-        return seen
+    @staticmethod
+    def attempt_lines(caplog):
+        return [r.getMessage() for r in caplog.records if r.name == "optics.execution"]
 
-    def test_a_locator_that_finds_nothing_is_logged_as_failed(self, attempts):
-        results = phone_screen(Phone([Node("Submit", (50, 50))])).locate("//button[@id='gone']")
-        with pytest.raises(OpticsError):
-            list(results)
-        assert ("XPathStrategy", "//button[@id='gone']", "fail", "not found") in attempts
+    def test_a_locator_that_finds_nothing_is_logged_as_failed(self, caplog):
+        with caplog.at_level(logging.INFO, logger="optics.execution"):
+            results = phone_screen(Phone([Node("Submit", (50, 50))])).locate("//button[@id='gone']")
+            with pytest.raises(OpticsError):
+                list(results)
+        miss = [line for line in self.attempt_lines(caplog) if "//button[@id='gone']" in line]
+        assert any(
+            "Trying XPathStrategy on '//button[@id='gone']' ... FAIL" in line
+            and "(error: not found)" in line
+            and "duration:" in line
+            for line in miss), miss
 
-    def test_a_locator_that_finds_the_element_is_logged_once_as_success(self, attempts):
-        found = list(phone_screen(Phone([Node("Submit", (50, 50))])).locate("Submit"))
+    def test_a_locator_that_finds_the_element_is_logged_once_as_success(self, caplog):
+        with caplog.at_level(logging.INFO, logger="optics.execution"):
+            found = list(phone_screen(Phone([Node("Submit", (50, 50))])).locate("Submit"))
         assert found
-        assert [a[2] for a in attempts if a[1] == "Submit"].count("success") == 1
-        assert not [a for a in attempts if a[2] == "fail" and a[1] == "Submit" and a[0] == type(found[0].strategy).__name__]
+        lines = [line for line in self.attempt_lines(caplog) if "'Submit'" in line]
+        assert sum("... SUCCESS" in line for line in lines) == 1
+        strategy_name = type(found[0].strategy).__name__
+        assert not any("... FAIL" in line and f"Trying {strategy_name}" in line for line in lines)
 
 
 class TestAssertVisibility:
