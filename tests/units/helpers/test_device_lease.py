@@ -35,6 +35,8 @@ class Cloud:
         self.plan_reads, self.count = 0, 0
         # What plan.json answers: 200 with the counts, or an outage's status.
         self.plan_status = 200
+        # Fields of plan.json this account answers differently, as a malformed reply.
+        self.plan_override: dict = {}
         self.lock = threading.Condition()
 
     def running(self):
@@ -63,7 +65,8 @@ class CloudHandler(BaseHTTPRequestHandler):
                 cloud.plan_reads += 1
                 running = cloud.running()
             return self._reply(200, {"parallel_sessions_running": running, "parallel_sessions_max_allowed": cloud.limit,
-                                     "team_parallel_sessions_max_allowed": cloud.limit, "queued_sessions": 0})
+                                     "team_parallel_sessions_max_allowed": cloud.limit, "queued_sessions": 0,
+                                     **cloud.plan_override})
         if path == "/api/devices.json":
             return self._reply(200, DEVICES)
         if path.startswith("/api/sessions/"):
@@ -163,13 +166,17 @@ def test_a_device_the_provider_cannot_serve_is_refused_before_any_session(pool, 
     assert (passed, codes, cloud.count) == (False, {code}, 0)
 
 
-@pytest.mark.parametrize(("plan_status", "code"), [
-    (200, "E0107"),  # the plan is full for longer than wait_s
-    (503, "E0102"),  # plan.json fails: no count says the plan is full, so the device did not start, not "none was free"
-], ids=["plan full", "plan.json down"])
-def test_a_device_that_waits_past_wait_s_is_refused_with_why(pool, plan_status, code):
+@pytest.mark.parametrize(("plan_status", "override", "code"), [
+    (200, {}, "E0107"),  # the plan is full for longer than wait_s
+    # plan.json fails or gives counts that cannot be used: nothing says the plan is full, so not "none was free".
+    (503, {}, "E0102"),
+    (200, {"queued_sessions": "none"}, "E0102"),
+    (200, {"parallel_sessions_max_allowed": None, "team_parallel_sessions_max_allowed": None}, "E0102"),
+    (200, {"parallel_sessions_running": True}, "E0102"),
+], ids=["plan full", "plan.json down", "no queued count", "no session limit", "a boolean for running"])
+def test_a_device_that_waits_past_wait_s_is_refused_with_why(pool, plan_status, override, code):
     cloud = Cloud(1, others=1)
-    cloud.plan_status = plan_status
+    cloud.plan_status, cloud.plan_override = plan_status, override
     started = time.monotonic()
     passed, _, codes = pool(cloud, 1, wait_s=1, cases=1)
     assert (passed, codes, cloud.count, time.monotonic() - started < 60) == (False, {code}, 0, True)
