@@ -12,7 +12,7 @@ from optics_framework.common.ai_self_heal import (
     HEAL_ACTION_SCHEMA,
 )
 from optics_framework.common.runner.test_runnner import pop_heal
-from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, ScriptedModel, phone_keywords
 
 LOGIN = (50, 90)
 
@@ -139,6 +139,8 @@ class TestPromptContext:
 
 SCROLL_DOWN = {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": False, "reason": "reveal"}
 PRESS_LOGIN = {"action": "keyword", "keyword": "press_element", "params": ["Login"], "completed": True, "reason": "press it"}
+DONE = {"action": "done", "reason": "The goal is already reached."}
+PRESS_WELCOME = {"action": "keyword", "keyword": "press_element", "params": ["Welcome"], "completed": False, "reason": "focus the field"}
 
 
 def below_the_fold():
@@ -150,6 +152,56 @@ class TestPressElement:
         phone = below_the_fold()
         phone_keywords(phone, tmp_path, llm=ScriptedModel(SCROLL_DOWN, PRESS_LOGIN)).action_keyword.press_element("Sign in")
         assert (phone.swipes, phone.taps) == (["down"], [LOGIN])
+
+    @pytest.mark.parametrize(
+        ("keyword", "params", "replies"),
+        [
+            pytest.param("press_element", ("Sign in",), (DONE,), id="press-done-at-once"),
+            pytest.param("enter_text", ("Sign in", "s3cret"), (DONE,), id="type-done-at-once"),
+            pytest.param("enter_text", ("Sign in", "s3cret"), (PRESS_WELCOME, DONE), id="type-press-field-then-done"),
+            pytest.param("enter_text", ("Sign in", "s3cret"), ({**PRESS_WELCOME, "completed": True},), id="type-press-field-completed"),
+        ],
+    )
+    def test_a_heal_that_never_did_the_step_leaves_it_failed(self, tmp_path, keyword, params, replies):
+        phone = below_the_fold()
+        step = getattr(phone_keywords(phone, tmp_path, llm=ScriptedModel(*replies)).action_keyword, keyword)
+        with pytest.raises(OpticsError) as caught:
+            step(*params)
+        assert caught.value.code == Code.E0201
+        assert LOGIN not in phone.taps
+        assert phone.typed == []
+
+    def test_a_refused_done_leaves_the_model_its_remaining_steps(self, tmp_path):
+        phone, model = below_the_fold(), ScriptedModel(DONE, SCROLL_DOWN, PRESS_LOGIN)
+        phone_keywords(phone, tmp_path, llm=model).action_keyword.press_element("Sign in")
+        assert phone.taps == [LOGIN]
+        assert "done -> REFUSED" in model.prompts[1]
+
+    def test_done_after_a_press_still_heals_the_step(self, tmp_path):
+        phone = below_the_fold()
+        model = ScriptedModel(SCROLL_DOWN, {**PRESS_LOGIN, "completed": False}, DONE)
+        phone_keywords(phone, tmp_path, llm=model).action_keyword.press_element("Sign in")
+        assert phone.taps == [LOGIN]
+
+    def test_a_second_refused_done_ends_the_heal(self, tmp_path):
+        phone, model = below_the_fold(), ScriptedModel(DONE, DONE, SCROLL_DOWN, PRESS_LOGIN)
+        step = phone_keywords(phone, tmp_path, llm=model).action_keyword.press_element
+        with pytest.raises(OpticsError) as caught:
+            step("Sign in")
+        assert caught.value.code == Code.E0201
+        assert (len(model.prompts), phone.taps) == (2, [])
+
+    def test_after_an_act_ran_a_done_still_heals_so_the_act_is_not_repeated(self, tmp_path):
+        def covered_phone():
+            return Phone([Node("Sign in", LOGIN)], Layer([Node("Ad", (10, 10))], hides=False))
+
+        unhealed = covered_phone()
+        step = phone_keywords(unhealed, tmp_path / "unhealed", llm=ScriptedModel()).action_keyword.press_element
+        with pytest.raises(OpticsError):
+            step("Sign in")
+        healed = covered_phone()
+        phone_keywords(healed, tmp_path / "healed", llm=ScriptedModel(DONE)).action_keyword.press_element("Sign in")
+        assert healed.taps == unhealed.taps
 
     def test_a_curation_that_fails_keeps_every_step_of_the_heal(self, tmp_path):
         model = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN, ConnectionResetError("the curation call dropped"))
