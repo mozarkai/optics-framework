@@ -21,6 +21,8 @@ import pytest
 
 playwright_api = pytest.importorskip("playwright.async_api")
 
+from optics_framework import Optics  # noqa: E402
+from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -513,6 +515,27 @@ async def test_mcp_offers_and_taps_an_option_a_script_handles():
 
     assert '"No meetings" [tap]' in row
     assert "· verified: pass" in tapped.content[0].text
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_press_keycode_types_prefixed_characters(tmp_path, engine):
+    """Type prefixed and bare keys, use a chord, and reject an unknown name."""
+    optics = Optics()
+    optics.setup(_browser_config(engine), execution_output_path_param=str(tmp_path))
+    field = 'css=input[aria-label^="First Name"]'
+    try:
+        optics.launch_app((FIXTURE / "fields.html").as_uri())
+        optics.press_element(field)
+        for key in ("KEYCODE_A", "KEYCODE_1", "B", "KEYCODE_SPACE", "2", "Shift+ArrowLeft", "Z"):
+            optics.press_keycode(key)
+        assert optics.get_text(field) == "a1B Z"
+
+        with pytest.raises(OpticsError, match="Unknown key 'KEYCODE_NOT_A_KEY'") as error:
+            optics.press_keycode("KEYCODE_NOT_A_KEY")
+        assert error.value.code == Code.E0403
+        assert optics.get_text(field) == "a1B Z"
+    finally:
+        optics.close_and_terminate_app()
 
 
 async def test_mcp_press_key_takes_key_names_and_points_refs_to_tap():
