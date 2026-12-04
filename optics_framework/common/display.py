@@ -27,6 +27,13 @@ _DISPLAY_VARIABLES = (
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
 )
+# What Chromium, Playwright and Electron print when they start with no display to open a window on.
+_NO_DISPLAY_SIGNS = (
+    "Missing X server or $DISPLAY",
+    "without having a XServer running",
+    "Failed to connect to Wayland display",
+    "cannot open display",
+)
 
 
 def no_display_hint(
@@ -154,6 +161,11 @@ def _why_no_display(env: Mapping[str, str], electron: bool, forced: str | None) 
     if forced == "x11":
         return "DISPLAY is not set, and --ozone-platform=x11 makes the Electron app use X, not WAYLAND_DISPLAY"
     return "DISPLAY is not set, and an Electron app uses WAYLAND_DISPLAY only when XDG_SESSION_TYPE=wayland"
+
+
+def shows_no_display(output: str) -> bool:
+    """Whether a browser's or an Electron app's startup output says it found no display."""
+    return any(sign in output for sign in _NO_DISPLAY_SIGNS)
 
 
 def _wayland_answers(name: str, runtime_dir: str) -> bool:
