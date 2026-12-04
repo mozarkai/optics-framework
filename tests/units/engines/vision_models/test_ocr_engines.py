@@ -2,12 +2,14 @@
 import functools
 import os
 import shutil
+import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from optics_framework.common.strategies import TextDetectionStrategy
+from optics_framework.engines.vision_models.ocr_models import installed_local_engines
 
 SCREEN = [
     ((40, 40), "Sign in to your account"),
@@ -41,6 +43,8 @@ def _real_engines():
         engines.append(pytest.param("pytesseract", id="pytesseract"))
     if _easyocr_models_downloaded():
         engines.append(pytest.param("easyocr", id="easyocr"))
+    if sys.platform == "win32" and "windows_ocr" in installed_local_engines():
+        engines.append(pytest.param("windows_ocr", id="windows_ocr"))
     return engines
 
 
@@ -55,11 +59,24 @@ def _easyocr_models_downloaded():
     return all(os.path.isfile(path) and calculate_md5(path) == model["md5sum"] for path, model in zip(paths, models))
 
 
+@pytest.mark.skipif(sys.platform != "win32" or "windows_ocr" not in installed_local_engines(), reason="needs Windows and the windows-ocr extra")
+@pytest.mark.parametrize("language", ["not a language", "xx-XX"])
+def test_windows_ocr_refuses_a_language_windows_cannot_read(language):
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.engines.vision_models.ocr_models.windows_ocr import WindowsOCRHelper
+
+    with pytest.raises(OpticsError) as raised:
+        WindowsOCRHelper({"capabilities": {"language": language}})
+    assert raised.value.code == Code.E0501
+
+
 @pytest.mark.parametrize("name", _real_engines())
 def test_real_engines_find_multi_word_text_and_reject_partial_words(name, monkeypatch):
     if name == "pytesseract":
         pytest.importorskip("pytesseract")
         from optics_framework.engines.vision_models.ocr_models.pytesseract import PytesseractHelper as Engine
+    elif name == "windows_ocr":
+        from optics_framework.engines.vision_models.ocr_models.windows_ocr import WindowsOCRHelper as Engine
     else:
         import easyocr
 
