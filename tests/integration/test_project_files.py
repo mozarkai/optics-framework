@@ -42,13 +42,24 @@ def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_ru
 @pytest.mark.parametrize(("name", "content"), [
     (None, None),
     ("products.csv", b"element_name,price\nmilk,2\n"),
-    ("export.csv", b"\xff\xfe\x00binary"),
-], ids=["locator_column", "data_file_with_element_name", "binary_csv"])
+], ids=["locator_column", "data_file_with_element_name"])
 def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name, content):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
     if name:
         (project / name).write_bytes(content)
     assert dry_run(project).returncode == 0
+
+
+def test_a_non_utf8_csv_stops_with_file_and_encoding_guidance(project, dry_run):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    (project / "export.csv").write_bytes(b"\xff\xfe\x00binary")
+
+    result = dry_run(project)
+
+    assert result.returncode != 0
+    assert "E0503" in result.stderr
+    assert "export.csv" in result.stderr
+    assert "UTF-8" in result.stderr
 
 
 def test_a_step_without_the_params_its_keyword_needs_fails(project, dry_run):

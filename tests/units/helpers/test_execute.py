@@ -9,6 +9,7 @@ import yaml
 
 from optics_framework.common.config_handler import Config, DependencyConfig
 from optics_framework.helper import execute as execute_module
+from optics_framework.helper import abort as abort_module
 
 
 def _make_project(tmp_path, config_text):
@@ -47,6 +48,39 @@ class TestNoEnabledDriverGate:
             "Compute Total,Evaluate,total,1 + 1\n"
         )
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+
+
+class TestCsvEncodingErrors:
+
+    def test_invalid_utf8_csv_stops_with_file_and_encoding_guidance(
+        self, tmp_path, monkeypatch
+    ):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        element_file = tmp_path / "test_data" / "elements.csv"
+        element_file.parent.mkdir()
+        element_file.write_bytes(
+            b"Element_Name,Element_ID\r\nDescription,text=" + b"A" * 20000 + b"\xe9\r\n"
+        )
+        shown = []
+        monkeypatch.setattr(
+            abort_module,
+            "show_start_panel",
+            lambda lines, code: shown.append((lines, code)),
+        )
+        project_path = str(tmp_path)
+
+        with pytest.raises(SystemExit) as stopped:
+            execute_module.run_project(project_path, use_printer=False)
+
+        assert stopped.value.code == 1
+        assert shown == [
+            (
+                [
+                    f"CSV file {str(element_file)!r} is not valid UTF-8. Save it as UTF-8 and try again."
+                ],
+                "E0503",
+            )
+        ]
 
 
 _APPIUM_CONFIG = """\
