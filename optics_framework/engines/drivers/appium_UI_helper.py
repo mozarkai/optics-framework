@@ -237,7 +237,6 @@ class UIHelper:
         try:
             # 1. Exact Match
             try:
-                # internal_logger.debug(f'Finding Xpath using exact match')
                 found_xpath = self.find_exact(xpath)
 
                 if found_xpath:
