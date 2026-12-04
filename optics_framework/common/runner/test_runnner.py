@@ -1121,6 +1121,18 @@ class TestRunner(Runner):
                     elapsed=time.time() - start_time,
                 )
                 self._update_status(keyword_result, "FAIL", 0.0, test_case_result.name)
+                module_node.state = State.COMPLETED_FAILED
+                await self._send_event(
+                    EntityType.MODULE,
+                    module_node,
+                    EventStatus.FAIL,
+                    reason,
+                    code=code,
+                    parent_id=testcase_id,
+                    start_time=start_time,
+                    end_time=time.time(),
+                    elapsed=time.time() - start_time,
+                )
                 self._update_status(module_result, "FAIL", 0.0, test_case_result.name)
                 return False
 
