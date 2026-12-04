@@ -157,16 +157,21 @@ def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_ser
     # an app that reports no display but keeps running fails at the DevTools deadline, with the same fix
     pytest.param("stays", "\n        connect_timeout_ms: 2000", "Run under a virtual display: put xvfb-run -a in front",
                  id="the-app-says-no-display-and-hangs"),
+    # the error shows only the log's tail, but the display message before it still counts
+    pytest.param("says-more", "", "Run under a virtual display: put xvfb-run -a in front",
+                 id="the-app-says-no-display-then-writes-a-long-log"),
 ])
 def test_an_app_with_no_display_says_to_run_under_a_virtual_one(tmp_path, monkeypatch, app, env, says):
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.delenv("XDG_SESSION_TYPE", raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    if app in ("exits", "stays"):
+    if app in ("exits", "stays", "says-more"):
         script = {
             "exits": "echo 'Error: Cannot find module main.js' >&2\nexit 3",
             "stays": "echo 'ERROR:ozone_platform_x11.cc Missing X server or $DISPLAY' >&2\nexec sleep 30",
+            "says-more": "echo 'ERROR:ozone_platform_x11.cc Missing X server or $DISPLAY' >&2\n"
+                         "for i in $(seq 100); do echo \"shutting down part $i of the app, cleanly\"; done\nexit 1",
         }[app]
         app = tmp_path / "broken-app"
         app.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
