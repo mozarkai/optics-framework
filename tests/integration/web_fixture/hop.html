@@ -4,9 +4,16 @@
 <body>
   <h1>Hop start page</h1>
   <a id="partner" href="help.html">Go to partner</a>
+  <button onclick="history.pushState({step: 2}, '', location.href); showStep()">Next step</button>
+  <p id="step"></p>
   <script>
     const partner = document.getElementById("partner");
     partner.href = partner.href.replace("//127.0.0.1:", "//localhost:");
+    function showStep() {
+      document.getElementById("step").textContent = `Step ${history.state?.step ?? 1}`;
+    }
+    addEventListener("popstate", showStep);
+    showStep();
   </script>
 </body>
 </html>
