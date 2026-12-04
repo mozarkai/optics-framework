@@ -11,6 +11,8 @@ import pytest
 
 pytest.importorskip("selenium")
 
+from selenium import webdriver  # noqa: E402
+from selenium.common.exceptions import SessionNotCreatedException  # noqa: E402
 from selenium.webdriver.common.selenium_manager import SeleniumManager  # noqa: E402
 
 from optics_framework.helper.execute import run_project  # noqa: E402
@@ -53,6 +55,24 @@ orders_link,css=#welcome a
 """
 
 
+def _undrivable_chrome(url: str) -> str | None:
+    """Why the chromedriver at ``url`` cannot drive this machine's Chrome, or None when it can.
+
+    The runner image chooses both binaries, and an image that pairs them badly fails every suite
+    below with ``session not created``. That is the environment rather than Optics, so the module
+    skips instead of reporting a false regression.
+    """
+    options = webdriver.ChromeOptions()
+    for argument in CAPABILITIES["goog:chromeOptions"]["args"]:
+        options.add_argument(argument)
+    try:
+        session = webdriver.Remote(command_executor=url, options=options)
+    except SessionNotCreatedException as refused:
+        return str(refused).splitlines()[0].removeprefix("Message: ")
+    session.quit()
+    return None
+
+
 @pytest.fixture(scope="module")
 def server_url():
     try:
@@ -74,7 +94,11 @@ def server_url():
                 if ready.connect_ex(("127.0.0.1", port)) == 0:
                     break
             time.sleep(0.2)
-        yield f"http://127.0.0.1:{port}/wd/hub"
+        url = f"http://127.0.0.1:{port}/wd/hub"
+        undrivable = _undrivable_chrome(url)
+        if undrivable:
+            pytest.skip(f"chromedriver cannot drive this machine's Chrome: {undrivable}")
+        yield url
     finally:
         server.kill()
         server.wait()
