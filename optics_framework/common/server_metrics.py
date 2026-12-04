@@ -137,7 +137,7 @@ def request_timer() -> Middleware:
     return Middleware(_RequestTimer)
 
 
-async def serve_metrics(_request: Request) -> Response:
+def serve_metrics(_request: Request) -> Response:
     """The ``/metrics`` endpoint; with the extra missing it answers 501 with the install command."""
     if _instruments is None:
         return Response(INSTALL_HINT, status_code=status.HTTP_501_NOT_IMPLEMENTED, media_type="text/plain")
