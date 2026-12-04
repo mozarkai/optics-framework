@@ -15,7 +15,9 @@ from xml.etree import ElementTree
 
 import pytest
 
+from optics_framework.common.config_handler import Config
 from optics_framework.helper.device_pool import run_pool
+from optics_framework.helper.lease_broker import Broker
 
 pytestmark = pytest.mark.black_box
 
@@ -31,6 +33,8 @@ class Cloud:
         self.limit, self.others, self.others_for = limit, others, others_for
         self.live, self.ended, self.most, self.queued = set(), [], 0, 0
         self.plan_reads, self.count = 0, 0
+        # What plan.json answers: 200 with the counts, or an outage's status.
+        self.plan_status = 200
         self.lock = threading.Condition()
 
     def running(self):
@@ -52,6 +56,8 @@ class CloudHandler(BaseHTTPRequestHandler):
         path = self.path
         if path.startswith("/api/") and self.headers.get("Authorization") != GOOD_AUTH:
             return self._reply(401, "HTTP Basic: Access denied.\n")
+        if path == "/api/plan.json" and cloud.plan_status != 200:
+            return self._reply(cloud.plan_status, "<html><body>Service Unavailable</body></html>")
         if path == "/api/plan.json":
             with cloud.lock:
                 cloud.plan_reads += 1
@@ -157,8 +163,39 @@ def test_a_device_the_provider_cannot_serve_is_refused_before_any_session(pool, 
     assert (passed, codes, cloud.count) == (False, {code}, 0)
 
 
-def test_a_device_that_waits_past_wait_s_for_a_full_plan_is_refused_with_e0107(pool):
+@pytest.mark.parametrize(("plan_status", "code"), [
+    (200, "E0107"),  # the plan is full for longer than wait_s
+    (503, "E0102"),  # plan.json fails: no count says the plan is full, so the device did not start, not "none was free"
+], ids=["plan full", "plan.json down"])
+def test_a_device_that_waits_past_wait_s_is_refused_with_why(pool, plan_status, code):
     cloud = Cloud(1, others=1)
+    cloud.plan_status = plan_status
     started = time.monotonic()
     passed, _, codes = pool(cloud, 1, wait_s=1, cases=1)
-    assert (passed, codes, cloud.count, time.monotonic() - started < 60) == (False, {"E0107"}, 0, True)
+    assert (passed, codes, cloud.count, time.monotonic() - started < 60) == (False, {code}, 0, True)
+
+
+def test_a_device_waits_its_whole_wait_s_however_long_its_turn_to_start_took():
+    """Devices of one account start ramp_s apart; that turn is not time spent waiting for a free device."""
+    cloud = Cloud(1)
+    server = _server(cloud)
+    url = f"http://127.0.0.1:{server.server_port}"
+    config = Config(devices={"galaxy": {
+        "lease": {"provider": "browserstack", "count": 2, "wait_s": 5, "api": f"{url}/api"},
+        "driver_sources": [{"appium": {"enabled": True, "url": url, "capabilities": {
+            "platformName": "Android", "bstack:options": {"userName": "user", "accessKey": "key"}}}}]}})
+    now = [0.0]
+    broker = Broker(config, {"galaxy-1": "galaxy", "galaxy-2": "galaxy"}, "run", clock=lambda: now[0], jitter=lambda: 0.0)
+    try:
+        first, _ = broker.due()
+        cloud.live.add("galaxy-1's session")
+        now[0] = 4.0  # past the ramp: the plan is full, and galaxy-2 starts to wait for a free device
+        broker.due()
+        now[0] = 8.9
+        _, early = broker.due()
+        now[0] = 9.0
+        _, late = broker.due()
+    finally:
+        server.shutdown()
+    assert ([device for device, _ in first], early, {device: error.code.value for device, error in late.items()}) == (
+        ["galaxy-1"], {}, {"galaxy-2": "E0107"})

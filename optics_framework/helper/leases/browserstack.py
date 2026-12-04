@@ -66,12 +66,17 @@ class BrowserStack(WebDriverProvider):
         if status in _DENIED:
             raise Denied(f"BrowserStack turned the entry's userName and accessKey down (HTTP {status}).")
         if status != 200 or not isinstance(plan, dict):
+            self.unavailable = f"its plan.json answered HTTP {status}" if status else "its plan.json did not answer"
             return 0
         limits = [plan.get(key) for key in ("parallel_sessions_max_allowed", "team_parallel_sessions_max_allowed")]
         allowed = min((limit for limit in limits if type(limit) is int and limit >= 0), default=0)
         running = plan.get("parallel_sessions_running")
         queued = plan.get("queued_sessions")
-        if type(running) is not int or running < 0 or type(queued) is not int or queued != 0:
+        if type(running) is not int or running < 0:
+            self.unavailable = "its plan.json gave no count of running sessions"
+            return 0
+        self.unavailable = None
+        if type(queued) is not int or queued != 0:
             return 0
         # The plan snapshot can already include pending sessions. Count them conservatively while they start.
         return max(0, allowed - max(running + pending, active))

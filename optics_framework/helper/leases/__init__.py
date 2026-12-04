@@ -53,6 +53,8 @@ class Provider:
 
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         self.entry, self.lease = entry, lease
+        # Why the last count of free devices could not be read, as a plan API that failed; None once one is read.
+        self.unavailable: Optional[str] = None
 
     def account(self) -> object:
         """What the provider counts its devices against: entries of one account share its plan and start in turn."""
