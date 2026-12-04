@@ -184,10 +184,10 @@ def badge(bgr: tuple[int, int, int]) -> np.ndarray:
     return icon
 
 
-def status_icon(dot: tuple[int, int, int]) -> np.ndarray:
-    """A blue icon with a status dot: most of its colour is the body, so the dot is a small part of the colour."""
+def status_icon(dot: tuple[int, int, int], body: tuple[int, int, int] = BLUE) -> np.ndarray:
+    """An icon with a status dot: most of its colour is the body, so the dot is a small part of the colour."""
     icon = np.full((96, 96, 3), 255, np.uint8)
-    cv2.rectangle(icon, (10, 30), (70, 86), BLUE, -1)
+    cv2.rectangle(icon, (10, 30), (70, 86), body, -1)
     cv2.circle(icon, (80, 16), 8, dot, -1)
     return icon
 
@@ -215,6 +215,7 @@ class TestColour:
             ),
             pytest.param(badge((0, 0, 230)), checkout_screen((badge((0, 160, 0)), 220, 300)), None, id="small status dot of another hue"),
             pytest.param(status_icon((30, 30, 220)), checkout_screen((status_icon((40, 170, 40)), 220, 300)), None, id="status dot of another hue on a coloured icon"),
+            pytest.param(status_icon((30, 30, 220), (30, 30, 220)), checkout_screen((status_icon((40, 170, 40), (30, 30, 220)), 220, 300)), None, id="status dot of another hue on an icon of its old hue"),
         ],
     )
     def test_match_requires_the_template_colour(self, template, screen, centre):

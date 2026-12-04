@@ -289,9 +289,15 @@ def _worst_hue_change(expected_ab: np.ndarray, seen_ab: np.ndarray, colourful: n
     worst = 0.0
     for group in range(_HUE_GROUPS):
         # Pixels where two colours blend, or that a one-pixel shift moves onto another colour, are left out.
-        core = cv2.erode((colourful & (groups == group)).astype(np.uint8), _GROUP_CORE) > 0
-        if core.sum() >= _MIN_ACCENT_PIXELS:
-            worst = max(worst, float(np.median(change[core])))
+        core = cv2.erode((colourful & (groups == group)).astype(np.uint8), _GROUP_CORE)
+        if np.count_nonzero(core) < _MIN_ACCENT_PIXELS:
+            continue
+        worst = max(worst, float(np.median(change[core > 0])))
+        # Each separate shape of the group on its own too, so a red dot beside a red body counts when it turns.
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+        for shape in range(1, count):
+            if stats[shape, cv2.CC_STAT_AREA] >= _MIN_ACCENT_PIXELS:
+                worst = max(worst, float(np.median(change[labels == shape])))
     return worst
 
 
