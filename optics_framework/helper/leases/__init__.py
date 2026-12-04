@@ -116,7 +116,7 @@ class WebDriverProvider(Provider):
                 status, text = reply.status, reply.read().decode(errors="replace")
         except urllib.error.HTTPError as error:
             status, text = error.code, error.read().decode(errors="replace")
-        except (urllib.error.URLError, OSError) as error:
+        except OSError as error:
             internal_logger.warning("%s %s did not answer: %s", method, url, error)
             return 0, None
         try:
