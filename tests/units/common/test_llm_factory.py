@@ -56,21 +56,22 @@ def test_empty_configuration_preserves_empty_fallback():
 
 
 @pytest.mark.parametrize(
-    ("code", "message", "warning"),
+    ("code", "message"),
     [
-        (Code.E0601, "Failed to initialize SDK client: provider detail", "Failed to initialize SDK client"),
-        (Code.E0601, "Unknown module requested: 'gemni'", "Unknown module requested: 'gemni'"),
-        (Code.E0501, "Cannot read credentials_path", "Cannot read credentials_path"),
+        (Code.E0601, "Failed to initialize SDK client: api_key=test-secret"),
+        (Code.E0601, "Unknown module requested: 'gemni'"),
+        (Code.E0501, "Cannot read credentials_path"),
     ],
 )
-def test_startup_logging_reports_provider_failure(code, message, warning, caplog, internal_log):
+def test_startup_logging_reports_provider_failure(code, message, caplog, internal_log):
     failure = OpticsError(code, message=message)
     with caplog.at_level(logging.DEBUG, logger="optics.internal"):
         with patch.object(LLMFactory, "create_instance_dynamic", side_effect=[failure, Mock(spec=LLMInterface)]):
             LLMFactory.get_driver([{"broken": {}}, {"healthy": {}}])
 
-    assert ("WARNING", f"Skipping LLM engine 'broken' ({code}): {warning}") in internal_log
-    assert ("DEBUG", f"LLM engine 'broken' startup failure: {message}") in internal_log
+    assert ("WARNING", f"Skipping LLM engine 'broken' ({code})") in internal_log
+    assert all(message not in text for _, text in internal_log)
+    assert all("test-secret" not in text for _, text in internal_log)
 
 
 def test_unexpected_programming_error_is_not_suppressed():

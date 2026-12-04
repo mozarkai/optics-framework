@@ -159,8 +159,4 @@ class LLMFactory(GenericFactory[LLMInterface]):
 
 
 def _log_skipped_llm(provider: str, error: OpticsError) -> None:
-    warning = error.message
-    if warning.startswith("Failed to initialize "):
-        warning = warning.partition(": ")[0]
-    internal_logger.warning("Skipping LLM engine '%s' (%s): %s", provider, error.code, warning)
-    internal_logger.debug("LLM engine '%s' startup failure: %s", provider, error.message)
+    internal_logger.warning("Skipping LLM engine '%s' (%s)", provider, error.code)
