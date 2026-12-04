@@ -938,22 +938,22 @@ class StrategyManager:
             if result is None:
                 return None
             value, annotated_frame = _value_and_frame(result)
-            # Strategy can't scope to the AOI itself (accessibility/XPath/web) — enforce
-            # it here so an out-of-AOI match falls through to an AOI-capable strategy.
-            if (
-                use_aoi and locate_with_aoi is None
-                and not self._within_aoi(strategy, value, aoi_x, aoi_y, aoi_width, aoi_height)
-            ):
-                execution_tracer.log_attempt(strategy, element, "fail", error="match outside AOI")
-                return None
-            execution_tracer.log_attempt(strategy, element, "success")
-            return LocateResult(value, strategy, annotated_frame=annotated_frame)
         except Exception as e:
             execution_tracer.log_attempt(strategy, element, "fail", error=str(e))
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
             raise
         finally:
             _timed(strategy, started)
+        # Strategy can't scope to the AOI itself (accessibility/XPath/web) — enforce
+        # it here so an out-of-AOI match falls through to an AOI-capable strategy.
+        if (
+            use_aoi and locate_with_aoi is None
+            and not self._within_aoi(strategy, value, aoi_x, aoi_y, aoi_width, aoi_height)
+        ):
+            execution_tracer.log_attempt(strategy, element, "fail", error="match outside AOI")
+            raise _outside_aoi_error(aoi_x, aoi_y, aoi_width, aoi_height)
+        execution_tracer.log_attempt(strategy, element, "success")
+        return LocateResult(value, strategy, annotated_frame=annotated_frame)
 
     @property
     def sees_screen(self) -> bool:
@@ -974,6 +974,7 @@ class StrategyManager:
 
         yielded = False
         last_error: Exception | None = None
+        outside_aoi: Exception | None = None
         blind: Exception | None = None
         strategies = self._locate_strategies(text_only)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
@@ -985,7 +986,9 @@ class StrategyManager:
                 )
             except Exception as e:
                 raise_if_session_dead(e)
-                last_error, blind = _missed(e, strategy, text_only, last_error, blind)
+                last_error, outside_aoi, blind = _missed(
+                    e, strategy, text_only, last_error, outside_aoi, blind
+                )
                 continue
             if locate_result:
                 yielded = True
@@ -993,7 +996,7 @@ class StrategyManager:
                 reading.hit = None  # the act on this result failed: a frame from before it must not be used after it
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
-            raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+            raise blind or _not_found(element, effective_element, text_only, outside_aoi or last_error, hint)
 
     def _poll_while_reading(
         self, poller: "LocatorStrategy", ocr: "TextDetectionStrategy", element: str, element_type: str, index: int
@@ -1408,13 +1411,21 @@ def _ocr_while_waiting(source: Any) -> bool:
         return False
 
 
-def _missed(error: Exception, strategy: Any, text_only: bool, last: Exception | None, blind: Exception | None
-            ) -> tuple[Exception | None, Exception | None]:
-    """The miss to report and the blind-camera error to raise, after ``strategy`` failed with ``error``."""
+def _missed(
+    error: Exception,
+    strategy: Any,
+    text_only: bool,
+    last: Exception | None,
+    outside_aoi: Exception | None,
+    blind: Exception | None,
+) -> tuple[Exception | None, Exception | None, Exception | None]:
+    """The miss to report, any outside-AOI rejection, and the blind-camera error to raise, after ``strategy`` failed."""
+    if isinstance(error, _MatchOutsideAOI):
+        return last, (outside_aoi or error), blind
     # A missing OCR engine explains nothing when a native lookup also ran.
     if text_only or not _is_unconfigured_ocr(strategy):
         last = error
-    return last, (error if _is_blind(error) else blind)
+    return last, outside_aoi, (error if _is_blind(error) else blind)
 
 
 class _ReadDuringPolls:
@@ -1449,3 +1460,15 @@ def _still_shown(ocr: "TextDetectionStrategy", hit: ScreenHit) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return region_unchanged(hit.frame, frame, hit.box)
+
+
+class _MatchOutsideAOI(OpticsError):
+    """A strategy matched the element, but its centre fell outside the requested AOI."""
+
+
+def _outside_aoi_error(aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float) -> _MatchOutsideAOI:
+    return _MatchOutsideAOI(
+        Code.E0201,
+        message=f"matched outside the area of interest ({aoi_x:g}%, {aoi_y:g}%, {aoi_width:g}%, {aoi_height:g}%)",
+        hint="Adjust the AOI bounds (aoi_x, aoi_y, aoi_width, aoi_height) or check that the element is inside the region.",
+    )

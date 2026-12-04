@@ -36,6 +36,32 @@ class TestLocate:
             list(results)
         assert not {"OCR", "Image"} & set(outcome.lookup_s)
 
+    def test_an_outside_aoi_match_reports_area_of_interest(self):
+        screen = phone_screen(Phone([Node("Add to cart", (10, 10))]))
+        located = screen.locate("Add to cart", aoi_x=50, aoi_y=50, aoi_width=50, aoi_height=50)
+        with pytest.raises(OpticsError) as caught:
+            list(located)
+        assert caught.value.code == Code.E0201
+        assert caught.value.summary == "Cannot find 'Add to cart': matched outside the area of interest (50%, 50%, 50%, 50%)"
+        assert "AOI bounds" in caught.value.hint
+
+    def test_a_later_inside_aoi_strategy_succeeds_after_outside_aoi_rejection(self):
+        screen = phone_screen(
+            None,
+            sources=[source_of(Phone([Node("Add to cart", (10, 10))])), source_of(Phone([Node("Add to cart", (80, 80))]))],
+        )
+        assert [(type(r.strategy).__name__, r.value.at) for r in screen.locate(
+            "Add to cart", aoi_x=50, aoi_y=50, aoi_width=50, aoi_height=50
+        )] == [("TextElementStrategy", (80, 80))]
+
+    def test_an_ordinary_miss_keeps_standard_not_found_message(self):
+        screen = phone_screen(Phone([]))
+        located = screen.locate("Add to cart", aoi_x=50, aoi_y=50, aoi_width=50, aoi_height=50)
+        with pytest.raises(OpticsError) as caught:
+            list(located)
+        assert caught.value.code == Code.E0201
+        assert caught.value.summary == "'Add to cart' is not on the screen."
+
 
 class TestAssertVisibility:
     def test_a_text_only_element_is_read_by_ocr(self, fake_time):
