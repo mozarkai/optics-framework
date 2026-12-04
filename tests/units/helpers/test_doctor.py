@@ -177,6 +177,43 @@ class TestValidateProject:
         rows = doctor.validate_project(folder)
         assert any(r.status == "fail" for r in rows)
 
+    @pytest.mark.parametrize(
+        "capabilities",
+        [
+            "not-a-mapping",
+            "[one, two]",
+            "123",
+            "[]",
+            '""',
+            "false",
+            "0",
+        ],
+    )
+    def test_non_mapping_driver_capabilities_fail_without_crashing(
+        self, tmp_path, capabilities
+    ):
+        folder = _write_config(
+            tmp_path,
+            raw=(
+                "driver_sources:\n"
+                "  - playwright:\n"
+                "      enabled: true\n"
+                f"      capabilities: {capabilities}\n"
+                "elements_sources:\n"
+                "  - playwright_find_element:\n"
+                "      enabled: true\n"
+            ),
+        )
+
+        settings = next(
+            row
+            for row in doctor.validate_project(folder)
+            if row.name == "config: playwright settings"
+        )
+
+        assert settings.status == "fail"
+        assert settings.detail == "capabilities must be a mapping"
+
 
 @pytest.mark.usefixtures("machine")
 class TestRunDoctor:
