@@ -129,7 +129,6 @@ class Playwright(DriverInterface):
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
-    _CAN_GO_BACK_SCRIPT = "() => window.navigation && 'canGoBack' in navigation ? navigation.canGoBack : history.length > 1"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
         if (document.readyState === 'loading' || !document.body) return null;
@@ -1403,14 +1402,14 @@ class Playwright(DriverInterface):
     async def _go_back_async(self):
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        if await self.page.opener() is not None and not await self.page.evaluate(self._CAN_GO_BACK_SCRIPT):
-            # Back in a tab another page opened closes it, as a mobile browser does.
-            await self.page.close()
-            return
-        await self.page.go_back(
+        page, url = self.page, self.page.url
+        response = await page.go_back(
             timeout=self._navigation_timeout_ms(),
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
+        if response is None and page.url == url and await page.opener() is not None:
+            # Back in a tab another page opened closes it, as a mobile browser does.
+            await page.close()
 
     def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
         if not self.page:
