@@ -721,6 +721,33 @@ class Optics:
             event_name=event_name,
         )
 
+    @keyword("Long Press Element")
+    @fallback_params
+    def long_press_element(
+        self,
+        element: fallback_str,
+        duration: fallback_str = "1",
+        index: fallback_str = "0",
+        aoi_x: fallback_str = "0",
+        aoi_y: fallback_str = "0",
+        aoi_width: fallback_str = "100",
+        aoi_height: fallback_str = "100",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Press an element and hold it for ``duration`` seconds."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.long_press_element(
+            element=cast(str, element),
+            duration=cast(str, duration),
+            index=cast(str, index),
+            aoi_x=cast(str, aoi_x),
+            aoi_y=cast(str, aoi_y),
+            aoi_width=cast(str, aoi_width),
+            aoi_height=cast(str, aoi_height),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Press By Percentage")
     @fallback_params
     def press_by_percentage(
@@ -918,6 +945,27 @@ class Optics:
             element=cast(str, element),
             direction=cast(str, direction),
             scroll_length=cast(str, scroll_length),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Drag Element")
+    @fallback_params
+    def drag_element(
+        self,
+        element: fallback_str,
+        target: fallback_str,
+        index: fallback_str = "0",
+        target_index: fallback_str = "0",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Drag an element and drop it on a target element."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.drag_element(
+            element=cast(str, element),
+            target=cast(str, target),
+            index=cast(str, index),
+            target_index=cast(str, target_index),
             event_name=cast(Optional[str], event_name),
         )
 

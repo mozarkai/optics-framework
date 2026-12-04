@@ -6,6 +6,7 @@ import yaml
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.optics import Optics
+from tests.units.fakes import Node, Phone, phone_keywords
 from tests.units.popup_helpers import rule, rule_dict
 
 MOCK_API_YAML_PATH = os.path.join(os.path.dirname(__file__), '../mock_servers/api.yaml')
@@ -95,3 +96,12 @@ class TestAddPopupRules:
         with pytest.raises(OpticsError) as caught:
             optics.add_popup_rules(rules)
         assert (caught.value.code, caught.value.message) == (Code.E0101, "Setup not complete. Call setup() first.")
+
+
+def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(tmp_path):
+    phone = Phone([Node("Groceries", (50, 20)), Node("Groceries", (50, 40)), Node("Done", (50, 60)), Node("Done", (50, 80))])
+    optics = Optics()
+    optics.action_keyword = phone_keywords(phone, tmp_path).action_keyword
+    optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
+    optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
+    assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])

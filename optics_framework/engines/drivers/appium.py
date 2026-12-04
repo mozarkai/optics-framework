@@ -5,7 +5,7 @@ import shlex
 import subprocess  # nosec
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, Dict, List, Optional
@@ -75,6 +75,11 @@ _CDP_EXECUTE = "opticsExecuteCdp"
 # A swipe drags the content with the finger, so on a desktop the wheel turns the other way from the swipe.
 _SWIPE_WHEEL = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}
 _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+# Android and iOS lift a list row or a draggable view only after a long press (400 to 500 ms by default), so a touch drag
+# holds before it moves; a mouse drag moves at once. The pause at the end lets the target take the hover before the drop.
+_TOUCH_DRAG_HOLD_S = 1.0
+_DRAG_MOVE_MS = 1000
+_DROP_PAUSE_S = 0.5
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
@@ -1967,6 +1972,50 @@ class Appium(DriverInterface):
             internal_logger.debug(
                 f"Bounding box not found for element with xpath: {xpath}"
             )
+
+    @supported_on(*POINTER)
+    def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
+        x, y = self._gesture_point(target)
+        actions = self._pointer_actions()
+        actions.pointer_action.move_to_location(x, y).pointer_down().pause(seconds).pointer_up()
+        internal_logger.debug(f"Long pressing at ({x}, {y}) for {seconds}s")
+        self._perform_gesture(actions, "long press", event_name)
+
+    @supported_on(*POINTER)
+    def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
+        (x, y), (to_x, to_y) = self._gesture_point(source), self._gesture_point(target)
+        actions = self._pointer_actions()
+        pointer = actions.pointer_action
+        pointer.move_to_location(x, y).pointer_down().pause(0 if self._is_desktop() else _TOUCH_DRAG_HOLD_S)
+        pointer.source.create_pointer_move(duration=_DRAG_MOVE_MS, x=to_x, y=to_y, origin="viewport")
+        pointer.pause(_DROP_PAUSE_S).pointer_up()
+        internal_logger.debug(f"Dragging from ({x}, {y}) to ({to_x}, {to_y})")
+        self._perform_gesture(actions, "drag", event_name)
+
+    def _gesture_point(self, located: Any) -> tuple[int, int]:
+        """Where a gesture touches ``located``: a point as it is, an element at the centre of its visible part."""
+        if isinstance(located, tuple):
+            return int(located[0]), int(located[1])
+        part = self._visible_part(located)
+        return part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
+
+    def _pointer_actions(self) -> ActionBuilder:
+        """W3C actions of one pointer: a finger on a phone, the mouse on a desktop, where a touch would select text."""
+        kind, name = (interaction.POINTER_MOUSE, "mouse") if self._is_desktop() else (interaction.POINTER_TOUCH, "finger")
+        return ActionBuilder(self._require_driver(), mouse=PointerInput(kind, name), duration=0)
+
+    def _perform_gesture(self, actions: ActionBuilder, gesture: str, event_name: Optional[str]) -> None:
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions.perform()
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            # The actions may have stopped after the press: let go of what the server still holds down.
+            with suppress(WebDriverException):
+                actions.clear_actions()
+            raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
     def appium_find_element(self, element: str) -> Optional[Any]:
         element_type: str = utils.determine_element_type(element)

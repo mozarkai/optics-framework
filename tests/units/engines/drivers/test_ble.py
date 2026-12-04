@@ -130,6 +130,24 @@ def test_a_short_swipe_is_sent_fast_enough_to_drag(plugged):
     assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
 
 
+def test_a_long_press_holds_the_point_for_its_duration(plugged):
+    fake = plugged()
+    make_driver(fake, "ios").long_press((540, 1170), 1.5)
+    assert fake.commands == [("hold", "0.5000", "0.5000", "1500"), PARK]
+
+
+# The drag moves 0.4 of the screen's height, which takes 533 ms at MIN_DRAG_SPEED.
+@pytest.mark.parametrize(("platform", "sent"), [
+    pytest.param("android", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533", "1000")], id="Android holds first"),
+    pytest.param("ios", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533", "1000"), PARK], id="iOS holds first"),
+    pytest.param("linux", [("swipe", "0.5000", "0.5000", "0.5000", "0.1000", "533")], id="a computer moves at once"),
+])
+def test_a_drag_presses_one_point_and_releases_it_on_the_other(plugged, platform, sent):
+    fake = plugged()
+    make_driver(fake, platform).drag((540, 1170), (540, 234))
+    assert fake.commands == sent
+
+
 IOS_HOME = [("media", "home"), ("media", "home")]
 
 

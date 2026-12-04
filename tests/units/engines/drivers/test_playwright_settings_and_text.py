@@ -65,6 +65,32 @@ class Page:
         return Field()
 
 
+class InterruptedPage:
+    """A page whose mouse records each move, press and release, and where a gesture is interrupted midway: the hold
+    of a long press and the dragging move each raise."""
+
+    def __init__(self):
+        self.log = []
+        self.mouse = self
+
+    async def move(self, x, y, steps=1):
+        self.log.append(("move", x, y))
+        if steps > 1:
+            raise pw_driver.PlaywrightError("The drag was interrupted")
+
+    async def down(self):
+        self.log.append("down")
+
+    async def up(self):
+        self.log.append("up")
+
+    async def wait_for_timeout(self, timeout):
+        raise pw_driver.PlaywrightError("The hold was interrupted")
+
+    def is_closed(self):
+        return False
+
+
 @pytest.fixture
 def process(monkeypatch):
     process = PlaywrightProcess()
@@ -130,3 +156,16 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
     summary, call_log = str(error.value).splitlines()
     assert summary == "Waiting for the target button to reappear (Last observed state: The element is disabled.)"
     assert call_log == "Locator call log"
+
+
+@pytest.mark.parametrize(("gesture", "pressed"), [
+    pytest.param(lambda driver: driver.long_press((10, 20), 1), [("move", 10, 20), "down", "up"], id="a long press"),
+    pytest.param(lambda driver: driver.drag((10, 20), (30, 40)), [("move", 10, 20), "down", ("move", 30, 40), "up"],
+                 id="a drag"),
+])
+def test_an_interrupted_gesture_still_releases_the_mouse_button(gesture, pressed):
+    driver = Playwright({})
+    driver.page = InterruptedPage()
+    with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
+        gesture(driver)
+    assert driver.page.log == pressed
