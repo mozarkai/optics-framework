@@ -339,12 +339,18 @@ class Verifier:
         return result
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+        """Group elements by their type (Text, XPath, Image, Class).
+
+        A group's key is the element type the strategies are chosen by, so CSS joins Text (one source
+        lookup for both, and OCR skips a selector) while Class keeps its own: only a source's own class
+        lookup answers it, and OCR must not read a class name as text on the screen.
+        """
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
+            'Class': [el for el in elements_list if types[el] == 'Class'],
         }
 
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
