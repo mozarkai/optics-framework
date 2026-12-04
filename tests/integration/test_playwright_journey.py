@@ -1440,6 +1440,61 @@ def test_a_refused_get_logs_leaves_its_lines_for_the_next_read(tmp_path, option,
     assert "checkout failed" in [r["message"] for r in unread]
 
 
+CONSOLE_URL = (FIXTURE / "console.html").as_uri()
+# The second read finds nothing only when both its level and its contains reached Get Logs.
+LOG_STEPS = [
+    f"Launch App,{CONSOLE_URL}",
+    "Assert Presence,Console ready",
+    "Get Logs,level=error,contains=checkout,store_as=errors",
+    "Evaluate,${hit},'checkout failed' in errors",
+    "Assert Equality,${hit},True",
+    "Get Logs,level=error,contains=cart,store_as=quiet",
+    "Assert Equality,${quiet},[]",
+]
+LOG_SUITE_YAML = {
+    "test_cases.yaml": "Test Cases:\n  - Read Logs:\n      - Read\n",
+    "modules.yaml": f"""\
+Modules:
+  - Read:
+      - Launch App {CONSOLE_URL}
+      - Assert Presence "Console ready"
+      - Get Logs level=error contains=checkout store_as=errors
+      - Evaluate ${{hit}} "'checkout failed' in errors"
+      - Assert Equality ${{hit}} True
+      - Get Logs level=error contains=cart store_as=quiet
+      - Assert Equality ${{quiet}} []
+      - Close And Terminate App
+""",
+    "elements.yaml": 'Elements:\n  state: "#state"\n',
+    "config.yaml": CONFIG,
+}
+
+
+def _log_suite(tmp_path, suite_format):
+    if suite_format == "csv":
+        return _project(tmp_path, LOG_STEPS)
+    for name, content in LOG_SUITE_YAML.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize(("suite_format", "surface"), [
+    pytest.param("csv", "execute", id="execute-csv"),
+    pytest.param("yaml", "execute", id="execute-yaml"),
+    pytest.param("csv", "dry_run", id="dry_run"),
+])
+def test_get_logs_runs_in_every_suite_format(tmp_path, cli, suite_format, surface):
+    project = _log_suite(tmp_path, suite_format)
+
+    if surface == "execute":
+        passed, output = run_project(project, use_printer=False), ""
+    else:
+        checked = cli("dry_run", project, "--no-use-printer")
+        passed, output = checked.returncode == 0, checked.stdout + checked.stderr
+
+    assert passed is True, output
+
+
 async def test_mcp_reads_the_session_logs_without_the_typed_password():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
