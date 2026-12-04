@@ -896,10 +896,9 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
 
 def _detect_yaml_types(file_path: str) -> List[Tuple[str, str]]:
     try:
-        if os.path.basename(file_path).lower() == "config.yaml":
-            return [("yaml", "config")]
+        config = [("yaml", "config")] if os.path.basename(file_path).lower() == "config.yaml" else []
         sections = yaml_section_kinds(load_project_yaml(file_path))
-        return [("yaml", kind) for kind in ("test_cases", "modules", "elements") if kind in sections]
+        return config + [("yaml", kind) for kind in ("test_cases", "modules", "elements") if kind in sections]
     except Exception as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
     return []
