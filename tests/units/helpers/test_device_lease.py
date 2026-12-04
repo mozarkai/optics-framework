@@ -117,7 +117,7 @@ def pool(tmp_path, monkeypatch):
     monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
     servers = []
 
-    def run(cloud, count, device="Samsung Galaxy S2[3-6]$", key="key", wait_s=60, cases=4):
+    def run(cloud, count, device="Samsung Galaxy S2[3-6]$", key="key", wait_s=60, cases=4, split=True, step="Sleep,1"):
         server = _server(cloud)
         servers.append(server)
         url = f"http://127.0.0.1:{server.server_port}"
@@ -128,8 +128,8 @@ def pool(tmp_path, monkeypatch):
             f"      - appium: {{enabled: true, url: '{url}', capabilities: {{platformName: Android, appPackage: in.app,"
             f" 'bstack:options': {{userName: user, accessKey: '{key}', deviceName: '{device}'}}}}}}\n")
         (tmp_path / "test_cases.csv").write_text("test_case,test_step\n" + "".join(f"Case {n},Pause\n" for n in range(cases)))
-        (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nPause,Sleep,1\n")
-        passed = run_pool(str(tmp_path), ["galaxy"], split=True, use_printer=False)
+        (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1,param_2\nPause,{step}\n")
+        passed = run_pool(str(tmp_path), ["galaxy"], split=split, use_printer=False)
         root = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
         cases = {(case.get("name"), case.get("status")) for case in root.iter("testcase")}
         codes = {problem.get("code") for problem in root.iter() if problem.get("code")}
@@ -199,3 +199,11 @@ def test_a_device_waits_its_whole_wait_s_however_long_its_turn_to_start_took():
         server.shutdown()
     assert ([device for device, _ in first], early, {device: error.code.value for device, error in late.items()}) == (
         ["galaxy-1"], {}, {"galaxy-2": "E0107"})
+
+
+def test_a_meeting_is_not_judged_without_a_lease_that_still_waits_to_start(pool):
+    """Every device runs every case, so a lease the plan has no room for yet would give the meeting a value later.
+    Judging the devices that came, "booked: exactly 1" would pass on one device while two book."""
+    cloud = Cloud(1)
+    passed, cases, codes = pool(cloud, 2, cases=1, split=False, step="Check Across Devices,booked,booked: exactly 1")
+    assert (passed, "E0401" in codes, cloud.most) == (False, True, 1)
