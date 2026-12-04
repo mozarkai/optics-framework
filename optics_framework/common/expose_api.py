@@ -512,6 +512,10 @@ ENV_AI_SELF_HEAL = "OPTICS_AI_SELF_HEAL"
 ENV_LLM_PROVIDER = "OPTICS_LLM_PROVIDER"
 ENV_LLM_MODEL = "OPTICS_LLM_MODEL"
 DEFAULT_LLM_PROVIDER = "gemini"
+_SELF_HEAL_ENGINE_HINT = (
+    "Check the provider and model settings, install its optional dependency, "
+    "and configure its credentials."
+)
 
 
 def _env_self_heal_defaults() -> Tuple[bool, Optional[str], Optional[str]]:
@@ -665,6 +669,31 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     await asyncio.to_thread(session_manager.terminate_session, session_id)
 
 
+def _prepare_self_heal_engine(session: Session) -> None:
+    try:
+        llm = session.optics.get_llm()
+    except OpticsError as e:
+        raise OpticsError(
+            Code.E0603,
+            message=mask_secrets(e.message),
+            hint=_SELF_HEAL_ENGINE_HINT,
+        ) from None
+    except Exception as e:
+        reason = mask_secrets(plain(e))
+        raise OpticsError(
+            Code.E0603,
+            message=f"AI self-heal is enabled, but its LLM engine could not start: {reason}",
+            hint=_SELF_HEAL_ENGINE_HINT,
+        ) from None
+
+    if llm is None or not llm.instances:
+        raise OpticsError(
+            Code.E0603,
+            message="AI self-heal is enabled, but no usable LLM engine is configured.",
+            hint=_SELF_HEAL_ENGINE_HINT,
+        )
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
@@ -746,6 +775,11 @@ async def create_session(config: SessionConfig):
                 session_id,
                 _loggable(normalized)
             )
+            if session_config.ai_self_heal:
+                session = session_manager.get_session(session_id)
+                if session is None:
+                    raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+                await asyncio.to_thread(_prepare_self_heal_engine, session)
 
             launch_request = ExecuteRequest(
                 mode=MODE_KEYWORD,
