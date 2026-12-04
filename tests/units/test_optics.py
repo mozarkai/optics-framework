@@ -28,15 +28,23 @@ def _load_api_yaml_pointed_at(base_url):
     return api_yaml_dict
 
 
-FIELDS_BEYOND_THE_SOURCES = {"ai_self_heal": True, "strict_element_match": True, "halt_duration": 0.5}
+FIELDS_BEYOND_THE_SOURCES = {"ai_self_heal": True, "strict_element_match": True, "ocr_while_waiting": False, "halt_duration": 0.5}
 
 
-def test_setup_from_file_keeps_every_config_key(tmp_path):
+def test_setup_from_file_keeps_every_config_key(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({**APPIUM_ONLY, **FIELDS_BEYOND_THE_SOURCES}), encoding="utf-8")
+    monkeypatch.setenv("OPTICS_TEST_LOG_DIR", str(tmp_path))
+    path.write_text(yaml.safe_dump({
+        **APPIUM_ONLY,
+        **FIELDS_BEYOND_THE_SOURCES,
+        "log_path": "${OPTICS_TEST_LOG_DIR}/internal.log",
+        "json_path": "./events.json",
+    }), encoding="utf-8")
     optics = Optics()
     optics.setup_from_file(str(path))
     assert {key: getattr(optics.config, key) for key in FIELDS_BEYOND_THE_SOURCES} == FIELDS_BEYOND_THE_SOURCES
+    assert os.path.normpath(optics.config.log_path) == str(tmp_path / "internal.log")
+    assert optics.config.json_path == str(tmp_path / "events.json")
     optics.quit()
 
 
@@ -57,7 +65,7 @@ def test_api_token_and_otp_flow(mock_api_server, optics):
 
 
 def test_date_evaluate_adds_day(optics):
-    assert optics.date_evaluate('2025-08-14', '+1 day') == '15 August'
+    assert optics.date_evaluate('tomorrow', '2025-08-14', '+1 day') == '15 August'
 
 
 def test_setup_with_a_popup_rule_that_cannot_work():

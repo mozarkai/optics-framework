@@ -133,22 +133,6 @@ class LLMFallback(InstanceFallback[LLMInterface]):
         return type(provider)(config=config)
 
 
-def _llm_startup_reason(error: OpticsError) -> str:
-    """Classify known errors without logging SDK text or user-supplied values."""
-    message = error.message
-    if "requires the optional dependency" in message or isinstance(error.__cause__, ImportError):
-        return "missing optional dependency"
-    if "found no API key" in message:
-        return "missing API key"
-    if "needs capabilities.model" in message:
-        return "missing model"
-    if message.startswith("capabilities."):
-        return "invalid capabilities"
-    if message.startswith("Failed to initialize"):
-        return "client initialization failed"
-    return "provider initialization failed"
-
-
 class LLMFactory(GenericFactory[LLMInterface]):
     DEFAULT_PACKAGE = "optics_framework.engines.llm_models"
 
@@ -167,10 +151,16 @@ class LLMFactory(GenericFactory[LLMInterface]):
                 if exc.code == Code.E0501 and config_error is None:
                     config_error = exc
                 provider = next(iter(config_dict), "unknown") if isinstance(config_dict, dict) else "unknown"
-                internal_logger.warning(
-                    "Skipping LLM engine '%s' (%s): %s", provider, exc.code, _llm_startup_reason(exc),
-                )
+                _log_skipped_llm(provider, exc)
         if not providers and last_error is not None:
             # ActionKeyword treats E0501 as fatal, unlike an unavailable provider.
             raise config_error or last_error
         return LLMFallback([instance for instance, _ in providers], provider_configs=providers)
+
+
+def _log_skipped_llm(provider: str, error: OpticsError) -> None:
+    warning = error.message
+    if warning.startswith("Failed to initialize "):
+        warning = warning.partition(": ")[0]
+    internal_logger.warning("Skipping LLM engine '%s' (%s): %s", provider, error.code, warning)
+    internal_logger.debug("LLM engine '%s' startup failure: %s", provider, error.message)

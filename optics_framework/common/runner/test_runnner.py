@@ -52,10 +52,10 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates, written_raw
+from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, utils
+from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -218,22 +218,6 @@ def popup_event(popup: dict, session_id: str, keyword: str, keyword_id: str, mod
     )
 
 
-def run_step(name: str, method: Callable, candidates: List[List[Any]], elements: ElementData) -> dict[str, str]:
-    """Run one step through the fallback ladder; returns what it kept through ``store_as``, masked, for its report."""
-    def attempt(combo: Any) -> Any:
-        positional, keywords = step_arguments(method, combo, elements)
-        bind_params(name, method, positional, keywords)
-        return method(*positional, **keywords)
-
-    kept: dict[str, str] = {}
-    token = test_context.stored.set(kept)
-    try:
-        fallback.run(candidates, attempt, f"keyword '{name}'")
-    finally:
-        test_context.stored.reset(token)
-    return kept
-
-
 class TestRunner(Runner):
     def __init__(
         self,
@@ -246,7 +230,7 @@ class TestRunner(Runner):
         self.session_id = session.session_id
         self.test_cases = self.session.test_cases
         self.modules = self.session.modules
-        self.elements = self.session.elements
+        self.elements = self.session.elements if self.session.elements is not None else ElementData()
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
@@ -431,6 +415,7 @@ class TestRunner(Runner):
         stored: dict[str, str] | None = None,
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
+        lookups: dict[str, float] | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -453,6 +438,7 @@ class TestRunner(Runner):
                 **({"kind": node.kind.value} if isinstance(node, TestCaseNode) else {}),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
+                **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 **self._hint_extra(status, reason),
             },
             args=args,
@@ -523,12 +509,14 @@ class TestRunner(Runner):
                 await self._handle_keyword_not_found(keyword_node, module_node, keyword_result, start_time, test_case_result)
                 return False
 
-            param_candidates = await self._build_param_candidates(keyword_node, method, keyword_node.params, module_node, keyword_result, start_time, test_case_result, capture_handler)
+            params, store_as = utils.split_store_as(keyword_node.params)
+            param_candidates = await self._build_param_candidates(keyword_node, method, params, module_node, keyword_result, start_time, test_case_result, capture_handler)
             if param_candidates is None:
                 return False
 
             result = await self._try_execute_with_fallback(
                 method, param_candidates, keyword_node, module_node, keyword_result, start_time, test_case_result, capture_handler,
+                store_as=store_as,
             )
             if result is not None:
                 return result
@@ -607,12 +595,21 @@ class TestRunner(Runner):
 
     async def _try_execute_with_fallback(
         self, method, param_candidates, keyword_node, module_node, keyword_result, start_time, test_case_result, capture_handler,
+        store_as=None,
     ):
+        def attempt(candidate_args):
+            positional, keywords = step_arguments(method, candidate_args, self.elements)
+            bind_params(keyword_node.name, method, positional, keywords)
+            return utils.call_and_store(self.elements, method, positional, keywords, store_as)[1]
+
         pop_heal(self.keyword_map)
         try:
-            stored = run_step(keyword_node.name, method, param_candidates, self.elements)
+            with keyword_outcome.capture() as outcome:
+                stored = fallback.run(param_candidates, attempt, f"keyword '{keyword_node.name}'")
         except Exception as exc:
-            await self._handle_keyword_failure(keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler)
+            await self._handle_keyword_failure(
+                keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, outcome.lookup_s,
+            )
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         finally:
             heal = pop_heal(self.keyword_map)
@@ -629,6 +626,7 @@ class TestRunner(Runner):
             logs=capture_handler.records,
             stored=stored,
             healed=heal_extra(heal, self._steps_with_refs(heal, keyword_node.params)) if heal else None,
+            lookups=outcome.lookup_s,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -644,7 +642,9 @@ class TestRunner(Runner):
             for step in heal.get("suggested_steps", [])
         ]
 
-    async def _handle_keyword_failure(self, keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler):
+    async def _handle_keyword_failure(
+        self, keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, lookups=None,
+    ):
         keyword_node.state = State.COMPLETED_FAILED
         explanation = explain(exc)
         reason = explanation.summary
@@ -665,6 +665,7 @@ class TestRunner(Runner):
             end_time=time.time(),
             elapsed=time.time() - start_time,
             logs=capture_handler.records,
+            lookups=lookups,
         )
         self._update_status(keyword_result, "FAIL", time.time() - start_time, test_case_result.name)
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
@@ -1019,11 +1020,19 @@ class TestRunner(Runner):
 
     def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
-        written = keyword_node.params
+        written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
-        raw = written_raw(method, written)
-        params = utils.substitute_inline(method, written, self.elements, raw)
+        params = utils.substitute_inline(method, written, self.elements)
+        raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+        # Nothing runs here, so define the names a run would set.
+        if store_as is not None:
+            utils.require_store_name(store_as)
+            self.elements.store(store_as, f"<{store_as}>")
+        if getattr(method, "_defines_variable", False) and params:
+            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
+            self.elements.remove_element(defined)
+            self.elements.add_element(defined, f"<{defined}>")
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
@@ -1033,12 +1042,9 @@ class TestRunner(Runner):
         self._check_params(keyword_node.name, method, written)
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too; define the name it would store."""
+        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
         positional, keywords = step_arguments(method, params, self.elements)
         bind_params(name, method, positional, keywords)
-        if keywords.get(utils.STORE_AS) is not None:
-            stored = utils.store_name(keywords[utils.STORE_AS])
-            self.elements.store(stored, f"<{stored}>")
 
     async def _dry_run_module(
         self,
@@ -1258,9 +1264,12 @@ class PytestRunner(Runner):
         if not method:
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
 
+        params, store_as = utils.split_store_as(params)
         param_candidates = self._build_param_candidates_pytest(method, params, keyword_id, keyword, module_id)
         try:
-            return self._try_execute_with_fallback_pytest(method, param_candidates, keyword, keyword_id, module_id)
+            return self._try_execute_with_fallback_pytest(
+                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as
+            )
         finally:
             for popup in self.popup_run.drain():
                 queue_event_sync(
@@ -1298,7 +1307,7 @@ class PytestRunner(Runner):
             self.event_manager
         )
 
-    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None):
+    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, lookups=None):
         self._note_failure(message, code, hint=hint)
         queue_event_sync(
             Event(
@@ -1309,7 +1318,11 @@ class PytestRunner(Runner):
                 message=message,
                 code=code,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **self._hint_extra(EventStatus.FAIL, message)},
+                extra={
+                    "session_id": self.session.session_id,
+                    **self._hint_extra(EventStatus.FAIL, message),
+                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                },
             ),
             self.event_manager
         )
@@ -1321,18 +1334,25 @@ class PytestRunner(Runner):
             failure = error
         self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
 
-    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id):
+    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id, store_as=None):
+        def attempt(candidate_args):
+            positional, keywords = step_arguments(method, candidate_args, self.elements)
+            bind_params(keyword, method, positional, keywords)
+            return utils.call_and_store(self.elements, method, positional, keywords, store_as)[1]
+
         try:
-            stored = run_step(keyword, method, param_candidates, self.elements)
+            with keyword_outcome.capture() as outcome:
+                stored = fallback.run(param_candidates, attempt, f"keyword '{keyword}'")
         except Exception as exc:
             failure = exc
+            lookups = outcome.lookup_s
         else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored)
+            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored, outcome.lookup_s)
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, lookups)
 
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None):
+    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1340,14 +1360,18 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.PASS,
                 parent_id=module_id,
-                extra={"session_id": self.session.session_id, **({"stored": json.dumps(stored)} if stored else {})},
+                extra={
+                    "session_id": self.session.session_id,
+                    **({"stored": json.dumps(stored)} if stored else {}),
+                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                },
             ),
             self.event_manager
         )
 
-    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException):
+    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, lookups=None):
         explanation = explain(error)
-        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint)
+        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, lookups)
         _fail(explanation.summary)
 
     def _process_module(

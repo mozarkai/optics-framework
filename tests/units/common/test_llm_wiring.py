@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 
 from optics_framework.common.config_handler import Config
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.nl_agent import AgentStep, AgentResult, ExecResult, NaturalLanguageAgent
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.engines.llm_models import anthropic, openai
@@ -146,6 +147,24 @@ class TestRunNaturalLanguage:
         assert agent.escalation_llm.client.base_url == "http://localhost:11434/v1"
         assert agent.escalation_llm.max_tokens == 345
         assert config.llm_models[1]["openai"].capabilities["model"] == "local-model"
+
+    def test_empty_escalation_model_uses_primary_fallback(self, monkeypatch):
+        ctrl = _bare_controller()
+        ctrl._nl_agent = None
+        ctrl.config = Config()
+        ctrl.keyword_map = {}
+        llm = InstanceFallback([types.SimpleNamespace()])
+        ctrl.session = types.SimpleNamespace(optics=types.SimpleNamespace(get_llm=lambda: llm))
+
+        def run_offline(agent, *_args, **_kwargs):
+            assert agent.llm is llm
+            assert agent.escalation_llm is None
+            return AgentResult(status="done", successful_steps=[], message="OK")
+
+        monkeypatch.setattr(NaturalLanguageAgent, "run", run_offline)
+        summary = ctrl.run_natural_language("do it", on_step=lambda _: None)
+
+        assert summary.status == "PASS", summary.message
 
     def test_no_llm_engine_surfaces_actionable_message(self, monkeypatch):
         ctrl = _bare_controller()

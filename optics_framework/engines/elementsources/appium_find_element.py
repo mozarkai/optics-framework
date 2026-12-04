@@ -60,8 +60,8 @@ class AppiumFindElement(ElementSourceInterface):
             Tuple[str, str]: (page_source, timestamp)
         """
         # Fetch the current UI tree (page source) from the Appium driver.
-        driver = self._require_driver()
-        page_source = driver.page_source
+        self._require_driver()
+        page_source = utils.appium_page_source(self.driver)
         timestamp = utils.get_timestamp()
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
         if self.tree is not None:

@@ -1,5 +1,6 @@
 """Regression tests for LLM engine initialization fallback."""
 
+import logging
 from unittest.mock import Mock, patch
 
 import pytest
@@ -54,13 +55,22 @@ def test_empty_configuration_preserves_empty_fallback():
     assert LLMFactory.get_driver([]).instances == []
 
 
-def test_skip_warning_explains_failure_without_logging_sdk_details(caplog):
-    failure = OpticsError(Code.E0601, message="Failed to initialize SDK client: private detail")
-    with patch.object(LLMFactory, "create_instance_dynamic", side_effect=[failure, Mock(spec=LLMInterface)]):
-        LLMFactory.get_driver([{"broken": {}}, {"healthy": {}}])
+@pytest.mark.parametrize(
+    ("code", "message", "warning"),
+    [
+        (Code.E0601, "Failed to initialize SDK client: provider detail", "Failed to initialize SDK client"),
+        (Code.E0601, "Unknown module requested: 'gemni'", "Unknown module requested: 'gemni'"),
+        (Code.E0501, "Cannot read credentials_path", "Cannot read credentials_path"),
+    ],
+)
+def test_startup_logging_reports_provider_failure(code, message, warning, caplog, internal_log):
+    failure = OpticsError(code, message=message)
+    with caplog.at_level(logging.DEBUG, logger="optics.internal"):
+        with patch.object(LLMFactory, "create_instance_dynamic", side_effect=[failure, Mock(spec=LLMInterface)]):
+            LLMFactory.get_driver([{"broken": {}}, {"healthy": {}}])
 
-    assert "Skipping LLM engine 'broken' (E0601): client initialization failed" in caplog.text
-    assert "private detail" not in caplog.text
+    assert ("WARNING", f"Skipping LLM engine 'broken' ({code}): {warning}") in internal_log
+    assert ("DEBUG", f"LLM engine 'broken' startup failure: {message}") in internal_log
 
 
 def test_unexpected_programming_error_is_not_suppressed():

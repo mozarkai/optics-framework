@@ -43,6 +43,11 @@ class EngineBackend(BaseModel):
     def runs_here(self) -> bool:
         return not self.platforms or sys.platform in self.platforms
 
+    def label(self, version: Optional[str] = None) -> str:
+        """``Name (packages)``, with ``version`` on the primary package."""
+        primary, *rest = self.packages
+        return f"{self.name} ({', '.join([primary + (version or ''), *rest])})"
+
 
 class EngineCategory(BaseModel):
     name: str
@@ -286,8 +291,7 @@ class EngineInstallerApp(App):
             for prefix, category in _CATEGORIES.items():
                 yield Static(f"{category.name}s:")
                 for name, engine in category.engines.items():
-                    yield Checkbox(f"{name} ({', '.join(engine.packages)})",
-                                   id=f"{prefix}_{name.lower().replace(' ', '_')}")
+                    yield Checkbox(engine.label(), id=f"{prefix}_{name.lower().replace(' ', '_')}")
 
         yield Static("", id="status")
         yield Button("Install Selected", id="install", variant="primary")
@@ -501,6 +505,23 @@ def _run_streaming(cmd: List[str]) -> None:
             process.returncode, cmd, output="".join(f"{line}\n" for line in tail))
 
 
+def _installed_message(requests: List[InstallRequest], browser: bool) -> str:
+    """What the install added, each engine as the TUI lists it, then what to do next."""
+    lines = []
+    added = [req.engine.label(req.version) for req in requests if req.engine.runs_here()]
+    if added:
+        lines.append(f"Installed {', '.join(added)}.")
+    if browser:
+        lines.append("Downloaded Playwright's Chromium browser.")
+    skipped = [req.engine.name for req in requests if not req.engine.runs_here()]
+    if skipped:
+        # Their packages carry a platform marker, so pip installed nothing for them.
+        lines.append(f"Skipped {', '.join(skipped)}: not available on {sys.platform}.")
+    lines.append("Restart a running optics mcp or optics serve so it loads them; "
+                 "services like the Appium server still need to be started separately.")
+    return "\n".join(lines)
+
+
 def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tuple[bool, str]:
     """Install the selected engine backends by pulling the matching
     `optics-framework` extras, pinned to the installed version (or the git
@@ -525,8 +546,9 @@ def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tu
 
     Returns ``(success, message)`` rather than raising, so both the CLI
     (`optics setup --install`) and the TUI can surface the outcome — the TUI's
-    alternate screen swallows ``print``. On failure the message carries an
-    excerpt of the captured output. Callers decide how to display it."""
+    alternate screen swallows ``print``. On success the message names each
+    engine and package installed and any browser downloaded; on failure it
+    carries an excerpt of the captured output. Callers decide how to display it."""
     if not requests:
         return False, "No engines selected."
 
@@ -546,14 +568,14 @@ def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tu
     try:
         run(plan.command)
 
-        if any(req.engine.extra == "playwright" for req in requests):
+        browser = any(req.engine.extra == "playwright" for req in requests)
+        if browser:
             # Per https://playwright.dev/python/docs/browsers this must run after
             # the pip install. Chromium is the most common target; --with-deps
             # pulls the required OS libraries.
             run([env.python, "-m", "playwright", "install", "--with-deps", "chromium"])
 
-        success = ("Engine packages installed. Restart a running optics mcp or optics serve "
-                   "so it loads them; services like the Appium server still need to be started separately.")
+        success = _installed_message(requests, browser)
         if plan.note and not stream:
             return True, f"{plan.note}\n{success}"
         return True, success

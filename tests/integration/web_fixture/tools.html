@@ -9,6 +9,16 @@
   <label>Attachment <input id="attachment" type="file" multiple onchange="document.getElementById('files').textContent = 'Attached: ' + [...this.files].map(f => f.name).join(', ')"></label>
   <button onclick="document.getElementById('attachment').click()">Choose photo</button>
   <p id="files"></p>
-  <button onclick="const a = document.createElement('a'); a.href = window.URL.createObjectURL(new Blob(['a,b\n1,2\n'])); a.download = 'draft.csv'; a.click()">Export</button>
+  <button onclick="exportDraft()">Export</button>
+  <script>
+    let exportCount = 0;
+    function exportDraft() {
+      exportCount++;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([`a,b\n${exportCount},${exportCount + 1}\n`]));
+      link.download = "draft.csv";
+      link.click();
+    }
+  </script>
 </body>
 </html>

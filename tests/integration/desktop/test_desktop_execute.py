@@ -45,7 +45,7 @@ def test_a_csv_suite_loops_branches_and_edits(tmp_path, host, desktop):
             "module_name,module_step,param_1,param_2,param_3,param_4,param_5",
             "Write,Launch App",
             "Write,Run Loop,Type Word,${word},one|two|three",
-            "Write,Evaluate,1 + 2,store_as=count",
+            "Write,Evaluate,${count},1 + 2",
             "Write,Condition,${count} == 3,Type Yes,Type No",
             "Write,Assert Text,${Editor},onetwothreeyes",
             "Write,Get Text,${Editor},store_as=typed",
