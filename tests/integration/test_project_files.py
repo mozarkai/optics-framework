@@ -242,6 +242,8 @@ TWO_ELEMENTS = "Element_Name,Element_ID\nSeven,//button[@id='Seven']\nEight,//bu
                  id="test_step_2_column"),
     pytest.param({"test_cases.csv": "test_case,test_step,Test Step 2\nAdd,Press Seven,Press Eight\n"},
                  id="test_step_2_written_with_spaces"),
+    pytest.param({"test_cases.csv": "test_case,test_step_2,test_step\nAdd,Press Seven,Press Eight\n"},
+                 id="test_step_2_written_before_test_step"),
     pytest.param({"modules.csv": "module_name,module_step\nPress Seven,Press Element,${Seven}\n"
                                  "Press Eight,Press Element,${Eight}\n"}, id="params_past_the_header"),
     pytest.param({"modules.csv": TWO_MODULES.replace("param_1", "param1")}, id="param1_column"),
@@ -264,7 +266,9 @@ def test_every_cell_of_a_project_file_is_read(project, dry_run, files):
     result = dry_run(project)
 
     assert result.returncode == 0, result.stderr
-    assert "Press Eight" in (project / "execution_output" / "junit_output.xml").read_text()
+    report = (project / "execution_output" / "junit_output.xml").read_text()
+    assert "Press Eight" in report
+    assert report.index("Press Seven") < report.index("Press Eight"), "steps run in the order the file writes them"
 
 
 @pytest.mark.parametrize(("name", "content", "problem"), [
@@ -287,7 +291,7 @@ def test_a_row_missing_its_name_or_step_stops_the_run(project, dry_run, monkeypa
     result = dry_run(project)
 
     assert result.returncode != 0
-    assert "E0503" in result.stderr
+    assert "Cannot start: E0503" in result.stderr
     assert f"{name} {problem}" in result.stderr
     assert "${Eight}" not in result.stderr, "a param's value is not repeated"
     assert "@id='Eight'" not in result.stderr, "a locator is not repeated"
