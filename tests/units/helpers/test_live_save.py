@@ -143,21 +143,23 @@ def _project_tree(folder):
     return {path: path.read_bytes() if path.is_file() else None for path in folder.rglob("*")}
 
 
-@pytest.mark.parametrize(("path", "content", "read_only", "code"), [
-    ("test_cases/test_cases.csv", "name,steps\nLogin,Open App\n", False, Code.E0503),
-    ("test_cases/test_cases.csv", "\ntest_case,test_step\nLogin,Open App\n", False, Code.E0503),
-    ("test_cases/test_cases.csv", '"test_\ncase",test_step\nLogin,Open App\n', False, Code.E0503),
-    ("test_cases/test_cases.csv", 'test_case,test_step,notes\nLogin,Open App,"oops\n', False, Code.E0503),
-    ("test_data/elements.csv", "Element_Name,Element_Locator\nHeading,//h1\n", False, Code.E0503),
-    ("test_data/elements.csv", 'Element_Name,Element_ID\nHeading,"//h1\n', False, Code.E0503),
-    pytest.param("test_cases/test_cases.csv", "test_case,test_step\nLogin,Open App\n", True, Code.E0501,
+@pytest.mark.parametrize(("path", "content", "mode", "code"), [
+    ("test_cases/test_cases.csv", "name,steps\nLogin,Open App\n", None, Code.E0503),
+    ("test_cases/test_cases.csv", "\ntest_case,test_step\nLogin,Open App\n", None, Code.E0503),
+    ("test_cases/test_cases.csv", '"test_\ncase",test_step\nLogin,Open App\n', None, Code.E0503),
+    ("test_cases/test_cases.csv", 'test_case,test_step,notes\nLogin,Open App,"oops\n', None, Code.E0503),
+    ("test_data/elements.csv", "Element_Name,Element_Locator\nHeading,//h1\n", None, Code.E0503),
+    ("test_data/elements.csv", 'Element_Name,Element_ID\nHeading,"//h1\n', None, Code.E0503),
+    pytest.param("test_cases/test_cases.csv", "test_case,test_step\nLogin,Open App\n", 0o444, Code.E0501,
                  marks=pytest.mark.skipif(_RUNS_AS_ROOT, reason="root can write a read-only file")),
-    ("test_cases/test_cases.csv", None, False, Code.E0501),
-    ("elements", "not a folder", False, Code.E0501),
+    pytest.param("elements", None, 0o600, Code.E0501,
+                 marks=pytest.mark.skipif(_RUNS_AS_ROOT or os.name == "nt", reason="root, and Windows, ignore search permission")),
+    ("test_cases/test_cases.csv", None, None, Code.E0501),
+    ("elements", "not a folder", None, Code.E0501),
 ], ids=["other_columns", "blank_first_line", "quoted_header_line_break", "unclosed_quote",
         "elements_without_element_id", "elements_unclosed_quote", "read_only_test_cases",
-        "test_cases_csv_is_a_folder", "elements_folder_is_a_file"])
-def test_a_refused_save_changes_no_file(tmp_path, path, content, read_only, code):
+        "elements_folder_without_search_permission", "test_cases_csv_is_a_folder", "elements_folder_is_a_file"])
+def test_a_refused_save_changes_no_file(tmp_path, path, content, mode, code):
     target = tmp_path / path
     target.parent.mkdir(parents=True, exist_ok=True)
     if content is None:
@@ -168,14 +170,14 @@ def test_a_refused_save_changes_no_file(tmp_path, path, content, read_only, code
     c = _Controller(str(tmp_path), ElementData(elements={"Pay_Button": ["//button"]}))
     c.recorded = [("launch_app", []), ("press_element", ["${Pay_Button}"])]
 
-    if read_only:
-        target.chmod(0o444)
+    if mode is not None:
+        target.chmod(mode)
     try:
         with pytest.raises(OpticsError) as exc:
             c.save("Checkout", "Pay")
     finally:
-        if read_only:
-            target.chmod(0o644)
+        if mode is not None:
+            target.chmod(0o755 if target.is_dir() else 0o644)
 
     assert exc.value.code == code
     assert _project_tree(tmp_path) == before
