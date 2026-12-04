@@ -3,7 +3,6 @@ import math
 import os
 import signal
 import time
-from collections.abc import Awaitable
 from types import FrameType
 from typing import Callable, Literal, Optional
 
@@ -104,13 +103,13 @@ def add_probes(app: FastAPI, state: ServerState) -> None:
         return ReadinessResponse(status=readiness)
 
 
-def probe_endpoints(state: ServerState) -> dict[str, Callable[[Request], Awaitable[Response]]]:
+def probe_endpoints(state: ServerState) -> dict[str, Callable[[Request], Response]]:
     """The probes of ``add_probes`` by path, as plain Starlette endpoints for an app that is not FastAPI (HTTP MCP)."""
 
-    async def livez(_request: Request) -> Response:
+    def livez(_request: Request) -> Response:
         return JSONResponse(Liveness().model_dump())
 
-    async def readyz(_request: Request) -> Response:
+    def readyz(_request: Request) -> Response:
         readiness = state.readiness()
         return JSONResponse(ReadinessResponse(status=readiness).model_dump(), status_code=_readiness_status(readiness))
 
