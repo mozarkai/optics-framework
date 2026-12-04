@@ -1,12 +1,16 @@
 """StrategyManager on the fake phone: its element source, OCR engine and template matching are the ports."""
+from contextvars import ContextVar
+import threading
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common import keyword_outcome
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.strategies import StrategyManager
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
-from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
+from tests.units.fakes import Node, Phone, PhoneDriver, PhoneImages, PhoneOCR, PhoneSource, phone_screen
 
 import optics_framework.engines.drivers.appium  # noqa: F401
 
@@ -179,3 +183,271 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == code
+
+
+class TestConcurrentLocate:
+    def test_worker_inherits_calling_context(self):
+        phone = Phone([Node("Submit", (50, 50))])
+        request_context = ContextVar("request_context")
+        worker_entered = threading.Event()
+        observed_values = []
+
+        class ContextSource(PhoneSource):
+            def locate(self, element, index=None):
+                worker_entered.set()
+                observed_values.append(request_context.get())
+                return super().locate(element, index)
+
+        manager = StrategyManager(
+            InstanceFallback([ContextSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([PhoneOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        token = request_context.set("caller-value")
+        try:
+            list(manager.locate("Submit"))
+        finally:
+            request_context.reset(token)
+
+        assert worker_entered.wait(timeout=5)
+        assert observed_values == ["caller-value"]
+
+    def test_default_mode_is_sequential_and_skips_ocr_after_tree_hit(self):
+        phone = Phone([Node("Submit", (50, 50))])
+        ocr_calls = []
+
+        class CountingOCR(PhoneOCR):
+            def detect_text(self, input_data):
+                ocr_calls.append(input_data)
+                return super().detect_text(input_data)
+
+        manager = StrategyManager(
+            InstanceFallback([PhoneSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([CountingOCR(phone)]),
+            None,
+        )
+        assert manager.concurrent_locate is False
+        first = next(manager.locate("Submit"))
+        assert type(first.strategy).__name__ == "TextElementStrategy"
+        assert ocr_calls == []
+
+    def test_overlapping_vision_and_driver_lookup_uses_single_pre_capture(self):
+        phone = Phone([Node("Submit", (50, 50))])
+        driver = PhoneDriver(phone)
+        barrier = threading.Barrier(2, timeout=5)
+
+        class BarrierSource(PhoneSource):
+            def locate(self, element, index=None):
+                barrier.wait()
+                return super().locate(element, index)
+
+        class BarrierOCR(PhoneOCR):
+            def detect_text(self, input_data):
+                barrier.wait()
+                return super().detect_text(input_data)
+
+        manager = StrategyManager(
+            InstanceFallback([BarrierSource(phone, driver)]),
+            InstanceFallback([BarrierOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        results = list(manager.locate("Submit"))
+        assert {type(r.strategy).__name__ for r in results} == {"TextElementStrategy", "TextDetectionStrategy"}
+        assert phone.captures == 1
+
+    def test_faster_ocr_result_is_yielded_before_slower_tree_result(self):
+        phone = Phone([Node("Submit", (50, 50))])
+        allow_tree = threading.Event()
+
+        class SlowSource(PhoneSource):
+            def locate(self, element, index=None):
+                assert allow_tree.wait(timeout=5)
+                return super().locate(element, index)
+
+        manager = StrategyManager(
+            InstanceFallback([SlowSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([PhoneOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        gen = manager.locate("Submit")
+        try:
+            first = next(gen)
+            assert type(first.strategy).__name__ == "TextDetectionStrategy"
+            assert first.value == (50, 50)
+            allow_tree.set()
+            second = next(gen)
+            assert type(second.strategy).__name__ == "TextElementStrategy"
+            assert second.value.text == "Submit"
+        finally:
+            allow_tree.set()
+            gen.close()
+
+    def test_driver_calls_are_serialized_on_same_session_while_ocr_overlaps(self):
+        phone = Phone([Node("Submit", (50, 50))])
+        driver = PhoneDriver(phone)
+        active_driver_calls = 0
+        overlap_detected = False
+        driver_lock_check = threading.Lock()
+        tree_entered = threading.Event()
+        ocr_running = threading.Event()
+
+        def enter_driver():
+            nonlocal active_driver_calls, overlap_detected
+            with driver_lock_check:
+                active_driver_calls += 1
+                if active_driver_calls > 1:
+                    overlap_detected = True
+
+        def exit_driver():
+            nonlocal active_driver_calls
+            with driver_lock_check:
+                active_driver_calls -= 1
+
+        orig_get_window_size = driver.get_window_size
+
+        def tracked_window_size():
+            enter_driver()
+            try:
+                return orig_get_window_size()
+            finally:
+                exit_driver()
+
+        driver.get_window_size = tracked_window_size
+
+        class GatedSource(PhoneSource):
+            def locate(self, element, index=None):
+                enter_driver()
+                try:
+                    tree_entered.set()
+                    assert ocr_running.wait(timeout=5)
+                    return super().locate(element, index)
+                finally:
+                    exit_driver()
+
+        class OverlappingOCR(PhoneOCR):
+            def detect_text(self, input_data):
+                assert tree_entered.wait(timeout=5)
+                ocr_running.set()
+                return super().detect_text(input_data)
+
+        manager = StrategyManager(
+            InstanceFallback([GatedSource(phone, driver)]),
+            InstanceFallback([OverlappingOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        results = list(manager.locate("Submit"))
+        assert len(results) == 2
+        assert overlap_detected is False
+
+    def test_strategy_exception_falls_back_to_other_strategy(self):
+        phone = Phone([Node("Submit", (50, 50))])
+
+        class FailingSource(PhoneSource):
+            def locate(self, element, index=None):
+                raise RuntimeError("tree lookup crashed")
+
+        manager = StrategyManager(
+            InstanceFallback([FailingSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([PhoneOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        results = list(manager.locate("Submit"))
+        assert [(type(r.strategy).__name__, r.value) for r in results] == [("TextDetectionStrategy", (50, 50))]
+
+    def test_all_strategies_failing_raises_e0201(self):
+        phone = Phone([Node("Other", (10, 10))])
+        manager = StrategyManager(
+            InstanceFallback([PhoneSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([PhoneOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        gen = manager.locate("Missing")
+        with pytest.raises(OpticsError) as caught:
+            list(gen)
+        assert caught.value.code == Code.E0201
+
+    def test_dead_session_raises_e0106(self):
+        phone = Phone([Node("Submit", (50, 50))])
+        phone.gone = True
+        manager = StrategyManager(
+            InstanceFallback([PhoneSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([PhoneOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        gen = manager.locate("Submit")
+        with pytest.raises(OpticsError) as caught:
+            list(gen)
+        assert caught.value.code == Code.E0106
+
+    def test_generator_close_cancels_pending_without_blocking_on_slow_task(self):
+        phone = Phone([Node("Submit", (50, 50))])
+        release_slow = threading.Event()
+        slow_returned = threading.Event()
+
+        class SlowSource(PhoneSource):
+            def locate(self, element, index=None):
+                release_slow.wait(timeout=5)
+                slow_returned.set()
+                return super().locate(element, index)
+
+        manager = StrategyManager(
+            InstanceFallback([SlowSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([PhoneOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        gen = manager.locate("Submit")
+        first = next(gen)
+        assert type(first.strategy).__name__ == "TextDetectionStrategy"
+        gen.close()
+        assert not slow_returned.is_set()
+        release_slow.set()
+        assert slow_returned.wait(timeout=5)
+
+    def test_aoi_and_index_in_concurrent_mode(self):
+        phone = Phone([
+            Node("Field", (5, 50)),
+            Node("Field", (50, 20)),
+            Node("Field", (50, 80)),
+        ])
+
+        class CropAwareOCR(PhoneOCR):
+            def detect_text(self, input_data):
+                # Crop for aoi_x=20..100 has width 80; only the nodes with x >= 20 belong inside it.
+                assert input_data.shape[:2] == (100, 80)
+                in_crop = [n for n in self.phone.shown() if n.at[0] >= 20]
+                lines = [
+                    ([(n.at[0] - 25, n.at[1] - 5), (n.at[0] - 15, n.at[1] - 5), (n.at[0] - 15, n.at[1] + 5), (n.at[0] - 25, n.at[1] + 5)], n.text, 0.9)
+                    for n in in_crop
+                ]
+                return "Field", lines
+
+        manager = StrategyManager(
+            InstanceFallback([PhoneSource(phone, PhoneDriver(phone))]),
+            InstanceFallback([CropAwareOCR(phone)]),
+            None,
+            concurrent_locate=True,
+        )
+        results = list(manager.locate("Field", aoi_x=20, aoi_y=0, aoi_width=80, aoi_height=100, index=1))
+        assert len(results) == 2
+        ocr_results = [r for r in results if type(r.strategy).__name__ == "TextDetectionStrategy"]
+        assert len(ocr_results) == 1
+        assert ocr_results[0].value == (50, 80)
+
+    def test_concurrent_image_matching_with_pre_captured_frame(self):
+        phone = Phone([Node("", (40, 70), image="pay.png")])
+        manager = StrategyManager(
+            InstanceFallback([PhoneSource(phone, PhoneDriver(phone))]),
+            None,
+            InstanceFallback([PhoneImages(phone)]),
+            concurrent_locate=True,
+        )
+        results = list(manager.locate("pay.png"))
+        assert [(type(r.strategy).__name__, r.value) for r in results] == [("ImageDetectionStrategy", (40, 70))]

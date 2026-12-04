@@ -1,5 +1,4 @@
 import collections
-import itertools
 import shlex
 import time
 import json
@@ -9,7 +8,7 @@ from typing import Callable, Optional, Any, Tuple, List, Dict
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
-    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, one_capture_per_source,
+    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, driver_lock, drop_held_frames, one_capture_per_source,
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -119,6 +118,17 @@ def _missed(error: OpticsError):
     """A lookup that found nothing: its first read raises ``error``, as the strategy layer's own lookup does."""
     yield from ()
     raise error
+
+
+def _with_first(first: Any, rest: Any):
+    """Yield ``first`` then ``rest``, closing ``rest`` when this generator is closed."""
+    try:
+        yield first
+        yield from rest
+    finally:
+        close = getattr(rest, "close", None)
+        if close is not None:
+            close()
 
 
 def _not_located(element: Any, error: Optional[OpticsError]) -> OpticsError:
@@ -293,11 +303,15 @@ class ActionKeyword:
         self.text_detection: Optional[InstanceFallback] = builder.get_text_detection()
         self.verifier = Verifier(builder)
         # Unwrap InstanceFallback to pass current_instance to StrategyManager
+        session_config = builder.session_config
 
         self.strategy_manager = StrategyManager(
-            self.element_source, self.text_detection, self.image_detection
+            self.element_source,
+            self.text_detection,
+            self.image_detection,
+            concurrent_locate=session_config.concurrent_locate,
         )
-        session_config = builder.session_config
+
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._own_popup_run = PopupRun()
@@ -557,7 +571,7 @@ class ActionKeyword:
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
             results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
             try:
-                return itertools.chain([next(results)], results), screenshot_np
+                return _with_first(next(results), results), screenshot_np
             except OpticsError as miss:
                 if not self._look_again(miss, element, deadline):
                     return _missed(miss), screenshot_np
@@ -612,7 +626,7 @@ class ActionKeyword:
         try:
             _refuse_covered(result.value, element, allow_covered)
             # Only the driver behind this result's element source can use its element handle.
-            with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
+            with driver_lock(result.strategy.element_source), changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
             if e.code in (Code.E0405, Code.E0106):
@@ -644,29 +658,34 @@ class ActionKeyword:
 
         # Lazy, so a later strategy locates only after this act fails.
         results_iter = iter(results)
-        while True:
-            try:
-                result = next(results_iter)
-            except StopIteration:
-                break
-            except OpticsError as e:
-                # No strategy found it: leave self-heal a chance and keep this error as the cause.
-                internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
-                locate_error = e
-                break
-            result_count += 1
-            _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
-            act_ran = act_ran or not _is_covered(result.value, allow_covered)
-            ret, error = self._act_on(result, act, element, func_name, allow_covered)
-            if error is not None:
-                last_exception = error
-                unsupported = unsupported and _unsupported(error)
-                continue
-            keyword_outcome.acted(result.strategy)
-            # Success: record as a breadcrumb for any later AI self-heal (capture-then-return;
-            # appending after a bare `return` would be unreachable).
-            self._record_successful_step(func_name, element, intent_args, value)
-            return ret
+        try:
+            while True:
+                try:
+                    result = next(results_iter)
+                except StopIteration:
+                    break
+                except OpticsError as e:
+                    # No strategy found it: leave self-heal a chance and keep this error as the cause.
+                    internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
+                    locate_error = e
+                    break
+                result_count += 1
+                _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
+                act_ran = act_ran or not _is_covered(result.value, allow_covered)
+                ret, error = self._act_on(result, act, element, func_name, allow_covered)
+                if error is not None:
+                    last_exception = error
+                    unsupported = unsupported and _unsupported(error)
+                    continue
+                keyword_outcome.acted(result.strategy)
+                # Success: record as a breadcrumb for any later AI self-heal (capture-then-return;
+                # appending after a bare `return` would be unreachable).
+                self._record_successful_step(func_name, element, intent_args, value)
+                return ret
+        finally:
+            close = getattr(results, "close", None)
+            if close is not None:
+                close()
         if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
             raise locate_error
         if result_count == 0:
@@ -760,7 +779,7 @@ class ActionKeyword:
                 self.driver.press_element(located, 1)
 
         try:
-            for result in self.strategy_manager.locate(target):
+            for result in self.strategy_manager.locate(target, concurrent=False):
                 if self._act_on(result, act, target, "popup", False)[1] is None:
                     return True
         except OpticsError as e:
@@ -969,7 +988,7 @@ class ActionKeyword:
             return self.driver.select_option(located, option, event_name)
 
         try:
-            result = next(iter(self.strategy_manager.locate(element, index=0)), None)
+            result = next(iter(self.strategy_manager.locate(element, index=0, concurrent=False)), None)
         except OpticsError:
             return False
         if result is None or isinstance(result.value, tuple):

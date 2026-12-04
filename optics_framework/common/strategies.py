@@ -1,10 +1,13 @@
 from abc import ABC, abstractmethod
-from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 import inspect
+import threading
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
+import weakref
 import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -34,6 +37,34 @@ NO_SCREEN_MSG = (
 )
 
 _held_frames: ContextVar[dict[int, Any] | None] = ContextVar("held_frames", default=None)
+_PRECOMPUTED_TRANSFORMS: ContextVar[dict[int, Any] | None] = ContextVar("precomputed_transforms", default=None)
+_DRIVER_LOCKS_GUARD = threading.Lock()
+_DRIVER_LOCKS: weakref.WeakKeyDictionary[Any, threading.RLock] = weakref.WeakKeyDictionary()
+_NON_WEAKREF_LOCK = threading.RLock()
+
+
+def _underlying_driver(element_source: Any) -> Any:
+    driver = getattr(element_source, "driver", None)
+    if isinstance(driver, InstanceFallback):
+        driver = driver.active_instance
+    inner = getattr(driver, "driver", None)
+    if inner is not None:
+        return inner
+    return driver if driver is not None else element_source
+
+
+def driver_lock(element_source: Any) -> threading.RLock:
+    """Return the per-session RLock protecting driver-bound calls for ``element_source``."""
+    key = _underlying_driver(element_source)
+    with _DRIVER_LOCKS_GUARD:
+        try:
+            lock = _DRIVER_LOCKS.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                _DRIVER_LOCKS[key] = lock
+            return lock
+        except TypeError:
+            return _NON_WEAKREF_LOCK
 
 
 @contextmanager
@@ -281,7 +312,7 @@ class TextDetectionStrategy(LocatorStrategy):
         annotated_frame = utils.annotate(hit.frame.copy(), [hit.box]) if hit.drawn else None
         return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, hit.frame, hit.point), annotated_frame)
 
-    def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: float = 0) -> Optional[LocateValueWithFrame]:
+    def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: int = 0, screenshot: Any = None) -> Optional[LocateValueWithFrame]:
         """
         Locate text element within a specified Area of Interest (AOI).
 
@@ -295,7 +326,11 @@ class TextDetectionStrategy(LocatorStrategy):
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         # Capture full screenshot
-        full_screenshot = screen_of(self.element_source)
+        if screenshot is None:
+            with driver_lock(self.element_source):
+                full_screenshot = screen_of(self.element_source)
+        else:
+            full_screenshot = screenshot
 
         # Crop screenshot to AOI
         try:
@@ -326,7 +361,7 @@ class TextDetectionStrategy(LocatorStrategy):
                 adjusted_tl = utils.adjust_coordinates_for_aoi(bbox[0], aoi_bounds)
                 adjusted_br = utils.adjust_coordinates_for_aoi(bbox[1], aoi_bounds)
                 annotated_frame = utils.annotate(full_screenshot.copy(), [(adjusted_tl, adjusted_br)])
-            window_coor = utils.screenshot_point_to_window(self.element_source, full_screenshot, adjusted_coor)
+            window_coor = _screenshot_point_to_window(self.element_source, full_screenshot, adjusted_coor)
             return LocateValueWithFrame(window_coor, annotated_frame)
         except ValueError as e:
             internal_logger.debug(f"Coordinate adjustment failed for TextDetectionStrategy: {e}")
@@ -481,9 +516,11 @@ class ImageDetectionStrategy(LocatorStrategy):
                 hint="Add an image_detection engine, for example templatematch, to config.yaml.",
             )
 
-    def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
+    def locate(self, element: str, index: int = 0, screenshot: Any = None) -> Optional[LocateValueWithFrame]:
         self._require_engine()
-        screenshot = screen_of(self.element_source)
+        if screenshot is None:
+            with driver_lock(self.element_source):
+                screenshot = screen_of(self.element_source)
         found = self.image_detection.find_element(screenshot, element, index)
         if found is None:
             return None
@@ -493,9 +530,9 @@ class ImageDetectionStrategy(LocatorStrategy):
         annotated_frame = None
         if bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None:
             annotated_frame = utils.annotate(screenshot.copy(), [bbox])
-        return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, screenshot, centre), annotated_frame)
+        return LocateValueWithFrame(_screenshot_point_to_window(self.element_source, screenshot, centre), annotated_frame)
 
-    def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: int = 0) -> Optional[LocateValueWithFrame]:
+    def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: int = 0, screenshot: Any = None) -> Optional[LocateValueWithFrame]:
         """
         Locate image element within a specified Area of Interest (AOI).
 
@@ -509,7 +546,11 @@ class ImageDetectionStrategy(LocatorStrategy):
         """
         self._require_engine()
         # Capture full screenshot
-        full_screenshot = screen_of(self.element_source)
+        if screenshot is None:
+            with driver_lock(self.element_source):
+                full_screenshot = screen_of(self.element_source)
+        else:
+            full_screenshot = screenshot
 
         # Crop screenshot to AOI
         try:
@@ -538,7 +579,7 @@ class ImageDetectionStrategy(LocatorStrategy):
                 adjusted_tl = utils.adjust_coordinates_for_aoi(bbox[0], aoi_bounds)
                 adjusted_br = utils.adjust_coordinates_for_aoi(bbox[1], aoi_bounds)
                 annotated_frame = utils.annotate(full_screenshot.copy(), [(adjusted_tl, adjusted_br)])
-            window_centre = utils.screenshot_point_to_window(self.element_source, full_screenshot, adjusted_centre)
+            window_centre = _screenshot_point_to_window(self.element_source, full_screenshot, adjusted_centre)
             return LocateValueWithFrame(window_centre, annotated_frame)
         except ValueError as e:
             internal_logger.debug(f"Coordinate adjustment failed for ImageDetectionStrategy: {e}")
@@ -571,13 +612,66 @@ _VISION_INTERVAL_S = 2.0
 _SAME_SCREEN_TOLERANCE = 8
 
 
+def _screenshot_point_to_window(element_source: Any, screenshot: Any, point: Tuple[int, int]) -> Tuple[int, int]:
+    """Scale screenshot coordinates into window coordinates while serializing driver window queries."""
+    transforms = _PRECOMPUTED_TRANSFORMS.get()
+    if transforms is not None and id(element_source) in transforms:
+        transform = transforms[id(element_source)]
+        if transform is None:
+            return point
+        scale_x, scale_y, offset_x, offset_y = transform
+        if max(abs(scale_x - 1), abs(scale_y - 1)) <= utils.LETTERBOX_RATIO_TOLERANCE:
+            return point
+        x, y = point
+        return round((x - offset_x) / scale_x), round((y - offset_y) / scale_y)
+    with driver_lock(element_source):
+        return utils.screenshot_point_to_window(element_source, screenshot, point)
+
+
 def _is_vision(strategy: LocatorStrategy) -> bool:
     return isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy))
 
 
-def _run_locate(strategy: LocatorStrategy, element: str, index: int, aoi: tuple | None) -> Any:
+def _is_unconfigured_vision(strategy: LocatorStrategy) -> bool:
+    return _is_unconfigured_ocr(strategy) or (
+        isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None
+    )
+
+
+def _pre_capture_screenshots(
+    strategies: list[LocatorStrategy],
+) -> tuple[dict[int, Any], dict[int, Any], dict[int, Exception]]:
+    """Capture one shared screenshot and window scale per unique vision source before starting workers."""
+    captured: dict[int, Any] = {}
+    transforms: dict[int, Any] = {}
+    errors: dict[int, Exception] = {}
+    for strategy in strategies:
+        if not _is_vision(strategy) or _is_unconfigured_vision(strategy):
+            continue
+        source_id = id(strategy.element_source)
+        if source_id in captured or source_id in errors:
+            continue
+        try:
+            with driver_lock(strategy.element_source):
+                frame = screen_of(strategy.element_source)
+                captured[source_id] = frame
+                transforms[source_id] = utils._pixel_scale_for_source(strategy.element_source, frame)
+        except Exception as e:
+            raise_if_session_dead(e)
+            errors[source_id] = e
+    return captured, transforms, errors
+
+
+def _run_locate(
+    strategy: LocatorStrategy, element: str, index: int, aoi: tuple | None, screenshot: Any = None
+) -> Any:
+    if _is_vision(strategy):
+        extra = {"screenshot": screenshot} if screenshot is not None else {}
+        if aoi is not None:
+            return strategy.locate_with_aoi(element, *aoi, index=index, **extra)
+        return strategy.locate(element, index=index, **extra)
     # A source lookup may scroll an element into view, so a vision read after it needs a new frame.
-    with nullcontext() if _is_vision(strategy) else changing_screen():
+    with changing_screen():
         if aoi is not None:
             return strategy.locate_with_aoi(element, *aoi, index=index)
         return strategy.locate(element, index=index)
@@ -814,13 +908,18 @@ class LocateResult:
 
 class StrategyManager:
     def __init__(
-        self, element_source: InstanceFallback[ElementSourceInterface], text_detection, image_detection,
+        self,
+        element_source: InstanceFallback[ElementSourceInterface],
+        text_detection,
+        image_detection,
         annotate_assertions: bool = True,
+        concurrent_locate: bool = False,
     ):
         # Defensive: always wrap in InstanceFallback if not already
         if not isinstance(element_source, InstanceFallback):
             element_source = InstanceFallback([element_source])
         self.element_source = element_source
+        self.concurrent_locate = concurrent_locate
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
@@ -963,15 +1062,19 @@ class StrategyManager:
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 
-    def locate(self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0) -> Generator[LocateResult, None, None]:
-        self.require_screen()
-        effective_element, text_only = utils.parse_text_only_prefix(element)
-        if not text_only:
-            effective_element = utils.resolve_locator(effective_element)
-        element_type = utils.determine_element_type(element)
-        internal_logger.info(f"Locating element: {element} of type: {element_type}...")
-        use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
-
+    def _locate_sequential(
+        self,
+        element: str,
+        effective_element: str,
+        element_type: str,
+        use_aoi: bool,
+        aoi_x: Optional[float],
+        aoi_y: Optional[float],
+        aoi_width: Optional[float],
+        aoi_height: Optional[float],
+        index: int,
+        text_only: bool,
+    ) -> Generator[LocateResult, None, None]:
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
@@ -1011,6 +1114,158 @@ class StrategyManager:
             return found, None
         probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
         return None, probe.hit
+
+    def _concurrent_result_outside_aoi(
+        self,
+        strategy: LocatorStrategy,
+        value: Any,
+        aoi_bounds: Optional[Tuple[float, float, float, float]],
+        supports_aoi: bool,
+    ) -> bool:
+        if aoi_bounds is None or supports_aoi:
+            return False
+        with driver_lock(strategy.element_source):
+            return not self._within_aoi(strategy, value, *aoi_bounds)
+
+    def _locate_strategy_worker(
+        self,
+        strategy: LocatorStrategy,
+        element: str,
+        aoi_bounds: Optional[Tuple[float, float, float, float]],
+        index: int,
+        screenshot: Any,
+        transforms: dict[int, Any],
+        capture_error: Optional[Exception],
+        cancelled: threading.Event,
+    ) -> tuple[str, Optional[LocateResult]]:
+        if cancelled.is_set():
+            return "cancelled", None
+        if capture_error is not None:
+            raise capture_error
+        token = _PRECOMPUTED_TRANSFORMS.set(transforms)
+        try:
+            locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
+            aoi = aoi_bounds if aoi_bounds is not None and locate_with_aoi is not None else None
+            result = _invoke_strategy(strategy, element, aoi, index, screenshot)
+            if cancelled.is_set():
+                return "cancelled", None
+            if result is None:
+                return "none", None
+            if isinstance(result, ScreenHit):
+                annotated_frame = utils.annotate(result.frame.copy(), [result.box]) if result.drawn else None
+                value = _screenshot_point_to_window(strategy.element_source, result.frame, result.point)
+                return "success", LocateResult(value, strategy, annotated_frame=annotated_frame)
+            value, annotated_frame = _value_and_frame(result)
+            if self._concurrent_result_outside_aoi(
+                strategy, value, aoi_bounds, locate_with_aoi is not None
+            ):
+                return "fail_aoi", None
+            return "success", LocateResult(value, strategy, annotated_frame=annotated_frame)
+        finally:
+            _PRECOMPUTED_TRANSFORMS.reset(token)
+
+    def _submit_concurrent_strategies(
+        self,
+        executor: ThreadPoolExecutor,
+        applicable: list[LocatorStrategy],
+        effective_element: str,
+        aoi_bounds: Optional[Tuple[float, float, float, float]],
+        index: int,
+        captured: dict[int, Any],
+        transforms: dict[int, Any],
+        capture_errors: dict[int, Exception],
+        cancelled: threading.Event,
+    ) -> tuple[dict[Any, LocatorStrategy], set[Any]]:
+        future_to_strategy: dict[Any, LocatorStrategy] = {}
+        pending: set[Any] = set()
+        for strategy in applicable:
+            execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
+            src_id = id(strategy.element_source)
+            is_vision = _is_vision(strategy)
+            ctx = copy_context()
+            future = executor.submit(
+                ctx.run,
+                self._locate_strategy_worker,
+                strategy,
+                effective_element,
+                aoi_bounds,
+                index,
+                captured.get(src_id) if is_vision else None,
+                transforms,
+                capture_errors.get(src_id) if is_vision else None,
+                cancelled,
+            )
+            future_to_strategy[future] = strategy
+            pending.add(future)
+        return future_to_strategy, pending
+
+    def _locate_concurrent(
+        self,
+        applicable: list[LocatorStrategy],
+        element: str,
+        effective_element: str,
+        element_type: str,
+        aoi_bounds: Optional[Tuple[float, float, float, float]],
+        index: int,
+        text_only: bool,
+    ) -> Generator[LocateResult, None, None]:
+        captured, transforms, capture_errors = _pre_capture_screenshots(applicable)
+        cancelled = threading.Event()
+        executor = ThreadPoolExecutor(max_workers=len(applicable), thread_name_prefix="optics-locate")
+        pending: set[Any] = set()
+        try:
+            future_to_strategy, pending = self._submit_concurrent_strategies(
+                executor, applicable, effective_element, aoi_bounds, index,
+                captured, transforms, capture_errors, cancelled,
+            )
+            yielded, last_error, blind = yield from _iter_concurrent_results(
+                future_to_strategy, pending, effective_element, text_only,
+            )
+        finally:
+            cancelled.set()
+            for future in pending:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        if not yielded:
+            hint = self._ocr_not_tried_hint(element_type, text_only)
+            raise blind or _not_found(element, effective_element, text_only, last_error, hint)
+
+    def locate(
+        self,
+        element: str,
+        aoi_x=None,
+        aoi_y=None,
+        aoi_width=None,
+        aoi_height=None,
+        index: int = 0,
+        *,
+        concurrent: Optional[bool] = None,
+    ) -> Generator[LocateResult, None, None]:
+        self.require_screen()
+        effective_element, text_only = utils.parse_text_only_prefix(element)
+        if not text_only:
+            effective_element = utils.resolve_locator(effective_element)
+        element_type = utils.determine_element_type(element)
+        internal_logger.info(f"Locating element: {element} of type: {element_type}...")
+        use_aoi = self._validate_aoi(aoi_x, aoi_y, aoi_width, aoi_height)
+        use_concurrent = self.concurrent_locate if concurrent is None else concurrent
+
+        if use_concurrent:
+            applicable = [
+                s for s in self._locate_strategies(text_only)
+                if s.supports(element_type, s.element_source) and s.can_assert(effective_element)
+            ]
+            if len(applicable) > 1:
+                aoi_bounds = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi else None
+                yield from self._locate_concurrent(
+                    applicable, element, effective_element, element_type, aoi_bounds, index, text_only
+                )
+                return
+
+        yield from self._locate_sequential(
+            element, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index, text_only
+        )
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
@@ -1449,3 +1704,81 @@ def _still_shown(ocr: "TextDetectionStrategy", hit: ScreenHit) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return region_unchanged(hit.frame, frame, hit.box)
+
+
+def _invoke_strategy(
+    strategy: LocatorStrategy,
+    element: str,
+    aoi: Optional[Tuple[float, float, float, float]],
+    index: int,
+    screenshot: Any,
+) -> Any:
+    """Invoke ``strategy`` using a pre-captured screenshot for vision or ``driver_lock`` for driver lookups."""
+    if isinstance(strategy, TextDetectionStrategy):
+        if aoi is not None:
+            extra = {"screenshot": screenshot} if screenshot is not None else {}
+            return strategy.locate_with_aoi(element, *aoi, index=index, **extra)
+        if screenshot is None:
+            with driver_lock(strategy.element_source):
+                screenshot = screen_of(strategy.element_source)
+        return strategy.read(screenshot, element, index)
+    if _is_vision(strategy):
+        extra = {"screenshot": screenshot} if screenshot is not None else {}
+        if aoi is not None:
+            return strategy.locate_with_aoi(element, *aoi, index=index, **extra)
+        return strategy.locate(element, index=index, **extra)
+    with driver_lock(strategy.element_source):
+        if aoi is not None:
+            return strategy.locate_with_aoi(element, *aoi, index=index)
+        return strategy.locate(element, index=index)
+
+
+def _consume_concurrent_future(
+    future: Any,
+    strategy: LocatorStrategy,
+    effective_element: str,
+    text_only: bool,
+) -> tuple[Optional[LocateResult], Optional[Exception], Optional[Exception]]:
+    """Collect one completed future on the caller thread, logging tracer status and filtering non-fatal errors."""
+    if not _is_vision(strategy):
+        drop_held_frames()
+    try:
+        status, locate_result = future.result()
+    except Exception as e:
+        execution_tracer.log_attempt(strategy, effective_element, "fail", error=str(e))
+        internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
+        raise_if_session_dead(e)
+        kept = e if text_only or not _is_unconfigured_ocr(strategy) else None
+        return None, kept, (e if _is_blind(e) else None)
+    if status == "fail_aoi":
+        execution_tracer.log_attempt(strategy, effective_element, "fail", error="match outside AOI")
+        return None, None, None
+    if status == "success" and locate_result is not None:
+        execution_tracer.log_attempt(strategy, effective_element, "success")
+        return locate_result, None, None
+    return None, None, None
+
+
+def _iter_concurrent_results(
+    future_to_strategy: dict[Any, LocatorStrategy],
+    pending: set[Any],
+    effective_element: str,
+    text_only: bool,
+) -> Generator[LocateResult, None, tuple[bool, Exception | None, Exception | None]]:
+    yielded = False
+    last_error: Exception | None = None
+    blind: Exception | None = None
+    for future in as_completed(future_to_strategy):
+        pending.discard(future)
+        strategy = future_to_strategy[future]
+        locate_result, err, blind_err = _consume_concurrent_future(
+            future, strategy, effective_element, text_only,
+        )
+        if err is not None:
+            last_error = err
+        if blind_err is not None:
+            blind = blind_err
+        if locate_result is not None:
+            yielded = True
+            yield locate_result
+    return yielded, last_error, blind

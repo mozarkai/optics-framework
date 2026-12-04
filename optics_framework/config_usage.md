@@ -258,6 +258,10 @@ halt_duration: 0.1  # 100ms pause between actions
 ocr_while_waiting: true  # on by default; set to false to turn off
 ```
 
+### concurrent_locate
+- Optional, defaults to `false`: runs applicable action-locator strategies concurrently and yields results in completion order.
+- Lookups sharing a driver session still serialize; verifier, popup-target, and native-dropdown lookups remain sequential.
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash

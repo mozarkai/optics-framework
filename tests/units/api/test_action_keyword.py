@@ -1,8 +1,14 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
+import threading
+from types import SimpleNamespace
 import pytest
 
+from optics_framework.api.keywords import build_keywords
+from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Layer, Node, Phone, phone_keywords
+from optics_framework.common.expose_api import SessionConfig
+from optics_framework.common.models import ElementData, ModuleData
+from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, PhoneDriver, PhoneOCR, PhoneSource, phone_keywords
 
 COUNTRY = (50, 10)
 
@@ -134,3 +140,129 @@ class TestDirections:
         phone, action = keywords(Node("Terms", (50, 50), web=True))
         getattr(action, method)(*args)
         assert phone.swipes == moved
+
+
+def _concurrent_keywords(phone, tmp_path, *, source=None, ocr=None, rules=()):
+    config = Config(concurrent_locate=True, popup_rules=list(rules), execution_output_path=str(tmp_path))
+    builder = PhoneBuilder(phone, config, ocr=True)
+    if source is not None:
+        builder._source.instances = [source]
+        builder._source.current_instance = source
+    if ocr is not None:
+        builder._ocr.instances = [ocr]
+        builder._ocr.current_instance = ocr
+    session = SimpleNamespace(
+        optics=builder,
+        modules=ModuleData(modules={}),
+        elements=ElementData(),
+        config_handler=ConfigHandler(config),
+    )
+    return build_keywords(session).action_keyword
+
+
+class TestConcurrentActionKeyword:
+    def test_concurrent_locate_defaults_to_false(self):
+        assert Config().concurrent_locate is False
+        assert SessionConfig().concurrent_locate is False
+
+    def test_faster_ocr_failure_falls_back_to_slower_native_with_single_attempt_each(self, tmp_path):
+        phone = Phone([Node("Submit", (50, 50))])
+        allow_tree = threading.Event()
+        attempts = []
+        primary_driver = PhoneDriver(phone)
+        secondary_driver = PhoneDriver(phone)
+
+        class SlowNative(PhoneSource):
+            def capture(self):
+                raise NotImplementedError
+
+            def locate(self, element, index=None):
+                assert allow_tree.wait(timeout=5)
+                return super().locate(element, index)
+
+        class OffsetOCR(PhoneOCR):
+            def detect_text(self, input_data):
+                lines = [([(5, 5), (15, 5), (15, 15), (5, 15)], "Submit", 0.9)]
+                return "Submit", lines
+
+        config = Config(concurrent_locate=True, execution_output_path=str(tmp_path))
+        builder = PhoneBuilder(phone, config, ocr=True)
+        primary_source = PhoneSource(phone, primary_driver)
+        primary_source.locate = lambda *_args, **_kwargs: None
+        secondary_source = SlowNative(phone, secondary_driver)
+        builder._driver.instances = [primary_driver, secondary_driver]
+        builder._driver.current_instance = primary_driver
+        builder._source.instances = [primary_source, secondary_source]
+        builder._source.current_instance = primary_source
+        builder._ocr.instances = [OffsetOCR(phone)]
+        builder._ocr.current_instance = builder._ocr.instances[0]
+        session = SimpleNamespace(
+            optics=builder,
+            modules=ModuleData(modules={}),
+            elements=ElementData(),
+            config_handler=ConfigHandler(config),
+        )
+        action = build_keywords(session).action_keyword
+
+        def failing_coords(x, y, event_name=None):
+            attempts.append(("coords", (x, y)))
+            allow_tree.set()
+            raise RuntimeError("missed coordinate tap")
+
+        orig_elem = secondary_driver.press_element
+
+        def tracked_elem(element, repeat, event_name=None):
+            attempts.append(("element", element.at))
+            return orig_elem(element, repeat, event_name=event_name)
+
+        primary_driver.press_coordinates = failing_coords
+        secondary_driver.press_element = tracked_elem
+
+        try:
+            action.press_element("Submit")
+        finally:
+            allow_tree.set()
+
+        assert attempts == [("coords", (10, 10)), ("element", (50, 50))]
+        assert phone.taps == [(50, 50)]
+
+    def test_losing_background_task_never_executes_action(self, tmp_path):
+        phone = Phone([Node("Submit", (50, 50))])
+        release_losing = threading.Event()
+        losing_finished = threading.Event()
+
+        class SlowLosingOCR(PhoneOCR):
+            def detect_text(self, input_data):
+                release_losing.wait(timeout=5)
+                losing_finished.set()
+                return super().detect_text(input_data)
+
+        action = _concurrent_keywords(phone, tmp_path, ocr=SlowLosingOCR(phone))
+
+        try:
+            action.press_element("Submit")
+            assert phone.taps == [(50, 50)]
+            assert not losing_finished.is_set()
+        finally:
+            release_losing.set()
+        assert losing_finished.wait(timeout=5)
+        assert phone.taps == [(50, 50)]
+
+    def test_popup_tap_and_native_dropdown_stay_sequential_when_concurrent_enabled(self, tmp_path):
+        phone = Phone([Node("Country", (50, 50)), Node("Dismiss", (10, 20), closes=True)])
+        ocr_calls = []
+
+        class CountingOCR(PhoneOCR):
+            def detect_text(self, input_data):
+                ocr_calls.append(input_data)
+                return super().detect_text(input_data)
+
+        action = _concurrent_keywords(phone, tmp_path, ocr=CountingOCR(phone))
+        driver = action.driver.active_instance
+        selected = []
+        driver.select_option = lambda located, option, event_name=None: selected.append((located.text, option)) or True
+
+        assert action._popup_tap("Dismiss") is True
+        assert action._select_native_option("Country", "India", None) is True
+        assert selected == [("Country", "India")]
+        assert ocr_calls == []

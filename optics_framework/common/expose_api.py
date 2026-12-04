@@ -390,6 +390,7 @@ class SessionConfig(BaseModel):
     appium_config: Optional[Dict[str, Any]] = None
     strict_element_match: Optional[bool] = None
     ocr_while_waiting: Optional[bool] = None
+    concurrent_locate: bool = False
     popup_rules: List[Dict[str, Any]] = []
     modules_csv: str = ""  # module_name,module_step,param_n rows, for a popup rule that runs a module
     elements_csv: str = ""  # Element_Name,Element_ID rows those modules name
@@ -705,6 +706,7 @@ async def create_session(config: SessionConfig):
             save_captures=False,  # do not save screenshots or pagesource when using `optics serve`
             strict_element_match=bool(config.strict_element_match),
             ocr_while_waiting=config.ocr_while_waiting is not False,
+            concurrent_locate=bool(config.concurrent_locate),
             popup_rules=parse_popup_rules(config.popup_rules),
             permissions=config.permissions,
         )
