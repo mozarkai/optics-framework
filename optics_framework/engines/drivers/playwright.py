@@ -896,9 +896,11 @@ class Playwright(DriverInterface):
                 )
                 return
             raise OpticsError(Code.E0102, str(e), cause=e)
-        except PlaywrightError:
+        except PlaywrightError as e:
             if blocked := self._blocked_message():
                 raise OpticsError(Code.E0501, blocked) from None
+            if "Download is starting" in str(e):
+                return
             raise
 
     def window_titles(self) -> list[str]:
