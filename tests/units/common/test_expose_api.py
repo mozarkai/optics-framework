@@ -142,6 +142,71 @@ def test_stream_endpoints_session_not_found_returns_404(client, path):
     assert resp.json()["detail"] == expose_api.SESSION_NOT_FOUND
 
 
+def test_each_workspace_stream_starts_with_the_current_screen(monkeypatch, session):
+    workspace = {
+        expose_api.KEY_SCREENSHOT: "screen",
+        expose_api.KEY_ELEMENTS: [],
+        expose_api.KEY_SCREENSHOT_FAILED: False,
+    }
+
+    async def gather(_session, _include_source, _filter_config):
+        return workspace
+
+    monkeypatch.setattr(expose_api, "_gather_workspace_data", gather)
+
+    async def check():
+        streams = [
+            expose_api.workspace_generator(session, interval_seconds=0),
+            expose_api.workspace_generator(session, interval_seconds=0),
+        ]
+        try:
+            events = [
+                await asyncio.wait_for(anext(stream), timeout=0.1)
+                for stream in streams
+            ]
+            assert [json.loads(event[expose_api.KEY_DATA]) for event in events] == [
+                workspace,
+                workspace,
+            ]
+        finally:
+            await asyncio.gather(*(stream.aclose() for stream in streams))
+
+    asyncio.run(check())
+
+
+def test_workspace_streams_compare_only_their_own_last_screen(monkeypatch, session):
+    reads = 0
+
+    async def gather(_session, _include_source, _filter_config):
+        nonlocal reads
+        reads += 1
+        return {
+            expose_api.KEY_SCREENSHOT: "second" if reads == 2 else "first",
+            expose_api.KEY_ELEMENTS: [],
+            expose_api.KEY_SCREENSHOT_FAILED: False,
+        }
+
+    monkeypatch.setattr(expose_api, "_gather_workspace_data", gather)
+
+    async def check():
+        first = expose_api.workspace_generator(session, interval_seconds=0)
+        second = expose_api.workspace_generator(session, interval_seconds=0)
+        try:
+            assert json.loads((await anext(first))[expose_api.KEY_DATA])[
+                expose_api.KEY_SCREENSHOT
+            ] == "first"
+            assert json.loads((await anext(second))[expose_api.KEY_DATA])[
+                expose_api.KEY_SCREENSHOT
+            ] == "second"
+            next_screen = anext(first)
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(next_screen, timeout=0.05)
+        finally:
+            await asyncio.gather(first.aclose(), second.aclose())
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize(("name", "status"), [("my_btn", 200), ("../../etc/passwd", 400), ("a/b", 400), ("..", 400)])
 def test_an_uploaded_template_is_stored_only_under_a_safe_name(client, session, name, status):
     raw = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()
