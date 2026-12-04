@@ -21,13 +21,28 @@ class TextMatch(NamedTuple):
 
 
 class _Band(NamedTuple):
-    """Where a detection's text runs: its midline, ``y = start + slope * x``, and how tall the text is across it."""
-    start: float
-    slope: float
+    """Where a detection's text runs: its midline from ``(x0, y0)`` to ``(x1, y1)``, the text's height across it, and the box's
+    horizontal extent, ``left`` to ``right``, over which the tokens share out the text."""
+    x0: float
+    y0: float
+    x1: float
+    y1: float
     height: float
+    left: float
+    right: float
+
+    @property
+    def level(self) -> bool:
+        return self.y0 == self.y1
+
+    def along(self, x: float) -> float:
+        """Where a point of the box's extent falls on the midline, as an x of the frame."""
+        if self.right <= self.left:
+            return x
+        return self.x0 + (x - self.left) / (self.right - self.left) * (self.x1 - self.x0)
 
     def at(self, x: float) -> tuple[float, float]:
-        middle = self.start + self.slope * x
+        middle = self.y0 + (self.y1 - self.y0) * (x - self.x0) / (self.x1 - self.x0) if self.x1 > self.x0 else self.y0
         return middle - self.height / 2, middle + self.height / 2
 
 
@@ -134,9 +149,9 @@ def _spans(text: str) -> Iterable[tuple[int, int]]:
         yield start, end
 
 
-def _band(bbox: Sequence[Sequence[float]], top: float, bottom: float) -> _Band:
+def _band(bbox: Sequence[Sequence[float]], left: float, top: float, right: float, bottom: float) -> _Band:
     """The text's band in a four-corner box, from the box's shape alone, so the order its corners come in does not matter."""
-    level = _Band((top + bottom) / 2, 0.0, bottom - top)
+    level = _Band(left, (top + bottom) / 2, right, (top + bottom) / 2, bottom - top, left, right)
     if len(bbox) != 4:
         return level
     centre_x, centre_y = sum(p[0] for p in bbox) / 4, sum(p[1] for p in bbox) / 4
@@ -148,9 +163,8 @@ def _band(bbox: Sequence[Sequence[float]], top: float, bottom: float) -> _Band:
     (left_x, left_y), (right_x, right_y) = sorted(middles[i] for i in ends)
     if right_x <= left_x:
         return level
-    slope = (right_y - left_y) / (right_x - left_x)
     height = sum(abs(edges[i][0][1] - edges[i][1][1]) for i in ends) / 2
-    return _Band(left_y - slope * left_x, slope, height)
+    return _Band(left_x, left_y, right_x, right_y, height, left, right)
 
 
 def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
@@ -162,7 +176,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
     step = (right - left) / len(text)
     slots = _slots(text)
-    band = _band(bbox, top, bottom)
+    band = _band(bbox, left, top, right, bottom)
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
@@ -281,12 +295,21 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             box = ((round(left), round(top)), (round(right), round(bottom)))
             # A wrapped match's middle falls between its lines, so the tap goes to the middle of its first line.
             line = [w for w in words if _same_row(w, words[0])]
-            x = (min(w.left for w in line) + max(w.right for w in line)) / 2
-            # Each word's text band is read where the tap goes, so a tap on a tilted line stays on it.
-            tops, bottoms = zip(*(w.band.at(x) for w in line))
-            y = (min(tops) + max(bottoms)) / 2
+            x, y = _tap(line)
             yield whole, words[0], TextMatch((round(x), round(y)), box)
         at = joined.find(wanted, at + 1)
+
+
+def _tap(line: list[_Token]) -> tuple[float, float]:
+    """The middle of a match's first line, taken along the text, so it lands on the text even when the line is tilted."""
+    spans = [(w.band.along(w.left), w.band.along(w.right), w) for w in line]
+    x = (min(start for start, _, _ in spans) + max(end for _, end, _ in spans)) / 2
+    if all(w.band.level for w in line):
+        return x, (min(w.top for w in line) + max(w.bottom for w in line)) / 2
+    # On a tilted line the tap is read on the band of the word under it, never on a band carried past its own detection.
+    _, _, under = min(spans, key=lambda span: max(span[0] - x, x - span[1], 0))
+    top, bottom = under.band.at(x)
+    return x, (top + bottom) / 2
 
 
 def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
