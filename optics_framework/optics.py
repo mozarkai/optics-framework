@@ -294,24 +294,17 @@ class Optics:
 
     def discover_templates(self, project_path: str) -> TemplateData:
         """
-        Discover all image templates in the project directory.
+        Discover all image templates in the project directory, as ``optics execute`` does.
 
         :param project_path: The path to the project directory.
 
         :return: TemplateData containing image name to path mappings.
         :rtype: TemplateData
         """
-        project_dir = Path(project_path)
-        template_data = TemplateData()
+        # Imported here: the execution helpers add about 0.1 s to importing the SDK.
+        from optics_framework.helper.execute import discover_templates
 
-        # Common image extensions
-        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"}
-
-        # Recursively find all image files
-        for image_file in project_dir.rglob("*"):
-            if image_file.is_file() and image_file.suffix.lower() in image_extensions:
-                template_data.add_template(image_file.name, str(image_file))
-        return template_data
+        return discover_templates(project_path)
 
     def _initialize_session_and_keywords(self) -> None:
         """

@@ -8,12 +8,13 @@ import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
-from typing import Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import Optional, Tuple, List, Dict, Set, Any, NoReturn, Callable
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, field_validator
 from pathlib import Path
 from optics_framework.api import ActionKeyword, AppManagement, Verifier
+from optics_framework.common import safe_fs
 from optics_framework.common.config_handler import Config, DependencyConfig, config_from, load_project_yaml, resolve_config_file
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
@@ -86,26 +87,28 @@ def load_modules(module_files: List[str]) -> ModuleData:
     return modules_data
 
 
-def discover_templates(project_path: str) -> TemplateData:
-    """
-    Discover all image templates in the project directory.
+IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"})
+GENERATED_TEMPLATES = Path("generated", "Tests", "input_templates")  # where `optics generate` copies them
 
-    :param project_path: The path to the project directory.
-    :type project_path: str
 
-    :return: TemplateData containing image name to path mappings.
-    :rtype: TemplateData
+def discover_templates(project_path: str, skip_dir: Optional[Callable[[str], bool]] = None) -> TemplateData:
+    """Every image under ``project_path`` by file name; of two images with one name, the later one found wins.
+
+    Neither the copies ``optics generate`` made in this project's ``generated/Tests/input_templates`` nor the
+    folders ``safe_fs.replace_dir`` may leave beside them, there or in an exported suite, are read, so an image
+    edited or deleted after an export is not read back. ``skip_dir`` skips the folders whose name it accepts.
     """
     template_data = TemplateData()
     project_dir = Path(project_path)
-
-    # Common image extensions
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
-
-    # Recursively find all image files
-    for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions:
-            template_data.add_template(image_file.name, str(image_file))
+    exports = (project_dir / GENERATED_TEMPLATES, project_dir / GENERATED_TEMPLATES.name)
+    for image_file in project_dir.rglob("*"):
+        if image_file.suffix.lower() not in IMAGE_EXTENSIONS or not image_file.is_file():
+            continue
+        if image_file.is_relative_to(exports[0]) or any(safe_fs.in_replace_dir_sibling(image_file, e) for e in exports):
+            continue
+        if skip_dir and any(skip_dir(part) for part in image_file.relative_to(project_dir).parent.parts):
+            continue
+        template_data.add_template(image_file.name, str(image_file))
     return template_data
 
 
