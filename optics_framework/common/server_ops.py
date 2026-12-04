@@ -93,7 +93,6 @@ def add_probes(app: FastAPI, state: ServerState) -> None:
 
     @app.get(
         "/readyz",
-        response_model=ReadinessResponse,
         responses={503: {"model": ReadinessResponse, "description": "Full or draining: send new sessions elsewhere"}},
         tags=["probes"],
     )
