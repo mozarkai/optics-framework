@@ -35,6 +35,7 @@ from optics_framework.common.config_handler import (
     load_project_yaml,
     resolve_config_file,
 )
+from optics_framework.common.display import app_env, electron_env, missing_display, no_display_hint, ozone_platform
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.helper.console import can_encode, safe_console
@@ -58,9 +59,12 @@ _ADB = "adb"
 _ADB_DEVICES = "adb devices"
 _APPIUM_SERVER = "appium server"
 _PLAYWRIGHT_BROWSER = "playwright browser"
+_DISPLAY = "display"
+_ELECTRON = "Electron app"
 _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
+_EDIT_CONFIG = "Edit config.yaml in this project folder."
 _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
@@ -164,8 +168,39 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
     return rows
 
 
-def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _selenium_row()]
+def check_web(playwright_browser: str | None = None, display: Check | None = None) -> list[Check]:
+    """``display`` is the row for a project whose Playwright entry opens a window (``_display_check``)."""
+    return [_playwright_row(playwright_browser), *([display] if display else []), _selenium_row()]
+
+
+def _display_check(folder: str | None) -> Check | None:
+    """On Linux, whether the window the project's playwright entry opens can open, read as execute reads the entry.
+
+    Execute passes the driver only ``url`` and ``capabilities``, so ``app`` and ``headless`` count only there. An
+    Electron app gets its own environment (``capabilities.env``) and display flags (``capabilities.args``), so those
+    are the ones checked for it; a malformed env is the settings row's."""
+    cfg = _playwright_entry(folder)
+    if not folder or cfg is None or cfg.get("url") or not sys.platform.startswith("linux"):
+        return None
+    caps = _caps(cfg)
+    pinned: dict[str, str] = {}
+    args = caps.get("args") if isinstance(caps.get("args"), list) else []
+    if caps.get("app"):
+        try:
+            pinned = app_env(caps.get("env"))
+        except OpticsError:
+            return None
+        if ozone_platform(args) == "headless":
+            return None
+        window, problem = _ELECTRON, missing_display(electron_env(pinned), electron=True, args=args)
+    elif caps.get("headless"):
+        return None
+    else:
+        window, problem = "browser", missing_display()
+    if problem is None:
+        return Check(_DISPLAY, "ok", f"the {window} can open a window")
+    return Check(_DISPLAY, "warn", f"{problem}, and the {window} opens a window",
+                 no_display_hint(window == _ELECTRON, folder, pinned, args))
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
@@ -383,12 +418,33 @@ def _enabled_entries(section: object) -> dict[str, dict]:
     """Map of name → entry for every ``enabled: true`` item in a dependency
     section (a list of single-key mappings)."""
     enabled: dict[str, dict] = {}
-    for entry in section or []:
+    for entry in section if isinstance(section, list) else []:
         if isinstance(entry, dict):
             for name, cfg in entry.items():
                 if isinstance(cfg, dict) and _is_enabled(cfg.get("enabled")):
                     enabled[str(name)] = cfg
     return enabled
+
+
+def _caps(cfg: dict) -> dict:
+    """An entry's ``capabilities``, or ``{}`` when it has none or they are not a mapping (``_shape_rows`` says so)."""
+    caps = cfg.get("capabilities")
+    return caps if isinstance(caps, dict) else {}
+
+
+def _shape_rows(data: dict) -> list[Check]:
+    """Fail rows for the parts of a config that execute cannot read, which the other checks read as empty."""
+    rows: list[Check] = []
+    for key in ("driver_sources", "elements_sources"):
+        section = data.get(key)
+        if section is not None and not isinstance(section, list):
+            rows.append(Check(_CONFIG_FILE, "fail", f"{key} is not a list of entries",
+                              _EDIT_CONFIG))
+        for name, cfg in _enabled_entries(section).items():
+            if cfg.get("capabilities") is not None and not isinstance(cfg["capabilities"], dict):
+                rows.append(Check(_CONFIG_FILE, "fail", f"{name}: capabilities is not a mapping",
+                                  _EDIT_CONFIG))
+    return rows
 
 
 def _is_enabled(value: object) -> bool:
@@ -410,7 +466,7 @@ def validate_project(folder: str) -> list[Check]:
     if problem:
         return [problem]
 
-    rows: list[Check] = []
+    rows: list[Check] = _shape_rows(data)
     drivers = _enabled_entries(data.get("driver_sources"))
     sources = set(_enabled_entries(data.get("elements_sources")))
     if not drivers:
@@ -489,12 +545,12 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
 
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
-    caps = cfg.get("capabilities") or {}
+    caps = _caps(cfg)
     problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
     if driver in ("appium", "selenium") and not cfg.get("url"):
         problems, fatal = ["url is missing", *problems], True
     if driver == "playwright" and caps.get("app"):
-        problems = _electron_problems(caps["app"], folder)
+        problems = [*_electron_problems(caps["app"], folder), *_app_env_problems(caps.get("env"))]
         fatal = bool(problems)
     elif driver == "playwright" and not caps.get("browser"):
         problems.append("capabilities.browser missing (chromium is the default)")
@@ -504,7 +560,7 @@ def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     if not problems:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
-                 "Edit config.yaml in this project folder.")
+                 _EDIT_CONFIG)
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
@@ -515,6 +571,14 @@ def _electron_problems(app: Any, folder: str) -> list[str]:
     except OpticsError as exc:
         return [exc.message]
     return [] if Path(command[0]).is_file() else [f"no Electron at {command[0]}"]
+
+
+def _app_env_problems(env: Any) -> list[str]:
+    try:
+        app_env(env)
+    except OpticsError as exc:
+        return [exc.message]
+    return []
 
 
 def _ble_problems(caps: Any) -> list[str]:
@@ -640,7 +704,7 @@ def check_usb_screen(usb_caps: dict | None, ble_caps: dict | None) -> list[Check
 def _usb_caps(folder: str | None) -> dict | None:
     data, _ = _load_project_yaml(folder) if folder else (None, None)
     cfg = _enabled_entries((data or {}).get("elements_sources")).get("usb_screenshot")
-    return None if cfg is None else cfg.get("capabilities") or {}
+    return None if cfg is None else _caps(cfg)
 
 
 def _ble_caps(folder: str | None) -> dict | None:
@@ -648,7 +712,7 @@ def _ble_caps(folder: str | None) -> dict | None:
     if data is None:
         return None
     cfg = _enabled_entries(data.get("driver_sources")).get("ble")
-    return None if cfg is None else cfg.get("capabilities") or {}
+    return None if cfg is None else _caps(cfg)
 
 
 def _appium_problems(caps: dict) -> tuple[list[str], bool]:
@@ -686,7 +750,7 @@ _NO_CONFIG_HINT = ("Run `optics quickstart` to create a project, "
 
 _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
-    "playwright": (_PLAYWRIGHT_BROWSER,),
+    "playwright": (_PLAYWRIGHT_BROWSER, _DISPLAY),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
 }
 
@@ -751,7 +815,7 @@ def _appium_entry(folder: str) -> dict | None:
 
 def _appium_platform(folder: str) -> str:
     """The project's appium platformName, lower case; a project with no platformName gets the Android checks."""
-    caps = _promoted((_appium_entry(folder) or {}).get("capabilities") or {})
+    caps = _promoted(_caps(_appium_entry(folder) or {}))
     return str(_cap(caps, "platformName") or "android").strip().lower()
 
 
@@ -762,16 +826,21 @@ def _appium_target(folder: str) -> tuple[str, int] | None:
     return _split_host_port(cfg.get("url")) if cfg is not None else None
 
 
-def _playwright_browser(folder: str | None) -> str | None:
-    """The browser an enabled playwright entry brings, so no Chromium download is needed: a remote one or an Electron app."""
+def _playwright_entry(folder: str | None) -> dict | None:
     data, _ = _load_project_yaml(folder) if folder else (None, None)
     cfg = _enabled_entries(data.get("driver_sources")).get("playwright") if data is not None else None
-    if not isinstance(cfg, dict):
+    return cfg if isinstance(cfg, dict) else None
+
+
+def _playwright_browser(folder: str | None) -> str | None:
+    """The browser an enabled playwright entry brings, so no Chromium download is needed: a remote one or an Electron app."""
+    cfg = _playwright_entry(folder)
+    if cfg is None:
         return None
     if cfg.get("url"):
         return "remote browser"
     caps = cfg.get("capabilities")
-    return "Electron app" if isinstance(caps, dict) and caps.get("app") else None
+    return _ELECTRON if isinstance(caps, dict) and caps.get("app") else None
 
 
 def _split_host_port(url: object) -> tuple[str, int] | None:
@@ -878,8 +947,10 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     appended.
 
     Without ``folder``, the diagnosed folder is the current directory: when it
-    holds no config.yaml a ⚠️ row says so (a warning, never a --check
-    failure)."""
+    holds a config.yaml it is diagnosed as ``.``, else a ⚠️ row says there is
+    none (a warning, never a --check failure)."""
+    if folder is None and os.path.isfile("config.yaml"):
+        folder = "."
     host, port = "127.0.0.1", 4723
     if folder:
         address = _appium_target(folder)
@@ -891,7 +962,7 @@ def diagnose(folder: str | None = None) -> Diagnosis:
         ("Engines", check_engines()),
         ("Mobile", check_mobile(host, port)),
         ("Desktop", check_desktop(host, port, target=target)),
-        ("Web", check_web(_playwright_browser(folder))),
+        ("Web", check_web(_playwright_browser(folder), _display_check(folder))),
     ]
     ble_caps = _ble_caps(folder)
     usb_rows = check_usb_screen(_usb_caps(folder), ble_caps)
