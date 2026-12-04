@@ -93,6 +93,7 @@ def test_a_long_run_of_trailing_whitespace_keeps_the_earlier_entries(tmp_path, b
         pytest.param(lambda raw: raw.replace(b"\n]}}", b"]}}"), id="no-newline-before-closing"),
         pytest.param(lambda raw: json.dumps(json.loads(raw), indent=2).encode(), id="pretty-printed"),
         pytest.param(lambda raw: json.dumps(json.loads(raw), separators=(",", ":")).encode(), id="minified"),
+        pytest.param(lambda raw: b"\xef\xbb\xbf" + raw, id="utf8-bom"),
     ],
 )
 def test_a_reformatted_but_valid_har_keeps_the_earlier_entries(tmp_path, reformat):
@@ -110,6 +111,40 @@ def test_a_file_cut_off_inside_a_string_holding_the_closing_marker_is_replaced(t
     _har_with_two_entries(path)
     kept = path.read_bytes().rsplit(b"\n]}}", 1)[0]
     path.write_bytes(kept + b',\n{"text": "prefix ]}}')  # a crash stopped inside a JSON string
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 3}]
+
+
+@pytest.mark.parametrize(
+    "blanks",
+    [b" " * 5000, b"\n" * 5000, b" \r\n" * 40_000],
+    ids=["5000-spaces", "5000-newlines", "120-KB-mixed"],
+)
+def test_a_long_run_of_whitespace_before_the_closing_marker_keeps_the_earlier_entries(tmp_path, blanks):
+    path = tmp_path / "api_details.har"
+    _har_with_two_entries(path)
+    path.write_bytes(path.read_bytes().replace(b"\n]}}", blanks + b"]}}"))
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+
+def test_millions_of_trailing_blanks_keep_the_earlier_entries(tmp_path):
+    path = tmp_path / "api_details.har"
+    _har_with_two_entries(path)
+    path.write_bytes(path.read_bytes() + b" " * 3_000_000)
+
+    _append_har_entry(str(path), _entry(3))
+
+    assert _entries(path) == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+
+def test_a_json_file_that_is_not_a_har_is_replaced_not_extended(tmp_path):
+    path = tmp_path / "api_details.har"
+    path.write_text('{"settings": {"name": "' + "a" * 200 + '", "items": [{"x": 1}]}}\n')
 
     _append_har_entry(str(path), _entry(3))
 
