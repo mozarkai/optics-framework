@@ -9,7 +9,7 @@ from optics_framework.helper.live import LiveController, SaveConflictError
 
 
 class _Controller(LiveController):
-    def __init__(self, folder: str, session):
+    def __init__(self, folder: str, session, agent: set[str] | None = None):
         self.folder_path = folder
         self._artifacts_dir = os.path.join(folder, "no_artifacts")  # absent -> no snapshot
         self.recorded = []
@@ -17,7 +17,7 @@ class _Controller(LiveController):
         # save() merges these into the project's tracked elements CSV; the flag
         # short-circuits ensure_elements_loaded's own project walk.
         self._elements_loaded = True
-        self._agent_elements = set()
+        self._agent_elements = agent or set()
         self._secret_names = set()
         self._stored_names = set()
         self._unsaved_stores = {}
@@ -87,15 +87,27 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
             CSVDataReader().read_modules,
             {"Old": [("Press Element", ["a"])], "New": [("Enter Text", ["${Field}", "hello"])]},
         ),
+        (
+            "test_data/elements.csv",
+            "Element ID,Element Name\n//h1,Heading\n",
+            CSVDataReader().read_elements,
+            {"Heading": ["//h1"], "Field": ["id:field"]},
+        ),
+        ("elements/elements.csv", " \n", CSVDataReader().read_elements, {"Field": ["id:field"]}),
     ],
-    ids=["param columns out of number order", "fewer param columns than params"],
+    ids=[
+        "param columns out of number order",
+        "fewer param columns than params",
+        "a locator column before the name column",
+        "a blank elements file",
+    ],
 )
 def test_save_reads_back_as_recorded(tmp_path, driverless_session, path, before, read, saved):
     seeded = tmp_path / path
     seeded.parent.mkdir(parents=True)
     seeded.write_text(before, encoding="utf-8")
     elements = ElementData(elements={"Heading": ["//h1"], "Field": ["id:field"]})
-    c = _Controller(str(tmp_path), driverless_session(elements))
+    c = _Controller(str(tmp_path), driverless_session(elements), agent={"Field"})
     c.recorded = [("enter_text", ["${Field}", "hello"])]
     c.save("TC", "New")
     assert read(str(seeded)) == saved
