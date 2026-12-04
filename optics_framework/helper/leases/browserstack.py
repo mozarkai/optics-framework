@@ -68,15 +68,19 @@ class BrowserStack(WebDriverProvider):
         if status != 200 or not isinstance(plan, dict):
             self.unavailable = f"its plan.json answered HTTP {status}" if status else "its plan.json did not answer"
             return 0
-        limits = [plan.get(key) for key in ("parallel_sessions_max_allowed", "team_parallel_sessions_max_allowed")]
-        allowed = min((limit for limit in limits if type(limit) is int and limit >= 0), default=0)
-        running = plan.get("parallel_sessions_running")
-        queued = plan.get("queued_sessions")
-        if type(running) is not int or running < 0:
-            self.unavailable = "its plan.json gave no count of running sessions"
+        limits = [limit for key in ("parallel_sessions_max_allowed", "team_parallel_sessions_max_allowed")
+                  if _count(limit := plan.get(key))]
+        running, queued = plan.get("parallel_sessions_running"), plan.get("queued_sessions")
+        missing = [what for what, ok in (("a session limit", limits), ("a count of running sessions", _count(running)),
+                                         ("a count of queued sessions", _count(queued))) if not ok]
+        if missing:
+            # A plan read that cannot be used is not a full plan: the device was not refused for capacity.
+            self.unavailable = f"its plan.json gave no {' or '.join(missing)}"
             return 0
         self.unavailable = None
-        if type(queued) is not int or queued != 0:
+        allowed = min(limits)
+        if queued:
+            # Someone's session waits in BrowserStack's queue: a free device is theirs first.
             return 0
         # The plan snapshot can already include pending sessions. Count them conservatively while they start.
         return max(0, allowed - max(running + pending, active))
@@ -100,6 +104,11 @@ def _matches(device: Any, platform: str, name: Any, version: Any) -> bool:
             and (not platform or str(device.get("os", "")).lower() == platform)
             and (not name or re.search(str(name), str(device.get("device", ""))) is not None)
             and (not version or re.search(str(version), str(device.get("os_version", ""))) is not None))
+
+
+def _count(value: Any) -> bool:
+    """A count plan.json gives: a whole number, not negative (JSON booleans are not counts)."""
+    return type(value) is int and value >= 0
 
 
 PROVIDER = BrowserStack
