@@ -17,7 +17,7 @@ from enum import StrEnum
 from typing import Any, Callable, Optional
 
 from optics_framework.common.config_handler import Config
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.helper.leases import Busy, Provider, provider_for
 
@@ -38,6 +38,9 @@ class _Lease:
     device: str
     entry: str
     asked: float
+    # When the provider first said no device was free while this lease waited: its lease.wait_s counts from here,
+    # so its turn in the start ramp does not use the wait up.
+    refused_at: Optional[float] = None
     state: State = State.WAITING
     sessions: list[str] = field(default_factory=list)
 
@@ -109,9 +112,17 @@ class Broker:
                 starting.extend(self._grant(entry, waiting, free))
                 account.tries, account.next_ask = 0, now + entry.provider.ramp_s
             else:
-                account.tries += 1
-                account.next_ask = now + self.jitter() * min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** min(account.tries, 4))
+                self._none_free(account, waiting, now)
         return starting, refused
+
+    def _none_free(self, account: _Account, waiting: list[_Lease], now: float) -> None:
+        """No device is free: each waiting lease's wait starts now if it had not, and the account asks again after a
+        random pause that doubles each time (full jitter)."""
+        for lease in waiting:
+            if lease.refused_at is None:
+                lease.refused_at = now
+        account.tries += 1
+        account.next_ask = now + self.jitter() * min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** min(account.tries, 4))
 
     def _grant(self, entry: _Entry, waiting: list[_Lease], free: float) -> list[tuple[str, Optional[dict[str, Any]]]]:
         count = int(min(free, 1 if entry.provider.ramp_s else len(waiting)))
@@ -125,12 +136,13 @@ class Broker:
     def _expire(name: str, entry: _Entry, waiting: list[_Lease], now: float,
                 refused: dict[str, OpticsError]) -> None:
         # Only a capacity refusal counts toward the deadline. Pacing alone doesn't consume the wait.
-        if not entry.account.tries:
-            return
         for lease in waiting:
-            if now - lease.asked >= entry.wait_s:
+            if lease.refused_at is not None and now - lease.refused_at >= entry.wait_s:
                 lease.state = State.REFUSED
-                refused[lease.device] = Busy(
+                failure = entry.provider.unavailable
+                refused[lease.device] = OpticsError(Code.E0102, message=(
+                    f"{entry.provider.name} did not say how many devices are free for {entry.wait_s:g} s (lease.wait_s):"
+                    f" {failure}.")) if failure else Busy(
                     f"No device of {name} came free at {entry.provider.name} in {entry.wait_s:g} s (lease.wait_s).")
 
     def waiting(self) -> bool:
