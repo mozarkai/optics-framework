@@ -1426,9 +1426,14 @@ class Playwright(DriverInterface):
         self._started.clear()
         self._clipboard_origins = set()
         self._clipboard_used = False
+        # WebKit on Linux at times never answers a close; stopping at half the action timeout leaves
+        # terminate time for pw.stop() to end it.
+        close_budget_s = self._action_timeout_s() / 2
         try:
             if browser is not None:
-                await browser.close()
+                await asyncio.wait_for(browser.close(), close_budget_s)
+        except TimeoutError:
+            internal_logger.warning("[Playwright] The browser did not close within %gs; stopping Playwright ends it", close_budget_s)
         except Exception as e:
             internal_logger.warning("[Playwright] Error closing the browser: %s", e)
         finally:
