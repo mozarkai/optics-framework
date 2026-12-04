@@ -16,11 +16,13 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiData, ElementData
+from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
-from optics_framework.common.runner.step_params import bind_params, resolve_scalar_param, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import (
+    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, step_arguments, step_candidates,
+)
 
 
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
@@ -97,10 +99,18 @@ def substitutes_own_vars(func: Callable[..., Any]) -> Callable[..., Any]:
     return func
 
 
-def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
-    """The first param names a variable the keyword sets, so a dry run can count it as defined."""
-    func._defines_variable = True  # pylint: disable=protected-access  # type: ignore[attr-defined]
-    return func
+def _variable_name(param: str) -> str:
+    return utils.whole_var_name(param) or param.strip()
+
+
+def _first_param_variable(params: list[str]) -> list[str]:
+    """The variable a keyword whose first param names it sets."""
+    return [_variable_name(params[0])] if params else []
+
+
+def _loop_variables(params: list[str]) -> list[str]:
+    """The variables ``Run Loop`` sets: the first of each variable-values pair after the module; a count sets none."""
+    return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -241,6 +251,7 @@ class FlowControl:
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
+    @defines_variables(_loop_variables)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
@@ -526,7 +537,7 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Condition '{cond}' has a ${{variable}} inside quotes. Write it without the quotes.")
         return resolved, values
 
-    @defines_variable
+    @defines_variables(_first_param_variable)
     @substitutes_own_vars
     @raw_params(0)
     def read_data(
@@ -895,7 +906,7 @@ class FlowControl:
             pass
         raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
 
-    @defines_variable
+    @defines_variables(_first_param_variable)
     @substitutes_own_vars
     @raw_params(0)
     def evaluate(self, param1: str, param2: str) -> Any:
@@ -968,7 +979,7 @@ class FlowControl:
                 continue
         raise OpticsError(Code.E0403, message=f"Unable to detect date format for input: {date_str}")
 
-    @defines_variable
+    @defines_variables(_first_param_variable)
     @raw_params(0)
     def date_evaluate(
         self, param1: str, param2: str, param3: str, param4: Optional[str] = "%d %B"
@@ -1032,6 +1043,21 @@ class FlowControl:
         self._get_or_create_session_elements().store(var_name, result)
         return result
 
+    def _api_named(self, identifier: str) -> tuple[ApiCollection, ApiDefinition]:
+        """The collection and the definition ``collection.api_name`` names."""
+        collection_name, api_name = self._parse_api_identifier(identifier)
+        collection = self._get_api_collection(collection_name)
+        return collection, self._get_api_definition(collection, api_name, collection_name)
+
+    def _api_extracts(self, identifier: str | None) -> list[str]:
+        """What an ``Invoke API`` step defines: the extracts of the API it names, or of every API when only the run knows which."""
+        if identifier is not None:
+            return self._api_named(identifier)[1].extract_names
+        apis = getattr(self.session, "apis", None)
+        collections = apis.collections.values() if isinstance(apis, ApiData) else ()
+        return [name for collection in collections for api in collection.apis.values() for name in api.extract_names]
+
+    @checked_in_dry_run("api_identifier", _api_extracts)
     def invoke_api(self, api_identifier: str) -> dict[str, Any]:
         """Invokes an API call based on a definition from the session's API data.
 
@@ -1042,19 +1068,14 @@ class FlowControl:
         self._ensure_session()
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
-        collection_name, api_name = self._parse_api_identifier(api_identifier)
-        internal_logger.debug(f"[INVOKE_API] Parsed collection_name={collection_name}, api_name={api_name}")
-        collection = self._get_api_collection(collection_name)
-        internal_logger.debug(f"[INVOKE_API] Retrieved API collection: {collection_name}")
-        api_def = self._get_api_definition(collection, api_name)
-        internal_logger.debug(f"[INVOKE_API] Retrieved API definition: {api_name}")
+        collection, api_def = self._api_named(api_identifier)
 
         url, headers, body = self._prepare_request_details(collection, api_def)
         internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
         response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         self._process_response(response, api_def)
-        internal_logger.debug(f"[INVOKE_API] Finished processing response for API: {api_name}")
+        internal_logger.debug(f"[INVOKE_API] Finished processing response for API: {api_identifier}")
         return {
             "status_code": response.status_code,
             "headers": dict(response.headers),
@@ -1076,7 +1097,7 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Invalid API identifier format: '{identifier}'. Expected 'collection.api_name'.")
         return parts[0], parts[1]
 
-    def _get_api_collection(self, name: str):
+    def _get_api_collection(self, name: str) -> ApiCollection:
         """Retrieves an API collection from the session."""
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
@@ -1084,14 +1105,16 @@ class FlowControl:
             raise OpticsError(Code.E0702, message="session instance does not have a valid 'apis' attribute.")
         collection = self.session.apis.collections.get(name)
         if not collection:
-            raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.")
+            collections = self.session.apis.collections
+            more = utils.did_you_mean(name, list(collections)) if collections else " The project defines no API collections."
+            raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.{more}")
         return collection
 
-    def _get_api_definition(self, collection, name: str):
+    def _get_api_definition(self, collection: ApiCollection, name: str, collection_key: str) -> ApiDefinition:
         """Retrieves a specific API definition from a collection."""
         api_def = collection.apis.get(name)
         if not api_def:
-            raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection.name}'.")
+            raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection_key}'.{utils.did_you_mean(name, list(collection.apis))}")
         return api_def
 
     def _prepare_request_details(
