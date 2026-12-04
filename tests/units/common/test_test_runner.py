@@ -228,11 +228,10 @@ class TestDryRunCheckedParametersThroughRunner:
                 expected_calls.append(("second", "two-value"))
             if scenario == "stacked_pass":
                 def consume_outputs(self, first_output, second_output):
-                    calls.append(("consume", first_output, second_output))
+                    pass
 
                 keyword_functions["consume_outputs"] = consume_outputs
                 steps.append(("Consume Outputs", ["${first_output}", "${second_output}"]))
-                expected_calls.append(("consume", "<first_output>", "<second_output>"))
         elif scenario == "optional_default":
             def optional_check(instance, value):
                 calls.append(("optional", value))
@@ -259,6 +258,9 @@ class TestDryRunCheckedParametersThroughRunner:
         await runner.dry_run_all()
 
         assert calls == expected_calls
+        if scenario == "stacked_pass":
+            keywords = runner.result_printer.test_state["T"].modules[0].keywords
+            assert keywords[1].resolved_name == "Consume Outputs (<first_output>, <second_output>)"
         records = events.records()
         failure = next(
             (event for event in records if event["entity_type"] == "keyword" and event["status"] == FAIL),
