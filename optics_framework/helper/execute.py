@@ -22,6 +22,7 @@ from optics_framework.common.runner.data_reader import (
     is_elements_header,
     merge_dicts,
     read_popup_rules,
+    yaml_section_name,
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
@@ -264,15 +265,9 @@ def _identify_yaml_content(data: Dict) -> Set[str]:
     :param data: Dictionary loaded from YAML file.
     :return: Set of content types ('test_cases', 'modules', 'elements', 'api').
     """
-    content_types = set()
     keys = _normalize_yaml_keys(data)
-
-    if any(k in keys for k in ("test cases", "test_cases", "test-cases", "testcases")):
-        content_types.add("test_cases")
-    if "modules" in keys:
-        content_types.add("modules")
-    if "elements" in keys:
-        content_types.add("elements")
+    # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
+    content_types = {section for key in keys if (section := yaml_section_name(key))}
     if any(k in keys for k in ("api", "apis")):
         content_types.add("api")
 
