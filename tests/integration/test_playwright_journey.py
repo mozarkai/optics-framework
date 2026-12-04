@@ -1451,9 +1451,13 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
             await client.call_tool("tap", {"target": "Sign in"})
             signing_in = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"contains": "signing in"}})
             resource = json.loads((await client.read_resource(f"optics://session/{session_id}/logs"))[0].text)
+            steps = json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
+    recorded = [row.split(",")[1] for row in steps["modules_csv"].splitlines()[1:]]
+    assert "Get Logs" not in recorded
+    assert {"Enter Text", "Press Element"} <= set(recorded)
     assert "signing in with ****" in signing_in.content[0].text
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
