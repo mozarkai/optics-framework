@@ -107,15 +107,20 @@ def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its closing ``]}}``, wherever whitespace sits in or around it."""
     if os.path.exists(path):
         with open(path, "r+b") as f:
-            start, tail = f.seek(0, os.SEEK_END), b""
-            while len(tail.rstrip()) < 1024 and start:  # look back until some non-blank bytes are in view
-                start = max(0, start - 4096)
+            size, window = f.seek(0, os.SEEK_END), 4096
+            while True:  # look back, doubling the view, until the end of the last entry is in it
+                start = max(0, size - window)
                 f.seek(start)
                 tail = f.read()
-            closing = re.search(rb"\]\s*\}\s*\}\s*\Z", tail)
-            last = tail[: closing.start()].rstrip() if closing else b""  # up to the end of the last entry
+                closing = re.search(rb"\]\s*\}\s*\}\s*\Z", tail)
+                last = tail[: closing.start()].rstrip() if closing else b""  # up to the end of the last entry
+                if last or not start:
+                    break
+                window *= 2
+            f.seek(0)
+            is_har = re.match(rb'(?:\xef\xbb\xbf)?\s*\{\s*"log"\s*:', f.read(64)) is not None
             end = start + len(last)
-            if last.endswith(b"}") and end >= len(HAR_HEADER):  # an entry is an object; half an entry is not
+            if is_har and last.endswith(b"}") and end >= len(HAR_HEADER):  # an entry is an object; half an entry is not
                 f.seek(end)
                 f.write(b",\n" + entry + HAR_TRAILER)
                 f.truncate()
