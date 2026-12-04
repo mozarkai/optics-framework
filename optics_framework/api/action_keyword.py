@@ -1329,7 +1329,7 @@ class ActionKeyword:
             if isinstance(located, tuple):
                 x, y = located
                 internal_logger.debug(f"Entering text at coordinates ({x}, {y})")
-                self.driver.press_coordinates(x, y, event_name=event_name)
+                self.driver.press_coordinates(x, y)
                 self.driver.enter_text(typed, event_name=event_name)
             else:
                 internal_logger.debug(f"Entering text into element '{element}'")
@@ -1390,7 +1390,7 @@ class ActionKeyword:
             if isinstance(located, tuple):
                 x, y = located
                 internal_logger.debug(f"Entering a number at coordinates ({x}, {y})")
-                self.driver.press_coordinates(x, y, event_name=event_name)
+                self.driver.press_coordinates(x, y)
                 self.driver.enter_text(str(number), event_name=event_name)
             else:
                 internal_logger.debug(f"Entering a number into element '{element}'")
@@ -1440,8 +1440,7 @@ class ActionKeyword:
             if isinstance(located, tuple):
                 x, y = located
                 internal_logger.debug(f"Clearing text at coordinates ({x}, {y})")
-                self.driver.press_coordinates(
-                    x, y, event_name=event_name)
+                self.driver.press_coordinates(x, y)
                 self.driver.clear_text(event_name=event_name)
             else:
                 internal_logger.debug(f"Clearing text from element '{element}'")

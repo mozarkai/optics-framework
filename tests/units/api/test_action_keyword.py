@@ -134,3 +134,15 @@ class TestDirections:
         phone, action = keywords(Node("Terms", (50, 50), web=True))
         getattr(action, method)(*args)
         assert phone.swipes == moved
+
+
+class TestTypingAtAPoint:
+    @pytest.mark.parametrize(("keyword", "typed"), [
+        pytest.param(lambda action: action.enter_text("field", "hi", event_name="filled"), "hi", id="enter text"),
+        pytest.param(lambda action: action.enter_number("field", "42", event_name="filled"), "42", id="enter number"),
+        pytest.param(lambda action: action.clear_element_text("field", event_name="filled"), "", id="clear element text"),
+    ])
+    def test_the_keyword_records_its_event_once(self, keywords, keyword, typed):
+        phone, action = keywords(Node("field", (5, 50), web=True))
+        keyword(action)
+        assert (phone.typed, phone.named) == ([((5, 50), typed)], ["filled"])
