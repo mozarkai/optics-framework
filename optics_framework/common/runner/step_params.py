@@ -253,15 +253,18 @@ def defines_variables(names: Callable[[list[str]], list[str]]) -> Callable[[Call
 
 
 def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
+    """Register a dry-run check for one keyword parameter.
 
-    What it raises fails the step; it returns the names the step defines.
+    Multiple decorators are retained in declaration order (outermost first).
+    Each check receives the bound value for its own parameter, or None when
+    only execution can determine that value.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        func._dry_run_defines = (param, defines)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        checks = list(getattr(func, "_dry_run_defines", ()))
+        checks.insert(0, (param, defines))
+        func._dry_run_defines = tuple(checks)  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
-
 
 def dry_run_placeholder(name: str) -> str:
     """What a dry run stores for a name only the run gives a value."""
@@ -283,16 +286,32 @@ def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> l
     return [*names, store_as] if store_as else names
 
 
+def _dry_run_checks(method: Callable[..., Any] | None) -> tuple:
+    """Return registered checks, accepting the original single-check metadata shape too."""
+    checks = getattr(method, "_dry_run_defines", ())
+    if not checks:
+        return ()
+    # Compatibility with functions decorated by an older version of Optics.
+    if len(checks) == 2 and isinstance(checks[0], str) and callable(checks[1]):
+        return (checks,)
+    return tuple(checks)
+
+
 def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
-    """Every name a step may define: ``defined_variables`` and what its ``checked_in_dry_run`` check returns when the value is unknown."""
-    _, defines = getattr(method, "_dry_run_defines", (None, None))
-    unknown = defines(method.__self__, None) if defines is not None else []  # type: ignore[union-attr]
+    """Every name a step may define, including names from all unknown-value dry-run checks."""
+    unknown = [
+        name
+        for _, defines in _dry_run_checks(method)
+        for name in (defines(method.__self__, None) if defines is not None else [])
+    ]
     return [*defined_variables(method, params), *unknown]
 
 
 def _bound_param(signature: inspect.Signature, param: str, positional: List[Any], keywords: Dict[str, Any]) -> Any:
     try:
-        return signature.bind(*positional, **keywords).arguments.get(param)
+        bound = signature.bind(*positional, **keywords)
+        bound.apply_defaults()
+        return bound.arguments.get(param)
     except TypeError:
         # Params the keyword cannot take fail the step's own check, after it defines its names.
         return None
@@ -308,29 +327,54 @@ def _referenced_names(*values: Any) -> set[str]:
     }
 
 
-def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
-    """The value of the param a keyword checks in a dry run, read before the step defines its own names.
+def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str | None]:
+    """Resolve each registered check's parameter before this step stores its own names.
 
-    ``None`` when the keyword checks nothing, or only the run knows the value: it names a variable that
-    another step of the project may define (``project_names`` counts what every step may define), or it
-    holds a dry run's placeholder.
+    A None entry means the value depends on a run-time variable, a dry-run
+    placeholder, or a parameter that could not be bound.
     """
-    param, _ = getattr(method, "_dry_run_defines", (None, None))
-    signature = readable_signature(method) if param is not None else None
+    checks = _dry_run_checks(method)
+    if not checks:
+        return []
+    signature = readable_signature(method)
     if signature is None:
-        return None
+        return [None for _ in checks]
     written, _ = utils.split_store_as(params)
-    raw = _bound_param(signature, param, *split_params_by_signature(method, written))
-    if raw is None:
-        return None
-    expanded = [candidates[0] for candidates in step_candidates(method, written, elements)]
-    candidate = _bound_param(signature, param, *split_params_by_signature(method, expanded))
     others = project_names - Counter(names_a_step_may_define(method, params))
-    if _referenced_names(raw, candidate) & others.keys():
-        return None
-    value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
-    return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
+    values: list[str | None] = []
+    # Resolve the candidates once, before any outputs from this step are stored.
+    expanded = [candidates[0] for candidates in step_candidates(method, written, elements)]
+    for param, _ in checks:
+        raw = _bound_param(signature, param, *split_params_by_signature(method, written))
+        candidate = _bound_param(signature, param, *split_params_by_signature(method, expanded))
+        if raw is None:
+            values.append(None)
+            continue
+        if _referenced_names(raw, candidate) & others.keys():
+            values.append(None)
+            continue
+        value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
+        values.append(
+            value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
+        )
+    return values
 
+
+def dry_run_names(method: Callable[..., Any] | None, values: list[str | None] | str | None) -> list[str]:
+    """Run every registered check and collect the names the checked keyword may define."""
+    checks = _dry_run_checks(method)
+    if not checks:
+        return []
+    # Preserve callers that pass the old single value directly.
+    if isinstance(values, (str, type(None))):
+        resolved = [values]
+    else:
+        resolved = list(values)
+    names: list[str] = []
+    for (_, defines), value in zip(checks, resolved):
+        if defines is not None:
+            names.extend(defines(method.__self__, value))
+    return names
 
 def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
