@@ -32,14 +32,19 @@ HAR_TRAILER = b"\n]}}\n"
 
 # A leading zero marks an id or a code ("007"), not a number.
 _NUMBER = re.compile(r"[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?")
+# How Evaluate stores a false result it does not store as a number.
+_FALSE_TEXTS = frozenset({"", "False", "None", "[]", "{}", "()"})
 
 
 def _as_number(text: str) -> int | float | None:
-    """A whole number stays an int: a float rounds one past 2**53."""
+    """A whole number stays an int: a float rounds one past 2**53. Past int()'s digit limit it stays text."""
     match = _NUMBER.fullmatch(text)
     if match is None:
         return None
-    return float(text) if match.group(2) or match.group(3) else int(text)
+    try:
+        return float(text) if match.group(2) or match.group(3) else int(text)
+    except ValueError:
+        return None
 
 
 def _names_in(source: str) -> set[str]:
@@ -78,9 +83,9 @@ class _Stored(str):
         return _as_number(self)
 
     def __bool__(self) -> bool:
-        """False, as Evaluate stores it, or a number that is zero, is false, as it is when the value is the whole condition."""
+        """False, None or an empty container, as Evaluate stores them, or a number that is zero, is false, as it is when the value is the whole condition."""
         number = _as_number(self)
-        return str(self) not in ("", "False") if number is None else bool(number)
+        return str(self) not in _FALSE_TEXTS if number is None else bool(number)
 
 
 def reads_environment(file_path: Any) -> bool:
