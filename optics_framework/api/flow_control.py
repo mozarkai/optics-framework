@@ -254,6 +254,11 @@ class FlowControl:
         self._ensure_session()
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
+        if len(args) == 0:
+            raise OpticsError(
+                Code.E0403,
+                message="Run Loop requires a count or at least one variable-iterable pair after the target.",
+            )
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
