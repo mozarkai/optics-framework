@@ -1211,6 +1211,21 @@ def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_i
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url(tmp_path, engine, fixture_port):
+    project = _project(tmp_path, [
+        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
+        "Press Element,Open hop tab",
+        "Press Element,Next step",
+        "Assert Presence,Step 2",
+        "Go Back",
+        "Assert Presence,Step 1",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_path, engine):
     for name in ("notes.txt", "photo.txt"):
         (tmp_path / name).write_text(name, encoding="utf-8")
