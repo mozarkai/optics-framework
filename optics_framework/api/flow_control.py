@@ -142,10 +142,12 @@ class FlowControl:
     def __init__(
         self,
         session: Session,
-        keyword_map: dict[str, Callable[..., Any]]
+        keyword_map: dict[str, Callable[..., Any]],
+        device_keywords: frozenset[str] = frozenset(),
     ) -> None:
         self.session = session
         self.keyword_map = keyword_map
+        self.device_keywords = device_keywords
         self.config_handler: ConfigHandler = self.session.config_handler
 
     @property
@@ -218,6 +220,11 @@ class FlowControl:
         nested_def = self._try_get_module_definition(keyword)
         if nested_def is not None:
             return self._execute_nested_module(module_name, keyword)
+        if self.session is not None and self.session.driver is None and func_name in self.device_keywords:
+            raise OpticsError(
+                Code.E0104,
+                message=f"'{keyword}' needs an enabled driver in config.yaml's driver_sources.",
+            )
         raise OpticsError(Code.E0402, message=f"'{keyword}' is not a keyword or a module")
 
     def execute_module(self, module_name: str) -> List[Any]:
