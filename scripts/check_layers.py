@@ -43,7 +43,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("keyword API", ("api.", "common.runner.keyword_register")),
     ("project reader", ("common.runner.data_reader",)),
     ("execution engine", ("common.execution", "common.runner.test_runnner", "helper.execute")),
-    ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "common.server_metrics", "")),
+    ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "common.server_metrics", "common.server_ops", "")),
 )
 
 
