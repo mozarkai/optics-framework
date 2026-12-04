@@ -8,6 +8,7 @@ from optics_framework.common.logging_config import internal_logger, execution_lo
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
+from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 
@@ -63,8 +64,8 @@ class AppiumPageSource(ElementSourceInterface):
         """
         time_stamp = utils.get_timestamp()
 
-        driver = self._require_webdriver()
-        page_source = driver.page_source
+        self._require_webdriver()
+        page_source = utils.appium_page_source(self.driver)
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
         if self.tree is not None:
             self.root = self.tree.getroot()
@@ -311,11 +312,8 @@ class AppiumPageSource(ElementSourceInterface):
             raise RuntimeError("Element tree is not initialized.")
 
     def _search_text_in_attribute(self, text, attrib, strict: bool = False):
-        """Searches for text in a specific attribute across all elements."""
-        matching_elements = self.tree.xpath(f"//*[@{attrib}]")
-
-        for elem in matching_elements:
-            attrib_value = elem.attrib.get(attrib, '').strip()
+        """Searches for text in one locator strategy (an attribute, or a TV node's text) across all elements."""
+        for _, attrib_value in strategy_values(self.tree, attrib):
             if attrib_value and utils.compare_text(attrib_value, text, strict=strict):
                 internal_logger.debug(f"Match found using {attrib} for '{text}'")
                 return True
@@ -323,7 +321,7 @@ class AppiumPageSource(ElementSourceInterface):
 
     def _search_single_text(self, text, strict: bool = False):
         """Searches for a single text across all strategies."""
-        strategies = ["text", "resource-id", "content-desc", "name", "value", "label"]
+        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", *dom_strategies(self.root)]
         internal_logger.debug(f'Searching for text: {text}')
 
         for attrib in strategies:

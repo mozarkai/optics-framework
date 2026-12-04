@@ -65,9 +65,9 @@ field fits; a text field's own `loc` (its `act` is `input`) is the surest locato
 ## Secrets
 A value that starts with `@:` (`pin,@:4321`) is typed without the prefix and shown
 as `****` in logs and reports. To keep a secret out of the files, read it from the
-environment: `Read Data,ENV:LOGIN_PIN,store_as=pin`. Values that `store_as=` keeps
-under a name with a word such as `pin`, `password`, `otp`, `token` or `key` are
-masked too.
+environment: `Read Data,${pin},ENV:LOGIN_PIN`. Values that Read Data or
+`store_as=` set under a name with a word such as `pin`, `password`, `otp`, `token`
+or `key` are masked too.
 
 ## Choosing keywords
 - `Assert Presence` and `Assert Equality` fail the step when the check does not hold.
@@ -80,8 +80,7 @@ masked too.
   `unchecked`.
 - Add `store_as=name` to a keyword that returns a value to keep it for later
   steps as `${name}`: `Get Text,${state_field},store_as=state`. Get Text returns
-  a text field's value. `Evaluate`, `Date Evaluate` and `Read Data` keep their
-  result the same way: `Evaluate,${a} + 1,store_as=total`.
+  a text field's value.
 - With Playwright, `Press Keycode` takes a key name: `Press Keycode,ControlOrMeta+A`
   selects all and `Press Keycode,Backspace` deletes.
 - On a desktop app, `Press Keycode` takes a chord: `Press Keycode,cmd+n` (macOS),
@@ -182,7 +181,7 @@ Start the suite from these two texts, not from an earlier suite:
 Text typed into a secure or password field, or into a field whose label,
 caption, id or locator has a secret word such as password or PIN, is written as
 its own element with the value `<redacted>`. Before you run the suite, write the
-value as `@:value` or set it with `Read Data,ENV:NAME,store_as=name`. A `check` with
+value as `@:value` or set it with `Read Data,${name},ENV:NAME`. A `check` with
 `absent` items has no keyword form and is left out.
 
 ## Escaping

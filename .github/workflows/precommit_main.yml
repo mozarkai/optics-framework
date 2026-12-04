@@ -5,6 +5,11 @@ on:
   pull_request:
     branches:
       - main
+  merge_group:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   pre-commit:
@@ -33,6 +38,9 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "Running from workflow_dispatch. Scanning entire repo."
             git ls-files > files.txt
+          elif [ "${{ github.event_name }}" = "merge_group" ]; then
+            echo "Running from merge_group. Checking changed files only."
+            git diff --name-only ${{ github.event.merge_group.base_sha }} HEAD > files.txt
           else
             echo "Running from pull_request. Checking changed files only."
             BASE_BRANCH=${{ github.base_ref }}
@@ -54,7 +62,7 @@ jobs:
       - name: Run Pre-Commit Hooks
         env:
           # The empty tree makes every line new, so a manual run checks whole files.
-          SONAR_LINT_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '4b825dc642cb6eb9a060e54bf8d69288fbee4904' }}
+          SONAR_LINT_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event_name == 'merge_group' && github.event.merge_group.base_sha || '4b825dc642cb6eb9a060e54bf8d69288fbee4904' }}
         run: |
           if [ -n "${{ env.CHANGED_FILES }}" ]; then
             echo "Running pre-commit on:"

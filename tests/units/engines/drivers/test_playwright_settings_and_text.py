@@ -1,4 +1,6 @@
-"""Playwright settings that stop a launch, and what reaches the page's keyboard and fields."""
+"""Playwright launch, input, and tap diagnostics."""
+from unittest.mock import AsyncMock
+
 import pytest
 
 pytest.importorskip("playwright")
@@ -103,3 +105,28 @@ def test_secret_prefix_is_not_typed():
     driver = on_page()
     driver.enter_text_element("#password", "@:secret")
     assert driver.page.log == [("fill", "#password", "secret")]
+
+
+def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
+    driver = Playwright({"capabilities": {"browser": "webkit"}})
+    driver._touch = True
+    driver.page = Page()
+    driver.page.evaluate = AsyncMock(return_value=0.4)
+
+    class Locator:
+        disappeared = False
+
+        async def scroll_into_view_if_needed(self, *, timeout):
+            if self.disappeared:
+                raise pw_driver.PlaywrightTimeoutError("Waiting for the target button to reappear\nLocator call log")
+
+        async def is_enabled(self, *, timeout):
+            self.disappeared = True
+            return False
+
+    locator = Locator()
+    with pytest.raises(pw_driver.PlaywrightTimeoutError, match="Waiting for the target button to reappear") as error:
+        driver.press_element(locator)
+    summary, call_log = str(error.value).splitlines()
+    assert summary == "Waiting for the target button to reappear (Last observed state: The element is disabled.)"
+    assert call_log == "Locator call log"

@@ -9,7 +9,6 @@ import pytest
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
-from optics_framework.common import utils
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -42,7 +41,6 @@ class Device:
         self.heals = {}
         self._last_heal_info = None
 
-    @utils.stores_result
     def get_text(self, element, index="0"):
         self.calls.append(("get_text", element))
         if element not in SCREEN:
@@ -78,11 +76,7 @@ class Device:
 @pytest.fixture
 def device(monkeypatch):
     fake = Device()
-
-    def build(builder, cls):
-        fake.session = builder.session
-        return fake if cls in (ActionKeyword, Verifier) else object()
-    monkeypatch.setattr(OpticsBuilder, "build", build)
+    monkeypatch.setattr(OpticsBuilder, "build", lambda self, cls: fake if cls in (ActionKeyword, Verifier) else object())
     return fake
 
 
@@ -138,7 +132,7 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
     results = run({"Hit": [("Press Element", "#hit")],
                    "M": [("Get Text", "${price_label}", "store_as=price"),
-                         ("Evaluate", '"${price}" == "$ 29.99"', "store_as=matches"),
+                         ("Evaluate", "${matches}", '"${price}" == "$ 29.99"'),
                          ("Condition", "${matches} == 'True'", "Hit")]},
                   {"TC": ["M"]})
 
@@ -147,7 +141,7 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
 
 
 def test_an_unknown_name_in_an_evaluate_expression_gets_evaluates_own_error(run):
-    results = run({"M": [("Evaluate", "${never_stored} + 1", "store_as=r")]}, {"TC": ["M"]})
+    results = run({"M": [("Evaluate", "${r}", "${never_stored} + 1")]}, {"TC": ["M"]})
 
     assert "not found in elements" in _reasons(results, "TC")[0]
 
@@ -205,8 +199,7 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
 
 def test_a_dry_run_counts_names_that_evaluate_and_read_data_define(run, tmp_path):
     (tmp_path / "people.csv").write_text("name,city\nalice,Pune\n")
-    results = run({"M": [("Evaluate", "1 + 1", "store_as=total"),
-                         ("Read Data", (tmp_path / "people.csv").as_posix(), "select=city", "store_as=city"),
+    results = run({"M": [("Evaluate", "${total}", "1 + 1"), ("Read Data", "${city}", (tmp_path / "people.csv").as_posix(), "select=city"),
                          ("Press Element", "//row[@n='${total}' and @city='${city}']")]}, {"TC": ["M"]}, dry=True)
 
     assert results["TC"].status == "PASS"

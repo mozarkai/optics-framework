@@ -142,7 +142,7 @@ class Session:
         self.config = self.config_handler.config
         self.test_cases = test_cases
         self.modules = modules
-        self.elements = elements if elements is not None else ElementData()
+        self.elements = elements
         self.apis = apis
         self.templates = templates
         self.error_definitions = error_definitions
@@ -208,6 +208,10 @@ class SessionManager(SessionHandler):
                 session.optics.close_element_sources()
             except Exception as e:
                 internal_logger.warning("Failed to close the element sources: %s", e)
+            try:
+                session.event_sdk.send_all_events()
+            except Exception as e:
+                internal_logger.warning("Failed to flush session events: %s", e)
             session.inline_templates.clear()
         _release(session_id, getattr(session, "_session_dir", None))
 
