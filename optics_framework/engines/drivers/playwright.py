@@ -1058,6 +1058,7 @@ class Playwright(DriverInterface):
         return {index: null, href: location.href};
     }"""
     _ENTRY_INDEX_SCRIPT = "() => navigation.currentEntry.index"
+    _CONTEXT_DESTROYED = "Execution context was destroyed"
     _WENT_BACK_SCRIPT = "href => window.__opticsWentBack || location.href !== href"
     WENT_BACK_WAIT_S = 0.5
 
@@ -1085,14 +1086,21 @@ class Playwright(DriverInterface):
 
     async def _moved_back(self, page: Page, before: dict) -> bool:
         """Whether a back that loaded nothing and kept the URL still reached an earlier entry of the page."""
-        if before["index"] is not None:
-            return await page.evaluate(self._ENTRY_INDEX_SCRIPT) < before["index"]
-        deadline = time.monotonic() + self.WENT_BACK_WAIT_S
-        while not await page.evaluate(self._WENT_BACK_SCRIPT, before["href"]):
-            if time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(self.SETTLE_POLL_S)
-        return True
+        try:
+            if before["index"] is not None:
+                return await page.evaluate(self._ENTRY_INDEX_SCRIPT) < before["index"]
+            deadline = time.monotonic() + self.WENT_BACK_WAIT_S
+            while not await page.evaluate(self._WENT_BACK_SCRIPT, before["href"]):
+                if time.monotonic() >= deadline:
+                    return False
+                await asyncio.sleep(self.SETTLE_POLL_S)
+            return True
+        # Playwright destroys the probe's execution context only when a new document replaces the page, so the
+        # page moved. A closed page or browser fails with another message and still raises.
+        except PlaywrightError as e:
+            if self._CONTEXT_DESTROYED not in str(e):
+                raise
+            return True
 
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
