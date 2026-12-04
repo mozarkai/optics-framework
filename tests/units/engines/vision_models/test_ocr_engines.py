@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from optics_framework.common.strategies import TextDetectionStrategy
+from optics_framework.engines.vision_models import ocr_models
 from optics_framework.engines.vision_models.ocr_models import installed_local_engines
 
 SCREEN = [
@@ -57,6 +58,17 @@ def _easyocr_models_downloaded():
     models = (detection_models["craft"], recognition_models["gen2"]["english_g2"])
     paths = [os.path.join(MODULE_PATH, "model", model["filename"]) for model in models]
     return all(os.path.isfile(path) and calculate_md5(path) == model["md5sum"] for path, model in zip(paths, models))
+
+
+def test_incomplete_windows_ocr_install_does_not_replace_working_local_ocr(monkeypatch):
+    available = {"winrt.windows.media.ocr", "rapidocr", "onnxruntime"}
+    monkeypatch.setattr(ocr_models.importlib.util, "find_spec", lambda name: object() if name in available else None)
+    assert ocr_models.installed_local_engines() == ["rapidocr"]
+    assert ocr_models.preferred_local_engine() == "rapidocr"
+
+    available.update({"winrt.windows.globalization", "winrt.windows.graphics.imaging"})
+    assert ocr_models.installed_local_engines() == ["windows_ocr", "rapidocr"]
+    assert ocr_models.preferred_local_engine() == "windows_ocr"
 
 
 @pytest.mark.skipif(sys.platform != "win32" or "windows_ocr" not in installed_local_engines(), reason="needs Windows and the windows-ocr extra")
