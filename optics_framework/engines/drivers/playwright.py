@@ -1098,18 +1098,21 @@ class Playwright(DriverInterface):
     # =====================================================
 
     def swipe(self, x, y, direction, swipe_length, event_name=None):
-        delta = swipe_length if direction == "down" else -swipe_length
-        self.run(self._scroll_by(delta))
+        self.run(self._swipe_async(x, y, direction, swipe_length))
+
+    async def _swipe_async(self, x, y, direction, swipe_length):
+        delta_x, delta_y = self._scroll_delta(direction, swipe_length)
+        await self.page.mouse.move(x, y)
+        await self._scroll_by(delta_y, delta_x)
 
     def swipe_percentage(self, x_per: int, y_per: int, direction: str, swipe_length_percentage: int, event_name=None):
-        self.run(self._swipe_percentage_async(direction, swipe_length_percentage))
+        self.run(self._swipe_percentage_async(x_per, y_per, direction, swipe_length_percentage))
 
-    async def _swipe_percentage_async(self, direction: str, swipe_length_percentage: int):
+    async def _swipe_percentage_async(self, x_per: int, y_per: int, direction: str, swipe_length_percentage: int):
         vp = await self._viewport()
-        delta = int(vp["height"] * swipe_length_percentage / 100)
-        if direction != "down":
-            delta = -delta
-        await self._scroll_by(delta)
+        axis = "width" if self._scroll_delta(direction, 1)[0] else "height"
+        length = int(vp[axis] * swipe_length_percentage / 100)
+        await self._swipe_async(vp["width"] * x_per / 100, vp["height"] * y_per / 100, direction, length)
 
     def swipe_element(self, element: str, direction: str, swipe_length: int, event_name=None):
         """
@@ -1140,30 +1143,41 @@ class Playwright(DriverInterface):
         locator = self._as_locator(element)
         await locator.wait_for(state="visible", timeout=self.element_timeout_s() * 1000)
 
-        # Calculate scroll delta
-        delta = swipe_length if direction == "down" else -swipe_length
+        delta_x, delta_y = self._scroll_delta(direction, swipe_length)
 
         # Scroll nearest scrollable parent
         await locator.evaluate(
-            """(el, delta) => {
+            """(el, [x, y]) => {
+                const horizontal = x !== 0;
                 let node = el;
                 while (node) {
-                    if (node.scrollHeight > node.clientHeight) {
-                        node.scrollBy(0, delta);
-                        return;
+                    const style = getComputedStyle(node);
+                    const overflow = horizontal ? style.overflowX : style.overflowY;
+                    const hasOverflow = horizontal
+                        ? node.scrollWidth > node.clientWidth
+                        : node.scrollHeight > node.clientHeight;
+                    if (hasOverflow && overflow !== 'visible' && overflow !== 'clip') {
+                        const before = horizontal ? node.scrollLeft : node.scrollTop;
+                        // Scroll synchronously so propagated body overflow can fall through.
+                        node.scrollBy({left: x, top: y, behavior: 'instant'});
+                        if ((horizontal ? node.scrollLeft : node.scrollTop) !== before) {
+                            return;
+                        }
                     }
                     node = node.parentElement;
                 }
-                window.scrollBy(0, delta);
+                window.scrollBy(x, y);
             }""",
-            delta
+            [delta_x, delta_y]
         )
 
+    @staticmethod
+    def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
+        """The horizontal and vertical movement of a scroll: down and right are positive, and anything else is up."""
+        return {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(direction, (0, -pixels))
 
     def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
-        delta_x, delta_y = {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(
-            direction, (0, -pixels)
-        )
+        delta_x, delta_y = self._scroll_delta(direction, pixels)
         for _ in range(2):
             self.run(self._scroll_by(delta_y, delta_x))
             self.run(self.page.wait_for_timeout(120))
