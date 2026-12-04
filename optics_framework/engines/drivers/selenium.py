@@ -1,5 +1,7 @@
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
+from selenium.common.exceptions import (
+    InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, StaleElementReferenceException, WebDriverException,
+)
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
@@ -398,7 +400,7 @@ class SeleniumDriver(DriverInterface):
             active_element = self.driver.switch_to.active_element
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            active_element.clear()
+            self._clear(active_element)
             internal_logger.debug(f"Cleared text in active element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear active element: {e}")
@@ -409,12 +411,21 @@ class SeleniumDriver(DriverInterface):
         try:
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            element.clear()
+            self._clear(element)
             internal_logger.debug(f"Cleared text in specified element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
             raise
 
+
+    @staticmethod
+    def _clear(element) -> None:
+        element.clear()
+        # WebDriver blurs what it clears, so typing that follows would reach nothing.
+        try:
+            element.parent.execute_script("arguments[0].focus();", element)
+        except StaleElementReferenceException:
+            internal_logger.debug("The cleared element left the page, so it cannot take the focus back")
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
         self._unsupported("swipe")
