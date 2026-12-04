@@ -113,7 +113,19 @@ API_FILE = """api:
               session_token: $.token
 """
 # A run gives next_api and api their values; projects keep a row with a placeholder for them.
-ELEMENTS = "Element_Name,Element_ID\ngood_id,shop.login\ntypo_id,shop.logn\nnext_api,TBD\napi,TBD\n"
+ELEMENTS = (
+    "Element_Name,Element_ID\n"
+    "good_id,shop.login\n"
+    "typo_id,shop.logn\n"
+    "next_api,TBD\n"
+    "api,TBD\n"
+    "suffix,login\n"
+    "bad_suffix,logn\n"
+    "indirect_good,shop.${suffix}\n"
+    "indirect_typo,shop.${bad_suffix}\n"
+    "indirect_dynamic,shop.${dyn_suffix}\n"
+    "dyn_suffix,TBD\n"
+)
 
 
 def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str = API_FILE):
@@ -129,6 +141,12 @@ def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str =
 @pytest.mark.parametrize("steps", [
     pytest.param(("Press Seven,Invoke API,shop.login",), id="known"),
     pytest.param(("Press Seven,Invoke API,${good_id}",), id="variable"),
+    pytest.param(("Press Seven,Invoke API,${indirect_good}",), id="variable_holding_inline_variable"),
+    pytest.param(("Press Seven,Invoke API,api_identifier=${indirect_good}",), id="named_variable_holding_inline_variable"),
+    pytest.param(
+        ("Pick,Evaluate,${dyn_suffix},'login'", "Press Seven,Execute Module,Pick", "Press Seven,Invoke API,${indirect_dynamic}"),
+        id="variable_holding_inline_variable_defined_in_nested_module",
+    ),
     pytest.param(("Press Seven,Evaluate,${name},'login'", "Press Seven,Invoke API,shop.${name}"), id="built_from_a_name_defined_during_the_run"),
     pytest.param(("Press Seven,Invoke API,shop.discover", "Press Seven,Enter Text Direct,${session_token}"), id="an_extract_needs_no_elements_row"),
     pytest.param(
@@ -169,6 +187,7 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
 @pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
     pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
     pytest.param(("Press Seven,Invoke API,${typo_id}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_naming_unknown_api"),
+    pytest.param(("Press Seven,Invoke API,${indirect_typo}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_holding_inline_typo"),
     pytest.param(
         ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
         id="stored_into_the_variable_it_reads",

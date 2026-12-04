@@ -290,6 +290,24 @@ def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]
     return [*defined_variables(method, params), *unknown]
 
 
+def _bound_param(signature: inspect.Signature, param: str, positional: List[Any], keywords: Dict[str, Any]) -> Any:
+    try:
+        return signature.bind(*positional, **keywords).arguments.get(param)
+    except TypeError:
+        # Params the keyword cannot take fail the step's own check, after it defines its names.
+        return None
+
+
+def _referenced_names(*values: Any) -> set[str]:
+    return {
+        ref.name.strip()
+        for text in values
+        if isinstance(text, str)
+        for ref in utils.var_refs(text)
+        if not ref.escaped
+    }
+
+
 def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
     """The value of the param a keyword checks in a dry run, read before the step defines its own names.
 
@@ -302,19 +320,16 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
     if signature is None:
         return None
     written, _ = utils.split_store_as(params)
-    try:
-        positional, keywords = split_params_by_signature(method, written)
-        raw = signature.bind(*positional, **keywords).arguments.get(param)
-        positional, keywords = step_arguments(method, written, elements)
-        value = signature.bind(*positional, **keywords).arguments.get(param)
-    except TypeError:
-        # Params the keyword cannot take fail the step's own check, after it defines its names.
+    raw = _bound_param(signature, param, *split_params_by_signature(method, written))
+    if raw is None:
         return None
+    expanded = [candidates[0] for candidates in step_candidates(method, written, elements)]
+    candidate = _bound_param(signature, param, *split_params_by_signature(method, expanded))
     others = project_names - Counter(names_a_step_may_define(method, params))
-    named = {ref.name.strip() for ref in utils.var_refs(raw) if not ref.escaped} if isinstance(raw, str) else set()
-    if not isinstance(value, str) or named & others.keys() or holds_dry_run_placeholder(value, elements):
+    if _referenced_names(raw, candidate) & others.keys():
         return None
-    return value
+    value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
+    return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
 
 
 def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
