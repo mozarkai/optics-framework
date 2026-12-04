@@ -27,6 +27,8 @@ class _Token(NamedTuple):
     bottom: float
     detection: int
     order: int
+    # (offset, slope): a tilted box's midline runs offset + slope * x below the box's middle, so a tap follows it.
+    tilt: tuple[float, float] = (0.0, 0.0)
 
 
 def _normalized(text: str) -> str:
@@ -121,6 +123,14 @@ def _spans(text: str) -> Iterable[tuple[int, int]]:
         yield start, end
 
 
+def _tilt(bbox: Sequence[Sequence[float]], top: float, bottom: float) -> tuple[float, float]:
+    """The box's midline, from the middle of its left edge to the middle of its right edge, as ``_Token.tilt``."""
+    by_x = sorted(bbox, key=itemgetter(0))
+    (left_x, left_y), (right_x, right_y) = [[sum(c) / len(edge) for c in zip(*edge)] for edge in (by_x[:2], by_x[-2:])]
+    slope = (right_y - left_y) / (right_x - left_x) if right_x > left_x else 0.0
+    return left_y - (top + bottom) / 2 - slope * left_x, slope
+
+
 def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
     """Split one detection into tokens in reading order, sharing its box out by where each character is drawn."""
     text = _normalized(text)
@@ -130,10 +140,11 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
     step = (right - left) / len(text)
     slots = _slots(text)
+    tilt = _tilt(bbox, top, bottom)
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
+        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order, tilt))
     return tokens
 
 
@@ -249,7 +260,8 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             # A wrapped match's middle falls between its lines, so the tap goes to the middle of its first line.
             line = [w for w in words if _same_row(w, words[0])]
             x = (min(w.left for w in line) + max(w.right for w in line)) / 2
-            y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
+            offset, slope = line[0].tilt
+            y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2 + offset + slope * x
             yield whole, words[0], TextMatch((round(x), round(y)), box)
         at = joined.find(wanted, at + 1)
 
