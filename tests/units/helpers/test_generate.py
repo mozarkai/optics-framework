@@ -123,11 +123,13 @@ class TestGenerateTestFile:
          "modules.yaml": YAML_MODULES.replace("Modules:", "modules:"),
          "elements.yaml": YAML_ELEMENTS.replace("Elements:", "elements:")},
         {"project.yaml": YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS},
+        {"config.yaml": CONFIG_YAML + YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS},
         {"test_cases.yaml": YAML_TEST_CASES + "  - a note, not a test case\n", "modules.yaml": YAML_MODULES,
          "elements.yaml": YAML_ELEMENTS},
-    ], ids=["as_documented", "lowercase_keys", "one_file_with_every_section", "a_stray_item_in_the_test_cases_list"])
+    ], ids=["as_documented", "lowercase_keys", "one_file_with_every_section", "sections_in_config_yaml",
+            "a_stray_item_in_the_test_cases_list"])
     def test_pipeline_from_yaml(self, tmp_path, framework, files):
-        for name, content in {**files, "config.yaml": CONFIG_YAML}.items():
+        for name, content in {"config.yaml": CONFIG_YAML, **files}.items():
             _write(tmp_path, name, content)
         generate_test_file(str(tmp_path), framework=framework)
         code = _generated_output(tmp_path, framework)
