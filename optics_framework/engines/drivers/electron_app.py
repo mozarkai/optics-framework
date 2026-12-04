@@ -133,7 +133,7 @@ class ElectronApp:
             )
         try:
             from websockets.asyncio.client import connect
-            from websockets.exceptions import ConnectionClosed
+            from websockets.exceptions import ConnectionClosed, InvalidMessage
         except ImportError as e:
             raise OpticsError(Code.E0501, "Execute Main Script needs websockets", hint="Install optics-framework[playwright] again.") from e
         try:
@@ -146,7 +146,7 @@ class ElectronApp:
                 result = await _call(inspector, "Runtime.evaluate", {
                     "expression": expression, "includeCommandLineAPI": True, "awaitPromise": True, "returnByValue": True,
                 })
-        except (OSError, ConnectionClosed) as e:
+        except (OSError, ConnectionClosed, InvalidMessage) as e:
             # An app that exits as the connection opens, or while the script runs, still needs a moment to report it.
             if self._process is not None:
                 with contextlib.suppress(subprocess.TimeoutExpired):
