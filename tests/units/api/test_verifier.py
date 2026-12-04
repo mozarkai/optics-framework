@@ -381,8 +381,9 @@ class TestValidateScreen:
     @pytest.mark.parametrize("state", ["visible", "invisible"])
     def test_a_locator_no_source_can_check_stops_a_visibility_check(self, verifier, monkeypatch, state):
         monkeypatch.setattr(PhoneSource, "can_locate", lambda _self, _element: False)
+        check = verifier(Node("css=#submit", SUBMIT))
         with pytest.raises(NoLocatorSource):
-            verifier(Node("css=#submit", SUBMIT)).is_element("css=#submit", state, 0)
+            check.is_element("css=#submit", state, 0)
 
     @pytest.mark.parametrize(("nodes", "state", "code"), [
         pytest.param([], "invisible", None, id="an absent element is invisible"),
