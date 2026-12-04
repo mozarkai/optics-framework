@@ -4,7 +4,7 @@ import sys
 # Engines that read a frame on this machine, fastest first, with the modules each one imports.
 LOCAL_ENGINES = (
     ("apple_vision", ("Vision",)),
-    ("windows_ocr", ("winrt.windows.media.ocr",)),
+    ("windows_ocr", ("winrt.windows.media.ocr", "winrt.windows.globalization", "winrt.windows.graphics.imaging")),
     ("rapidocr", ("rapidocr", "onnxruntime")),
     ("easyocr", ("easyocr",)),
     ("pytesseract", ("pytesseract",)),
