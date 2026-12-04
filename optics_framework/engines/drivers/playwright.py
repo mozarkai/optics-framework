@@ -138,6 +138,9 @@ class Playwright(DriverInterface):
         "protocol", "settle_timeout_ms", "storage_state", "user_data_dir", "viewport",
     })
 
+    # Playwright's device profiles by name, read from its driver the first time one is needed before a launch.
+    _DEVICES: dict | None = None
+
     _KEY_ALIASES = {
         "esc": "escape", "return": "enter", "del": "delete", "spacebar": "space",
         "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
@@ -1033,9 +1036,32 @@ class Playwright(DriverInterface):
 
     def supports(self, capability: str) -> bool:
         """A touch profile refuses a long press and a drag, so an agent is not offered them there."""
-        if self._touch and capability in ("long_press", "drag"):
+        if capability in ("long_press", "drag") and self._has_touch():
             return False
         return super().supports(capability)
+
+    def _has_touch(self) -> bool:
+        """Whether the page takes touches: the open context's answer, else that of the ``device`` profile it
+        will open with, so a caller that asks before ``launch_app``, as an MCP session does when it lists its
+        keywords, gets the same answer."""
+        if self._context is not None:
+            return self._touch
+        device = self._setting("device", None)
+        return bool(device) and bool(self._devices().get(device, {}).get("has_touch"))
+
+    def _devices(self) -> dict:
+        """Playwright's device profiles, which only its driver holds, read once per process."""
+        if Playwright._DEVICES is None:
+            Playwright._DEVICES = self.run(self._read_devices(), timeout_s=self._launch_budget_s())
+        return Playwright._DEVICES
+
+    @staticmethod
+    async def _read_devices() -> dict:
+        pw = await async_playwright().start()
+        try:
+            return dict(pw.devices)
+        finally:
+            await pw.stop()
 
     def _refuse_touch(self, gesture: str) -> None:
         """A phone profile's page reads touches, and Playwright's touch screen only taps."""

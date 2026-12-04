@@ -129,6 +129,7 @@ def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config
 
 @pytest.mark.parametrize(("capabilities", "offered"), [
     pytest.param({}, True, id="a desktop browser"),
+    pytest.param({"device": "Desktop Chrome"}, True, id="a desktop profile"),
     pytest.param({"device": "Pixel 7"}, False, id="a phone profile, whose touch screen only taps"),
 ])
 def test_playwright_offers_long_press_and_drag_only_with_a_mouse(capabilities, offered):
@@ -136,9 +137,15 @@ def test_playwright_offers_long_press_and_drag_only_with_a_mouse(capabilities, o
     from optics_framework.engines.drivers.playwright import Playwright
 
     driver = Playwright({"capabilities": {"headless": True, **capabilities}})
+
+    def offers():
+        return [driver.supports(name) for name in ("long_press", "drag", "press_element")]
+
+    # An MCP session lists the keywords it offers before it launches the browser.
+    assert offers() == [offered, offered, True]
     try:
         driver.launch_app(GESTURES_URL)
-        assert [driver.supports(name) for name in ("long_press", "drag", "press_element")] == [offered, offered, True]
+        assert offers() == [offered, offered, True]
     finally:
         driver.terminate()
 
