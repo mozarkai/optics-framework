@@ -1,9 +1,12 @@
 from contextlib import suppress
+import json
+import re
 
 from selenium import webdriver
 from selenium.common.exceptions import InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
+from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
@@ -12,12 +15,41 @@ from typing import Any, Dict, Optional
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
+
+_BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
+_BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
+# chromedriver puts "<url> <line>:<column> " before a console message, then writes each argument as JSON, or as its
+# description when it has no JSON value, joined by spaces. Only a message that is one whole string is unquoted: the
+# arguments of another cannot be told apart, so it is kept as sent, and Get Logs masks a secret in it as JSON writes it.
+_BROWSER_PREFIX = re.compile(r"^\S+ \d+:\d+ ")
+
+
+def _console_text(message: str) -> str:
+    try:
+        unquoted = json.loads(message)
+    except ValueError:
+        return message
+    return unquoted if isinstance(unquoted, str) else message
+
+
+def _browser_record(entry: dict[str, Any]) -> LogRecord:
+    message = _BROWSER_PREFIX.sub("", str(entry.get("message", "")), count=1)
+    source = str(entry.get("source") or "browser")
+    if source == "console-api":
+        # An uncaught error's text is as the page wrote it, quotes and all.
+        message = _console_text(message)
+    at = entry.get("timestamp")
+    return log_record(
+        _BROWSER_SOURCES.get(source, source), _BROWSER_LEVELS.get(str(entry.get("level")), "debug"), message,
+        at / 1000 if isinstance(at, (int, float)) else None,
+    )
 
 
 class SeleniumDriver(DriverInterface):
@@ -52,6 +84,7 @@ class SeleniumDriver(DriverInterface):
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
         self.initialized = True
+        self._logs = SessionLog()
 
     def start_session(
         self,
@@ -65,6 +98,8 @@ class SeleniumDriver(DriverInterface):
         """
         if self.driver is not None:
             return self.driver
+        # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
+        self._logs = SessionLog()
 
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
@@ -127,6 +162,22 @@ class SeleniumDriver(DriverInterface):
                 value = list(dict.fromkeys([*options.experimental_options.get(name, []), *value]))
             if name != "args":
                 options.add_experimental_option(name, value)
+
+    def supports(self, capability: str) -> bool:
+        if capability == "read_logs":
+            # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
+            capabilities = self.capabilities if self.driver is None else self.driver.capabilities
+            return str(capabilities.get("browserName", "")).lower() == "chrome"
+        return super().supports(capability)
+
+    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        driver = self.require_webdriver()
+        try:
+            self._logs.drain(lambda: [_browser_record(e) for e in driver.execute(Command.GET_LOG, {"type": "browser"})["value"]])
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0105, "Browser logs need Chrome through chromedriver; this WebDriver server has no log endpoint", cause=e) from e
+        return self._logs.read(since_last_call)
 
     def require_webdriver(self) -> webdriver.Remote:
         if self.driver is None:
