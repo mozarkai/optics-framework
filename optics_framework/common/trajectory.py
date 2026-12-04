@@ -85,10 +85,11 @@ class HealTurn:
 
 @dataclass
 class Builder:
-    """The steps of one trajectory and the heals embedded under them; ids are given in order."""
+    """The steps of one trajectory, the heals embedded under them and the secret values its steps typed."""
 
     steps: list[dict[str, Any]] = field(default_factory=list)
     subagents: list[dict[str, Any]] = field(default_factory=list)
+    typed_secrets: set[str] = field(default_factory=set)
 
     def _add(self, step: dict[str, Any]) -> None:
         self.steps.append({"step_id": len(self.steps) + 1, **step})
@@ -133,7 +134,7 @@ class Builder:
     def document(
         self, session_id: str, surface: str, *, model_name: str | None = None, secrets: Collection[str] = (),
     ) -> dict[str, Any]:
-        """The ATIF document, every text in it masked with the log masking and ``secrets``."""
+        """The ATIF document, every text masked with the log masking, ``secrets`` and the values its steps typed as secret."""
         agent: dict[str, Any] = {"name": AGENT_NAME, "version": VERSION, "extra": {"surface": surface}}
         if model_name:
             agent["model_name"] = model_name
@@ -147,7 +148,7 @@ class Builder:
         }
         if self.subagents:
             document["subagent_trajectories"] = self.subagents
-        return masked(document, secrets)
+        return masked(document, {*secrets, *self.typed_secrets})
 
 
 def masked(value: Any, secrets: Collection[str] = ()) -> Any:
@@ -208,7 +209,13 @@ def step_outcome(step: Step) -> str:
 
 
 def add_step(builder: Builder, step: Step, reasoning: str = "") -> None:
-    """One ``AgentSession`` step, with the heals that ran inside it."""
+    """One ``AgentSession`` step, with the heals that ran inside it.
+
+    A value it typed into a secret field is masked everywhere in the document, the person's instruction included,
+    whether the step passed or failed and however short the value is.
+    """
+    if step.secret and step.typed:
+        builder.typed_secrets.add(step.typed)
     builder.agent(describe(step), step_calls(step), step_outcome(step), step.at, reasoning=reasoning, heals=step.heals)
 
 

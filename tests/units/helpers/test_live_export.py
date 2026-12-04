@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -9,7 +10,7 @@ from optics_framework.common import trajectory
 from optics_framework.common.agent_core import Action, Call, Focus, Prepared, Step
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
-from optics_framework.common.nl_agent import AgentResult, AgentStep
+from optics_framework.common.nl_agent import AgentResult, AgentStep, NaturalLanguageAgent
 from optics_framework.common.screen_snapshot import Verdict
 from optics_framework.helper import live
 from optics_framework.helper.live import LiveController
@@ -152,11 +153,16 @@ def test_an_instruction_that_fails_keeps_what_its_agent_ran_and_why(tmp_path, mo
     ran = Step(action, True, Verdict("pass", (), (), None, False),
                prepared=Prepared(action, (Call("press_element", {"element": "//button[@name='Add']"}),)))
 
+    sign_in = Action("type", target="e4", text="zq9")
+    typed = Step(sign_in, False, Verdict("fail", (), (), None, False), typed="zq9", secret=True,
+                 prepared=Prepared(sign_in, (Call("enter_text", {"element": "//input[@type='password']", "text": "zq9"}),)))
+
     def run(instruction, on_step, should_abort):
         chosen = AgentStep("the add button opens the form", "keyword")
         on_step(chosen)
         chosen.ran = ran
         on_step(chosen)
+        on_step(AgentStep("the code goes in the password field", "keyword", ran=typed))
         raise OpticsError(Code.E0401, message="the model reply was cut off")
     agent = MagicMock()
     agent.run.side_effect = run
@@ -172,10 +178,12 @@ def test_an_instruction_that_fails_keeps_what_its_agent_ran_and_why(tmp_path, mo
     monkeypatch.setattr(ctrl, "_get_nl_agent", next_agent)
 
     ctrl.run_natural_language("open settings", on_step=lambda _step: None)
-    ctrl.run_natural_language("add an event", on_step=lambda _step: None)
-    asked, no_agent, asked_again, tapped, broke = _exported(ctrl)["steps"]
+    ctrl.run_natural_language("sign in with code zq9", on_step=lambda _step: None)
+    document = _exported(ctrl)
+    asked, no_agent, asked_again, tapped, _, broke = document["steps"]
 
-    assert (asked["message"], asked_again["message"]) == ("open settings", "add an event")
+    assert (asked["message"], asked_again["message"]) == ("open settings", "sign in with code ****")
+    assert "zq9" not in json.dumps(document)
     assert "no LLM is configured" in no_agent["message"]
     assert tapped["reasoning_content"] == "the add button opens the form"
     assert "the model reply was cut off" in broke["message"]
@@ -187,3 +195,26 @@ def test_nothing_to_export_says_what_to_do_first(tmp_path):
 
     with pytest.raises(OpticsError, match="run a keyword or an instruction first"):
         ctrl.export()
+
+
+def test_an_instruction_whose_keyword_loses_the_session_exports_that_keyword(tmp_path, monkeypatch):
+    def reply(prompt, schema, **_kwargs):
+        add = re.search(r'(e\d+) button "Add"', prompt).group(1)
+        return {"last_step": "none", "thought": "the add button opens the form", "action": "tap", "target": add}
+
+    def lose(keyword, params):
+        raise OpticsError(Code.E0106, message="The browser closed")
+    agent = NaturalLanguageAgent(SimpleNamespace(generate_json=reply), lambda: b"", lambda _png: [dict(ADD)], lose,
+                                 {"press_element": lambda element: None})
+    ctrl = _controller(tmp_path, {})
+    ctrl._action_keyword = MagicMock()
+    monkeypatch.setattr(ctrl, "_get_nl_agent", lambda: agent)
+
+    ctrl.run_natural_language("add an event", on_step=lambda _step: None)
+    asked, tapped, ended = _exported(ctrl)["steps"]
+    result = tapped["observation"]["results"][0]["content"]
+
+    assert [call["function_name"] for call in tapped["tool_calls"]] == ["press_element"]
+    assert result.startswith("FAIL")
+    assert "E0106" in result
+    assert "Driver session lost" in ended["message"]
