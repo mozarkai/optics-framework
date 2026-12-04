@@ -227,6 +227,17 @@ class TestCheckedInDryRun:
         method = type("Keyword", (), {"keyword": keyword})().keyword
         assert names_a_step_may_define(method, []) == ["first_output", "second_output"]
 
+    def test_keyword_without_a_check_keeps_the_none_fast_path(self):
+        from collections import Counter
+        from optics_framework.common.runner.step_params import dry_run_value
+        from optics_framework.common.models import ElementData
+
+        def keyword(self, value):
+            pass
+
+        method = type("Keyword", (), {"keyword": keyword})().keyword
+        assert dry_run_value(method, ["value"], ElementData(), Counter()) is None
+
     def test_optional_checked_parameter_uses_its_default(self):
         from collections import Counter
         from optics_framework.common.runner.step_params import checked_in_dry_run, dry_run_value
