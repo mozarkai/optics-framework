@@ -1048,8 +1048,10 @@ class LiveController:
             target = path
             while not os.path.exists(target):
                 target = os.path.dirname(target)
-            usable = os.path.isfile(target) if target == path else os.path.isdir(target)
-            if not usable or not os.access(target, os.W_OK):
+            is_file = target == path
+            usable = os.path.isfile(target) if is_file else os.path.isdir(target)
+            # Making a file in a folder needs search permission on it as well as write.
+            if not usable or not os.access(target, os.W_OK if is_file else os.W_OK | os.X_OK):
                 raise OpticsError(Code.E0501, message=f"/save cannot write {path}, so it saved nothing")
 
     def _append_test_case_csv(self, path: str, header: List[str], test_case: str, module_name: str) -> None:
