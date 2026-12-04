@@ -22,11 +22,13 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.drivers.electron_app import ElectronApp
+from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
 
 
 _FIELD_SELECTOR = (
@@ -1269,3 +1271,15 @@ class Playwright(DriverInterface):
                 if "SyntaxError" not in str(e) or "return" not in str(e).lower():
                     raise
         return await self.page.evaluate(_FUNCTION_BODY_JS.format(script), list(args))
+
+    def popup_screen(self, source: str | None) -> PopupScreen:
+        if not source or self.page is None:
+            return BlankScreen()
+        try:
+            dom = self.run(self.page.evaluate(READ_POPUP_DOM, PlaywrightPopupScreen.visibility_marker))
+        except (OpticsError, PlaywrightError, TimeoutError) as error:
+            if self.is_dead_session_error(error):
+                raise
+            internal_logger.debug("Popup guard: Playwright page could not be read: %s", error)
+            return BlankScreen()
+        return PlaywrightPopupScreen(source, *dom) if dom is not None else BlankScreen()
