@@ -88,6 +88,25 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        "Enter Text,Email,ava@example.com",
+        "Assert Text,css=#email,ava@example.com,2",
+        "Clear Element Text,Email",
+        "Enter Number,Email,42",
+        "Assert Text,css=#email,42,2",
+        f"Launch Other App,{(FIXTURE / 'fields.html').as_uri()}",
+        "Enter Text,Mobile Number,9876543210",
+        "Enter Text,text=First Name,John",
+        "Enter Text,Last Name,Doe",
+        "Assert Presence,text=9876543210/John/Doe,2",
+        f"Launch Other App,{(FIXTURE / 'labels.html').as_uri()}",
+        "Enter Text,Account,12345",
+        "Assert Text,css=#account-number,12345,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_press_waits_for_content_rendered_after_a_click(tmp_path, server_url):
     project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap"])
     assert run_project(project, use_printer=False) is True
