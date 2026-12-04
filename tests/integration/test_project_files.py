@@ -30,9 +30,10 @@ def project(tmp_path):
     return tmp_path
 
 
-def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_run):
+@pytest.mark.parametrize("command", ["dry_run", "live"])
+def test_an_elements_file_without_a_locator_column_stops_the_run(project, cli, command):
     (project / "elements.csv").write_text("Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n")
-    result = dry_run(project)
+    result = cli(command, str(project))
     assert result.returncode != 0
     assert "elements.csv" in result.stderr
     assert "Element_ID" in result.stderr

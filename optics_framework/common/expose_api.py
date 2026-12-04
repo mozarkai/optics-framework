@@ -32,7 +32,13 @@ from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import Config, DependencyConfig, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
-from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
+from optics_framework.common.runner.data_reader import (
+    NO_ELEMENT_ID_COLUMN,
+    csv_rows,
+    elements_from_rows,
+    is_elements_header,
+    modules_from_rows,
+)
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, redact_url
@@ -1155,6 +1161,8 @@ def _request_rows(text: str, field: str) -> list:
     headers = {h.strip().lower() for h in next(csv.reader(io.StringIO(text)), [])}
     if text.strip() and not headers.issuperset(required):
         raise OpticsError(Code.E0501, message=f"{field} needs the columns {', '.join(required)}")
+    if field == "elements_csv" and text.strip() and not is_elements_header(headers):
+        raise OpticsError(Code.E0503, message=NO_ELEMENT_ID_COLUMN, hint="Send elements_csv with the header Element_Name,Element_ID.")
     rows = csv_rows(io.StringIO(text))
     for n, row in enumerate(rows, 1):
         filled = any(str(value).strip() for key, value in row.items() if key is not None)
@@ -1176,7 +1184,7 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
 @app.put(
     "/v1/sessions/{session_id}/modules",
     responses={
-        400: {"description": "Modules or elements that cannot be read (E0501)"},
+        400: {"description": "Modules or elements that cannot be read (E0501, E0503)"},
         404: {"description": SESSION_NOT_FOUND},
     },
 )

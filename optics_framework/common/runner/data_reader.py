@@ -31,6 +31,12 @@ def is_element_id_column(header: str) -> bool:
     return re.sub(r"\s+", "", header).lower().startswith("element_id")
 
 
+NO_ELEMENT_ID_COLUMN = (
+    "The elements file has Element_Name but no Element_ID column, so no element has a locator. "
+    "Use the header Element_Name,Element_ID; more locators go in Element_ID_2, Element_ID_3, ..."
+)
+
+
 def is_elements_header(headers: Set[str]) -> bool:
     """Whether CSV headers are those of an elements file: Element_Name and at least one Element_ID* column."""
     return "element_name" in {h.strip().lower() for h in headers} and any(map(is_element_id_column, headers))
@@ -322,10 +328,15 @@ def _overflow_names(header: list[str], count: int) -> list[str]:
     return names
 
 
+def csv_header(cells: list[str]) -> list[str]:
+    """The keys :func:`csv_rows` gives the cells of a CSV header row."""
+    return [h.strip().lower() for h in cells]
+
+
 def csv_rows(lines: Iterable[str]) -> list:
     """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column."""
     reader = csv.reader(lines)
-    header = [h.strip().lower() for h in next(reader, [])]
+    header = csv_header(next(reader, []))
     rows = []
     for cells in reader:
         if not cells:
