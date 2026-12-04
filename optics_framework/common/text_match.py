@@ -29,8 +29,9 @@ class _Token(NamedTuple):
     order: int
 
 
-# NFKC keeps typographic quotes, so a locator typed as ``Don't`` would never find ``Don’t`` on the screen.
-_PLAIN_QUOTES = str.maketrans("‘’‚‛“”„‟", "''''\"\"\"\"")
+# NFKC keeps typographic quotes and dashes, so a locator typed as ``Don't`` or ``Mon - Fri`` would never
+# find ``Don’t`` or ``Mon – Fri`` on the screen, and OCR engines read these characters as drawn.
+_PLAIN_PUNCTUATION = str.maketrans("‘’‚‛“”„‟‐‑‒–—―−", "''''\"\"\"\"-------")
 # Words split before the fold, so an opening quote never joins two words as an apostrophe would: ``sagte‚Hallo‘``.
 _APOSTROPHES = "'’"
 
@@ -40,7 +41,7 @@ def _unfolded(text: str) -> str:
 
 
 def _normalized(text: str) -> str:
-    return _unfolded(text).translate(_PLAIN_QUOTES)
+    return _unfolded(text).translate(_PLAIN_PUNCTUATION)
 
 
 def _in_word(char: str) -> bool:
@@ -143,7 +144,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].translate(_PLAIN_QUOTES).casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
+        tokens.append(_Token(text[start:end].translate(_PLAIN_PUNCTUATION).casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
     return tokens
 
 
