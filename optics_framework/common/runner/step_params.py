@@ -266,6 +266,7 @@ def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str
         return func
     return decorator
 
+
 def dry_run_placeholder(name: str) -> str:
     """What a dry run stores for a name only the run gives a value."""
     return f"<{name}>"
