@@ -87,6 +87,11 @@ TEXT_ENGINES = EngineCategory(
             name="Apple Vision", extra="apple-vision", packages=["pyobjc-framework-vision"], aliases=["apple_vision"],
             platforms=["darwin"],
         ),
+        "Windows OCR": EngineBackend(
+            name="Windows OCR", extra="windows-ocr",
+            packages=["winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization"],
+            aliases=["windows_ocr"], platforms=["win32"],
+        ),
         "RapidOCR": EngineBackend(name="RapidOCR", extra="rapidocr", packages=["rapidocr", "onnxruntime"]),
         "EasyOCR": EngineBackend(name="EasyOCR", extra="easyocr", packages=["easyocr"]),
         "Pytesseract": EngineBackend(name="Pytesseract", extra="pytesseract", packages=["pytesseract", "pillow"]),
