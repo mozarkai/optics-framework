@@ -26,7 +26,6 @@ from optics_framework.common.config_handler import (
     ConfigHandler,
     DependencyConfig,
     config_from,
-    is_devices_block,
     load_project_yaml,
     parse_yaml,
     resolve_config_file,
@@ -34,7 +33,12 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import Session, SessionManager
-from optics_framework.api.keywords import Keywords, build_keywords
+from optics_framework.api.keywords import (
+    Keywords,
+    build_keywords,
+    missing_capability,
+    missing_capability_error,
+)
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -251,17 +255,28 @@ class Optics:
         Parse a JSON or YAML configuration string.
         """
         config_string = config_string.strip()
+        if not config_string or all(
+            not line.strip() or line.lstrip().startswith("#")
+            for line in config_string.splitlines()
+        ):
+            return {}
         try:
             if config_string.startswith(("{", "[")):
-                return json.loads(config_string)
+                parsed = json.loads(config_string)
             else:
-                return parse_yaml(config_string, "the config string")
+                parsed = parse_yaml(config_string, "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
             raise OpticsError(
                 Code.E0503,
                 message=f"Invalid configuration format: {e}",
                 details={"exception": str(e)},
             )
+        if not isinstance(parsed, dict):
+            raise OpticsError(
+                Code.E0503,
+                message="Config must be a mapping (JSON object or YAML mapping)",
+            )
+        return parsed
 
     def _create_dependency_config(
         self, config_dict: Dict[str, Any]
@@ -346,6 +361,9 @@ class Optics:
                     message="Config must be a string (JSON/YAML) or dictionary",
                 )
             self._validate_required_keys(parsed_config)
+            if "element_sources" in parsed_config:
+                parsed_config = dict(parsed_config)
+                parsed_config.setdefault("elements_sources", parsed_config.pop("element_sources"))
             return {"execution_output_path": execution_output_path_param, **parsed_config}
         if driver_sources is not None and elements_sources is not None:
             internal_logger.warning(
@@ -447,27 +465,25 @@ class Optics:
             ) from e
 
     def _validate_required_keys(self, config: Dict[str, Any]) -> None:
-        """
-        Validate required configuration keys.
-
-        Args:
-            config: Configuration dictionary to validate.
-
-        Raises:
-            ValueError: If required keys are missing or invalid.
-        """
-        required_keys = ["driver_sources", "elements_sources"]
-        # Each device of a devices block has its own sources.
-        devices = is_devices_block(config.get("devices"))
-
-        for key in required_keys:
-            if key not in config:
-                if devices:
-                    continue
-                raise ValueError(f"Missing required configuration key: {key}")
-
-            if not isinstance(config[key], list):
+        """Validate source configuration keys when present in ``config``."""
+        for key in (
+            "driver_sources",
+            "elements_sources",
+            "element_sources",
+            "text_detection",
+            "image_detection",
+            "llm_models",
+        ):
+            if key in config and not isinstance(config[key], list):
                 raise ValueError(f"Configuration key '{key}' must be a list")
+
+    def _raise_missing_driver(self, keyword_name: str) -> NoReturn:
+        """Raise E0104 when setup() ran without a driver, or INVALID_SETUP before setup()."""
+        if self.session_id and self.session_id in self.session_manager.sessions:
+            session = self.session_manager.sessions[self.session_id]
+            cap = missing_capability(keyword_name, session) or "driver"
+            raise missing_capability_error(keyword_name, cap)
+        raise ValueError(INVALID_SETUP)
 
     @keyword("Add Element")
     def add_element(self, name: str, value: Any) -> None:
@@ -677,7 +693,7 @@ class Optics:
     ) -> Optional[str]:
         """Launch the application."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("launch_app")
         return self.app_management.launch_app(
             app_identifier=cast(Optional[str], app_identifier),
             app_activity=cast(Optional[str], app_activity),
@@ -689,7 +705,7 @@ class Optics:
     def launch_other_app(self, bundleid: fallback_str, event_name: Optional[fallback_str] = None) -> None:
         """Launch another application."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("launch_other_app")
         self.app_management.launch_other_app(app_name=cast(str, bundleid), event_name=cast(Optional[str], event_name))
 
     @keyword("Start Appium Session")
@@ -697,7 +713,7 @@ class Optics:
     def start_appium_session(self, event_name: Optional[fallback_str] = None) -> None:
         """Start an Appium session."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("start_appium_session")
         self.app_management.start_appium_session(
             event_name=cast(Optional[str], event_name)
         )
@@ -707,14 +723,14 @@ class Optics:
     def get_driver_session_id(self) -> Optional[str]:
         """Get the current Appium session ID for the active driver."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_driver_session_id")
         return self.app_management.get_driver_session_id()
 
     @keyword("Close and Terminate App")
     def close_and_terminate_app(self) -> None:
         """Close and terminate an application."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("close_and_terminate_app")
         self.app_management.close_and_terminate_app()
 
     @keyword("Force Terminate App")
@@ -729,7 +745,7 @@ class Optics:
         :param event_name: The event triggering the forced termination, if any.
         """
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("force_terminate_app")
         self.app_management.force_terminate_app(
             app_name=cast(str, app_name), event_name=cast(Optional[str], event_name)
         )
@@ -739,14 +755,14 @@ class Optics:
     def get_app_version(self, app_package: Optional[fallback_str] = None) -> Optional[str]:
         """Get the application version."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_app_version")
         return self.app_management.get_app_version(app_package=cast(Optional[str], app_package))
 
     @keyword("Get Window Titles")
     def get_window_titles(self) -> list[str]:
         """Get the titles of the app's windows, or the browser's tabs, the one in use first."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_window_titles")
         return self.app_management.get_window_titles()
 
     @keyword("Get Logs")
@@ -755,7 +771,7 @@ class Optics:
     ) -> list[dict[str, str]]:
         """Get the app's or browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_logs")
         return self.app_management.get_logs(level=level, since_last_call=since_last_call, contains=contains, max_lines=max_lines)
 
     @keyword("Switch Window")
@@ -765,7 +781,7 @@ class Optics:
     ) -> None:
         """Act on another window or tab, waiting up to ``timeout`` seconds for it to open."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("switch_window")
         self.app_management.switch_window(
             title=cast(str, title), timeout=cast(str, timeout), event_name=cast(Optional[str], event_name)
         )
@@ -775,7 +791,7 @@ class Optics:
     def close_window(self, title: Optional[fallback_str] = None, event_name: Optional[fallback_str] = None) -> None:
         """Close a window or tab, or the one in use without ``title``."""
         if not self.app_management:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("close_window")
         self.app_management.close_window(title=cast(Optional[str], title), event_name=cast(Optional[str], event_name))
 
     ### ActionKeyword Methods ###
@@ -800,7 +816,7 @@ class Optics:
         All parameters: str or List[str].
         """
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("press_element")
 
         def _parse_aoi_value(val: Optional[str], default: str) -> str:
             if val is not None and str(val).strip() not in ('', 'None', 'none'):
@@ -840,7 +856,7 @@ class Optics:
     ) -> None:
         """Press an element and hold it for ``duration`` seconds."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("long_press_element")
         self.action_keyword.long_press_element(
             element=cast(str, element),
             duration=cast(str, duration),
@@ -863,7 +879,7 @@ class Optics:
     ) -> None:
         """Press at percentage coordinates."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("press_by_percentage")
         self.action_keyword.press_by_percentage(
             percent_x=cast(str, percent_x),
             percent_y=cast(str, percent_y),
@@ -882,7 +898,7 @@ class Optics:
     ) -> None:
         """Press at absolute coordinates."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("press_by_coordinates")
         self.action_keyword.press_by_coordinates(
             coor_x=cast(str, coor_x),
             coor_y=cast(str, coor_y),
@@ -900,7 +916,7 @@ class Optics:
     ) -> None:
         """Press an element at a specific index."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("press_element_with_index")
         self.action_keyword.press_element(element, index=index, event_name=event_name)
 
     @keyword("Detect and Press")
@@ -913,7 +929,7 @@ class Optics:
     ) -> None:
         """Detect and press an element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("detect_and_press")
         self.action_keyword.detect_and_press(
             element=cast(str, element),
             timeout=cast(str, timeout),
@@ -932,7 +948,7 @@ class Optics:
     ) -> None:
         """Perform a swipe gesture."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("swipe")
         self.action_keyword.swipe(
             coor_x=cast(str, coor_x),
             coor_y=cast(str, coor_y),
@@ -953,7 +969,7 @@ class Optics:
     ) -> None:
         """Swipe by percentage."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("swipe_by_percentage")
         self.action_keyword.swipe_by_percentage(
             percent_x=cast(str, percent_x),
             percent_y=cast(str, percent_y),
@@ -973,7 +989,7 @@ class Optics:
     ) -> None:
         """Swipe until an element appears."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("swipe_until_element_appears")
         self.action_keyword.swipe_until_element_appears(
             element=cast(str, element),
             direction=cast(str, direction),
@@ -998,7 +1014,7 @@ class Optics:
     ) -> None:
         """Swipe starting from an element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("swipe_from_element")
         self.action_keyword.swipe_from_element(
             element=cast(str, element),
             direction=cast(str, direction),
@@ -1016,7 +1032,7 @@ class Optics:
     def swipe_seekbar_to_right_android(self, element: fallback_str, event_name: Optional[fallback_str] = None) -> None:
         """Swipe a seekbar to the right. Deprecated: use Swipe From Element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("swipe_seekbar_to_right_android")
         self.action_keyword.swipe_seekbar_to_right_android(
             element=cast(str, element), event_name=cast(Optional[str], event_name)
         )
@@ -1030,7 +1046,7 @@ class Optics:
     ) -> None:
         """Perform a scroll gesture."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("scroll")
         self.action_keyword.scroll(
             direction=cast(str, direction), event_name=cast(Optional[str], event_name)
         )
@@ -1046,7 +1062,7 @@ class Optics:
     ) -> None:
         """Scroll until an element appears."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("scroll_until_element_appears")
         self.action_keyword.scroll_until_element_appears(
             element=cast(str, element),
             direction=cast(str, direction),
@@ -1071,7 +1087,7 @@ class Optics:
     ) -> None:
         """Scroll starting from an element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("scroll_from_element")
         self.action_keyword.scroll_from_element(
             element=cast(str, element),
             direction=cast(str, direction),
@@ -1096,7 +1112,7 @@ class Optics:
     ) -> None:
         """Drag an element and drop it on a target element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("drag_element")
         self.action_keyword.drag_element(
             element=cast(str, element),
             target=cast(str, target),
@@ -1121,7 +1137,7 @@ class Optics:
     ) -> None:
         """Enter text into an element. Supports element fallback for any param of the form ${...}."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("enter_text")
         self.action_keyword.enter_text(
             element=cast(str, element),
             text=cast(str, text),
@@ -1140,7 +1156,7 @@ class Optics:
     ) -> None:
         """Enter text using the keyboard."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("enter_text_direct")
         self.action_keyword.enter_text_direct(
             text=cast(str, text), event_name=cast(Optional[str], event_name)
         )
@@ -1152,7 +1168,7 @@ class Optics:
     ) -> None:
         """Enter text or press a special key."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("enter_text_using_keyboard")
         self.action_keyword.enter_text_using_keyboard(
             text_input=cast(str, text_input), event_name=cast(Optional[str], event_name)
         )
@@ -1173,7 +1189,7 @@ class Optics:
     ) -> None:
         """Enter a number into an element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("enter_number")
         self.action_keyword.enter_number(
             element=cast(str, element),
             number=cast(str, number),
@@ -1192,7 +1208,7 @@ class Optics:
     ) -> None:
         """Press a keycode."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("press_keycode")
         self.action_keyword.press_keycode(
             keycode=cast(str, keycode), event_name=cast(Optional[str], event_name)
         )
@@ -1202,28 +1218,28 @@ class Optics:
     def go_back(self, event_name: Optional[fallback_str] = None) -> None:
         """Go back one screen."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("go_back")
         self.action_keyword.go_back(event_name=cast(Optional[str], event_name))
 
     @keyword("Rotate Device")
     def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
         """Turn the screen to portrait or landscape."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("rotate_device")
         self.action_keyword.rotate_device(orientation=orientation, event_name=event_name)
 
     @keyword("Send App To Background")
     def send_app_to_background(self, seconds: str | float = "5", event_name: Optional[str] = None) -> None:
         """Leave the app for some seconds, then bring it back to the front."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("send_app_to_background")
         self.action_keyword.send_app_to_background(seconds=str(seconds), event_name=event_name)
 
     @keyword("Get Clipboard Text")
     def get_clipboard_text(self) -> str:
         """Read plaintext text from the device clipboard."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_clipboard_text")
         return self.action_keyword.get_clipboard_text()
 
     @keyword("Set Clipboard Text")
@@ -1233,7 +1249,7 @@ class Optics:
     ) -> None:
         """Put plaintext text on the device clipboard."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("set_clipboard_text")
         self.action_keyword.set_clipboard_text(
             text=cast(str, text), event_name=cast(Optional[str], event_name)
         )
@@ -1253,7 +1269,7 @@ class Optics:
     ) -> None:
         """Clear text from an element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("clear_element_text")
         self.action_keyword.clear_element_text(
             element=cast(str, element),
             aoi_x=cast(str, aoi_x),
@@ -1277,7 +1293,7 @@ class Optics:
     ) -> Optional[str]:
         """Get text from an element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_text")
         return self.action_keyword.get_text(
             cast(str, element),
             index=cast(str, index),
@@ -1301,7 +1317,7 @@ class Optics:
     ) -> None:
         """Press a checkbox. Deprecated: use Press Element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("press_checkbox")
         self.action_keyword.press_checkbox(
             element=cast(str, element),
             aoi_x=cast(str, aoi_x),
@@ -1326,7 +1342,7 @@ class Optics:
     ) -> None:
         """Press a radio button. Deprecated: use Press Element."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("press_radio_button")
         self.action_keyword.press_radio_button(
             element=cast(str, element),
             aoi_x=cast(str, aoi_x),
@@ -1348,7 +1364,7 @@ class Optics:
     ) -> None:
         """Open a dropdown and select one of its options, scrolling to find it if needed."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("select_dropdown_option")
         self.action_keyword.select_dropdown_option(
             element=cast(str, element),
             option=cast(str, option),
@@ -1360,9 +1376,9 @@ class Optics:
     @fallback_params
     def sleep(self, duration: fallback_str) -> None:
         """Sleep for a specified duration."""
-        if not self.action_keyword:
+        if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        self.action_keyword.sleep(cast(str, duration))
+        self.flow_control.sleep(cast(str, duration))
 
     @keyword("Execute Script")
     @fallback_params
@@ -1383,7 +1399,7 @@ class Optics:
         :return: The result of the script execution.
         """
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("execute_script")
         return self.action_keyword.execute_script(
             script_or_json=cast(str, script_or_json),
             event_name=cast(Optional[str], event_name),
@@ -1393,7 +1409,7 @@ class Optics:
     def execute_main_script(self, script: str) -> Any:
         """Run JavaScript in the main process of an Electron app; ``electron`` is in scope."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("execute_main_script")
         return self.action_keyword.execute_main_script(script=script)
 
     @keyword("Upload File")
@@ -1403,7 +1419,7 @@ class Optics:
     ) -> None:
         """Give files, split by ``|``, to a file field or to the file chooser an element opens."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("upload_file")
         self.action_keyword.upload_file(
             element=cast(str, element), paths=paths, index=cast(str, index), event_name=cast(Optional[str], event_name)
         )
@@ -1412,21 +1428,21 @@ class Optics:
     def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
         """Accept or dismiss the dialogs that come next; ``text`` answers a prompt."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("handle_dialogs")
         self.action_keyword.handle_dialogs(answer=answer, text=text)
 
     @keyword("Get Dialog Message")
     def get_dialog_message(self) -> Optional[str]:
         """Get the message of the last dialog that came."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_dialog_message")
         return self.action_keyword.get_dialog_message()
 
     @keyword("Wait For Download")
     def wait_for_download(self, file_name: Optional[str] = None, timeout: str = "30") -> str:
         """Wait for a download, save it in the execution output's downloads folder and return its path."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("wait_for_download")
         return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout)
 
     @keyword("Wait For Response")
@@ -1436,7 +1452,7 @@ class Optics:
     ) -> dict[str, Any]:
         """Wait for the response to a request the page started after the last action, check its body and return it."""
         if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("wait_for_response")
         return self.action_keyword.wait_for_response(url, method, status, path, condition, timeout)
 
     ### Verifier Methods ###
@@ -1451,7 +1467,7 @@ class Optics:
     ) -> None:
         """Validate an element's presence."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("validate_element")
         self.verifier.validate_element(
             element=cast(str, element),
             timeout=cast(str, timeout),
@@ -1471,7 +1487,7 @@ class Optics:
     ) -> bool:
         """Assert the presence of elements; with ``fail`` false, return False instead of raising."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("assert_presence")
         return self.verifier.assert_presence(
             elements=cast(str, elements),
             timeout_str=cast(str, timeout),
@@ -1492,7 +1508,7 @@ class Optics:
     ) -> bool:
         """Assert that elements are rendered on screen now; with ``fail`` false, return False instead of raising."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("assert_visibility")
         return self.verifier.assert_visibility(
             elements=cast(str, elements),
             timeout_str=cast(str, timeout),
@@ -1512,7 +1528,7 @@ class Optics:
     ) -> bool:
         """Validate a screen by checking element presence."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("validate_screen")
         return self.verifier.validate_screen(
             elements=cast(str, elements),
             timeout=cast(str, timeout),
@@ -1530,7 +1546,7 @@ class Optics:
     ) -> bool:
         """Compare two values (or ${variable} references) for equality."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("assert_equality")
         return self.verifier.assert_equality(
             output=cast(str, output),
             expression=cast(str, expression),
@@ -1548,7 +1564,7 @@ class Optics:
     ) -> None:
         """Check if the specified element is in a given state (visible/invisible/enabled/disabled/checked/unchecked)."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("is_element")
         self.verifier.is_element(
             element=cast(str, element),
             element_state=cast(str, element_state),
@@ -1567,7 +1583,7 @@ class Optics:
     ) -> None:
         """Fail unless the element's text, or a field's value, equals the expected text within the timeout."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("assert_text")
         self.verifier.assert_text(
             element=cast(str, element),
             expected=cast(str, expected),
@@ -1594,28 +1610,28 @@ class Optics:
             Implemented for the Appium, Appium web and Playwright page sources.
         """
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_interactive_elements")
         return self.verifier.get_interactive_elements(filter_config, compact=compact)
 
     @keyword("Capture Screenshot")
     def capture_screenshot(self, event_name: Optional[str] = None):
         """Capture a screenshot of the current screen."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("capture_screenshot")
         return self.verifier.capture_screenshot(event_name=event_name)
 
     @keyword("Capture Pagesource")
     def capture_pagesource(self, event_name: Optional[str] = None) -> dict:
         """Capture the page source and timestamp of the current screen."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("capture_pagesource")
         return self.verifier.capture_pagesource(event_name=event_name)
 
     @keyword("Get Screen Elements")
     def get_screen_elements(self) -> dict:
         """Capture a screenshot and retrieve interactive elements for API response."""
         if not self.verifier:
-            raise ValueError(INVALID_SETUP)
+            self._raise_missing_driver("get_screen_elements")
         return self.verifier.get_screen_elements()
 
     @keyword("Invoke API")

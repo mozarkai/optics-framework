@@ -1,4 +1,6 @@
+import contextlib
 import http.server
+import io
 import os
 import tempfile
 import textwrap
@@ -6,13 +8,65 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from prompt_toolkit.keys import Keys
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output.plain_text import PlainTextOutput
 
+from optics_framework.common.config_handler import Config, DependencyConfig
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper import live as live_mod
 from optics_framework.helper.live import LiveController
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
+
+
+@contextlib.contextmanager
+def _ping_server(monkeypatch):
+    """Run a local HTTP server responding 200 JSON on GET /ping."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _write_ping_api(project_dir: str, port: int) -> None:
+    with open(os.path.join(project_dir, "api.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(
+            textwrap.dedent(
+                f"""
+                api:
+                  collections:
+                    health:
+                      name: "Health API"
+                      base_url: "http://127.0.0.1:{port}"
+                      apis:
+                        ping:
+                          name: "Ping"
+                          endpoint: "/ping"
+                          request:
+                            method: GET
+                          expected_result:
+                            expected_status: 200
+                """
+            )
+        )
 
 
 def _project(body: str) -> str:
@@ -79,46 +133,9 @@ class TestApiOnlyLiveMode:
     """
 
     def test_api_only_live_session_runs_flow_and_api_keywords(self, monkeypatch):
-        monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
-        monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
-
-        class _Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(b'{"ok": true}')
-
-            def log_message(self, format, *args):
-                pass
-
-        server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
+        with _ping_server(monkeypatch) as port:
             project_dir = _project(self._API_ONLY)
-            port = server.server_address[1]
-            api_path = os.path.join(project_dir, "api.yaml")
-            with open(api_path, "w", encoding="utf-8") as fh:
-                fh.write(
-                    textwrap.dedent(
-                        f"""
-                        api:
-                          collections:
-                            health:
-                              name: "Health API"
-                              base_url: "http://127.0.0.1:{port}"
-                              apis:
-                                ping:
-                                  name: "Ping"
-                                  endpoint: "/ping"
-                                  request:
-                                    method: GET
-                                  expected_result:
-                                    expected_status: 200
-                        """
-                    )
-                )
+            _write_ping_api(project_dir, port)
             with open(os.path.join(project_dir, "modules.yaml"), "w", encoding="utf-8") as fh:
                 fh.write(
                     "Modules:\n"
@@ -129,16 +146,13 @@ class TestApiOnlyLiveMode:
                 )
             ctrl = LiveController(project_dir)
             try:
-                from optics_framework.common.runner.data_reader import YAMLDataReader
-
-                # Temporary until #1188 auto-loads project API files in optics live.
-                ctrl.session.apis = YAMLDataReader().read_api_data(api_path)
                 assert ctrl.has_driver is False
                 assert ctrl.active_target() == "no-driver"
                 names = ctrl.keyword_names()
                 assert "invoke_api" in names
                 assert "evaluate" in names
                 assert "condition" in names
+                assert "sleep" in names
                 assert "press_element" not in names
 
                 eval_res = ctrl.run_keyword("evaluate ${val} 1+1")
@@ -158,9 +172,6 @@ class TestApiOnlyLiveMode:
                 assert "needs an enabled driver" in mod_res.message
             finally:
                 ctrl.teardown()
-        finally:
-            server.shutdown()
-            server.server_close()
 
     @pytest.mark.parametrize(
         ("cmd", "expected_kw"),
@@ -226,38 +237,159 @@ class TestApiOnlyLiveMode:
             assert exc.value.code == Code.E0501
             assert "this session uses no-driver." in exc.value.message
 
-            tui = live_tui.LiveTUI(ctrl)
-            monkeypatch.setattr(live_tui, "get_app", lambda: SimpleNamespace(invalidate=lambda: None))
             ran_keywords = []
             monkeypatch.setattr(ctrl, "run_keyword", lambda raw: ran_keywords.append(raw))
 
-            def _run_with_inputs(pre_run=None):
-                if pre_run is not None:
-                    pre_run()
-                ctrl_n = [
-                    b
-                    for b in tui.app.key_bindings.get_bindings_for_keys((Keys.ControlN,))
-                    if b.filter()
-                ][-1]
-                ctrl_n.handler(SimpleNamespace())
-                tui.input_buffer.text = "/device"
-                enter = [
-                    b
-                    for b in tui.app.key_bindings.get_bindings_for_keys((Keys.Enter,))
-                    if b.filter()
-                ][-1]
-                enter.handler(SimpleNamespace())
+            buf = io.StringIO()
+            with create_pipe_input() as pipe_input:
+                with create_app_session(input=pipe_input, output=PlainTextOutput(buf)):
+                    tui = live_tui.LiveTUI(ctrl)
+                    pipe_input.send_text("\x0e/device\r/quit\r")
+                    tui.run()
 
-            monkeypatch.setattr(tui.app, "run", _run_with_inputs)
-            tui.run()
-
+            rendered = buf.getvalue()
             assert ran_keywords == []
-            status_text = "".join(text for _, text in tui._render_status())
-            assert "no-driver" in status_text
-            assert "Ctrl-N AI mode" not in status_text
+            assert "no-driver" in rendered
+            assert "Ctrl-N AI mode" not in rendered
             messages = [entry.message or entry.raw for entry in tui.entries]
             assert any("needs an enabled driver" in msg for msg in messages)
             assert not any("No LLM engine is enabled" in msg for msg in messages)
             assert any("this session uses no-driver." in msg for msg in messages)
         finally:
             ctrl.teardown()
+
+
+class _Proc:
+    def __init__(self, stdout: str):
+        self.stdout = stdout
+
+
+_ADB_OUT = (
+    "List of devices attached\n"
+    "emulator-5554\tdevice\n"
+    "ABCD1234\tdevice\n"
+    "offlinedev\toffline\n"   # not ready -> excluded
+    "\n"
+)
+# idevice_id -l prints one UDID per line; tolerate an optional (USB)/(Network) suffix.
+_IDEVICE_OUT = (
+    "00008030-001A2D3E1234567A\n"
+    "00008101-AABBCCDDEEFF0011 (USB)\n"
+    "\n"
+)
+
+
+def _fake_run(adb_out="", ios_out="", missing=()):
+    def _run(cmd, **kwargs):
+        tool = cmd[0]
+        if tool in missing:
+            raise FileNotFoundError(tool)
+        if cmd[:2] == ["adb", "devices"]:
+            return _Proc(adb_out)
+        if tool == "idevice_id":
+            return _Proc(ios_out)
+        return _Proc("")
+    return _run
+
+
+class TestDeviceListing:
+    def test_list_android_devices(self, monkeypatch):
+        monkeypatch.setattr(live_mod.subprocess, "run", _fake_run(adb_out=_ADB_OUT))
+        assert LiveController.list_android_devices() == ["emulator-5554", "ABCD1234"]
+
+    def test_missing_tools_degrade_gracefully(self, monkeypatch):
+        monkeypatch.setattr(
+            live_mod.subprocess, "run", _fake_run(missing=("adb", "idevice_id"))
+        )
+        assert LiveController.list_android_devices() == []
+        assert LiveController.list_ios_devices() == []
+        assert LiveController.list_devices() == []
+
+    def test_only_ios_present(self, monkeypatch):
+        # adb returns nothing, idevice_id has devices -> /device still shows the iOS ones.
+        monkeypatch.setattr(live_mod.subprocess, "run", _fake_run(ios_out=_IDEVICE_OUT))
+        assert LiveController.list_devices() == [
+            ("00008030-001A2D3E1234567A", "ios"),
+            ("00008101-AABBCCDDEEFF0011", "ios"),
+        ]
+
+
+class _FakeManager:
+    def terminate_session(self, _session_id):
+        return None
+
+
+def _teardown_shell(artifacts_dir: str) -> LiveController:
+    """A LiveController shell wired just enough to exercise teardown()."""
+    ctrl = LiveController.__new__(LiveController)
+    ctrl._artifacts_dir = artifacts_dir
+    ctrl.session_id = "sid"
+    ctrl.manager = _FakeManager()
+    ctrl._live_log_handler = None  # makes _teardown_live_logging a no-op
+    return ctrl
+
+
+class TestArtifactsPersistence:
+    def test_teardown_removes_empty_dir(self):
+        d = tempfile.mkdtemp(prefix="optics_live_shots_")
+        _teardown_shell(d).teardown()
+        # An empty session dir is cleaned up so it doesn't litter.
+        assert not os.path.isdir(d)
+
+
+def _shell(driver: str, caps: dict) -> LiveController:
+    """A LiveController shell with just enough state for the driver-type helpers."""
+    ctrl = LiveController.__new__(LiveController)
+    ctrl.config = Config(
+        driver_sources=[{driver: DependencyConfig(enabled=True, capabilities=caps)}]
+    )
+    ctrl.driver_type = ctrl._enabled_driver_name()
+    # Mirror the constructor: the target label is computed once at init.
+    ctrl.active_target_label = ctrl._get_target_id_from_config()
+    return ctrl
+
+
+class TestDeviceSwitching:
+    def test_switch_device_raises_for_non_switchable(self):
+        c = _shell("playwright", {"browser": "chromium"})
+        with pytest.raises(OpticsError) as exc:
+            c.switch_device("anything")
+        assert exc.value.code == Code.E0501
+        assert "Appium sessions only" in exc.value.message
+
+    def test_switch_device_preserves_session_apis(self, monkeypatch):
+        from optics_framework.common.factories import DeviceFactory, ElementSourceFactory
+        from optics_framework.common.instance_fallback import InstanceFallback
+
+        with _ping_server(monkeypatch) as port:
+            project_dir = _project(
+                """
+                driver_sources:
+                  - appium:
+                      enabled: true
+                      url: http://127.0.0.1:4723
+                      capabilities:
+                        platformName: Android
+                elements_sources:
+                  - appium_find_element:
+                      enabled: true
+                """
+            )
+            _write_ping_api(project_dir, port)
+            fake_driver = SimpleNamespace(
+                terminate=lambda: None,
+                attach_screen=lambda _read: None,
+                pixel_ratio=1.0,
+            )
+            monkeypatch.setattr(DeviceFactory, "get_driver", lambda *_args, **_kwargs: InstanceFallback([fake_driver]))
+            monkeypatch.setattr(ElementSourceFactory, "get_driver", lambda *_args, **_kwargs: InstanceFallback([]))
+
+            ctrl = LiveController(project_dir)
+            try:
+                ctrl.switch_device("emulator-5554")
+                assert ctrl.active_target_label == "emulator-5554"
+                result = ctrl.run_keyword("invoke_api health.ping")
+                assert result.status == live_mod.ActionStatus.PASS
+                assert result.value["body"] == {"ok": True}
+            finally:
+                ctrl.teardown()

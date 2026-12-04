@@ -294,6 +294,7 @@ class ActionKeyword:
     """
     SCREENSHOT_DISABLED_MSG = "Screenshot taking is disabled, not possible to locate element."
     XPAHT_NOT_SUPPORTED_MSG = "XPath is not supported for vision based search."
+    REQUIRES: tuple[str, ...] = ("driver",)
 
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
@@ -1706,14 +1707,6 @@ class ActionKeyword:
             element, "get_text", act,
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True,
         )
-
-    def sleep(self, duration: str) -> None:
-        """
-        Sleep for a specified duration.
-
-        :param duration: The duration of the sleep in seconds.
-        """
-        time.sleep(int(duration))
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """

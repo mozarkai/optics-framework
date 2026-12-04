@@ -123,3 +123,55 @@ def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(
     optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
     optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
     assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])
+
+
+def test_driverless_optics_runs_api_and_raises_e0104_for_device_keywords(mock_api_server):
+    optics = Optics(config={})
+    try:
+        optics.add_api(_load_api_yaml_pointed_at(mock_api_server))
+        optics.invoke_api("mock.token")
+        assert optics.get_element_value("access_token")[0]
+        assert optics.evaluate("sum_val", "2 + 3") == 5
+        optics.sleep("0")
+
+        for call in (
+            lambda: optics.launch_app(),
+            lambda: optics.get_logs(),
+            lambda: optics.press_element("Submit"),
+            lambda: optics.swipe_seekbar_to_right_android("Slider"),
+            lambda: optics.rotate_device("landscape"),
+            lambda: optics.send_app_to_background("1"),
+            lambda: optics.get_clipboard_text(),
+            lambda: optics.set_clipboard_text("hi"),
+            lambda: optics.wait_for_response("/ok"),
+            lambda: optics.validate_element("Submit"),
+            lambda: optics.capture_screenshot(),
+            lambda: optics.capture_pagesource(),
+        ):
+            with pytest.raises(OpticsError) as caught:
+                call()
+            assert caught.value.code == Code.E0104
+    finally:
+        optics.quit()
+
+
+def test_optics_accepts_empty_yaml_and_rejects_non_mapping_config():
+    for empty_cfg in ("", "# comment only\n"):
+        empty_optics = Optics()
+        try:
+            empty_optics.setup(config=empty_cfg)
+            assert empty_optics.evaluate("val", "1 + 2") == 3
+        finally:
+            empty_optics.quit()
+
+    for bad_cfg in ("[1, 2]", "null", "~"):
+        bad_optics = Optics()
+        with pytest.raises(OpticsError) as caught:
+            bad_optics.setup(config=bad_cfg)
+        assert caught.value.code == Code.E0503
+
+
+def test_optics_before_setup_still_raises_value_error():
+    optics = Optics()
+    with pytest.raises(ValueError, match="Setup not complete"):
+        optics.launch_app()

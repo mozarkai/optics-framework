@@ -38,6 +38,8 @@ class Verifier:
     Provides methods to verify elements, screens, and data integrity.
     """
 
+    REQUIRES: tuple[str, ...] = ("driver",)
+
     _ELEMENT_STATES = {
         "enabled": ("enabled", True, "disabled"),
         "disabled": ("enabled", False, "enabled"),

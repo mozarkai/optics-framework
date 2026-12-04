@@ -37,6 +37,8 @@ class AppManagement:
         driver (object): The driver instance for managing applications.
     """
 
+    REQUIRES: tuple[str, ...] = ("driver",)
+
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
         self._config = builder.session_config

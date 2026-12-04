@@ -235,9 +235,6 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
             yaml_data = resolve_config_file(yaml_data, folder_path)
             return config_from(yaml_data)
 
-        if isinstance(yaml_data, dict) and not yaml_data.keys().isdisjoint(("driver_sources", "elements_sources", "element_sources")):
-            internal_logger.warning(f"{file_path} is not read as the config: a config needs driver_sources and elements_sources (or its alias element_sources); add the one that is missing, an empty list works. "
-                                    "With no config, the run uses the default settings and writes execution_output/ to the current folder.")
         return current_config
     except OpticsError as e:
         abort_with_panel([e.message, "", f"Fix it in {file_path}, then re-run."], e.code.value)
@@ -246,13 +243,24 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
         return current_config
 
 
+_CONFIG_FILE_KEYS = (
+    "driver_sources",
+    "elements_sources",
+    "element_sources",
+    "text_detection",
+    "image_detection",
+    "llm_models",
+    "nl_agent",
+)
+
+
 def _is_config_file(yaml_data: dict) -> bool:
     """Check if YAML data represents a configuration file."""
     if not isinstance(yaml_data, dict):
         return False
     if is_devices_block(yaml_data.get("devices")):
         return True
-    return "driver_sources" in yaml_data and ("element_sources" in yaml_data or "elements_sources" in yaml_data)
+    return any(key in yaml_data for key in _CONFIG_FILE_KEYS)
 
 
 def _malformed_devices_in(path: str) -> str | None:
