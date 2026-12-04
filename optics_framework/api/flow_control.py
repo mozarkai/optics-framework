@@ -1070,11 +1070,18 @@ class FlowControl:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         collection, api_def = self._api_named(api_identifier)
 
-        url, headers, body = self._prepare_request_details(collection, api_def)
+        try:
+            url, headers, body = self._prepare_request_details(collection, api_def)
+        finally:
+            self._forget_extracts(api_def)
         internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
         response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
-        self._process_response(response, api_def)
+        try:
+            self._process_response(response, api_def)
+        except Exception:
+            self._forget_extracts(api_def)
+            raise
         internal_logger.debug(f"[INVOKE_API] Finished processing response for API: {api_identifier}")
         return {
             "status_code": response.status_code,
@@ -1082,6 +1089,13 @@ class FlowControl:
             "body": self._response_body(response),
             "elapsed_ms": round(response.elapsed.total_seconds() * 1000, 3),
         }
+
+    def _forget_extracts(self, api_def) -> None:
+        """Drop what this call extracts, so a later step fails on the missing variable instead of sending an earlier one."""
+        if api_def.expected_result and api_def.expected_result.extract:
+            elements = self._get_or_create_session_elements()
+            for name in api_def.expected_result.extract:
+                elements.remove_element(name)
 
     def _response_body(self, response: requests.Response) -> Any:
         """Parsed JSON body, or the raw text when the response is not JSON."""
@@ -1420,18 +1434,11 @@ class FlowControl:
 
     def _extract_and_store_single_value(self, response_data, element_name: str, path: str):
         """Extracts a single value and stores it in session elements."""
-        value = self._extract_from_json(response_data, path)
-        if value is not None:
-            runner_elements = self._get_or_create_session_elements()
-            runner_elements.remove_element(element_name)
-            runner_elements.add_element(element_name, value)
-            internal_logger.debug(
-                f"Extracted '{element_name}' = '{value}' from response."
-            )
-        else:
-            internal_logger.warning(
-                f"Could not extract '{element_name}' using path '{path}'."
-            )
+        value = self._extract_from_json(response_data, element_name, path)
+        runner_elements = self._get_or_create_session_elements()
+        runner_elements.remove_element(element_name)
+        runner_elements.add_element(element_name, value)
+        internal_logger.debug(f"Extracted '{element_name}' = '{value}' from response.")
 
     def _get_or_create_session_elements(self) -> ElementData:
         """Gets session elements or creates if not properly initialized.
@@ -1485,17 +1492,17 @@ class FlowControl:
                     Code.E0503, message=f"Error evaluating JSONPath assertion {assertion}", cause=e,
                 ) from e
 
-    def _extract_from_json(self, data: Any, path: str) -> Optional[Any]:
+    def _extract_from_json(self, data: Any, element_name: str, path: str) -> Any:
         """Extracts a value using a JSONPath expression, or the bare ``a.b`` form."""
         expression = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
             matches = jsonpath_parse(expression).find(data)
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
-            internal_logger.warning(f"Invalid extract path '{path}': {e}")
-            return None
+            raise OpticsError(Code.E0503, message=f"Extract '{element_name}': '{path}' is not a valid JSONPath", cause=e) from e
         if not matches:
-            internal_logger.warning(f"Extract path '{path}' matched nothing in the response.")
-            return None
+            raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' matched nothing in the response.")
+        if matches[0].value is None:
+            raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' is null in the response.")
         return matches[0].value
 
 
