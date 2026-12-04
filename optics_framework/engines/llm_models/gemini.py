@@ -146,15 +146,20 @@ def _reply_text(response: Any, *, wants_json: bool) -> str:
     candidate = (getattr(response, "candidates", None) or [None])[0]
     finished = _reason(getattr(candidate, "finish_reason", None))
     text = response.text or ""
+    said = _says(getattr(candidate, "finish_message", None))
     if finished in _NORMAL_ENDS:
         if wants_json and not text:
-            raise OpticsError(Code.E0801, message="Gemini returned no text.")
+            raise OpticsError(Code.E0801, message=f"Gemini returned no text{_named(finished)}.{said}")
         return text
     if text and (not wants_json or _parses(text)):
         internal_logger.warning("Gemini ended the reply with %s; its text is used as it is.", finished)
         return text
     why = _unusable(finished, text, getattr(response, "usage_metadata", None))
-    raise OpticsError(Code.E0801, message=why + _says(getattr(candidate, "finish_message", None)))
+    raise OpticsError(Code.E0801, message=why + said)
+
+
+def _named(finished: str | None) -> str:
+    return f" ({finished})" if finished not in (None, "FINISH_REASON_UNSPECIFIED") else ""
 
 
 def _unusable(finished: str | None, text: str, usage: Any) -> str:
@@ -175,7 +180,10 @@ def _start(finished: str | None, text: str) -> str:
 
 
 def _says(explanation: str | None) -> str:
-    return f" Gemini says: {explanation}" if explanation else ""
+    said = " ".join((explanation or "").split())
+    if not said:
+        return ""
+    return f" Gemini says: {said}" if said.endswith((".", "!", "?")) else f" Gemini says: {said}."
 
 
 def _parses(text: str) -> bool:

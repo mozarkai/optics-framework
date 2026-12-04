@@ -70,13 +70,16 @@ def test_a_usable_reply_is_used_whatever_the_stop_reason(fake_models, internal_l
         (_reply(None, "OTHER", finish_message="Too many tool calls"), "Gemini says: Too many tool calls", SCHEMA),
         (_reply(block_reason="PROHIBITED_CONTENT", block_message="Prompt was blocked"),
          r"blocked the prompt \(PROHIBITED_CONTENT\)\. Gemini says: Prompt was blocked", SCHEMA),
-        (_reply(None, "STOP"), "returned no text", SCHEMA),
-        (_reply(), "returned no text", SCHEMA),
+        (_reply(None, "STOP", finish_message="No text was\n generated "),
+         r"returned no text \(STOP\)\. Gemini says: No text was generated\.$", SCHEMA),
+        (_reply(None, "STOP"), r"returned no text \(STOP\)\.$", SCHEMA),
+        (_reply(None, "FINISH_REASON_UNSPECIFIED"), r"returned no text\.$", SCHEMA),
+        (_reply(), r"returned no text\.$", SCHEMA),
         (_reply(None, "SAFETY"), r"\(SAFETY\)", None),
     ],
     ids=["output-limit", "thinking-used-the-limit", "safety", "flagged-text-not-shown", "cut-language-quoted",
-         "other-text-not-shown", "unlisted-reason-text-not-shown", "finish-message", "prompt-blocked", "empty-stop", "no-candidate",
-         "plain-text-filtered"],
+         "other-text-not-shown", "unlisted-reason-text-not-shown", "finish-message", "prompt-blocked",
+         "empty-stop-with-message", "empty-stop", "empty-unspecified-not-named", "no-candidate", "plain-text-filtered"],
 )
 def test_an_unusable_reply_says_why(fake_models, reply, says, schema):
     llm = _llm(fake_models, reply)
