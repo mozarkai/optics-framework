@@ -21,16 +21,18 @@ LEVELS = ("debug", "info", "warning", "error")
 _MINIMUM = {"all": 0, "debug": 0, "info": 1, "warning": 2, "error": 3}
 KEPT_RECORDS = 2000
 MESSAGE_CHARS = 2000
-# A line is kept longer than it is shown, so a secret that the cut at MESSAGE_CHARS runs through is still whole when
-# Get Logs masks it, including one registered after the line arrived.
-_KEPT_CHARS = 4 * MESSAGE_CHARS
+# A crash report is shown nearly whole: its backtrace comes after a header longer than a log line's limit.
+_SHOWN_CHARS = {"crashlog": 20_000}
+# A line is kept longer than it is shown, so a secret that the cut runs through is still whole when Get Logs masks it,
+# including one registered after the line arrived.
+_KEPT_FACTOR = 4
 # optics serve and MCP fill an unnamed param's None default in as this text.
 _UNSET = "None"
 
 
 def log_record(source: str, level: str, message: str, at: Optional[float] = None) -> LogRecord:
     """A log line; ``at`` is seconds since the epoch, the time it arrived when the backend gives none."""
-    message = message[:_KEPT_CHARS]
+    message = message[:_KEPT_FACTOR * _shown_chars(source)]
     stamp = datetime.fromtimestamp(time.time() if at is None else at, tz=timezone.utc)
     return {"timestamp": stamp.isoformat(timespec="milliseconds"), "level": level, "source": source, "message": message}
 
@@ -84,7 +86,7 @@ def select_logs(
     # Masking before shortening, so the cut leaves no part of a secret, and before matching, so contains=<a guess>
     # cannot tell whether a secret was logged.
     chosen = [
-        {**record, "message": _shorten(_masked(record["message"]))}
+        {**record, "message": _shorten(_masked(record["message"], record["source"]), _shown_chars(record["source"]))}
         for record in records if LEVELS.index(record["level"]) >= minimum
     ]
     if contains and contains != _UNSET:
@@ -106,13 +108,17 @@ def check_log_options(level: str, max_lines: str | int) -> tuple[int, int]:
     return minimum, _line_count(max_lines)
 
 
-def _masked(message: str) -> str:
+def _masked(message: str, source: str) -> str:
     # A line this long was cut by log_record: a secret that cut ran through is left as a prefix no exact match finds.
-    return mask_log_secrets(message, cut=len(message) >= _KEPT_CHARS)
+    return mask_log_secrets(message, cut=len(message) >= _KEPT_FACTOR * _shown_chars(source))
 
 
-def _shorten(message: str) -> str:
-    return message[:MESSAGE_CHARS] + "…" if len(message) > MESSAGE_CHARS else message
+def _shown_chars(source: str) -> int:
+    return _SHOWN_CHARS.get(source, MESSAGE_CHARS)
+
+
+def _shorten(message: str, chars: int) -> str:
+    return message[:chars] + "…" if len(message) > chars else message
 
 
 def _line_count(max_lines: str | int) -> int:

@@ -658,7 +658,7 @@ class Optics:
     def get_logs(
         self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",
     ) -> list[dict[str, str]]:
-        """Get the browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
+        """Get the app's or browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
         return self.app_management.get_logs(level=level, since_last_call=since_last_call, contains=contains, max_lines=max_lines)

@@ -696,6 +696,28 @@ async def test_mcp_run_keyword_takes_one_misnamed_param_as_the_one_it_needs():
     assert "docs/reference/keywords/verification.md#assert-text" in two_wrong.content[0].text
 
 
+async def test_mcp_get_logs_shows_the_newest_lines_when_the_reply_is_cut():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "settings.html")
+        try:
+            await client.call_tool("run_keyword", {"keyword": "execute_script", "params": {
+                "script": "for (let i = 0; i < 99; i++) console.warn('noise ' + i + ' ' + 'x'.repeat(60));"
+                          " console.error('checkout crashed')",
+            }})
+            ran = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"level": "warning"}})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    text = ran.content[0].text
+    head = next(line for line in text.splitlines() if line.startswith("result: "))
+    rows = [line for line in text.splitlines() if line.startswith("  ") and " console: " in line]
+    assert head.startswith("result: 100 log lines, oldest first; the newest ")
+    assert rows[-1].endswith(" error console: checkout crashed")
+    assert not any(": noise 0 " in row for row in rows)
+
+
 async def test_mcp_rows_show_what_a_field_holds_but_never_a_password():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
