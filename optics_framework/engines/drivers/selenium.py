@@ -1,5 +1,5 @@
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, WebDriverException
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
@@ -248,10 +248,16 @@ class SeleniumDriver(DriverInterface):
         if element.tag_name.lower() != "select":
             return False
         timestamp = self.event_sdk.get_current_time_for_events()
+        # An option shows its label, which is its text unless a label attribute replaces it; Playwright matches the same.
+        index = self.require_webdriver().execute_script(
+            "return Array.from(arguments[0].options).findIndex(o => o.label === arguments[1]);", element, option,
+        )
+        if index < 0:
+            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown")
         try:
-            Select(element).select_by_visible_text(option)
-        except NoSuchElementException as exc:
-            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
+            Select(element).select_by_index(index)
+        except NotImplementedError as exc:  # Selenium's refusal of a disabled option or dropdown
+            raise OpticsError(Code.E0201, f"Could not select option {option!r}: it is disabled") from exc
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
