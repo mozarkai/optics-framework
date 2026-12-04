@@ -93,6 +93,32 @@ class TestYamlSectionKeys:
             assert report.count(f'<testcase name="{name}"') == 1
 
 
+class TestPartialConfigIsNamed:
+
+    @pytest.mark.parametrize("config_text, warned", [
+        ("driver_sources:\n  - selenium:\n      enabled: false\n", True),
+        ("elements_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
+        ("element_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
+        (_ALL_DISABLED_CONFIG, False),
+    ])
+    def test_a_skipped_config_is_named_and_an_api_file_is_not(self, tmp_path, monkeypatch, internal_log, config_text, warned):
+        project = tmp_path / "project"
+        project.mkdir()
+        _make_project(project, config_text)
+        (project / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nLaunch App,Evaluate,total,1 + 1\n"
+        )
+        (project / "api.yaml").write_text("api:\n  collections: {}\n")
+        monkeypatch.chdir(tmp_path)
+
+        assert execute_module.run_project(str(project), use_printer=False) is True
+        named = [text for level, text in internal_log if level == "WARNING" and "is not read as the config" in text]
+        assert named == ([f"{project / 'config.yaml'} is not read as the config: a config needs driver_sources and "
+                          "elements_sources (or its alias element_sources); add the one that is missing, an empty list works. "
+                          "With no config, the run uses the default settings and writes execution_output/ to the current folder."]
+                         if warned else [])
+
+
 _APPIUM_CONFIG = """\
 driver_sources:
   - appium:
