@@ -1,5 +1,4 @@
 import csv
-import io
 import os
 import re
 from types import SimpleNamespace
@@ -105,8 +104,22 @@ def test_save_appends_a_test_case_and_keeps_every_existing_cell(tmp_path, origin
     written = test_cases.read_bytes().decode()
     assert written.startswith(original)
     assert re.sub(r"[^\r\n]", "", written[len(original):]) == breaks, "new rows end as the file's records do"
-    added = list(csv.DictReader(io.StringIO(written, newline="")))[-1]
-    assert {key.lower(): value for key, value in added.items() if value} == {"test_case": "Checkout", "test_step": "Pay"}
+    cases = CSVDataReader().read_test_cases(str(test_cases))
+    assert cases["Checkout"] == ["Pay"]
+    assert "Login" in cases
+
+
+@pytest.mark.parametrize("ending", ["\r\n", "\r"], ids=["crlf", "cr"])
+def test_save_appends_elements_in_the_elements_files_line_ending(tmp_path, ending):
+    original = f"Element_Name,Element_ID{ending}Heading,//h1{ending}"
+    elements_path = _seed_elements_csv(tmp_path, original)
+    c = _Controller(str(tmp_path), ElementData(elements={"Heading": ["//h1"], "Pay_Button": ["//button"]}))
+    c.recorded = [("launch_app", [])]
+
+    c.save("Checkout", "Pay")
+
+    with open(elements_path, encoding="utf-8", newline="") as fh:
+        assert fh.read() == f"{original}Pay_Button,//button{ending}"
 
 
 @pytest.mark.parametrize("blank", ["", "\n", "\ufeff", "  \r\n\n"], ids=["empty", "newline", "bom", "whitespace"])
@@ -122,21 +135,36 @@ def test_save_into_a_blank_test_cases_file_leaves_one_the_runner_reads(tmp_path,
     assert CSVDataReader().read_test_cases(str(test_cases)) == {"Checkout": ["Pay"]}
 
 
-@pytest.mark.parametrize("original", [
-    "name,steps\nLogin,Open App\n",
-    "\ntest_case,test_step\nLogin,Open App\n",
-], ids=["other_columns", "blank_first_line"])
-def test_save_refuses_a_test_cases_file_without_its_columns_and_writes_nothing(tmp_path, original):
-    test_cases = tmp_path / "test_cases" / "test_cases.csv"
-    test_cases.parent.mkdir()
-    test_cases.write_text(original)
-    c = _Controller(str(tmp_path))
-    c.recorded = [("launch_app", [])]
+_RUNS_AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 
-    with pytest.raises(OpticsError) as exc:
-        c.save("Checkout", "Pay")
 
-    assert exc.value.code == Code.E0503
-    assert test_cases.read_text() == original
-    assert not (tmp_path / "modules" / "modules.csv").exists()
+@pytest.mark.parametrize(("path", "content", "read_only", "code"), [
+    ("test_cases/test_cases.csv", "name,steps\nLogin,Open App\n", False, Code.E0503),
+    ("test_cases/test_cases.csv", "\ntest_case,test_step\nLogin,Open App\n", False, Code.E0503),
+    ("test_cases/test_cases.csv", '"test_\ncase",test_step\nLogin,Open App\n', False, Code.E0503),
+    ("test_cases/test_cases.csv", 'test_case,test_step,notes\nLogin,Open App,"oops\n', False, Code.E0503),
+    ("test_data/elements.csv", "Element_Name,Element_Locator\nHeading,//h1\n", False, Code.E0503),
+    ("test_data/elements.csv", 'Element_Name,Element_ID\nHeading,"//h1\n', False, Code.E0503),
+    pytest.param("test_cases/test_cases.csv", "test_case,test_step\nLogin,Open App\n", True, Code.E0501,
+                 marks=pytest.mark.skipif(_RUNS_AS_ROOT, reason="root can write a read-only file")),
+], ids=["other_columns", "blank_first_line", "quoted_header_line_break", "unclosed_quote",
+        "elements_without_element_id", "elements_unclosed_quote", "read_only_test_cases"])
+def test_a_refused_save_changes_no_file(tmp_path, path, content, read_only, code):
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    target.write_text(content, encoding="utf-8")
+    before = {file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()}
+    c = _Controller(str(tmp_path), ElementData(elements={"Pay_Button": ["//button"]}))
+    c.recorded = [("launch_app", []), ("press_element", ["${Pay_Button}"])]
+
+    if read_only:
+        target.chmod(0o444)
+    try:
+        with pytest.raises(OpticsError) as exc:
+            c.save("Checkout", "Pay")
+    finally:
+        target.chmod(0o644)
+
+    assert exc.value.code == code
+    assert {file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()} == before
     assert c.recorded, "a refused save keeps the recording"

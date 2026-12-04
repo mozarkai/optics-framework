@@ -12,6 +12,7 @@ The full-screen terminal UI lives in :mod:`optics_framework.helper.live_tui`.
 import os
 import re
 import csv
+import io
 import sys
 import time
 import difflib
@@ -59,6 +60,7 @@ from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
     DataReader,
+    csv_header,
     csv_rows,
     test_steps,
 )
@@ -788,12 +790,10 @@ class LiveController:
 
         modules_dir = os.path.join(self.folder_path, "modules")
         test_cases_dir = os.path.join(self.folder_path, "test_cases")
-        for directory in (modules_dir, test_cases_dir):
-            os.makedirs(directory, exist_ok=True)
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
 
-        test_case_header = self._test_case_header(test_cases_path)
+        test_case_header, elements_csv = self._check_save_targets(modules_path, test_cases_path)
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
         if not allow_append:
@@ -806,9 +806,11 @@ class LiveController:
                 raise SaveConflictError(conflicts)
 
         step_count = len(self.recorded)
+        for directory in (modules_dir, test_cases_dir):
+            os.makedirs(directory, exist_ok=True)
         self._append_module_csv(modules_path, mod)
         self._append_test_case_csv(test_cases_path, test_case_header, tc, mod)
-        elements_path = self._write_elements()
+        elements_path = self._write_elements(elements_csv)
 
         artifacts_path: Optional[str] = None
         if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
@@ -832,6 +834,18 @@ class LiveController:
             appended_module=module_exists,
             appended_test_case=test_case_exists,
         )
+
+    def _check_save_targets(self, modules_path: str, test_cases_path: str) -> Tuple[List[str], Optional[str]]:
+        """Check every file /save writes, before the first write, so a refused save leaves every file as it was.
+
+        Returns the test_cases.csv header and the project's elements CSV (``None`` when it has none).
+        """
+        test_case_header = self._test_case_header(test_cases_path)
+        elements_csv = self._find_elements_csv()
+        if elements_csv is not None:
+            self._require_whole_records(elements_csv, self._read_text(elements_csv))
+        self._require_writable([modules_path, test_cases_path, elements_csv or self._new_elements_path()])
+        return test_case_header, elements_csv
 
     @staticmethod
     def _sanitize_name(name: str) -> str:
@@ -880,23 +894,54 @@ class LiveController:
         self._write_rows(path, list(header), rows)
 
     @staticmethod
-    def _test_case_header(path: str) -> List[str]:
+    def _read_text(path: str) -> str:
+        """A project CSV's text as the runner reads it: BOM dropped, line endings read as ``\\n``."""
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            return fh.read()
+
+    @classmethod
+    def _test_case_header(cls, path: str) -> List[str]:
         """The columns of test_cases.csv as the runner keys them; empty for a missing or blank file.
 
-        Read before /save writes anything, so a file the runner would not read as test cases
-        is refused with nothing changed. The runner takes the first line as the header even
-        when it is blank, so only a file with nothing but whitespace counts as having no header.
+        Read before /save writes anything, so a file the runner would not read as test cases,
+        or one a row could not be appended to, is refused with nothing changed. The runner takes
+        the first record as the header even when it is blank, so only a file with nothing but
+        whitespace counts as having no header.
         """
         if not os.path.isfile(path):
             return []
-        with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            text = fh.read()
+        text = cls._read_text(path)
         if not text.strip():
             return []
-        header = [h.strip().lower() for h in next(csv.reader(text.splitlines()), [])]
+        header = csv_header(next(csv.reader(io.StringIO(text)), []))
         if not {"test_case", "test_step"}.issubset(header):
             raise OpticsError(Code.E0503, message=f"{path} has no test_case and test_step columns, so /save cannot add a test case to it")
+        cls._require_whole_records(path, text)
         return header
+
+    @staticmethod
+    def _require_whole_records(path: str, text: str) -> None:
+        """Refuse a CSV that does not end on a whole record, such as one whose last quoted cell is never closed.
+
+        A row appended to it would be read as part of that cell, so the file is parsed with a
+        probe row after it, as an append would leave it, and the probe must come back on its own.
+        """
+        separator = "" if not text or text.endswith("\n") else "\n"
+        records = list(csv.reader(io.StringIO(f"{text}{separator}probe\n")))
+        if records[-1] != ["probe"]:
+            raise OpticsError(Code.E0503, message=(
+                f"The last row of {path} does not end (a quoted cell is never closed), "
+                "so a row /save appends would be read as part of it"))
+
+    @staticmethod
+    def _require_writable(paths: Iterable[str]) -> None:
+        """Refuse before the first write when any file /save writes, or the folder it would be made in, cannot be written."""
+        for path in paths:
+            target = path
+            while not os.path.exists(target):
+                target = os.path.dirname(target)
+            if not os.access(target, os.W_OK):
+                raise OpticsError(Code.E0501, message=f"/save cannot write {path}, so it saved nothing")
 
     def _append_test_case_csv(self, path: str, header: List[str], test_case: str, module_name: str) -> None:
         """Append a ``(test_case, module_name)`` row under the file's own columns, skipping an exact duplicate.
@@ -947,14 +992,17 @@ class LiveController:
         with open(path, "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh).writerow(["Element_Name", "Element_ID"])
 
-    def _write_elements(self) -> str:
-        """Append new session elements to the project's elements CSV, else write the agent's to a new one."""
+    def _new_elements_path(self) -> str:
+        """Where /save puts elements when the project has no elements CSV."""
+        return os.path.join(self.folder_path, "elements", "elements.csv")
+
+    def _write_elements(self, existing: Optional[str]) -> str:
+        """Append new session elements to the project's elements CSV ``existing``, else write the agent's to a new one."""
         self.ensure_elements_loaded()
-        existing = self._find_elements_csv()
         if existing is not None:
             self._append_new_elements(existing)
             return existing
-        elements_path = os.path.join(self.folder_path, "elements", "elements.csv")
+        elements_path = self._new_elements_path()
         os.makedirs(os.path.dirname(elements_path), exist_ok=True)
         self._ensure_elements_stub(elements_path)
         self._append_new_elements(elements_path, only=self._agent_elements)

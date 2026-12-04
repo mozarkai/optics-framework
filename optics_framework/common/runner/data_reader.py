@@ -328,10 +328,15 @@ def _overflow_names(header: list[str], count: int) -> list[str]:
     return names
 
 
+def csv_header(cells: list[str]) -> list[str]:
+    """The keys :func:`csv_rows` gives the cells of a CSV header row."""
+    return [h.strip().lower() for h in cells]
+
+
 def csv_rows(lines: Iterable[str]) -> list:
     """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column."""
     reader = csv.reader(lines)
-    header = [h.strip().lower() for h in next(reader, [])]
+    header = csv_header(next(reader, []))
     rows = []
     for cells in reader:
         if not cells:
