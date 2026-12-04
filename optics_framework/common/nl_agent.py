@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import KW_ONLY, dataclass, field
+from dataclasses import KW_ONLY, dataclass, field, replace
 from functools import partial
 from typing import Any, Literal
 
@@ -23,7 +23,7 @@ from optics_framework.common.agent_core import (
     signature_line,
 )
 from optics_framework.common.error import OpticsError
-from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.llm_interface import LLMInterface, generate_decision
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.utils import var_refs
 from optics_framework.common.screen_snapshot import (
@@ -67,6 +67,7 @@ class AgentStep:
     verdict: str = ""
     judged_by: str = ""
     ran: Step | None = None
+    model_name: str | None = None
 
 
 @dataclass
@@ -203,6 +204,7 @@ class _Decision:
     last_step: str
     thought: str
     action: Action
+    model_name: str | None = None
 
 
 @dataclass
@@ -308,7 +310,10 @@ class NaturalLanguageAgent:
             last.verdict, last.judged_by = decision.last_step.replace("none", "unknown"), "model"
         a = decision.action
         kind = a.verb if a.verb in ("done", "fail", "check") else "keyword"
-        step = AgentStep(decision.thought, kind, verb=a.verb, target=a.target, text=a.text or a.until)
+        step = AgentStep(
+            decision.thought, kind, verb=a.verb, target=a.target, text=a.text or a.until,
+            model_name=decision.model_name,
+        )
         state.on_step(step)
         if a.verb == "fail":
             state.turns.append(step)
@@ -365,10 +370,11 @@ class NaturalLanguageAgent:
         """The model's decision, or why its reply is unusable."""
         llm = self.escalation_llm if hard and self.escalation_llm is not None else self.llm
         try:
-            raw = llm.generate_json(prompt, ACTION_SCHEMA, images=images, system=system)
+            raw, model_name = generate_decision(llm, prompt, ACTION_SCHEMA, images=images, system=system)
         except OpticsError as exc:
             return f"RETRY: LLM error: {exc.message}"
-        return self._validate(raw) or "RETRY: the reply was not a JSON object"
+        decision = self._validate(raw)
+        return replace(decision, model_name=model_name) if decision else "RETRY: the reply was not a JSON object"
 
     @staticmethod
     def _unusable(state: _RunState, d: _Decision | None, observation: str) -> None:
@@ -376,6 +382,7 @@ class NaturalLanguageAgent:
         state.add(AgentStep(
             d.thought if d else "", "retry", verb=d.action.verb if d else "", observation=observation,
             exec_result=ExecResult(ok=False, message=observation), outcome=observation.split(":", 1)[0], verdict="fail",
+            model_name=d.model_name if d else None,
         ))
         internal_logger.debug("NL agent: %s", observation)
         state.failures += 1

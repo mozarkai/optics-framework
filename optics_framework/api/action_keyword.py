@@ -6,6 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
+from optics_framework.common.llm_interface import configured_model_name
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
@@ -381,7 +382,10 @@ class ActionKeyword:
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
         if trajectory.collecting():
-            trajectory.report_heal(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
+            trajectory.report_heal(trajectory.heal_document(
+                ctx.target(), result.ok, result.message, result.turns, started,
+                model_name=configured_model_name(self._llm),
+            ))
         stop, self._heal_popup_stop = self._heal_popup_stop, None
         if stop is not None:
             raise stop

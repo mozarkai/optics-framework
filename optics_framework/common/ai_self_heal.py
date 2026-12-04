@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from optics_framework.common import screen_snapshot, trajectory
 from optics_framework.common.agent_core import NON_VERIFYING_KEYWORDS, TYPED_VALUE_PARAMS, keyword_line
 from optics_framework.common.error import OpticsError
-from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.llm_interface import LLMInterface, generate_decision
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.step_curation import curate_steps, curation_prompt
 
@@ -331,20 +331,19 @@ class AISelfHealHandler:
         self.curate = curate
         self.guide = guide
 
-    def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult:
+    def _ask(self, prompt: str, png: bytes, system: str) -> tuple[HealAction | HealResult, str | None]:
         try:
-            raw = self.llm.generate_json(prompt, HEAL_ACTION_SCHEMA, images=[png], system=system)
+            raw, model_name = generate_decision(self.llm, prompt, HEAL_ACTION_SCHEMA, images=[png], system=system)
         except OpticsError as exc:
-            return HealResult(False, message=f"LLM error: {exc.message}")
+            return HealResult(False, message=f"LLM error: {exc.message}"), None
         except Exception as exc:  # noqa: BLE001 - self-heal must never raise a new error type
-            return HealResult(False, message=f"LLM error: {exc}")
-        return self._validate(raw)
+            return HealResult(False, message=f"LLM error: {exc}"), None
+        return self._validate(raw), model_name
 
     def _run_action(
         self, action: HealAction, ctx: HealContext, attempted: list[str], succeeded: list[tuple[str, list[str]]],
-        heal_log: list[str], turns: list[trajectory.HealTurn] | None = None, screen: str = "",
+        heal_log: list[str], turns: list[trajectory.HealTurn] | None, turn: trajectory.HealTurn,
     ) -> HealResult | None:
-        turn = _turn(action, screen)
         try:
             outcome = self._dispatch(action, ctx)
         except Exception as exc:  # noqa: BLE001 - a keyword error ends the heal cleanly
@@ -387,7 +386,7 @@ class AISelfHealHandler:
         snap = refs.snapshot(self._safe_call(snapshot_provider) or [])
         page_source = None if snap.rows and not snap.hidden else self._safe_call(pagesource_provider)
 
-        action = self._ask(self._build_prompt(ctx, page_source, catalog, heal_log, snap), png, system_prompt(snap, self.guide))
+        action, model_name = self._ask(self._build_prompt(ctx, page_source, catalog, heal_log, snap), png, system_prompt(snap, self.guide))
         if isinstance(action, HealResult):
             return action
         internal_logger.info(
@@ -398,10 +397,10 @@ class AISelfHealHandler:
 
         screen = screen_snapshot.render_rows(snap)
         if action.action == "give_up":
-            _keep(turns, trajectory.HealTurn(action.reason, time.time(), note="gave up", screen=screen))
+            _keep(turns, trajectory.HealTurn(action.reason, time.time(), note="gave up", screen=screen, model_name=model_name))
             return HealResult(False, action=action, message=action.reason or "Model gave up.")
         if action.action == "done":
-            _keep(turns, trajectory.HealTurn(action.reason, time.time(), note="done", screen=screen))
+            _keep(turns, trajectory.HealTurn(action.reason, time.time(), note="done", screen=screen, model_name=model_name))
             return HealResult(True, action=action, message=action.reason or "Goal reached.")
 
         try:
@@ -411,12 +410,11 @@ class AISelfHealHandler:
             line = keyword_line(action.keyword, params)
             attempted.append(line)
             heal_log.append(f"{line} -> FAIL: {exc}")
-            _keep(turns, replace(_turn(action, screen), params=tuple(params), ok=False, note=str(exc)))
+            _keep(turns, replace(_turn(action, screen, model_name), params=tuple(params), ok=False, note=str(exc)))
             return None
 
-        return self._run_action(
-            complete_on_target(action, ctx, refs, catalog), ctx, attempted, succeeded, heal_log, turns, screen,
-        )
+        action = complete_on_target(action, ctx, refs, catalog)
+        return self._run_action(action, ctx, attempted, succeeded, heal_log, turns, _turn(action, screen, model_name))
 
     def _bound(
         self, action: HealAction, ctx: HealContext, refs: screen_snapshot.RefTable, catalog: List[HealKeywordSpec],
@@ -631,10 +629,10 @@ class AISelfHealHandler:
         return "\n".join(lines)
 
 
-def _turn(action: HealAction, screen: str) -> trajectory.HealTurn:
+def _turn(action: HealAction, screen: str, model_name: str | None) -> trajectory.HealTurn:
     """A turn for ``action`` as a recording keeps it: a typed value stays the placeholder the model saw."""
     params = action.record_params or action.params
-    return trajectory.HealTurn(action.reason, time.time(), action.keyword, tuple(map(str, params)), screen=screen)
+    return trajectory.HealTurn(action.reason, time.time(), action.keyword, tuple(map(str, params)), screen=screen, model_name=model_name)
 
 
 def _keep(turns: List[trajectory.HealTurn] | None, turn: trajectory.HealTurn) -> None:

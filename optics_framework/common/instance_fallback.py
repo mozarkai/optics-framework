@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Generic, List, Optional, TypeVar
+from typing import Any, Generic, List, Optional, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -43,25 +43,30 @@ class InstanceFallback(BaseModel, Generic[T]):
         finally:
             self.instances = configured
 
+    def call_with_instance(self, attr: str, /, *args, **kwargs) -> tuple[Any, T | None]:
+        """Dispatch a call and return its result with the instance that answered."""
+        if not self.instances:
+            internal_logger.warning(
+                f"Attempted to call '{attr}' but no valid instances exist.")
+            return None, None
+        last_exception = None
+        for instance in self.instances:
+            self.current_instance = instance
+            try:
+                method = getattr(instance, attr)
+                return method(*args, **kwargs), instance
+            except Exception as e:
+                last_exception = e
+                internal_logger.error(
+                    f"Error calling '{attr}' on {instance}: {e}")
+        self.current_instance = None
+        if last_exception:
+            raise last_exception
+        raise AttributeError(
+            f"Attribute '{attr}' not found in fallback instances.")
+
     def __getattr__(self, attr):
         def fallback_method(*args, **kwargs):
-            if not self.instances:
-                internal_logger.warning(
-                    f"Attempted to call '{attr}' but no valid instances exist.")
-                return None
-            last_exception = None
-            for instance in self.instances:
-                self.current_instance = instance
-                try:
-                    method = getattr(instance, attr)
-                    return method(*args, **kwargs)
-                except Exception as e:
-                    last_exception = e
-                    internal_logger.error(
-                        f"Error calling '{attr}' on {instance}: {e}")
-            self.current_instance = None
-            if last_exception:
-                raise last_exception
-            raise AttributeError(
-                f"Attribute '{attr}' not found in fallback instances.")
+            result, _ = self.call_with_instance(attr, *args, **kwargs)
+            return result
         return fallback_method

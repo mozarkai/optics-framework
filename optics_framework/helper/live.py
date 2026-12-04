@@ -65,6 +65,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.runner.step_params import step_arguments, step_candidates
 from optics_framework.common.utils import escape_csv_value
+from optics_framework.common.llm_interface import configured_model_name
 from optics_framework.common.nl_agent import (
     NaturalLanguageAgent,
     AgentStep,
@@ -1239,6 +1240,7 @@ class LiveController:
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
         )
+        self.trace.model_name = configured_model_name(llm)
         return self._nl_agent
 
     def _escalation_llm(self, llm: Any, model: str) -> Any | None:
@@ -1319,7 +1321,8 @@ class LiveController:
         seen: List[AgentStep] = []
 
         def emit(step: AgentStep) -> None:
-            seen.append(step)
+            if not seen or seen[-1] is not step:
+                seen.append(step)
             self._emit_nl_step(step, on_step)
 
         try:
@@ -1404,7 +1407,12 @@ class LiveController:
         self.trace.user(instruction, start)
         for step in steps:
             if step.ran is not None:
-                trajectory.add_step(self.trace, step.ran, reasoning=step.thought)
+                trajectory.add_step(self.trace, step.ran, reasoning=step.thought, model_name=step.model_name)
+            elif step.action in ("done", "fail"):
+                self.trace.agent(
+                    step.action, [], step.observation or step.thought or step.action, time.time(),
+                    reasoning=step.thought, model_name=step.model_name,
+                )
         self.trace.agent(outcome or "ended", [], outcome or "ended", time.time())
 
     def _secret_values(self) -> set[str]:

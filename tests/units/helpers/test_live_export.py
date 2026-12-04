@@ -8,11 +8,13 @@ import pytest
 from optics_framework.common import trajectory
 from optics_framework.common.agent_core import Action, Call, Focus, Prepared, Step
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.models import ElementData
 from optics_framework.common.nl_agent import AgentResult, AgentStep
 from optics_framework.common.screen_snapshot import Verdict
 from optics_framework.helper import live
 from optics_framework.helper.live import LiveController
+from tests.units.fakes import ScriptedModel
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
 
@@ -28,7 +30,11 @@ def _controller(tmp_path, keyword_map, elements=None):
     ctrl.trace = trajectory.Builder()
     ctrl._focus = Focus()
     ctrl._elements_loaded = True
-    ctrl.session = SimpleNamespace(elements=elements or ElementData())
+    ctrl._nl_agent = None
+    ctrl.session = SimpleNamespace(
+        elements=elements or ElementData(),
+        optics=SimpleNamespace(get_llm=MagicMock(side_effect=AssertionError("unexpected LLM initialization"))),
+    )
     ctrl.session_id, ctrl.folder_path, ctrl._session_stamp = "live-1", str(tmp_path), STAMP
     ctrl._secret_names, ctrl._agent_elements = set(), set()
     return ctrl
@@ -50,7 +56,11 @@ def test_every_typed_keyword_passed_or_failed_is_exported_as_run_without_a_model
     ctrl.run_keyword("get_text ${undefined}")
 
     path = Path(ctrl.export())
-    asked, pressed, asked_again, missed, _, unbound = json.loads(path.read_text())["steps"]
+    document = json.loads(path.read_text())
+    asked, pressed, asked_again, missed, _, unbound = document["steps"]
+
+    assert "model_name" not in document["agent"]
+    assert all("model_name" not in step for step in document["steps"])
 
     assert path == tmp_path / "traces" / f"session_{STAMP}" / "trajectory.json"
     assert (asked["source"], asked["message"]) == ("user", "press_element //button")
@@ -81,7 +91,7 @@ def test_an_instruction_keeps_each_step_its_agent_ran_with_the_thought_before_it
     ran = Step(action, True, Verdict("pass", (), (), None, False),
                prepared=Prepared(action, (Call("press_element", {"element": "//button[@name='Add']"}),)))
     agent = MagicMock()
-    agent.run.return_value = AgentResult("done", steps=[AgentStep("the add button opens the form", "keyword", ran=ran)])
+    agent.run.return_value = AgentResult("done", steps=[AgentStep("the add button opens the form", "keyword", ran=ran, model_name="example-model")])
     ctrl = _controller(tmp_path, {})
     ctrl._action_keyword = MagicMock()
     monkeypatch.setattr(ctrl, "_get_nl_agent", lambda: agent)
@@ -92,7 +102,39 @@ def test_an_instruction_keeps_each_step_its_agent_ran_with_the_thought_before_it
     assert (asked["source"], asked["message"]) == ("user", "add an event")
     assert tapped["reasoning_content"] == "the add button opens the form"
     assert tapped["tool_calls"][0]["function_name"] == "press_element"
+    assert tapped["model_name"] == "example-model"
     assert ended["message"] == "done"
+
+
+@pytest.mark.parametrize("use_fallback", [False, True])
+def test_export_credits_the_model_that_made_each_decision(tmp_path, monkeypatch, use_fallback):
+    first_reply = {"action": "done", "expect_present": ["Missing"], "thought": "The form may already be open"}
+    default = ScriptedModel(OpticsError(Code.E0801, message="provider unavailable") if use_fallback else first_reply)
+    default.model_name = "default-model"
+    fallback_model = ScriptedModel(first_reply)
+    fallback_model.model_name = "fallback-model"
+    escalation = ScriptedModel({"action": "done", "expect_present": ["Add"], "thought": "Add is visible"})
+    escalation.model_name = "escalation-model-private-suffix"
+    models = InstanceFallback([default, fallback_model])
+    ctrl = _controller(tmp_path, {})
+    ctrl.session.elements.secrets.add("private-suffix")
+    ctrl.session.optics.get_llm = lambda: models
+    ctrl.config = SimpleNamespace(nl_agent=SimpleNamespace(max_steps=2, vision="never", escalation_model="escalation-model"))
+    ctrl._action_keyword = MagicMock()
+    monkeypatch.setattr(ctrl, "_escalation_llm", lambda _llm, _model: escalation)
+    monkeypatch.setattr(ctrl, "screenshot_png_bytes", lambda: b"")
+    monkeypatch.setattr(ctrl, "screen_elements", lambda _png: [dict(ADD)])
+
+    ctrl.run_natural_language("verify the form", on_step=lambda _step: None)
+    document = _exported(ctrl)
+    user, rejected, done, summary = document["steps"]
+
+    assert document["agent"]["model_name"] == "default-model"
+    assert rejected["model_name"] == ("fallback-model" if use_fallback else "default-model")
+    assert rejected["observation"]["results"][0]["content"].startswith("DONE rejected:")
+    assert (done["model_name"], done["reasoning_content"]) == ("escalation-model-****", "Add is visible")
+    assert "model_name" not in user
+    assert "model_name" not in summary
 
 
 def _types_unless_password(element, text):

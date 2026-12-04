@@ -81,6 +81,7 @@ class HealTurn:
     ok: bool | None = None
     note: str = ""
     screen: str = ""
+    model_name: str | None = None
 
 
 @dataclass
@@ -89,6 +90,7 @@ class Builder:
 
     steps: list[dict[str, Any]] = field(default_factory=list)
     subagents: list[dict[str, Any]] = field(default_factory=list)
+    model_name: str | None = None
 
     def _add(self, step: dict[str, Any]) -> None:
         self.steps.append({"step_id": len(self.steps) + 1, **step})
@@ -98,7 +100,7 @@ class Builder:
 
     def agent(
         self, message: str, calls: Sequence[tuple[str, Mapping[str, Any]]], outcome: str, at: float, *,
-        reasoning: str = "", deterministic: bool = False, heals: Sequence[dict[str, Any]] = (),
+        reasoning: str = "", model_name: str | None = None, deterministic: bool = False, heals: Sequence[dict[str, Any]] = (),
     ) -> None:
         """An agent step whose ``calls`` ran; ``outcome`` is what they did, the observation of the last one.
 
@@ -118,6 +120,8 @@ class Builder:
         step: dict[str, Any] = {"timestamp": timestamp(at), "source": "agent", "message": message}
         if reasoning and not deterministic:
             step["reasoning_content"] = reasoning
+        if model_name and not deterministic:
+            step["model_name"] = model_name
         if tool_calls:
             step["tool_calls"] = tool_calls
         step["observation"] = {"results": [result]}
@@ -135,6 +139,7 @@ class Builder:
     ) -> dict[str, Any]:
         """The ATIF document, every text in it masked with the log masking and ``secrets``."""
         agent: dict[str, Any] = {"name": AGENT_NAME, "version": VERSION, "extra": {"surface": surface}}
+        model_name = model_name or self.model_name
         if model_name:
             agent["model_name"] = model_name
         document: dict[str, Any] = {
@@ -207,9 +212,9 @@ def step_outcome(step: Step) -> str:
     return "\n".join(lines)
 
 
-def add_step(builder: Builder, step: Step, reasoning: str = "") -> None:
+def add_step(builder: Builder, step: Step, reasoning: str = "", *, model_name: str | None = None) -> None:
     """One ``AgentSession`` step, with the heals that ran inside it."""
-    builder.agent(describe(step), step_calls(step), step_outcome(step), step.at, reasoning=reasoning, heals=step.heals)
+    builder.agent(describe(step), step_calls(step), step_outcome(step), step.at, reasoning=reasoning, heals=step.heals, model_name=model_name)
 
 
 def session_document(
@@ -222,7 +227,9 @@ def session_document(
     return builder.document(session_id, surface, secrets=secrets)
 
 
-def heal_document(intent: str, ok: bool, message: str, turns: Sequence[HealTurn], at: float) -> dict[str, Any]:
+def heal_document(
+    intent: str, ok: bool, message: str, turns: Sequence[HealTurn], at: float, *, model_name: str | None = None,
+) -> dict[str, Any]:
     """One self-heal as a trajectory: the keyword it was asked to recover, then each turn of the model.
 
     A turn holds the screen the model decided on, so a turn's observation is the next turn's screen.
@@ -233,9 +240,12 @@ def heal_document(intent: str, ok: bool, message: str, turns: Sequence[HealTurn]
     for turn, after in zip(turns, [*(t.screen for t in turns[1:]), ""]):
         _add_turn(builder, turn, after)
     builder.agent("healed" if ok else "not healed", [], message or ("Healed." if ok else "Not healed."), turn_at(turns, at))
+    agent = {"name": HEAL_AGENT_NAME, "version": VERSION}
+    if model_name:
+        agent["model_name"] = model_name
     return {
         "schema_version": SCHEMA_VERSION,
-        "agent": {"name": HEAL_AGENT_NAME, "version": VERSION},
+        "agent": agent,
         "steps": builder.steps,
         "final_metrics": {"total_steps": len(builder.steps)},
         "extra": {"intent": intent, "healed": ok},
@@ -248,7 +258,7 @@ def _add_turn(builder: Builder, turn: HealTurn, after: str) -> None:
     result = " ".join(part for part in (_status(turn.ok), turn.note) if part)
     outcome = "\n".join(part for part in (result, after) if part) or "no result"
     said = keyword_text(turn.keyword, turn.params) if turn.keyword else turn.note or "stopped"
-    builder.agent(said, calls, outcome, turn.at, reasoning=turn.reason)
+    builder.agent(said, calls, outcome, turn.at, reasoning=turn.reason, model_name=turn.model_name)
 
 
 def _status(ok: bool | None) -> str:

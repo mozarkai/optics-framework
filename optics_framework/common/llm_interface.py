@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from typing import Optional, List, Dict, Any
 
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.instance_fallback import InstanceFallback
 
 
 def missing_extra_error(engine: str, package: str, import_error: Exception | None) -> OpticsError:
@@ -119,3 +120,29 @@ class LLMInterface(ABC):
                 Code.E0801,
                 message=f"LLM returned non-JSON output: {text[:200]}",
             ) from exc
+
+
+def _model_name(llm: LLMInterface | None) -> str | None:
+    name = getattr(llm, "model_name", None)
+    return name if isinstance(name, str) and name else None
+
+
+def configured_model_name(llm: LLMInterface | InstanceFallback[LLMInterface]) -> str | None:
+    if isinstance(llm, InstanceFallback):
+        return _model_name(llm.instances[0]) if llm.instances else None
+    return _model_name(llm)
+
+
+def generate_decision(
+    llm: LLMInterface | InstanceFallback[LLMInterface],
+    prompt: str,
+    schema: dict[str, Any],
+    *,
+    images: list[bytes] | None,
+    system: str,
+) -> tuple[Any, str | None]:
+    if isinstance(llm, InstanceFallback):
+        raw, responder = llm.call_with_instance("generate_json", prompt, schema, images=images, system=system)
+    else:
+        raw, responder = llm.generate_json(prompt, schema, images=images, system=system), llm
+    return raw, _model_name(responder)
