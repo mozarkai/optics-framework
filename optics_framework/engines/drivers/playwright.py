@@ -987,7 +987,8 @@ class Playwright(DriverInterface):
         )
 
     def get_window_size(self) -> dict:
-        """The viewport in CSS pixels, the space that element boxes and screenshots are in."""
+        """The window's size in its own pixels, the space that element boxes (``playwright_locator.bbox``) and
+        screenshots are in, also on a page a phone profile zooms out."""
         return self.run(self._viewport())
 
     async def _press_percentage_async(self, px, py, repeat):
