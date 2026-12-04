@@ -42,6 +42,7 @@ HAR_TRAILER = b"\n]}}\n"
 JSON_SEQUENCE_SUBTYPES = frozenset({"x-ndjson", "ndjson", "jsonl", "json-seq"})
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
+DEFAULT_MEDIA_TYPE = "application/json"
 _SENSITIVE_API_HEADERS = frozenset({
     "authorization",
     "proxy-authorization",
@@ -1301,8 +1302,6 @@ class FlowControl:
 
         headers = self._resolve_placeholders(self._merged_headers(collection.global_headers, api_def.request.headers))
         held, payload = self._request_body(api_def.name, api_def.request.body, headers)
-        if payload is not None and self._media_type(headers) is None:
-            headers[self._content_type_name(headers) or "Content-Type"] = "application/json"
         self._remember_secrets(self._sent_secrets(headers, held), self.LEARNED_SECRET_MIN_LENGTH)
         # What the body holds rather than its text, so a secret written with an escape such as \/ is masked here too.
         internal_logger.debug(f"[INVOKE_API] Prepared request details: url={full_url}, headers={_redact_headers(headers)}, body={held}, method={api_def.request.method}")
@@ -1331,40 +1330,60 @@ class FlowControl:
         return next((name for name in headers if name.lower() == "content-type"), None)
 
     @staticmethod
+    def _content_type(headers: Mapping[str, str]) -> str:
+        """The Content-Type header's value, whatever the case of its name; empty when it is absent."""
+        name = FlowControl._content_type_name(headers)
+        return headers[name] if name else ""
+
+    @staticmethod
     def _media_type(headers: Mapping[str, str]) -> Optional[str]:
         """The Content-Type's type/subtype in lower case without its parameters; None when it is absent or blank."""
-        name = FlowControl._content_type_name(headers)
-        return (headers[name] if name else "").split(";", 1)[0].strip().lower() or None
+        return FlowControl._content_type(headers).split(";", 1)[0].strip().lower() or None
 
-    def _request_body(self, api_name: str, written: Any, headers: Mapping[str, str]) -> Tuple[Any, Optional[bytes]]:
-        """Decides the bytes a request sends, the one place that does, and returns what they hold (their JSON, else their text).
+    def _request_body(self, api_name: str, written: Any, headers: dict[str, str]) -> Tuple[Any, Optional[bytes]]:
+        """Decides the bytes a request sends and the Content-Type they go under, the one place that does, and
+        returns what they hold (their JSON, else their text).
 
-        An omitted body sends no bytes. A YAML mapping or list is sent as JSON. Text under a JSON Content-Type, or none, is
-        filled with each value escaped inside a JSON string and as it is outside one; text that is still not JSON goes as one
-        JSON string, unless the type holds a JSON text per line or record. Text under any other Content-Type is filled and sent as written.
+        An omitted body sends no bytes. Bytes sent without a Content-Type, or under a blank one, go as JSON, and the
+        Content-Type is written into ``headers``, the caller's dict, to say so. A YAML mapping or list is sent as JSON.
+        Text under a JSON Content-Type is filled with each value escaped inside a JSON string and as it is outside one;
+        text that is still not JSON goes as one JSON string, unless the type holds a JSON text per line or record. Text
+        under any other Content-Type is filled and sent as written.
         """
         if written is None:
             return None, None
-        subtype = (self._media_type(headers) or "application/json").partition("/")[2]
+        media_type = self._media_type(headers)
+        if media_type is None:
+            media_type = DEFAULT_MEDIA_TYPE
+            headers[self._content_type_name(headers) or "Content-Type"] = media_type
+        subtype = media_type.partition("/")[2]
         if not isinstance(written, str):
             try:
                 text = json.dumps(self._iso_dates(self._resolve_placeholders(written)), allow_nan=False)
             except (TypeError, ValueError) as e:
                 raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not JSON", cause=e)
+            held = json.loads(text)
         elif subtype.endswith("json") or subtype in JSON_SEQUENCE_SUBTYPES:
             text = self._json_body_text(written)
-            if subtype not in JSON_SEQUENCE_SUBTYPES and not self._is_json(text):
-                text = json.dumps(self._resolve_placeholders(written))
+            held, is_json = self._json_or_text(text)
+            if not is_json and subtype not in JSON_SEQUENCE_SUBTYPES:
+                held = self._resolve_placeholders(written)
+                text = json.dumps(held)
         else:
             text = self._resolve_placeholders(written)
+            held, _ = self._json_or_text(text)
         try:
-            payload = text.encode("utf-8")
+            return held, text.encode("utf-8")
         except UnicodeEncodeError as e:
             raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not UTF-8 text", cause=e)
+
+    @staticmethod
+    def _json_or_text(text: str) -> Tuple[Any, bool]:
+        """What ``text`` holds and whether it is JSON: its JSON when it is, else the text."""
         try:
-            return json.loads(text), payload
+            return json.loads(text), True
         except ValueError:
-            return text, payload
+            return text, False
 
     @staticmethod
     def _iso_dates(value: Any) -> Any:
@@ -1408,14 +1427,6 @@ class FlowControl:
             elif char == '"':
                 quoted = not quoted
         return quoted
-
-    @staticmethod
-    def _is_json(text: str) -> bool:
-        try:
-            json.loads(text)
-        except ValueError:
-            return False
-        return True
 
     @staticmethod
     def _secret_view(body: Any, headers: Mapping[str, str]) -> Any:
@@ -1607,7 +1618,7 @@ class FlowControl:
 
         post_data = None
         if body is not None:
-            post_data = {"mimeType": headers[self._content_type_name(headers)], "text": body}
+            post_data = {"mimeType": self._content_type(headers), "text": body}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
