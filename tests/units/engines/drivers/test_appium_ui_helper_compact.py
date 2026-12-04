@@ -95,3 +95,14 @@ MAC_PLAYER = (
 def test_a_desktop_row_names_the_nearest_named_group_around_it():
     areas = sorted(entry["extra"].get("area", "") for entry in _compact(MAC_PLAYER) if entry["text"] == "Pause")
     assert areas == ["", "Good afternoon", "Player controls"]
+
+
+def test_android_edittext_with_only_hint_uses_hint_as_compact_label():
+    screen = (
+        '<hierarchy rotation="0">'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint="Email address" clickable="true" editable="true" enabled="true" bounds="[10,220][900,300]"/>'
+        "</hierarchy>"
+    )
+    entries = _compact(screen)
+    assert any(entry["text"] == "Email address" and "input" in entry["act"] for entry in entries)

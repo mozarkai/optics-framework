@@ -1,4 +1,5 @@
 import time
+from collections.abc import Sequence
 from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
@@ -107,34 +108,51 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
 
-    def _present(self, element: str, seconds: float, begin: bool = True) -> bool:
+    def _present(
+        self, element: str, seconds: float, begin: bool = True, reraise_miss: bool = False
+    ) -> bool:
         try:
             return self._popup_step("is_element", element, lambda: self._assert_common(
                 element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
                 raise
             return False
 
     def _check_visibility(self, element: str, state: str, timeout: int) -> None:
         seconds = int(timeout)
         if state == "visible":
-            present = self._present(element, seconds)
-        else:
-            # One guarded step around the whole wait, so a popup that comes back counts against max_per_step.
-            present = self._popup_step("is_element", element, lambda: self._wait_gone(element, seconds))
-        if state == "visible" and not present:
-            raise OpticsError(Code.E0401, message=f"Element '{element}' is not visible.")
-        if state == "invisible" and present:
-            raise OpticsError(Code.E0401, message=f"Element '{element}' is visible but expected invisible.")
+            present = self._present(element, seconds, reraise_miss=True)
+            if not present:
+                if fallback.more_to_try():
+                    raise ElementNotFound(element)
+                raise OpticsError(Code.E0401, message=f"Element '{element}' is not visible.")
+            return
+        locators = fallback.alternatives(element)
+        # One guarded step around the whole wait, so a popup that comes back counts against max_per_step.
+        try:
+            found = self._popup_step("is_element", element, lambda: self._wait_gone(locators, seconds))
+        except OpticsError:
+            if len(locators) > 1:
+                fallback.stop_advancing()
+            raise
+        if found:
+            raise OpticsError(Code.E0401, message=f"Element '{found}' is visible but expected invisible.")
 
-    def _wait_gone(self, element: str, seconds: int) -> bool:
-        """Look again every 0.5 s until the element goes or the timeout ends; a screen that is still scrolling or
+    def _any_present(self, locators: Sequence[str]) -> Optional[str]:
+        """The first locator still on the screen, or None when none is."""
+        for locator in locators:
+            if self._present(locator, 0, begin=False):
+                return locator
+        return None
+
+    def _wait_gone(self, locators: Sequence[str], seconds: int) -> Optional[str]:
+        """Look again every 0.5 s until every locator is gone or the timeout ends; a screen that is still scrolling or
         changing shows the element for a moment. Each look is one pass of the open step, so the popup rules run again."""
         deadline = time.monotonic() + seconds
-        while (present := self._present(element, 0, begin=False)) and time.monotonic() < deadline:
+        while (found := self._any_present(locators)) and time.monotonic() < deadline:
             time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
-        return present
+        return found
 
     def _check_state(self, element: str, state: str) -> None:
         try:
@@ -321,12 +339,18 @@ class Verifier:
         return result
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image)."""
+        """Group elements by their type (Text, XPath, Image, Class).
+
+        A group's key is the element type the strategies are chosen by, so CSS joins Text (one source
+        lookup for both, and OCR skips a selector) while Class keeps its own: only a source's own class
+        lookup answers it, and OCR must not read a class name as text on the screen.
+        """
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
             'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
+            'Class': [el for el in elements_list if types[el] == 'Class'],
         }
 
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
@@ -406,17 +430,19 @@ class Verifier:
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         try:
             seconds, rule = int(timeout), checked_rule(rule)
-            self._popup_step("validate_screen", elements, lambda: self._assert_common(
+            found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
-            return True
         except OpticsError as e:
-            if e.code in _POPUP_ENDS:
+            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
         except Exception as e:
             internal_logger.error(f"Failed to Validate Screen: {e}")
             return False
+        if not found and fallback.more_to_try():
+            raise ElementNotFound(elements)
+        return found
 
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """

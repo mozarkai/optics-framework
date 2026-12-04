@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.flow_control import FlowControl
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, explain
 from optics_framework.common.expression import MAX_CHARS
 from optics_framework.common.models import (
     ApiCollection,
@@ -109,6 +109,33 @@ class TestReadData:
         monkeypatch.setenv("SCALAR", env_value)
         assert flow_control.read_data("e", "ENV:SCALAR") == expected
 
+    @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
+    @pytest.mark.parametrize(
+        "query, expected",
+        [
+            ("user == 'asha';select=pin", "0042"),
+            ("user == 'asha';select=phone", "+919876543210"),
+            ("user == 'asha';select=amount", "10.50"),
+            ("user == 'ravi';select=amount", "7"),
+            ("user == 'asha';select=note", ""),
+            ("user == 'ravi';select=note", "NA"),
+            ("pin == '0042';select=user", "asha"),
+        ],
+    )
+    def test_a_cell_keeps_the_text_of_its_source(self, tmp_path, flow_control, monkeypatch, source, query, expected):
+        as_csv = "user,pin,phone,amount,note\nasha,0042,+919876543210,10.50,\nravi,1234,+14155550100,7,NA\n"
+        as_json = (
+            '[{"user": "asha", "pin": "0042", "phone": "+919876543210", "amount": 10.50, "note": null},'
+            ' {"user": "ravi", "pin": "1234", "phone": "+14155550100", "amount": 7, "note": "NA"}]'
+        )
+        (tmp_path / "people.csv").write_text(as_csv)
+        (tmp_path / "people.json").write_text(as_json)
+        monkeypatch.setenv("PEOPLE_CSV", as_csv)
+        monkeypatch.setenv("PEOPLE_JSON", as_json)
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
+        assert flow_control.read_data("e", path, query) == [expected]
+
     def test_env_csv_with_filter(self, flow_control, monkeypatch):
         monkeypatch.setenv("MYCSV", "x,y\n7,8\n9,10")
         assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
@@ -127,12 +154,83 @@ def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=Non
 
 
 class TestInvokeApi:
-    def test_jsonpath_assertion_fails(self, flow_control, monkeypatch, fake_response):
+    @pytest.mark.parametrize(
+        ("expected_status", "jsonpath", "expected_code", "expect_log_hint", "reason"),
+        [
+            (201, None, "E0410", True, "returned status 200, expected 201"),
+            (None, "$.data.value", "E0410", True, "JSONPath assertion failed"),
+            (None, "$.missing", "E0410", True, "found no match"),
+            (None, "$.[", "E0503", False, "Error evaluating JSONPath assertion"),
+        ],
+    )
+    def test_response_assertion_failures_use_optics_error(
+        self, flow_control, monkeypatch, fake_response, expected_status, jsonpath, expected_code, expect_log_hint, reason,
+    ):
+        assertions = [{"path": jsonpath, "condition": '$ == "99"'}] if jsonpath else None
         _api(flow_control, monkeypatch, fake_response,
-             jsonpath=[{"path": "$.data.value", "condition": '$ == "99"'}],
-             resp=fake_response(json_data={"data": {"value": "42"}}))
-        with pytest.raises(AssertionError):
+             jsonpath=assertions, resp=fake_response(json_data={"data": {"value": "42"}}))
+        api = flow_control.session.apis.collections["testcol"].apis["bar"]
+        api.expected_result.expected_status = expected_status
+
+        with pytest.raises(OpticsError, match=reason) as error:
             flow_control.invoke_api("testcol.bar")
+
+        assert error.value.code == Code(expected_code)
+        hint = explain(error.value).hint or ""
+        assert ("api_details.log" in hint) is expect_log_hint
+
+    @pytest.mark.parametrize(
+        ("base", "endpoint", "timeout", "expected_url", "expected_timeout"),
+        [
+            ("http://dummy/v1/", "/${resource}?limit=2", 7, "http://dummy/v1/orders?limit=2", 7),
+            ("http://dummy/v1", "orders", None, "http://dummy/v1/orders", 30),
+            ("http://dummy/v1", "https://other.test/orders", None, "https://other.test/orders", 30),
+            ("http://dummy/v1", "HTTPS://other.test/orders", None, "HTTPS://other.test/orders", 30),
+            ("http://dummy/v1", "//other.test/orders", None, "http://dummy/v1/other.test/orders", 30),
+            ("http://dummy/v1", "?limit=2", None, "http://dummy/v1?limit=2", 30),
+            ("http://dummy/v1", "#details", None, "http://dummy/v1#details", 30),
+            ("http://dummy/v1", "", None, "http://dummy/v1", 30),
+        ],
+    )
+    def test_request_preserves_base_path_and_uses_configured_timeout(
+        self, flow_control, monkeypatch, fake_response, base, endpoint, timeout, expected_url, expected_timeout,
+    ):
+        response = fake_response(json_data={"ok": True})
+        _api(flow_control, monkeypatch, fake_response, resp=response)
+        collection = flow_control.session.apis.collections["testcol"]
+        collection.base_url = base
+        api = collection.apis["bar"]
+        api.endpoint = endpoint
+        api.request.timeout = timeout
+        flow_control.session.elements.add_element("resource", "orders")
+        calls = []
+
+        def request(_method, url, *, headers, json, timeout):
+            calls.append((url, timeout))
+            return response
+
+        monkeypatch.setattr("requests.request", request)
+
+        assert flow_control.invoke_api("testcol.bar")["body"] == {"ok": True}
+        assert calls == [(expected_url, expected_timeout)]
+
+    @pytest.mark.parametrize("bad_timeout", [0, -5])
+    def test_nonpositive_timeout_is_rejected_at_model_and_before_sending_request(
+        self, flow_control, monkeypatch, fake_response, bad_timeout,
+    ):
+        with pytest.raises(ValueError, match="greater than 0"):
+            RequestDefinition(method="GET", timeout=bad_timeout)
+
+        _api(flow_control, monkeypatch, fake_response, resp=fake_response(json_data={"ok": True}))
+        api = flow_control.session.apis.collections["testcol"].apis["bar"]
+        api.request.timeout = bad_timeout
+        monkeypatch.setattr("requests.request", lambda *a, **kw: pytest.fail("An invalid request was sent"))
+
+        with pytest.raises(OpticsError, match="timeout must be greater than zero") as error:
+            flow_control.invoke_api("testcol.bar")
+
+        assert error.value.code == Code.E0503
+        assert "api_details.log" not in (explain(error.value).hint or "")
 
     def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
         _api(flow_control, monkeypatch, fake_response,

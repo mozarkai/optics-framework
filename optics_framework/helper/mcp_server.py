@@ -52,9 +52,9 @@ from optics_framework.common.agent_core import (
     keyword_params,
     visible_params,
 )
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, warn_if_exposed
+from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -139,10 +139,8 @@ _SETUP_SKILLS = {
     "ble": "set-up-bluetooth", "android": "set-up-android", "ios": "set-up-ios", "tizentv": "set-up-tv",
     "lgtv": "set-up-tv", "mac": "set-up-desktop", "windows": "set-up-desktop", "linux": "set-up-desktop",
 }
-# Where a stuck agent reads more, by error code, else by kind; only the failures a page helps with get a link.
+# Where a stuck agent reads more when its error code names no page; only the kinds a page helps with get a link.
 _DOCS_PAGES = {
-    "E0501": "docs/reference/config.md",
-    "E0503": "docs/reference/config.md",
     "invalid_params": "docs/reference/keywords/index.md",
     "unsupported": "docs/reference/keywords/index.md",
     "other": "docs/reference/errors.md",
@@ -403,7 +401,8 @@ def _keyword_page(keyword: str) -> str:
 
 
 def _docs_link(fail: Fail) -> str:
-    page = fail.docs or _DOCS_PAGES.get(fail.code or "") or _DOCS_PAGES.get(fail.kind)
+    spec = ERROR_REGISTRY.get(fail.code or "")
+    page = fail.docs or (spec and spec.docs) or _DOCS_PAGES.get(fail.kind)
     return f" Docs: {DOCS_URL}/{page}" if page else ""
 
 
@@ -1201,12 +1200,14 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         llm_provider: Annotated[str, Field(description="Self-heal LLM engine.")] = "",
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
         strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
+        ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
     ) -> Any:
         capabilities = _session_caps(driver, app, capabilities)
         config = _session_config(
             driver, url, capabilities, elements_sources, text_detection=text_detection,
             image_detection=image_detection, project_path=project_path or None, ai_self_heal=ai_self_heal,
             llm_provider=llm_provider or None, llm_model=llm_model or None, strict_element_match=strict_element_match,
+            ocr_while_waiting=ocr_while_waiting,
         )
         return await _start(driver, app, config, _setup_lines(driver, capabilities))
 
@@ -1397,7 +1398,12 @@ def run_mcp_server(
             warn_if_exposed("optics mcp", host)
             mcp.run(
                 transport=transport, host=host, port=port,
+                # fastmcp's guard runs first and also checks Origin, so it must trust the CORS origins.
                 host_origin_protection="auto", allowed_hosts=allowed_hosts() or None,
+                allowed_origins=cors_origins() or None,
+                # No path skips the token: fastmcp serves no probe, and its path setting can put MCP at "/".
+                # A browser MCP client reads its session from mcp-session-id, so CORS exposes it.
+                middleware=http_guards(open_paths=frozenset(), expose_headers=("mcp-session-id",)),
             )
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
