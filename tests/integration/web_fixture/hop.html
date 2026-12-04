@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Hop start</title></head>
+<body>
+  <h1>Hop start page</h1>
+  <a id="partner" href="help.html">Go to partner</a>
+  <script>
+    const partner = document.getElementById("partner");
+    partner.href = partner.href.replace("//127.0.0.1:", "//localhost:");
+  </script>
+</body>
+</html>

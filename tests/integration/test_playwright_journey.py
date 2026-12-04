@@ -430,13 +430,18 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
 
 
 @pytest.fixture
-def cross_origin_frames():
-    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+def fixture_port():
+    """The port of the fixture site served on 127.0.0.1; localhost on the same port is another site."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(SimpleHTTPRequestHandler, directory=FIXTURE))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    port = server.server_address[1]
-    yield f"http://127.0.0.1:{port}/frames.html?checkout=http://localhost:{port}/frame_checkout.html"
+    yield server.server_address[1]
     server.shutdown()
+
+
+@pytest.fixture
+def cross_origin_frames(fixture_port):
+    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+    return f"http://127.0.0.1:{fixture_port}/frames.html?checkout=http://localhost:{fixture_port}/frame_checkout.html"
 
 
 async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(cross_origin_frames):
@@ -951,6 +956,25 @@ def test_a_journey_moves_between_windows(tmp_path, engine):
         "Assert Presence,Ask a question",
         "Close Window",
         "Assert Presence,Open help",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Tools""]"',
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_its_first_page(tmp_path, engine, fixture_port):
+    project = _project(tmp_path, [
+        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
+        "Press Element,Open hop tab",
+        "Assert Presence,Hop start page",
+        "Press Element,Go to partner",
+        "Assert Presence,Ask a question",
+        "Go Back",
+        "Assert Presence,Hop start page",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+        "Go Back",
         "Get Window Titles,store_as=titles",
         'Assert Equality,${titles},"[""Tools""]"',
     ], config=_browser_config(engine))
