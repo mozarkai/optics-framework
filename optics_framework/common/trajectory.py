@@ -151,14 +151,22 @@ class Builder:
 
 
 def masked(value: Any, secrets: Collection[str] = ()) -> Any:
-    """``value`` with every text in it masked as a log line is, plus ``secrets``; ``@:`` values are masked whole."""
+    """``value`` with every text in it masked as a log line is, plus ``secrets``; ``@:`` values are masked whole.
+
+    ATIF's own fields are left as they are: a secret that reads ``agent`` must not turn a step's source into ``****``."""
     if isinstance(value, str):
         return f"{SENSITIVE_PREFIX}{MASK}" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value, secrets)
     if isinstance(value, dict):
-        return {key: masked(item, secrets) for key, item in value.items()}
+        return {key: item if key in _PROTOCOL else masked(item, secrets) for key, item in value.items()}
     if isinstance(value, list):
         return [masked(item, secrets) for item in value]
     return value
+
+
+_PROTOCOL = frozenset({
+    "schema_version", "session_id", "step_id", "timestamp", "source", "tool_call_id", "source_call_id",
+    "function_name", "trajectory_id", "llm_call_count",
+})
 
 
 def _jsonable(value: Any) -> Any:
@@ -174,7 +182,7 @@ def describe(step: Step) -> str:
     action = step.action
     parts = [action.verb, action.keyword, action.direction, action.target]
     if action.text:
-        parts.append(json.dumps(action.text, ensure_ascii=False))
+        parts.append(MASK if step.secret else f'"{action.text}"')
     if action.verb == "check":
         parts += [f"present {list(action.present)}" if action.present else "", f"absent {list(action.absent)}" if action.absent else ""]
     return " ".join(part for part in parts if part)
@@ -183,7 +191,7 @@ def describe(step: Step) -> str:
 def step_calls(step: Step) -> list[tuple[str, Mapping[str, Any]]]:
     """The keyword calls a step ran; a check has none, so it is one ``check`` call with what it looked for."""
     if step.prepared is not None:
-        return [(call.keyword, call.params) for call in step.prepared.calls]
+        return [(call.keyword, call.params) for call in step.prepared.calls[: step.calls_run]]
     return [("check", {"present": list(step.action.present), "absent": list(step.action.absent)})]
 
 

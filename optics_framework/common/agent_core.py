@@ -183,6 +183,7 @@ class Step:
     secret: bool = False
     at: float = field(default_factory=time.time)
     heals: tuple[dict[str, Any], ...] = ()
+    calls_run: int | None = None
 
     @property
     def unchanged(self) -> bool:
@@ -896,14 +897,16 @@ class AgentSession:
                 raise Fail("loop", f"ran {runs} times in a row without progress; not run again.")
         return key
 
-    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None]:
-        result, strategy, error = None, None, None
+    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, int]:
+        """The last call's result, the strategy that won, the first error and how many calls ran, the failing one included."""
+        result, strategy, error, ran = None, None, None, 0
         for call in p.calls:
+            ran += 1
             result, won, error = await self._run(call.keyword, call.params, p.tried)
             if error is not None:
                 break
             strategy = won or strategy
-        return result, strategy, error
+        return result, strategy, error, ran
 
     async def _poll(
         self, judge: Callable[[Snapshot], Sequence[Check]], deadline: float, snap: Snapshot | None = None,
@@ -929,7 +932,7 @@ class AgentSession:
         into = self._focus.into(named, lambda: before)
         secret = self._mask_if_secret(p, into)
         with trajectory.collecting_heals() as heals:
-            result, strategy, error = await self._run_calls(p)
+            result, strategy, error, ran = await self._run_calls(p)
         typed = _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 
@@ -937,7 +940,7 @@ class AgentSession:
             return verify(ok, before, snap, action.present, action.absent, typed=typed, strategy=strategy, exact=p.exact)
 
         after, verdict, error = await self._judged(action, p, typed, error, before, judge)
-        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret, heals=tuple(heals))
+        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret, heals=tuple(heals), calls_run=ran)
         if ok:
             self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
             self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))

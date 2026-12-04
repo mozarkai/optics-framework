@@ -1190,7 +1190,10 @@ def _add_resources(mcp: "FastMCP") -> None:
         if ended is not None and ended.trajectory is not None:
             return ended.trajectory
         if ended is not None:
-            raise ToolError(f"Session '{session_id}' ended before this server started; only its steps were kept.")
+            raise ToolError(
+                f"Session '{session_id}' has no trajectory here: it ended before this server started, or too many "
+                "sessions have ended since; only its steps were kept."
+            )
         raise ToolError(str(_unknown_session(session_id)))
 
 

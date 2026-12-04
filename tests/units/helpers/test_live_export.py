@@ -11,11 +11,13 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.common.nl_agent import AgentResult, AgentStep
 from optics_framework.common.screen_snapshot import Verdict
+from optics_framework.helper import live
 from optics_framework.helper.live import LiveController
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
 
 STAMP = "2026-12-04T00-30-00"
+ADD = {"text": "Add", "act": ["tap"], "bounds": [0, 0, 10, 10], "loc": '//button[@name="Add"]', "extra": {"class": "button"}}
 
 
 def _controller(tmp_path, keyword_map, elements=None):
@@ -40,13 +42,15 @@ def _exported(ctrl, folder=""):
     return json.loads(Path(ctrl.export(folder)).read_text())
 
 
-def test_every_typed_keyword_passed_or_failed_is_exported_as_run_without_a_model(tmp_path):
+def test_every_typed_keyword_passed_or_failed_is_exported_as_run_without_a_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(live, "read_screen", lambda _keywords, png=None: [dict(ADD)])
     ctrl = _controller(tmp_path, {"press_element": lambda element: None, "get_text": _not_found})
     ctrl.run_keyword("press_element //button")
     ctrl.run_keyword("get_text //missing")
+    ctrl.run_keyword("get_text ${undefined}")
 
     path = Path(ctrl.export())
-    asked, pressed, asked_again, missed = json.loads(path.read_text())["steps"]
+    asked, pressed, asked_again, missed, _, unbound = json.loads(path.read_text())["steps"]
 
     assert path == tmp_path / "traces" / f"session_{STAMP}" / "trajectory.json"
     assert (asked["source"], asked["message"]) == ("user", "press_element //button")
@@ -55,6 +59,9 @@ def test_every_typed_keyword_passed_or_failed_is_exported_as_run_without_a_model
     assert pressed["observation"]["results"][0]["content"].startswith("ok")
     assert asked_again["message"] == "get_text //missing"
     assert missed["observation"]["results"][0]["content"].startswith("FAIL")
+    assert '"Add"' in pressed["observation"]["results"][0]["content"]
+    assert '"Add"' in missed["observation"]["results"][0]["content"]
+    assert unbound["observation"]["results"][0]["content"].startswith("FAIL")
 
 
 def test_a_heal_inside_a_typed_keyword_is_embedded_under_it(tmp_path):
@@ -88,16 +95,23 @@ def test_an_instruction_keeps_each_step_its_agent_ran_with_the_thought_before_it
     assert ended["message"] == "done"
 
 
-def test_a_marked_value_and_a_secret_element_never_reach_the_export(tmp_path):
+def _types_unless_password(element, text):
+    if "password" in element:
+        _not_found(element)
+
+
+def test_a_marked_value_a_secret_element_and_a_typed_secret_never_reach_the_export(tmp_path):
     elements = ElementData(elements={"password": ["hunter2-secret"]}, secrets={"hunter2-secret"})
-    ctrl = _controller(tmp_path, {"enter_text": lambda element, text: None}, elements)
+    ctrl = _controller(tmp_path, {"enter_text": _types_unless_password}, elements)
     ctrl.run_keyword("enter_text //user @:pa55-word-x")
     ctrl.run_keyword("enter_text //pass hunter2-secret")
+    ctrl.run_keyword("enter_text //input[@type='password'] zq9")
 
     written = Path(ctrl.export()).read_text()
 
     assert "pa55-word-x" not in written
     assert "hunter2-secret" not in written
+    assert "zq9" not in written
 
 
 def test_an_export_goes_to_the_folder_a_person_names(tmp_path):
@@ -105,6 +119,54 @@ def test_an_export_goes_to_the_folder_a_person_names(tmp_path):
     ctrl.run_keyword("press_element //button")
 
     assert Path(ctrl.export("out/run1")) == tmp_path / "out" / "run1" / "trajectory.json"
+
+
+@pytest.mark.parametrize("folder", ["../outside", "{elsewhere}"])
+def test_an_export_outside_the_project_is_refused_before_anything_is_written(tmp_path, folder):
+    project = tmp_path / "project"
+    project.mkdir()
+    ctrl = _controller(project, {"press_element": lambda element: None})
+    ctrl.run_keyword("press_element //button")
+
+    target = folder.format(elsewhere=tmp_path / "elsewhere")
+
+    with pytest.raises(OpticsError) as refused:
+        ctrl.export(target)
+
+    assert refused.value.code == Code.E0501
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["project"]
+
+
+def test_an_instruction_that_fails_keeps_what_its_agent_ran_and_why(tmp_path, monkeypatch):
+    action = Action("tap", target="e2")
+    ran = Step(action, True, Verdict("pass", (), (), None, False),
+               prepared=Prepared(action, (Call("press_element", {"element": "//button[@name='Add']"}),)))
+
+    def run(instruction, on_step, should_abort):
+        on_step(AgentStep("the add button opens the form", "keyword", ran=ran))
+        raise OpticsError(Code.E0401, message="the model reply was cut off")
+    agent = MagicMock()
+    agent.run.side_effect = run
+    setups = iter([OpticsError(Code.E0501, message="no LLM is configured"), agent])
+
+    def next_agent():
+        made = next(setups)
+        if isinstance(made, Exception):
+            raise made
+        return made
+    ctrl = _controller(tmp_path, {})
+    ctrl._action_keyword = MagicMock()
+    monkeypatch.setattr(ctrl, "_get_nl_agent", next_agent)
+
+    ctrl.run_natural_language("open settings", on_step=lambda _step: None)
+    ctrl.run_natural_language("add an event", on_step=lambda _step: None)
+    asked, no_agent, asked_again, tapped, broke = _exported(ctrl)["steps"]
+
+    assert (asked["message"], asked_again["message"]) == ("open settings", "add an event")
+    assert "no LLM is configured" in no_agent["message"]
+    assert tapped["reasoning_content"] == "the add button opens the form"
+    assert "the model reply was cut off" in broke["message"]
+    assert ctrl.recorded == []
 
 
 def test_nothing_to_export_says_what_to_do_first(tmp_path):

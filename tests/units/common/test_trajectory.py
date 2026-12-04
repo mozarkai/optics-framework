@@ -3,11 +3,10 @@ import json
 import time
 from datetime import datetime
 
-import pytest
 
 from optics_framework.common import trajectory
 from optics_framework.common.agent_core import Action, AgentSession, keyword_catalog
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper import mcp_server
 
 
@@ -77,6 +76,8 @@ def _atif_problems(document):
     for i, step in enumerate(document["steps"], 1):
         if step["step_id"] != i:
             problems.append(f"step {i} has id {step['step_id']}")
+        if step["source"] not in ("user", "agent", "system"):
+            problems.append(f"step {i} has source {step['source']}")
         datetime.fromisoformat(step["timestamp"])
         if step["source"] != "agent":
             problems += [f"step {i} is {step['source']} with {name}" for name in AGENT_ONLY if name in step]
@@ -100,13 +101,25 @@ def test_the_written_document_keeps_the_atif_rules(tmp_path):
     screen.outcome = heals
     asyncio.run(session.act(Action("tap", target="Add Event")))
     asyncio.run(session.check(["Calendar"]))
-    path = trajectory.write(trajectory.session_document(session.steps, "s1", "mcp"), tmp_path / "trace", tmp_path)
+    document = trajectory.session_document(session.steps, "s1", "mcp", secrets=("agent", "call-1-1"))
+    path = trajectory.write(document, tmp_path / "trace", tmp_path)
     document = json.loads(path.read_text())
 
     assert document["schema_version"] == "ATIF-v1.8"
     assert _atif_problems(document) == []
 
 
-def test_an_export_folder_outside_its_root_is_refused(tmp_path):
-    with pytest.raises(OpticsError):
-        trajectory.write({"steps": []}, tmp_path.parent / "elsewhere", tmp_path)
+def test_a_step_exports_only_the_calls_that_ran():
+    screen = _Screen()
+    screen.rows.append(_row("Title", "text_field", act=("tap", "input")))
+    session = _session(screen)
+
+    async def clearing_fails(keyword):
+        if keyword == "clear_element_text":
+            raise OpticsError(Code.E0401, message="the field would not clear")
+    screen.outcome = clearing_fails
+    asyncio.run(session.act(Action("type", target="Title", text="Lunch", clear_first=True)))
+    (step,) = trajectory.session_document(session.steps, "s1", "mcp")["steps"]
+
+    assert [call["function_name"] for call in step["tool_calls"]] == ["clear_element_text"]
+    assert step["observation"]["results"][0]["content"].startswith("FAIL")

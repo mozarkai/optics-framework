@@ -365,7 +365,7 @@ async def test_mcp_session_exports_as_a_trajectory_with_its_screens_and_no_typed
             rows = (await client.call_tool("observe", {})).content[0].text.splitlines()
             email, password = (next(r.split()[0] for r in rows if f'"{name}"' in r and "input" in r) for name in ("Email", "Password"))
             await client.call_tool("type_text", {"target": email, "text": "ada@example.com"})
-            await client.call_tool("type_text", {"target": password, "text": "hunter2-pass"})
+            await client.call_tool("type_text", {"target": password, "text": 'hunter2"pass'})
             await client.call_tool("tap", {"target": "Sign in", "expect_present": ["Wrong password"]})
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
@@ -376,7 +376,7 @@ async def test_mcp_session_exports_as_a_trajectory_with_its_screens_and_no_typed
     assert [s["step_id"] for s in steps] == list(range(1, len(steps) + 1))
     assert [s["tool_calls"][-1]["function_name"] for s in steps] == ["launch_app", "enter_text", "enter_text", "press_element"]
     assert "Wrong password" in steps[-1]["observation"]["results"][0]["content"]
-    assert "hunter2-pass" not in read[0].text
+    assert "hunter2" not in read[0].text
 
 
 async def test_mcp_offers_and_taps_an_option_a_script_handles():
