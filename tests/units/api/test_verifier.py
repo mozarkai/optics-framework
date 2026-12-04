@@ -404,6 +404,30 @@ class TestValidateScreen:
         keywords.flow_control.execute_module("tap_login")
         assert phone.taps == [SUBMIT]
 
+    def test_a_dead_session_raises_instead_of_reading_as_a_missing_element(self, verifier, monkeypatch):
+        check = verifier(Node("Balance card", SUBMIT))
+
+        def dead(*args, **kwargs):
+            raise OpticsError(Code.E0106, message="Driver session is no longer active.")
+
+        monkeypatch.setattr(check.strategy_manager, "assert_presence", dead)
+        with pytest.raises(OpticsError) as caught:
+            check.validate_screen("Balance card", "0")
+        assert caught.value.code == Code.E0106
+
+    def test_a_driver_error_that_caused_a_dead_session_raises_too(self, verifier, monkeypatch):
+        check = verifier(Node("Balance card", SUBMIT))
+
+        def dead(*args, **kwargs):
+            failure = RuntimeError("connection reset by peer")
+            failure.__cause__ = OpticsError(Code.E0106, message="Driver session is no longer active.")
+            raise failure
+
+        monkeypatch.setattr(check.strategy_manager, "assert_presence", dead)
+        with pytest.raises(OpticsError) as caught:
+            check.validate_screen("Balance card", "0")
+        assert caught.value.code == Code.E0106
+
 
 class TestAssertText:
     @pytest.mark.parametrize("node", [
