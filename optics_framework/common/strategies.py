@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import poll_wait, utils
+from optics_framework.common import keyword_outcome, poll_wait, utils
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
@@ -452,6 +452,13 @@ def _assert_miss(
 
 def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
     return isinstance(strategy, TextDetectionStrategy) and strategy.text_detection is None
+
+
+def _timed(strategy: LocatorStrategy, started: float) -> None:
+    """Count the time ``strategy`` spent looking, unless it has no engine and so did not look at all."""
+    if _is_unconfigured_ocr(strategy) or (isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None):
+        return
+    keyword_outcome.timed(strategy, time.monotonic() - started)
 
 
 class ImageDetectionStrategy(LocatorStrategy):
@@ -923,6 +930,7 @@ class StrategyManager:
         """Run one strategy; return LocateResult on success, None on skip; raise on failure."""
         if not strategy.supports(element_type, strategy.element_source) or not strategy.can_assert(element):
             return None
+        started = time.monotonic()
         try:
             locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
             aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
@@ -944,6 +952,8 @@ class StrategyManager:
             execution_tracer.log_attempt(strategy, element, "fail", error=str(e))
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
             raise
+        finally:
+            _timed(strategy, started)
 
     @property
     def sees_screen(self) -> bool:
@@ -1153,6 +1163,7 @@ class StrategyManager:
     def _check_with(
         self, strategy: LocatorStrategy, pending: list[str], frame: np.ndarray | None, state: _AssertState
     ) -> tuple[bool, str, np.ndarray | None] | None:
+        started = time.monotonic()
         try:
             hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
@@ -1161,6 +1172,8 @@ class StrategyManager:
             state.last_exception = e
             state.strategies.remove(strategy)
             return None
+        finally:
+            _timed(strategy, started)
         timestamp = state.frame_ts if frame is not None else utils.get_timestamp()
         hit_elements = [element for element, hit in zip(pending, hits) if hit]
         for element in hit_elements:
