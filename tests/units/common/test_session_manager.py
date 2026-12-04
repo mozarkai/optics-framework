@@ -1708,3 +1708,110 @@ def test_greptile_p1_step_secrets_disabled_driver_index_state_rollback_and_busy_
         )
         assert up_resp.status_code == 200
     assert not sess_rb.is_busy()
+
+
+def test_keyword_sync_holds_busy_import_acquires_lease_before_reconstruct_and_settings_renew_lease(
+    tmp_path, monkeypatch
+):
+    class _SyncBusyDriver(_DummyDriver):
+        def __init__(self):
+            super().__init__(migratable=True)
+            self.settings_calls = []
+
+        def update_appium_settings(self, settings):
+            self.settings_calls.append(dict(settings))
+
+    drv = _SyncBusyDriver()
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, *_a, **_kw: InstanceFallback([drv])),
+    )
+    store = InMemorySessionStore()
+    mgr = SessionManager(store=store, instance_id="inst-race")
+    monkeypatch.setattr(expose_api, "session_manager", mgr)
+
+    sid = mgr.create_session(
+        Config(
+            driver_sources=[{"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}}],
+            execution_output_path=str(tmp_path / "out-race"),
+        ),
+        None,
+        None,
+        None,
+        None,
+    )
+    session = mgr.sessions[sid]
+
+    from types import SimpleNamespace
+
+    class _SyncFakeKeywords:
+        def __init__(self):
+            self.action_keyword = SimpleNamespace(_start_popup_run=lambda: None)
+            self.keyword_map = {"noop_kw": lambda: "ok"}
+
+    monkeypatch.setattr(expose_api, "build_keywords", lambda _s: _SyncFakeKeywords())
+
+    async def _fast_exec(engine, s_id, kw, params, method):
+        return method()
+
+    monkeypatch.setattr(expose_api, "_execute_keyword_with_fallback", _fast_exec)
+
+    orig_sync = mgr.sync_state
+    seen_busy_during_sync = []
+
+    def _sync_checking_busy_and_migrate(target_sid: str):
+        seen_busy_during_sync.append(session.is_busy())
+        with pytest.raises(OpticsError):
+            mgr.migrate_session(target_sid)
+        return orig_sync(target_sid)
+
+    monkeypatch.setattr(mgr, "sync_state", _sync_checking_busy_and_migrate)
+    with TestClient(expose_api.app) as client:
+        resp_kw = client.post(
+            f"/v1/sessions/{sid}/action",
+            json={"mode": "keyword", "keyword": "noop_kw", "params": []},
+        )
+        assert resp_kw.status_code == 200, resp_kw.text
+        assert seen_busy_during_sync == [True]
+        assert not session.is_busy()
+        monkeypatch.setattr(mgr, "sync_state", orig_sync)
+
+        seen_busy_in_settings = []
+
+        def _settings_checking_busy(settings):
+            seen_busy_in_settings.append(session.is_busy())
+            drv.settings_calls.append(dict(settings))
+
+        monkeypatch.setattr(drv, "update_appium_settings", _settings_checking_busy)
+        resp_set = client.put(
+            f"/v1/sessions/{sid}/appium_settings",
+            json={"settings": {"allowInvisibleElements": True}},
+        )
+        assert resp_set.status_code == 200
+        assert seen_busy_in_settings == [True]
+        assert not session.is_busy()
+
+        monkeypatch.setattr(store, "renew_lease", lambda *_a, **_kw: False)
+        resp_set_conflict = client.put(
+            f"/v1/sessions/{sid}/appium_settings",
+            json={"settings": {"allowInvisibleElements": False}},
+        )
+        assert resp_set_conflict.status_code == 409
+        assert not session.is_busy()
+
+        monkeypatch.setattr(store, "renew_lease", InMemorySessionStore.renew_lease.__get__(store, InMemorySessionStore))
+        detached_snap = mgr.migrate_session(sid)
+
+    class _DenyLeaseStore(InMemorySessionStore):
+        def acquire_lease(self, session_id: str, instance_id: str, ttl: float = 60.0) -> bool:
+            return False
+
+    deny_store = _DenyLeaseStore()
+    deny_store.save_state(detached_snap)
+    peer_mgr = SessionManager(store=deny_store, instance_id="inst-peer-deny")
+    reconstruct_calls = []
+    monkeypatch.setattr(peer_mgr, "_reconstruct_runtime", lambda *_a, **_kw: reconstruct_calls.append(True))
+    with pytest.raises(SessionOwnedElsewhere):
+        peer_mgr.create_session_from_state(detached_snap)
+    assert reconstruct_calls == []

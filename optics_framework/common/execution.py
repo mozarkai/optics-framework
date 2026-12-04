@@ -435,16 +435,20 @@ class ExecutionEngine:
         event_manager_started: bool,
         execution_succeeded: bool,
     ) -> None:
-        if busy_started:
-            end_busy = getattr(session, "end_busy", None)
-            if end_busy is not None:
-                end_busy()
-        if not execution_succeeded:
-            self._sync_state(params.session_id, raise_on_error=False)
-        if runner is not None and getattr(runner, "result_printer", None):
-            internal_logger.debug("Stopping result printer live display")
-        if event_manager_started:
-            await self._drain_events_and_shutdown(event_manager)
+        try:
+            if not execution_succeeded:
+                self._sync_state(params.session_id, raise_on_error=False)
+            if runner is not None and getattr(runner, "result_printer", None):
+                internal_logger.debug("Stopping result printer live display")
+            if event_manager_started:
+                await self._drain_events_and_shutdown(event_manager)
+            if execution_succeeded and params.sync_state:
+                self._sync_state(params.session_id, raise_on_error=True)
+        finally:
+            if busy_started:
+                end_busy = getattr(session, "end_busy", None)
+                if end_busy is not None:
+                    end_busy()
 
     async def execute(self, params: ExecutionParams) -> Any:
         event_manager = get_event_manager(params.session_id)
@@ -463,7 +467,8 @@ class ExecutionEngine:
             if begin_busy is not None:
                 begin_busy()
                 busy_started = True
-            if not self.session_manager.store.renew_lease(
+            store = getattr(self.session_manager, "store", None)
+            if store is not None and not store.renew_lease(
                 params.session_id,
                 self.session_manager.instance_id,
                 self.session_manager.lease_ttl,
@@ -505,6 +510,4 @@ class ExecutionEngine:
                 event_manager_started=event_manager_started,
                 execution_succeeded=execution_succeeded,
             )
-        if params.sync_state:
-            self._sync_state(params.session_id, raise_on_error=True)
         return result

@@ -252,3 +252,92 @@ def test_optics_mcp_behind_the_token_guard_is_neither_capped_nor_split_by_caller
     assert mcp.post(f"/stop/{first}", headers=BOB).status_code == 200
     assert expose_api.session_manager.get_session(first) is None
     assert expose_api.session_manager.get_session(second) is not None
+
+
+def test_callers_cannot_export_migrate_or_hijack_import_other_callers_sessions(callers, client, tmp_path, monkeypatch):
+    from optics_framework.common.factories import DeviceFactory
+    from optics_framework.common.instance_fallback import InstanceFallback
+    from optics_framework.common.models import SessionState, SessionStatus
+    from optics_framework.common.session_manager import InMemorySessionStore, SessionManager
+
+    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "1")
+    store = InMemorySessionStore()
+    mgr = SessionManager(store=store, instance_id="inst-caller-iso")
+    monkeypatch.setattr(expose_api, "session_manager", mgr)
+
+    class _FakeMigDriver:
+        NAME = "appium"
+        supports_session_migration = True
+
+        def terminate(self):
+            return None
+
+        def detach(self):
+            return None
+
+        def get_driver_session_id(self):
+            return "drv-caller"
+
+        def get_reattach_params(self):
+            return {"reattach_handle": "h-caller", "endpoint": "http://127.0.0.1:4723"}
+
+        def reattach(self, *_a, **_kw):
+            return self
+
+    monkeypatch.setattr(
+        DeviceFactory,
+        "get_driver",
+        classmethod(lambda cls, *_a, **_kw: InstanceFallback([_FakeMigDriver()])),
+    )
+
+    async def _fake_launch(session_id, request):
+        return SimpleNamespace(data={"result": "drv-caller"})
+
+    monkeypatch.setattr(expose_api, "execute_keyword", _fake_launch)
+    monkeypatch.setattr(expose_api, "reconfigure_logging", lambda _cfg: None)
+
+    started = client.post(
+        "/v1/sessions/start",
+        json={"driver_sources": [{"appium": {"enabled": True, "url": "http://127.0.0.1:4723", "capabilities": {"headers": {"Authorization": "Bearer secret"}}}}]},
+        headers=ALICE,
+    )
+    assert started.status_code == 200, started.text
+    sid = started.json()["session_id"]
+
+    assert client.post(f"/v1/sessions/{sid}/export", headers=BOB).status_code == 404
+    assert client.post(f"/v1/sessions/{sid}/migrate", headers=BOB).status_code == 404
+
+    exp_alice = client.post(f"/v1/sessions/{sid}/export", headers=ALICE)
+    assert exp_alice.status_code == 200, exp_alice.text
+
+    mig_alice = client.post(f"/v1/sessions/{sid}/migrate", headers=ALICE)
+    assert mig_alice.status_code == 200, mig_alice.text
+    migrated_payload = mig_alice.json()
+
+    rehydrate_calls = []
+    orig_rehydrate = mgr.get_or_rehydrate
+    monkeypatch.setattr(mgr, "get_or_rehydrate", lambda s: rehydrate_calls.append(s) or orig_rehydrate(s))
+
+    second_alice = _start(client, ALICE)
+    assert second_alice.status_code == 200, second_alice.text
+    assert rehydrate_calls == []
+    second_sid = second_alice.json()["session_id"]
+    assert client.delete(f"/v1/sessions/{second_sid}/stop", headers=ALICE).status_code == 200
+
+    assert client.post("/v1/sessions/import", json=migrated_payload, headers=BOB).status_code == 404
+
+    imp_alice = client.post("/v1/sessions/import", json=migrated_payload, headers=ALICE)
+    assert imp_alice.status_code == 200, imp_alice.text
+
+    other_state = SessionState(
+        session_id="sid-bob-new",
+        status=SessionStatus.DETACHED,
+        config=Config(driver_sources=[], execution_output_path=str(tmp_path / "out-other")).model_dump(),
+    ).model_dump()
+    assert client.post("/v1/sessions/import", json=other_state, headers=ALICE).status_code == 429
+    assert client.post("/v1/sessions/import", json=other_state, headers=BOB).status_code == 200
+
+    assert client.post(f"/v1/sessions/{sid}/export", headers=BOB).status_code == 404
+    assert client.delete(f"/v1/sessions/{sid}/stop", headers=BOB).status_code == 404
+    assert client.delete(f"/v1/sessions/{sid}/stop", headers=ALICE).status_code == 200
+    assert client.delete("/v1/sessions/sid-bob-new/stop", headers=BOB).status_code == 200

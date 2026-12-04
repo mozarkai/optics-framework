@@ -723,13 +723,14 @@ class SessionManager(SessionHandler):
 
     def sync_state(self, session_id: str) -> Optional[SessionState]:
         """Sync live runtime state into SessionState and persist it to SessionStore."""
-        with self._runtime_lock:
-            session = self._local_runtimes.get(session_id)
-        if session is None:
-            return None
-        session._sync_callback = self._persist_owned_state
-        state = session.sync_state()
-        return state.model_copy(deep=True)
+        with self._session_op_lock(session_id):
+            with self._runtime_lock:
+                session = self._local_runtimes.get(session_id)
+            if session is None:
+                return None
+            session._sync_callback = self._persist_owned_state
+            state = session.sync_state()
+            return state.model_copy(deep=True)
 
     def _reconstruct_runtime(
         self, state: SessionState, *, cleanup_shared_on_error: bool = True
@@ -806,14 +807,17 @@ class SessionManager(SessionHandler):
 
     def export_state(self, session_id: str) -> SessionState:
         """Export a portable, serializable SessionState snapshot for the given session."""
-        synced = self.sync_state(session_id)
-        if synced is not None:
-            return synced
+        with self._session_op_lock(session_id):
+            synced = self.sync_state(session_id)
+            if synced is not None:
+                return synced
 
-        state = self.store.get_state(session_id)
-        if state is None:
-            raise OpticsError(Code.E0601, message=f"Session {session_id} not found.")
-        return state
+            state = self.store.get_state(session_id)
+            if state is None or state.status == SessionStatus.TERMINATED:
+                raise OpticsError(Code.E0601, message=f"Session {session_id} not found.")
+            if state.status == SessionStatus.ACTIVE and state.owner_instance_id not in (None, self.instance_id):
+                raise SessionOwnedElsewhere(session_id)
+            return state
 
     def _commit_imported_runtime(self, replacement: Session) -> Optional[Session]:
         sid = replacement.session_id
@@ -842,23 +846,20 @@ class SessionManager(SessionHandler):
             imported.owner_instance_id = self.instance_id
             imported.status = SessionStatus.ACTIVE
             imported.busy = False
-            replacement = self._reconstruct_runtime(imported, cleanup_shared_on_error=(existing is None))
             if not self.store.acquire_lease(imported.session_id, self.instance_id, self.lease_ttl):
-                self._cleanup_local_runtime(
-                    replacement,
-                    detach=bool(replacement.state.driver_binding.migratable),
-                    release_shared=(existing is None),
-                )
                 raise SessionOwnedElsewhere(imported.session_id)
 
+            replacement: Optional[Session] = None
             try:
+                replacement = self._reconstruct_runtime(imported, cleanup_shared_on_error=(existing is None))
                 replaced = self._commit_imported_runtime(replacement)
             except BaseException:
-                self._cleanup_local_runtime(
-                    replacement,
-                    detach=bool(replacement.state.driver_binding.migratable),
-                    release_shared=(existing is None),
-                )
+                if replacement is not None:
+                    self._cleanup_local_runtime(
+                        replacement,
+                        detach=bool(replacement.state.driver_binding.migratable),
+                        release_shared=(existing is None),
+                    )
                 if existing is None:
                     self.store.release_lease(imported.session_id, self.instance_id)
                 raise
