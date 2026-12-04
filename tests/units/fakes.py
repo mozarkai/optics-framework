@@ -130,7 +130,7 @@ class Phone:
         self.lookups.append(text)
         if self.gone:
             raise SessionGone("the session was ended by the server")
-        matches = [node for node in self.shown() if node.text == text and not node.ocr]
+        matches = [node for node in self.shown() if (node.text == text or node.kind == text) and not node.ocr]
         return matches[index] if index < len(matches) else None
 
     def tap(self, x, y):

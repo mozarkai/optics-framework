@@ -17,7 +17,6 @@ from optics_framework.common.error import Code, OpticsError
 class SeleniumDriver(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "selenium"
-    ACTION_NOT_SUPPORTED = "Action not supported in Selenium."
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
@@ -142,7 +141,6 @@ class SeleniumDriver(DriverInterface):
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
                 self.driver = None
-                self.event_sdk.send_all_events()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """
@@ -300,7 +298,7 @@ class SeleniumDriver(DriverInterface):
 
     # Placeholder implementations for remaining abstract methods
     def get_app_version(self) -> str:
-        raise NotImplementedError
+        self._unsupported("get_app_version")
 
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
@@ -369,8 +367,8 @@ class SeleniumDriver(DriverInterface):
             raise
 
     def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
-        """Selenium does not support raw keycodes. Log a warning."""
-        self._raise_action_not_supported()
+        """Selenium does not support raw keycodes."""
+        self._unsupported("press_keycode")
 
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
         key_map = {
@@ -419,13 +417,13 @@ class SeleniumDriver(DriverInterface):
 
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._raise_action_not_supported()
+        self._unsupported("swipe")
 
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: str | None = None) -> None:
-        self._raise_action_not_supported()
+        self._unsupported("swipe_percentage")
 
     def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._raise_action_not_supported()
+        self._unsupported("swipe_element")
 
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:
@@ -461,13 +459,9 @@ class SeleniumDriver(DriverInterface):
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
 
-    def _raise_action_not_supported(self) -> None:
-        internal_logger.warning(self.ACTION_NOT_SUPPORTED)
-        raise NotImplementedError(self.ACTION_NOT_SUPPORTED)
-
     def get_driver_session_id(self) -> Optional[str]:
-        """Not applicable for Selenium; raise NotImplementedError."""
-        raise NotImplementedError("Driver session id is not yet implemented for Selenium driver")
+        """Not applicable for Selenium; report unsupported."""
+        self._unsupported("get_driver_session_id")
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """
