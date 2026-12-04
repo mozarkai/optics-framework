@@ -82,9 +82,11 @@ _optics_completions() {
 
         mcp)
           _arguments \
+            '1::action:(install)' \
             '--transport=[Transport]:transport:(${transports[@]})' \
-            '--host=[Host address]' \
-            '--port=[Port number]' \
+            '--host=[Host address]:host:' \
+            '--port=[Port number]:port:' \
+            '--toolset=[Tools to offer]:toolset:(core full)' \
             '--help[-h]'
           ;;
 
@@ -128,8 +130,9 @@ _optics_completions() {
 
         serve)
           _arguments \
-            '--host=[Host address]' \
-            '--port=[Port number]' \
+            '--host=[Host address]:host:' \
+            '--port=[Port number]:port:' \
+            '--workers=[Number of worker processes]:workers:' \
             '--help[-h]'
           ;;
 
@@ -232,8 +235,10 @@ _optics_completions() {
     mcp)
       if [[ $prev == "--transport" ]]; then
         _optics_words "stdio http"
+      elif [[ $prev == "--toolset" ]]; then
+        _optics_words "core full"
       else
-        _optics_words "--transport --host --port -h --help"
+        _optics_words "install --transport --host --port --toolset -h --help"
       fi
       ;;
 
@@ -284,7 +289,7 @@ _optics_completions() {
       ;;
 
     serve)
-      _optics_words "--host --port -h --help"
+      _optics_words "--host --port --workers -h --help"
       ;;
 
     *)
