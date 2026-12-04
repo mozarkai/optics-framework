@@ -296,7 +296,7 @@ Run context → kernel → `utils` → project model → event contract → repo
 
 ## Output artefacts
 
-`config.execution_output_path` (default `<project>/execution_output/`, or `cwd/execution_output` without a project; a remote-caller session's own temp folder) receives:
+`config.execution_output_path` (default `<project>/execution_output/`, or `cwd/execution_output` without a project; a remote-caller session's own temp folder; a leading `~` is expanded once in `ConfigHandler.__init__` (`config_handler.py:679`), so the report, captures and logs share one folder) receives:
 - `junit_output.xml` — built by `JUnitEventHandler` (`Junit_eventhandler.py:217`), written once by `flush()` (`:434`) from `close()` (`:458`). Each keyword's `<kw>` lists one `<lookup strategy time>` per locate strategy it ran: the seconds that strategy spent looking, found or not, added up by `timed` (`keyword_outcome.py:57`) and written by `_add_lookups` (`Junit_eventhandler.py:209`). A vision strategy with no engine configured gets no row.
 - `logs.json` — when `config.json_log: true` (`_maybe_setup_junit`, `session_manager.py:56`).
 - screenshots — `ActionKeyword._save_screenshot_if_available` (`action_keyword.py:513`), AOI overlays (`_maybe_save_aoi_screenshot`, `:67`), annotated frames (`_save_annotated_for_result`, `:89`). Element boxes are in window coordinates and must be scaled with `utils.scale_bboxes_for_screenshot` (`common/utils.py:1461`) before drawing, or annotations skew on high-DPI displays. Gated by `Config.save_captures` (`config_handler.py:435`, default `True`; `optics serve` turns it off): `capture_output_dir` is then `None` and `_capture_screenshot_safe` skips the capture unless self-heal needs it.
