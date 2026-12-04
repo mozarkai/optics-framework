@@ -210,8 +210,8 @@ class RepeatRecorder:
             self._index += 1
             self._step = self._start(((self._module, self._modules[self._module], event.name, self._index),))
         elif self._step is not None:
-            self._finish(self._step, event.status.value, event.code, event.elapsed)
-            self._step = None
+            step, self._step = self._step, None
+            self._finish(step, event.status.value, event.code, event.elapsed)
 
     def finish_interrupted(self) -> None:
         if self._step is not None:
@@ -253,8 +253,15 @@ class RepeatRecorder:
         elapsed = max(0.0, elapsed - (self._overhead - step.overhead))
         path = [{'module': mask_secrets(module), 'occurrence': occurrence, 'keyword': mask_secrets(keyword), 'index': index}
                 for module, occurrence, keyword, index in step.path]
-        self._write('step', path=path, position=step.position, elapsed=elapsed, status=status, code=code,
-                    device=mask_secrets(self._device or '') or None, before=step.before, after=self._observe() if read_after else None)
+        row = {'path': path, 'position': step.position, 'elapsed': elapsed, 'status': status, 'code': code,
+               'device': mask_secrets(self._device or '') or None, 'before': step.before}
+        try:
+            after = self._observe() if read_after else None
+        except (KeyboardInterrupt, SystemExit):
+            # A stop during the read after a finished keyword still leaves that keyword's row, without the read.
+            self._write('step', **row, after=None)
+            raise
+        self._write('step', **row, after=after)
 
     def _observe(self) -> dict | None:
         start = time.monotonic()
