@@ -332,7 +332,7 @@ def _referenced_names(*values: Any) -> set[str]:
     }
 
 
-def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str | None]:
+def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None | list[str | None]:
     """Resolve each registered check's parameter before this step stores its own names.
 
     A None entry means the value depends on a run-time variable, a dry-run
@@ -340,10 +340,11 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
     """
     checks = _dry_run_checks(method)
     if not checks:
-        return []
+        return None
     signature = readable_signature(method)
     if signature is None:
-        return [None for _ in checks]
+        values = [None for _ in checks]
+        return values[0] if len(values) == 1 else values
     written, _ = utils.split_store_as(params)
     others = project_names - Counter(names_a_step_may_define(method, params))
     values: list[str | None] = []
@@ -362,7 +363,7 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
         values.append(
             value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
         )
-    return values
+    return values[0] if len(values) == 1 else values
 
 
 def dry_run_names(method: Callable[..., Any] | None, values: list[str | None] | str | None) -> list[str]:
