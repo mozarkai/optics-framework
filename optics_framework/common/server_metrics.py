@@ -1,10 +1,11 @@
-"""Prometheus metrics for ``optics serve`` at ``/metrics``, from the optional ``metrics`` extra."""
+"""Prometheus metrics for ``optics serve`` and HTTP ``optics mcp`` at ``/metrics``, from the optional ``metrics`` extra."""
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, Response, status
+from fastapi import FastAPI, Request, Response, status
+from starlette.middleware import Middleware
 
 from optics_framework.common import keyword_outcome
 from optics_framework.common.error import OpticsError
@@ -100,12 +101,9 @@ class _RequestTimer:
         instruments, started, responded = _instruments, time.perf_counter(), False
 
         def observe(status_code: int) -> None:
-            # the route template, never the raw path: session ids must not become label values
-            template = getattr(scope.get("route"), "path", UNMATCHED_ROUTE)
             method = scope["method"] if scope["method"] in HTTP_METHODS else OTHER_METHOD
-            instruments.http_requests.labels(route=template, method=method, status=str(status_code)).observe(
-                time.perf_counter() - started
-            )
+            instruments.http_requests.labels(route=_route_template(scope), method=method,
+                                             status=str(status_code)).observe(time.perf_counter() - started)
 
         async def timed_send(message: Any) -> None:
             nonlocal responded
@@ -123,15 +121,33 @@ class _RequestTimer:
             raise
 
 
+def _route_template(scope: Any) -> str:
+    """The route template, never the raw path: session ids must not become label values."""
+    route = scope.get("route")  # FastAPI's route
+    if route is not None:
+        return route.path
+    # a plain Starlette route (the HTTP MCP server's) leaves only its endpoint; one without path params is its template
+    if "endpoint" in scope and not scope.get("path_params"):
+        return scope["path"]
+    return UNMATCHED_ROUTE
+
+
+def request_timer() -> Middleware:
+    """The request timer of ``add_metrics``, for the middleware list of an app that is not FastAPI (HTTP MCP)."""
+    return Middleware(_RequestTimer)
+
+
+async def serve_metrics(_request: Request) -> Response:
+    """The ``/metrics`` endpoint; with the extra missing it answers 501 with the install command."""
+    if _instruments is None:
+        return Response(INSTALL_HINT, status_code=status.HTTP_501_NOT_IMPLEMENTED, media_type="text/plain")
+    return Response(generate_latest(_instruments.registry), media_type=CONTENT_TYPE_LATEST)
+
+
 def add_metrics(app: FastAPI, open_sessions: Callable[[], int], version: str) -> None:
     """Serve ``/metrics``; with the extra missing it answers 501 with the install command."""
     global _instruments
     if CollectorRegistry is not None and _instruments is None:
         _instruments = _Instruments(open_sessions, version)
     app.add_middleware(_RequestTimer)
-
-    @app.get(METRICS_PATH, include_in_schema=False)
-    async def metrics() -> Response:
-        if _instruments is None:
-            return Response(INSTALL_HINT, status_code=status.HTTP_501_NOT_IMPLEMENTED, media_type="text/plain")
-        return Response(generate_latest(_instruments.registry), media_type=CONTENT_TYPE_LATEST)
+    app.get(METRICS_PATH, include_in_schema=False)(serve_metrics)

@@ -1,22 +1,30 @@
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import pathlib
+import re
+import signal
+import socket
 import threading
+import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import uvicorn
 
 pytest.importorskip("fastmcp")
 
+from appium import webdriver as appium_webdriver
 from fastapi.testclient import TestClient
 import fastmcp
 from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 
-from optics_framework.common import expose_api, http_guard
+from optics_framework.common import expose_api, http_guard, server_ops
 from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
@@ -24,6 +32,7 @@ from optics_framework.common.logging_config import (
     logging_manager,
 )
 from optics_framework.helper import feedback, mcp_server
+from tests.units.fake_appium import AppiumServer
 
 
 async def _no_screenshot():
@@ -114,10 +123,12 @@ _MCP_ACCEPT = {"Accept": "application/json, text/event-stream"}
     ("s3cret", None, "/mcp", 401),
     ("s3cret", "Bearer wrong", "/mcp", 401),
     ("s3cret", "Bearer s3cret", "/mcp", 200),
-    # The REST server leaves its probe paths open; MCP served at one of them must not inherit that.
+    # Probe paths stay open without the token; MCP served at one of them, or at the REST server's, must not.
     ("s3cret", None, "/", 401),
     ("s3cret", None, "/health", 401),
-], ids=["no token set", "no credential", "wrong token", "right token", "no credential at /", "no credential at /health"])
+    ("s3cret", None, "/livez", 401),
+], ids=["no token set", "no credential", "wrong token", "right token", "no credential at /", "no credential at /health",
+        "no credential at a probe path"])
 def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, path, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
     monkeypatch.setattr(fastmcp.settings, "streamable_http_path", path)
@@ -202,6 +213,167 @@ def _served_http_app(monkeypatch, host="127.0.0.1"):
     monkeypatch.setattr(uvicorn.Server, "serve", serve)
     mcp_server.run_mcp_server("http", host=host)
     return TestClient(served[0], base_url="http://127.0.0.1:8090")
+
+
+PAGE = '<hierarchy><android.widget.TextView text="Welcome" bounds="[0,0][200,50]"/></hierarchy>'
+TOKEN = {"Authorization": "Bearer s3cret"}
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _serving_http(agent):
+    """Serve ``optics mcp --transport http`` on this thread while ``agent(base_url, stop)`` drives it from another.
+
+    Only the serving thread takes signals, so the agent calls ``stop`` to send the server SIGTERM. Returns what the
+    agent returned and the code the server exited with (None when it returned).
+    """
+    port, outcome, stopped = _free_port(), {}, threading.Event()
+
+    def stop():
+        if not stopped.is_set():
+            stopped.set()
+            signal.raise_signal(signal.SIGTERM)
+
+    def drive():
+        try:
+            outcome["result"] = asyncio.run(agent(f"http://127.0.0.1:{port}", stop))
+        except BaseException as e:  # NOSONAR the test thread reraises it below
+            outcome["error"] = e
+        finally:
+            stop()
+
+    # A SIGTERM after the server stopped must not end the test run.
+    previous = signal.signal(signal.SIGTERM, lambda *_: None)
+    driver = threading.Thread(target=drive, daemon=True)
+    driver.start()
+    try:
+        mcp_server.run_mcp_server("http", port=port, toolset="full")
+        outcome["code"] = None
+    except SystemExit as e:
+        outcome["code"] = e.code
+    finally:
+        driver.join(timeout=60)
+        signal.signal(signal.SIGTERM, previous)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"], outcome["code"]
+
+
+async def _answered(http, path: str, status: int) -> httpx.Response:
+    """``path``'s first reply with ``status``, polled for up to 30 s."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        with contextlib.suppress(httpx.TransportError):
+            reply = await http.get(path)
+            if reply.status_code == status:
+                return reply
+        await asyncio.sleep(0.05)
+    pytest.fail(f"{path} never answered {status}")
+
+
+async def _appium_session(client) -> str:
+    started = await client.call_tool("start_session", {
+        "driver": "appium", "url": "http://appium.test:4723", "capabilities": {"platformName": "Android"},
+        "elements_sources": ["appium_find_element"],
+    })
+    return re.search(r"session (\S+)", started.content[0].text)[1]
+
+
+def _keyword_runs(text: str, keyword: str) -> float:
+    from prometheus_client.parser import text_string_to_metric_families
+
+    return sum(sample.value for family in text_string_to_metric_families(text) for sample in family.samples
+               if sample.name == "optics_keyword_duration_seconds_count"
+               and sample.labels == {"keyword": keyword, "result": "pass"})
+
+
+def test_an_http_mcp_server_answers_its_probes_without_the_token_it_asks_of_mcp_callers(monkeypatch):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
+
+    async def agent(base, stop):
+        async with httpx.AsyncClient(base_url=base) as http:
+            live = await _answered(http, "/livez", 200)
+            ready = await http.get("/readyz")
+            refused = await http.post("/mcp", headers=_MCP_ACCEPT, json={})
+            async with Client(StreamableHttpTransport(f"{base}/mcp", headers=TOKEN)) as client:
+                tools = await client.list_tools()
+        stop()
+        return live, ready, refused, tools
+
+    (live, ready, refused, tools), code = _serving_http(agent)
+
+    assert (live.json(), ready.status_code, ready.json()) == ({"status": "alive"}, 200, {"status": "ready"})
+    assert refused.status_code == 401
+    assert "start_session" in {tool.name for tool in tools}
+    # without OPTICS_DRAIN_TIMEOUT_S a SIGTERM stops the server at once, as before
+    assert code == 0
+
+
+def test_a_sigterm_lets_a_running_tool_call_finish_and_refuses_new_sessions_meanwhile(monkeypatch):
+    timeout_s = 60
+    monkeypatch.setenv(server_ops.ENV_DRAIN_TIMEOUT_S, str(timeout_s))
+    pressing, release = threading.Event(), threading.Event()
+    device = AppiumServer({"press_keycode": lambda *_: (pressing.set(), release.wait(30))}, page=PAGE)
+    monkeypatch.setattr(appium_webdriver, "Remote", device.remote)
+
+    async def agent(base, stop):
+        async with httpx.AsyncClient(base_url=base) as http:
+            await _answered(http, "/livez", 200)
+            async with Client(f"{base}/mcp") as client:
+                sid = await _appium_session(client)
+                press = asyncio.create_task(client.call_tool("press_keycode", {"session_id": sid, "keycode": "4"}))
+                assert await asyncio.to_thread(pressing.wait, 30)
+                signaled = time.monotonic()
+                stop()
+                draining = await _answered(http, "/readyz", 503)
+                another = await client.call_tool("start_session", {
+                    "driver": "appium", "url": "http://appium.test:4723", "capabilities": {"platformName": "Android"},
+                    "elements_sources": ["appium_find_element"],
+                }, raise_on_error=False)
+                release.set()
+                pressed = await press
+                await client.call_tool("terminate_session", {"session_id": sid})
+        return draining, another, pressed, signaled
+
+    (draining, another, pressed, signaled), code = _serving_http(agent)
+
+    assert draining.json() == {"status": "draining"}
+    assert another.is_error
+    assert "shutting down and takes no new sessions" in another.content[0].text
+    assert not pressed.is_error
+    assert device.commands("press_keycode") == [("press_keycode", 4)]
+    # the drain ended with the last session, well before its timeout
+    assert (code, time.monotonic() - signaled < timeout_s) == (None, True)
+
+
+def test_metrics_of_an_http_mcp_server_need_its_token_and_count_each_keyword_run(monkeypatch):
+    pytest.importorskip("prometheus_client")
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(page=PAGE).remote)
+
+    async def agent(base, stop):
+        async with httpx.AsyncClient(base_url=base) as http:
+            await _answered(http, "/livez", 200)
+            refused = await http.get("/metrics")
+            before = (await http.get("/metrics", headers=TOKEN)).text
+            async with Client(StreamableHttpTransport(f"{base}/mcp", headers=TOKEN)) as client:
+                sid = await _appium_session(client)
+                text = await client.call_tool("get_text", {"session_id": sid, "element": "//*[@text='Welcome']"})
+                after = (await http.get("/metrics", headers=TOKEN)).text
+                await client.call_tool("terminate_session", {"session_id": sid})
+        stop()
+        return refused, text, _keyword_runs(after, "get_text") - _keyword_runs(before, "get_text"), after
+
+    (refused, text, ran, shown), _ = _serving_http(agent)
+
+    assert refused.status_code == 401
+    assert "Welcome" in text.content[0].text
+    assert ran == 1
+    assert 'route="/mcp"' in shown
 
 
 def test_the_app_argument_names_the_app_of_a_desktop_session():
