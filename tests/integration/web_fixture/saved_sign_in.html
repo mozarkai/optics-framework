@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Saved sign-in</title></head>
+<body>
+  <h1 id="status"></h1>
+  <button id="sign-in" onclick="signIn()">Sign in</button>
+  <script>
+    const signedIn = document.cookie.split('; ').includes('member=ava');
+    const name = localStorage.getItem('display_name');
+    document.getElementById('status').textContent = signedIn && name ? `Welcome, ${name}` : 'Please sign in';
+    document.getElementById('sign-in').hidden = signedIn && !!name;
+    function signIn() {
+      document.cookie = 'member=ava; path=/; SameSite=Lax';
+      localStorage.setItem('display_name', 'Ava');
+      location.reload();
+    }
+  </script>
+</body>
+</html>
