@@ -4,7 +4,7 @@ import shlex
 import sys
 from typing import NoReturn
 
-from optics_framework.helper.environment import (EnvKind, detect,
+from optics_framework.helper.environment import (EnvKind, detect, pip_command,
                                                  project_add_command)
 
 
@@ -32,7 +32,7 @@ def reinstall_guidance() -> tuple[str, ...]:
         command = (f"uv pip install --python {shlex.quote(env.python)} "
                    f"--reinstall {package}")
     else:
-        command = f"pip install --force-reinstall {package}"
+        command = pip_command(env.python, "install", "--force-reinstall", package)
     return (
         "Reinstall the package and its dependencies, then re-run:",
         "",
