@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
+import socket
+import tempfile
 from importlib.metadata import PackageNotFoundError
 
 import pytest
 from rich.console import Console
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper import doctor, project_config
 from optics_framework.helper.doctor import Check
 from tests.conftest import set_home
@@ -195,3 +199,258 @@ class TestRunDoctor:
         closing = out.split("Before your first real run:")[1]
         assert "Install Android platform-tools" in closing
         assert XA11Y_INSTALL not in closing
+
+
+def _open_test_socket(sock_path: str, listening: bool) -> socket.socket | None:
+    """Bind and listen on a Unix socket or touch a stale placeholder file."""
+    if not listening:
+        with open(sock_path, "w", encoding="utf-8"):
+            pass
+        return None
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(1)
+    return srv
+
+
+@pytest.mark.usefixtures("machine")
+class TestLinuxDisplayCheck:
+    @pytest.mark.parametrize(
+        ("config_yaml", "expect_warn", "expect_headless_hint"),
+        [
+            (
+                "driver_sources:\n  - playwright: {enabled: true, capabilities: {browser: chromium}}\n",
+                True,
+                True,
+            ),
+            (
+                "driver_sources:\n  - playwright: {enabled: true, capabilities: {browser: chromium, headless: true}}\n",
+                False,
+                False,
+            ),
+            (
+                "driver_sources:\n  - playwright: {enabled: true, capabilities: {app: my-electron-app}}\n",
+                True,
+                False,
+            ),
+            (
+                "driver_sources:\n  - playwright: {enabled: true, capabilities: {app: my-electron-app, headless: true}}\n",
+                True,
+                False,
+            ),
+            (
+                "driver_sources:\n  - playwright: {enabled: true, headless: true}\n",
+                True,
+                True,
+            ),
+            (
+                "driver_sources:\n  - playwright: {enabled: true, url: 'http://127.0.0.1:9222'}\n",
+                False,
+                False,
+            ),
+            (
+                "driver_sources:\n  - playwright: {enabled: 'false'}\n",
+                False,
+                False,
+            ),
+        ],
+        ids=[
+            "headed",
+            "headless-cap",
+            "electron",
+            "electron-even-if-headless",
+            "headless-top-ignored",
+            "remote-url",
+            "disabled-str",
+        ],
+    )
+    def test_run_doctor_linux_display_report(self, tmp_path, monkeypatch, config_yaml, expect_warn, expect_headless_hint):
+        folder = _write_config(
+            tmp_path,
+            raw=config_yaml + "elements_sources:\n  - playwright_find_element: {enabled: true}\n",
+        )
+        electron_bin = tmp_path / "demo" / "my-electron-app"
+        electron_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        electron_bin.chmod(0o755)
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+        monkeypatch.setattr(doctor, "_linux_display_available", lambda _env=None, _backend=None: False)
+        _, out = _render(monkeypatch, doctor.run_doctor, folder)
+        if not expect_warn:
+            assert "display (Linux)" not in out
+            return
+        assert "display (Linux)" in out
+        assert "no X11/Wayland display reachable on Linux" in out
+        closing = out.split("Before your first real run:")[1]
+        assert "xvfb-run" in closing
+        assert ("headless: true" in closing) is expect_headless_hint
+
+    def test_bare_run_doctor_checks_cwd_for_linux_display(self, tmp_path, monkeypatch):
+        folder = _write_config(
+            tmp_path,
+            raw=(
+                "driver_sources:\n  - playwright: {enabled: true, capabilities: {browser: chromium}}\n"
+                "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+            ),
+        )
+        monkeypatch.chdir(folder)
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+        monkeypatch.setattr(doctor, "_linux_display_available", lambda _env=None, _backend=None: False)
+        _, out = _render(monkeypatch, doctor.run_doctor)
+        assert "display (Linux)" in out
+        assert "no X11/Wayland display reachable on Linux" in out
+        closing = out.split("Before your first real run:")[1]
+        assert "headless: true" in closing
+        assert "xvfb-run" in closing
+
+    @pytest.mark.parametrize(
+        ("args_yaml", "wayland_ok", "x11_ok", "expect_warn"),
+        [
+            ("['--ozone-platform=x11']", True, False, True),
+            ("['--ozone-platform=x11']", False, True, False),
+            ("['--ozone-platform', 'wayland']", False, True, True),
+            ("['--ozone-platform', 'wayland']", True, False, False),
+            ("[]", True, False, False),
+        ],
+        ids=["force-x11-only-wayland", "force-x11-ok", "force-wayland-only-x11", "force-wayland-ok", "auto-wayland"],
+    )
+    def test_electron_ozone_platform_selects_expected_backend(
+        self, tmp_path, monkeypatch, args_yaml, wayland_ok, x11_ok, expect_warn
+    ):
+        folder = _write_config(
+            tmp_path,
+            raw=(
+                "driver_sources:\n"
+                f"  - playwright: {{enabled: true, capabilities: {{app: my-electron-app, args: {args_yaml}}}}}\n"
+                "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+            ),
+        )
+        electron_bin = tmp_path / "demo" / "my-electron-app"
+        electron_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        electron_bin.chmod(0o755)
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+        monkeypatch.setattr(doctor, "_wayland_reachable", lambda _env=os.environ: wayland_ok)
+        monkeypatch.setattr(doctor, "_x11_reachable", lambda _env=os.environ: x11_ok)
+        _, out = _render(monkeypatch, doctor.run_doctor, folder)
+        assert ("no X11/Wayland display reachable on Linux" in out) is expect_warn
+
+    @pytest.mark.parametrize(
+        ("inherited_display", "env_display", "reachable_display", "expect_warn"),
+        [
+            (None, ":99", ":99", False),
+            (":0", ":99", ":0", True),
+        ],
+        ids=["override-reachable", "override-unreachable"],
+    )
+    def test_electron_env_override_controls_display_check(
+        self, tmp_path, monkeypatch, inherited_display, env_display, reachable_display, expect_warn
+    ):
+        folder = _write_config(
+            tmp_path,
+            raw=(
+                "driver_sources:\n"
+                f"  - playwright: {{enabled: true, capabilities: {{app: my-electron-app, env: {{DISPLAY: '{env_display}'}}}}}}\n"
+                "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+            ),
+        )
+        electron_bin = tmp_path / "demo" / "my-electron-app"
+        electron_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        electron_bin.chmod(0o755)
+        if inherited_display is None:
+            monkeypatch.delenv("DISPLAY", raising=False)
+        else:
+            monkeypatch.setenv("DISPLAY", inherited_display)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+        monkeypatch.setattr(doctor, "_wayland_reachable", lambda _env=os.environ: False)
+        monkeypatch.setattr(doctor, "_x11_reachable", lambda env=os.environ: env.get("DISPLAY") == reachable_display)
+        _, out = _render(monkeypatch, doctor.run_doctor, folder)
+        assert ("no X11/Wayland display reachable on Linux" in out) is expect_warn
+
+    @pytest.mark.parametrize(
+        ("mode", "listening", "expect_warn"),
+        [
+            ("x11", True, False),
+            ("x11", False, True),
+            ("wayland-abs-dir", True, False),
+            ("wayland-default-unset", True, False),
+            ("wayland-rel-dir", True, True),
+            ("wayland-abs-display", True, False),
+            ("wayland-abs-dir", False, True),
+        ],
+        ids=[
+            "x11-listening",
+            "x11-stale",
+            "wayland-listening",
+            "wayland-default-unset",
+            "wayland-relative-runtime-dir",
+            "wayland-abs-display",
+            "wayland-stale",
+        ],
+    )
+    def test_real_socket_display_probes_via_run_doctor(
+        self, tmp_path, monkeypatch, mode, listening, expect_warn
+    ):
+        folder = _write_config(
+            tmp_path,
+            raw=(
+                "driver_sources:\n  - playwright: {enabled: true, capabilities: {browser: chromium}}\n"
+                "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+            ),
+        )
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+        if listening and not hasattr(socket, "AF_UNIX"):
+            pytest.skip("AF_UNIX sockets are unavailable on this host")
+
+        sock_name = {"x11": "X0", "wayland-abs-display": "wayland-1"}.get(mode, "wayland-0")
+        with tempfile.TemporaryDirectory(prefix="w-") as sock_dir:
+            sock_path = os.path.join(sock_dir, sock_name)
+            srv = _open_test_socket(sock_path, listening)
+            with contextlib.closing(srv) if srv is not None else contextlib.nullcontext():
+                if mode == "x11":
+                    monkeypatch.setattr(doctor, "_X11_SOCKET_DIR", sock_dir)
+                    monkeypatch.setenv("DISPLAY", ":0")
+                elif mode == "wayland-rel-dir":
+                    monkeypatch.chdir(sock_dir)
+                    monkeypatch.setenv("XDG_RUNTIME_DIR", ".")
+                    monkeypatch.setenv("WAYLAND_DISPLAY", sock_name)
+                elif mode == "wayland-abs-display":
+                    monkeypatch.setenv("WAYLAND_DISPLAY", sock_path)
+                else:
+                    monkeypatch.setenv("XDG_RUNTIME_DIR", sock_dir)
+                    if mode == "wayland-abs-dir":
+                        monkeypatch.setenv("WAYLAND_DISPLAY", sock_name)
+                _, out = _render(monkeypatch, doctor.run_doctor, folder)
+        assert ("no X11/Wayland display reachable on Linux" in out) is expect_warn
+        assert ("✅ display (Linux)" in out) is (not expect_warn)
+
+    @pytest.mark.parametrize(
+        ("config", "boom", "expect_headless"),
+        [
+            ({"capabilities": {"browser": "chromium"}}, RuntimeError("Missing X server or $DISPLAY"), True),
+            (
+                {"capabilities": {"app": "my-electron-app"}},
+                OpticsError(Code.E0102, "Electron exited: Missing X server or $DISPLAY"),
+                False,
+            ),
+        ],
+        ids=["browser", "electron"],
+    )
+    def test_playwright_launch_missing_display_sets_e0102_own_hint(self, monkeypatch, config, boom, expect_headless):
+        pytest.importorskip("playwright")
+        from optics_framework.engines.drivers.playwright import Playwright
+
+        pw = Playwright(config=config)
+
+        async def _fail_start():
+            raise boom
+
+        monkeypatch.setattr(pw, "_start_browser", _fail_start)
+        with pytest.raises(OpticsError) as exc:
+            pw.launch_app()
+        assert exc.value.code == Code.E0102
+        assert exc.value.own_hint is not None
+        assert "xvfb-run" in exc.value.own_hint
+        assert ("headless: true" in exc.value.own_hint) is expect_headless

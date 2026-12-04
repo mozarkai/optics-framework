@@ -21,6 +21,7 @@ import shutil
 import socket
 import subprocess  # nosec B404
 import sys
+from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -58,6 +59,7 @@ _ADB = "adb"
 _ADB_DEVICES = "adb devices"
 _APPIUM_SERVER = "appium server"
 _PLAYWRIGHT_BROWSER = "playwright browser"
+_LINUX_DISPLAY = "display (Linux)"
 _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
@@ -164,8 +166,12 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
     return rows
 
 
-def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _selenium_row()]
+def check_web(playwright_browser: str | None = None, folder: str | None = None) -> list[Check]:
+    rows = [_playwright_row(playwright_browser), _selenium_row()]
+    display_row = _playwright_display_row(folder)
+    if display_row is not None:
+        rows.append(display_row)
+    return rows
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
@@ -273,6 +279,133 @@ def _appium_row(host: str, port: int) -> Check:
         return Check(_APPIUM_SERVER, "warn", f"not reachable at {host}:{port}",
                      "Start it in another terminal with the `appium` command, or open your tunnel to a server on another machine.")
     return Check(_APPIUM_SERVER, "ok", f"reachable at {host}:{port}")
+
+
+def _unix_socket_reachable(sock_path: str) -> bool:
+    """Return True when a Unix domain socket at ``sock_path`` accepts a connection."""
+    if not sock_path or not hasattr(socket, "AF_UNIX") or not os.path.exists(sock_path):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(_SOCKET_TIMEOUT_S)
+            sock.connect(sock_path)
+        return True
+    except OSError:
+        return False
+
+
+def _wayland_reachable(env: Mapping[str, str] = os.environ) -> bool:
+    """Return True if WAYLAND_DISPLAY (or default wayland-0) points to an active Wayland socket."""
+    wayland = env.get("WAYLAND_DISPLAY")
+    if wayland is None:
+        wayland = "wayland-0"
+    elif not wayland:
+        return False
+    if os.path.isabs(wayland):
+        sock_path = wayland
+    else:
+        runtime_dir = env.get("XDG_RUNTIME_DIR", "")
+        if not runtime_dir or not os.path.isabs(runtime_dir):
+            return False
+        sock_path = os.path.join(runtime_dir, wayland)
+    return _unix_socket_reachable(sock_path)
+
+
+_X11_SOCKET_DIR = os.path.join(os.sep, "tmp", ".X11-unix")
+
+
+def _x11_reachable(env: Mapping[str, str] = os.environ) -> bool:
+    """Return True if DISPLAY points to an active X11 Unix socket or TCP port."""
+    display = env.get("DISPLAY", "")
+    if ":" not in display:
+        return False
+    host, rest = display.split(":", 1)
+    num_str = rest.split(".", 1)[0]
+    if not num_str.isdigit():
+        return False
+    num = int(num_str)
+    if not host or host == "unix":
+        return _unix_socket_reachable(os.path.join(_X11_SOCKET_DIR, f"X{num}"))
+    try:
+        socket.create_connection((host, 6000 + num), timeout=_SOCKET_TIMEOUT_S).close()
+        return True
+    except OSError:
+        return False
+
+
+def _linux_display_available(env: Mapping[str, str] | None = None, backend: str | None = None) -> bool:
+    """Return True if an X11 or Wayland display socket/port answers on Linux."""
+    if sys.platform != "linux":
+        return True
+    effective = os.environ if env is None else env
+    if backend == "x11":
+        return _x11_reachable(effective)
+    if backend == "wayland":
+        return _wayland_reachable(effective)
+    return _wayland_reachable(effective) or _x11_reachable(effective)
+
+
+def _electron_display_env(caps: Mapping[str, Any]) -> Mapping[str, str] | None:
+    """Effective environment for Electron, merging ``capabilities.env`` over ``os.environ``."""
+    extra_env = caps.get("env")
+    if isinstance(extra_env, Mapping) and extra_env:
+        return {**os.environ, **{str(k): str(v) for k, v in extra_env.items()}}
+    return None
+
+
+def _electron_display_backend(caps: Mapping[str, Any]) -> str | None:
+    """Return 'x11' or 'wayland' when Electron args explicitly force an Ozone backend."""
+    raw_args = caps.get("args")
+    if not isinstance(raw_args, (list, tuple)):
+        return None
+    args = [str(a) for a in raw_args]
+    backend: str | None = None
+    for idx, arg in enumerate(args):
+        value: str | None = None
+        if arg.startswith("--ozone-platform="):
+            value = arg.split("=", 1)[1]
+        elif arg == "--ozone-platform" and idx + 1 < len(args):
+            value = args[idx + 1]
+        if value is not None:
+            normalized = value.strip().lower()
+            backend = normalized if normalized in ("x11", "wayland") else None
+    return backend
+
+
+def _enabled_playwright_entry(folder: str | None) -> dict | None:
+    """Return the enabled playwright driver_sources entry, or None."""
+    if not folder:
+        return None
+    data, _ = _load_project_yaml(folder)
+    if not data:
+        return None
+    return _enabled_entries(data.get("driver_sources")).get("playwright")
+
+
+def _playwright_display_row(folder: str | None) -> Check | None:
+    """Warn on Linux when local headed Playwright or Electron has no reachable display."""
+    if sys.platform != "linux":
+        return None
+    entry = _enabled_playwright_entry(folder)
+    if entry is None:
+        return None
+    caps = entry.get("capabilities") if isinstance(entry.get("capabilities"), dict) else {}
+    if entry.get("url") or caps.get("url"):
+        return None
+    is_electron = bool(caps.get("app"))
+    if not is_electron and _is_enabled(caps.get("headless", False)):
+        return None
+    env = _electron_display_env(caps) if is_electron else None
+    backend = _electron_display_backend(caps) if is_electron else None
+    reachable = _linux_display_available(env) if backend is None else _linux_display_available(env, backend)
+    if reachable:
+        return Check(_LINUX_DISPLAY, "ok", "display reachable")
+    hint = (
+        "Run under `xvfb-run -a optics execute ...` (Electron has no headless mode)."
+        if is_electron
+        else "Set `headless: true` in config.yaml, or run under `xvfb-run -a optics execute ...`."
+    )
+    return Check(_LINUX_DISPLAY, "warn", "no X11/Wayland display reachable on Linux", hint)
 
 
 def _playwright_row(browser: str | None = None) -> Check:
@@ -686,7 +819,7 @@ _NO_CONFIG_HINT = ("Run `optics quickstart` to create a project, "
 
 _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
-    "playwright": (_PLAYWRIGHT_BROWSER,),
+    "playwright": (_PLAYWRIGHT_BROWSER, _LINUX_DISPLAY),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
 }
 
@@ -880,18 +1013,18 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     Without ``folder``, the diagnosed folder is the current directory: when it
     holds no config.yaml a ⚠️ row says so (a warning, never a --check
     failure)."""
+    effective_folder = folder or os.getcwd()
     host, port = "127.0.0.1", 4723
-    if folder:
-        address = _appium_target(folder)
-        if address:
-            host, port = address
-    target = _appium_platform(folder) if folder else "android"
+    address = _appium_target(effective_folder)
+    if address:
+        host, port = address
+    target = _appium_platform(effective_folder)
     sections: list[tuple[str, list[Check]]] = [
         ("Core", check_core()),
         ("Engines", check_engines()),
         ("Mobile", check_mobile(host, port)),
         ("Desktop", check_desktop(host, port, target=target)),
-        ("Web", check_web(_playwright_browser(folder))),
+        ("Web", check_web(_playwright_browser(effective_folder), effective_folder)),
     ]
     ble_caps = _ble_caps(folder)
     usb_rows = check_usb_screen(_usb_caps(folder), ble_caps)
@@ -906,7 +1039,7 @@ def diagnose(folder: str | None = None) -> Diagnosis:
                                            "No config.yaml found here",
                                            _NO_CONFIG_HINT)]))
     rows = [row for _, section_rows in sections for row in section_rows]
-    drivers = _enabled_driver_names(folder) if folder else set()
+    drivers = _enabled_driver_names(effective_folder)
     # Hints read the raw row names, so a secret that matches a name cannot hide a blocking warning.
     blocking = [_literal(hint) for hint in _mandatory_hints(rows, drivers, target)]
     sections = [(title, [_literal_check(row) for row in section_rows]) for title, section_rows in sections]

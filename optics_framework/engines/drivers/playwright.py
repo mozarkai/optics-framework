@@ -265,15 +265,33 @@ class Playwright(DriverInterface):
             internal_logger.info("[Playwright] Application launched")
             return "PLAYWRIGHT_SESSION"
 
-        except (asyncio.CancelledError, OpticsError):
+        except asyncio.CancelledError:
             if started_browser:
                 await self._cleanup_resources()
             raise
         except Exception as e:
             if started_browser:
                 await self._cleanup_resources()
-            internal_logger.debug("[Playwright] Launch failed", exc_info=True)
-            raise OpticsError(Code.E0102, str(e), cause=e)
+            self._raise_launch_error(e)
+
+    def _raise_launch_error(self, exc: Exception):
+        msg = exc.message if isinstance(exc, OpticsError) else str(exc)
+        if "Missing X server or $DISPLAY" in msg or "without having a XServer running" in msg:
+            hint = (
+                "Run under `xvfb-run -a optics execute ...` (Electron has no headless mode)."
+                if self._setting("app", None)
+                else "Set `headless: true` in config.yaml, or run under `xvfb-run -a optics execute ...`."
+            )
+            raise OpticsError(
+                Code.E0102,
+                f"No X11/Wayland display available for headed browser launch. {hint}",
+                cause=exc,
+                hint=hint,
+            )
+        if isinstance(exc, OpticsError):
+            raise exc
+        internal_logger.debug("[Playwright] Launch failed", exc_info=True)
+        raise OpticsError(Code.E0102, msg, cause=exc)
 
     async def _start_browser(self):
         unknown = sorted(set(self.config.get("capabilities") or {}) - self._CAPABILITIES)
