@@ -273,7 +273,7 @@ def test_repeat_locates_the_first_different_branch_in_a_nested_module(tmp_path):
     quote = FIXTURE.with_name('repeat_quote.html').as_uri()
     out = _project(tmp_path, 'single', [('Quote', 'Review')], [
         ('Review', 'Launch App', quote),
-        ('Review', 'Execute Script', "return window.quoteReady ? 'available' : 'unavailable'", 'store_as=readiness'),
+        ('Review', 'Execute Script', "return window.quoteAvailable() ? 'available' : 'unavailable'", 'store_as=readiness'),
         ('Review', 'Condition', '${readiness} == "available"', 'Confirm', 'Missing'),
         ('Confirm', 'Assert Presence', 'css=#review', '0'),
         ('Missing', 'Assert Presence', 'css=#missing', '0'),
@@ -300,7 +300,7 @@ def test_repeat_rejoins_after_branches_that_both_outcome_groups_take(tmp_path):
     quote = FIXTURE.with_name('repeat_quote.html').as_uri()
     out = _project(tmp_path, 'single', [('Quote', 'Review')], [
         ('Review', 'Launch App', quote),
-        ('Review', 'Execute Script', "return window.showEstimate ? 'estimate' : 'receipt'", 'store_as=panel'),
+        ('Review', 'Execute Script', "return window.estimateShown() ? 'estimate' : 'receipt'", 'store_as=panel'),
         ('Review', 'Condition', '${panel} == "estimate"', 'Estimate', 'Receipt'),
         ('Review', 'Press Element', 'css=#review'),
         ('Review', 'Assert Presence', 'css=#ready', '0'),

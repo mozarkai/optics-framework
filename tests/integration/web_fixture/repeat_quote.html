@@ -5,14 +5,18 @@
   <h1>Order quote</h1>
   <button id="review" type="button">Review quote</button>
   <script>
-    const previous = Number(localStorage.getItem('quote-reads') || '0');
-    localStorage.setItem('quote-reads', String(previous + 1));
-    window.quoteReady = previous % 2 === 0;
-    window.showEstimate = Math.floor(previous / 2) % 2 === 0;
-    // ?noise=1: the third load also does unrelated slow or networked work that does not decide its outcome.
-    const noisy = new URLSearchParams(location.search).has('noise') && previous === 2;
+    // Each decision counts its own uses in localStorage, once per attempt, by the step that makes it. A browser that
+    // loads the page an extra time (a slow CI machine) then cannot shift which attempts pass.
+    function turn(name) {
+      const used = Number(localStorage.getItem(name) || '0');
+      localStorage.setItem(name, String(used + 1));
+      return used;
+    }
+    const options = new URLSearchParams(location.search);
+    // ?noise=1: the third attempt also does unrelated slow or networked work that does not decide its outcome.
+    const noisy = (used) => options.has('noise') && used === 2;
     // ?draftGate=1: reviewing is refused while a draft left by an earlier case is open.
-    const draftGate = new URLSearchParams(location.search).has('draftGate');
+    const draftGate = options.has('draftGate');
 
     function showQuote() {
       document.body.insertAdjacentHTML('beforeend', '<p id="ready">Quote ready</p>');
@@ -23,22 +27,24 @@
       while (performance.now() - start < cost) { /* synchronous application work */ }
     }
 
-    // Every other page load starts cold and its preparation overruns the review deadline: the slow step is the cause.
+    window.quoteAvailable = () => turn('availability') % 2 === 0;
+    window.estimateShown = () => Math.floor(turn('estimates') / 2) % 2 === 0;
+
+    // Every other attempt starts cold and its preparation overruns the review deadline: the slow step is the cause.
     const DEADLINE_MS = 150;
     let prepared = null;
     window.prepareQuote = () => {
+      const used = turn('preparations');
       const start = performance.now();
-      doSynchronousWork(previous % 2 === 0 ? 20 : 230);
+      doSynchronousWork(used % 2 === 0 ? 20 : 230);
       prepared = performance.now() - start < DEADLINE_MS;
-      if (noisy) doSynchronousWork(320);  // a cache flush after the deadline was met
+      if (noisy(used)) doSynchronousWork(320);  // a cache flush after the deadline was met
     };
+    window.quotePrepared = () => prepared === true;
 
     window.leaveDraft = () => {
-      // Its own count, so every other call leaves a draft however many pages a run opens.
-      const drafts = Number(localStorage.getItem('drafts') || '0');
-      localStorage.setItem('drafts', String(drafts + 1));
       localStorage.removeItem('draft');
-      if (drafts % 2 === 0) {
+      if (turn('drafts') % 2 === 0) {
         showQuote();
       } else {
         localStorage.setItem('draft', 'open');
@@ -46,14 +52,14 @@
       }
     };
 
-    window.quotePrepared = () => prepared === true;
-
+    let quoteArrived = null;
     window.loadQuote = async () => {
-      const fast = window.quoteReady;
-      window.quoteReady = false;
-      if (noisy) fetch('/quote?held=1').catch(() => {});  // an analytics beacon nobody waits on
+      const used = turn('quote-loads');
+      const fast = used % 2 === 0;
+      quoteArrived = false;
+      if (noisy(used)) fetch('/quote?held=1').catch(() => {});  // an analytics beacon nobody waits on
       const response = await fetch(fast ? '/quote?fast=1' : '/quote?held=1');
-      const body = response.text().then(() => { window.quoteReady = true; });
+      const body = response.text().then(() => { quoteArrived = true; });
       if (fast) await body;
     };
 
@@ -65,12 +71,14 @@
     document.querySelector('#review').addEventListener('click', () => {
       if (draftGate) {
         if (!localStorage.getItem('draft')) showQuote();
-        return;
-      }
-      if (prepared === null) {
-        if (window.quoteReady) showQuote();
-      } else if (prepared) {
-        doSynchronousWork(145);  // laying out a prepared quote
+      } else if (prepared !== null) {
+        if (prepared) {
+          doSynchronousWork(145);  // laying out a prepared quote
+          showQuote();
+        }
+      } else if (quoteArrived !== null) {
+        if (quoteArrived) showQuote();
+      } else if (turn('reviews') % 2 === 0) {
         showQuote();
       }
     });
