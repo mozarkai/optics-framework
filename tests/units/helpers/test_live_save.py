@@ -138,6 +138,11 @@ def test_save_into_a_blank_test_cases_file_leaves_one_the_runner_reads(tmp_path,
 _RUNS_AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+def _project_tree(folder):
+    """Every path under ``folder``, with a file's bytes, so a made folder counts as a change too."""
+    return {path: path.read_bytes() if path.is_file() else None for path in folder.rglob("*")}
+
+
 @pytest.mark.parametrize(("path", "content", "read_only", "code"), [
     ("test_cases/test_cases.csv", "name,steps\nLogin,Open App\n", False, Code.E0503),
     ("test_cases/test_cases.csv", "\ntest_case,test_step\nLogin,Open App\n", False, Code.E0503),
@@ -147,13 +152,19 @@ _RUNS_AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
     ("test_data/elements.csv", 'Element_Name,Element_ID\nHeading,"//h1\n', False, Code.E0503),
     pytest.param("test_cases/test_cases.csv", "test_case,test_step\nLogin,Open App\n", True, Code.E0501,
                  marks=pytest.mark.skipif(_RUNS_AS_ROOT, reason="root can write a read-only file")),
+    ("test_cases/test_cases.csv", None, False, Code.E0501),
+    ("elements", "not a folder", False, Code.E0501),
 ], ids=["other_columns", "blank_first_line", "quoted_header_line_break", "unclosed_quote",
-        "elements_without_element_id", "elements_unclosed_quote", "read_only_test_cases"])
+        "elements_without_element_id", "elements_unclosed_quote", "read_only_test_cases",
+        "test_cases_csv_is_a_folder", "elements_folder_is_a_file"])
 def test_a_refused_save_changes_no_file(tmp_path, path, content, read_only, code):
     target = tmp_path / path
-    target.parent.mkdir(parents=True)
-    target.write_text(content, encoding="utf-8")
-    before = {file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if content is None:
+        target.mkdir()
+    else:
+        target.write_text(content, encoding="utf-8")
+    before = _project_tree(tmp_path)
     c = _Controller(str(tmp_path), ElementData(elements={"Pay_Button": ["//button"]}))
     c.recorded = [("launch_app", []), ("press_element", ["${Pay_Button}"])]
 
@@ -163,8 +174,9 @@ def test_a_refused_save_changes_no_file(tmp_path, path, content, read_only, code
         with pytest.raises(OpticsError) as exc:
             c.save("Checkout", "Pay")
     finally:
-        target.chmod(0o644)
+        if read_only:
+            target.chmod(0o644)
 
     assert exc.value.code == code
-    assert {file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()} == before
+    assert _project_tree(tmp_path) == before
     assert c.recorded, "a refused save keeps the recording"
