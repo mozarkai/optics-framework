@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.common.runner.data_reader import CSVDataReader
 from optics_framework.helper.live import LiveController, SaveConflictError
@@ -111,3 +112,36 @@ def test_save_reads_back_as_recorded(tmp_path, driverless_session, path, before,
     c.recorded = [("enter_text", ["${Field}", "hello"])]
     c.save("TC", "New")
     assert read(str(seeded)) == saved
+
+
+@pytest.mark.parametrize(
+    ("path", "before"),
+    [
+        ("test_data/elements.csv", "Element_Name,Element ID,Element_ID\nHeading,//h1,//h2\n"),
+        ("elements/elements.csv", "name,locator\n"),
+    ],
+    ids=["two columns that read as one", "a file with no elements columns"],
+)
+def test_save_refuses_an_elements_file_before_writing_any_file(tmp_path, driverless_session, path, before):
+    seeded = tmp_path / path
+    seeded.parent.mkdir(parents=True)
+    seeded.write_text(before, encoding="utf-8")
+    c = _Controller(str(tmp_path), driverless_session(ElementData(elements={"Field": ["id:field"]})), agent={"Field"})
+    c.recorded = [("press_element", ["${Field}"])]
+    with pytest.raises(OpticsError) as exc:
+        c.save("TC", "New")
+    assert exc.value.code == Code.E0503
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.csv")) == [path]
+    assert seeded.read_text(encoding="utf-8") == before
+    assert c.recorded == [("press_element", ["${Field}"])]
+
+
+def test_save_with_no_elements_leaves_the_elements_file_unread(tmp_path, driverless_session):
+    seeded = tmp_path / "elements" / "elements.csv"
+    seeded.parent.mkdir()
+    seeded.write_bytes("Element_Name,Element_ID\ncafé,//h1\n".encode("latin-1"))
+    c = _Controller(str(tmp_path), driverless_session())
+    c.recorded = [("launch_app", [])]
+    c.save("TC", "New")
+    assert CSVDataReader().read_modules(str(tmp_path / "modules" / "modules.csv")) == {"New": [("Launch App", [])]}
+    assert seeded.read_bytes() == "Element_Name,Element_ID\ncafé,//h1\n".encode("latin-1")
