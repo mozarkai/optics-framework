@@ -200,6 +200,121 @@ def test_a_missing_css_element_fails_the_run(tmp_path):
     assert run_project(project, use_printer=False) is False
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("detect", "query"), [
+    pytest.param({"text_contains": ["Checkout notice Cookie preferences"]}, "", id="text"),
+    pytest.param({"resource_id": "consent"}, "", id="id"),
+    pytest.param({"xpath": "//h1[@id='consent-title']"}, "", id="xpath"),
+    pytest.param({"resource_id": "consent"}, "?collapse", id="zero-size-id"),
+    pytest.param({"xpath": "boolean(//*[@id='consent'])"}, "", id="boolean-xpath"),
+    pytest.param({"xpath": "//button[@id='dismiss']"}, "?collapse", id="clipped-child-xpath"),
+    pytest.param(
+        {"xpath": "contains(string(//body), 'Cookie preferences') and not(contains(string(//body), 'Archived notice'))"},
+        "", id="boxless-text-xpath",
+    ),
+    pytest.param({"text_contains": ["Cookie preferences"]}, "?collapse", id="clipped-text"),
+    pytest.param({"xpath": "//h1/text()[contains(., 'Checkout notice')]"}, "", id="tail-text-xpath"),
+    pytest.param({"xpath": "//h1/span/text()[contains(., 'Cookie preferences')]"}, "", id="boxless-text-node-xpath"),
+    pytest.param({"resource_id": "consent"}, "?fade=dialog", id="transparent-dialog"),
+    pytest.param({"text_contains": ["Cookie preferences"]}, "?fade=ancestor", id="transparent-ancestor"),
+    pytest.param({"text_contains": ["Cookie preferences"]}, "?fixed", id="fixed-dialog"),
+    pytest.param({"resource_id": "consent"}, "?popover", id="popover-in-transparent-wrapper"),
+    pytest.param({"xpath": "//html[@lang='en']//dialog[@id='consent']"}, "", id="document-xpath"),
+])
+def test_checkout_resumes_after_dismissing_a_popup(tmp_path, engine, detect, query):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'checkout-popup.html').as_uri()}{query}",
+        "Assert Presence,#pay,1",
+        "Press Element,#pay",
+        "Assert Presence,#paid,1",
+    ], config=_browser_config(engine))
+    (tmp_path / "popup_rules.json").write_text(json.dumps([{
+        "name": "Cookie consent",
+        "detect": detect,
+        "action": {"type": "tap", "target": "css=#consent #dismiss"},
+    }]), encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.fixture
+def popup_driver(engine):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"browser": engine, "headless": True}})
+    try:
+        driver.launch_app()
+        yield driver
+    finally:
+        driver.terminate()
+
+
+def _read_popup_screen(driver):
+    from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
+
+    source, _ = PlaywrightFindElement(driver).get_page_source()
+    return driver.popup_screen(source)
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_popup_screen_matches_visible_popover_text_and_id(engine, popup_driver):
+    from optics_framework.common.models import PopupDetect
+
+    popup_driver.execute_script("html => { document.body.innerHTML = html; }", """
+        <div style="opacity:0;overflow:hidden;height:0">
+            <div id="consent" popover role="dialog"><h2>Cookie settings</h2></div>
+        </div>
+    """)
+    for script, visible in (
+        ("() => document.querySelector('#consent').showPopover()", True),
+        ("() => { document.querySelector('#consent').style.opacity = '0'; }", False),
+        ("() => { const popover = document.querySelector('#consent'); popover.style.opacity = ''; popover.hidePopover(); }", False),
+    ):
+        popup_driver.execute_script(script)
+        screen = _read_popup_screen(popup_driver)
+        assert screen.has_dialog() is visible
+        assert bool(screen.matches(PopupDetect(resource_id="consent"))) is visible
+        assert bool(screen.matches(PopupDetect(text_contains=["Cookie settings"]))) is visible
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_popup_screen_reports_the_last_visible_dialog_and_its_labels(engine, popup_driver):
+    popup_driver.execute_script("html => { document.body.innerHTML = html; }", """
+        <p id="section">Checkout</p>
+        <div role="dialog"><h2>Background dialog</h2></div>
+        <div id="front" aria-modal="true" aria-labelledby="section hidden title">
+            <div style="position:fixed;top:200px">
+                <h2 hidden id="hidden">Hidden heading</h2><h2 id="title">Cookie settings</h2>
+            </div>
+        </div>
+        <div role="dialog" style="opacity:0"><h2>Transparent dialog</h2></div>
+    """)
+    screen = _read_popup_screen(popup_driver)
+    assert screen.popup_title() == "Checkout Cookie settings"
+    assert screen.popup_text() == "Cookie settings"
+
+    popup_driver.execute_script("() => document.querySelector('#front').removeAttribute('aria-labelledby')")
+    assert _read_popup_screen(popup_driver).popup_title() == "Cookie settings"
+
+
+def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'checkout-popup.html').as_uri()}",
+        "Assert Presence,#pay,1",
+    ])
+    (tmp_path / "popup_rules.json").write_text(json.dumps([{
+        "name": "Updates",
+        "detect": {"resource_id": "updates"},
+        "action": {"type": "none"},
+        "then": "fail_step",
+    }]), encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is False
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert "A popup with no rule is on screen" in report
+    assert "Cookie preferences" in report
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 
