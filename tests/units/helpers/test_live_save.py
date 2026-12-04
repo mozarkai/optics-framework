@@ -6,6 +6,7 @@ import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.common.runner.data_reader import CSVDataReader
 from optics_framework.helper.live import LiveController, SaveConflictError
 
 
@@ -81,3 +82,31 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "read", "saved"),
+    [
+        (
+            "modules/modules.csv",
+            "module_name,module_step,Param 2,Param 1\nOld,Press Element,b,a\n",
+            CSVDataReader().read_modules,
+            {"Old": [("Press Element", ["b", "a"])], "New": [("Enter Text", ["${Field}", "hello"])]},
+        ),
+        (
+            "modules/modules.csv",
+            "module_name,module_step,param_2\nOld,Press Element,a\n",
+            CSVDataReader().read_modules,
+            {"Old": [("Press Element", ["a"])], "New": [("Enter Text", ["${Field}", "hello"])]},
+        ),
+    ],
+    ids=["param columns out of number order", "fewer param columns than params"],
+)
+def test_save_reads_back_as_recorded(tmp_path, path, before, read, saved):
+    seeded = tmp_path / path
+    seeded.parent.mkdir(parents=True)
+    seeded.write_text(before, encoding="utf-8")
+    c = _Controller(str(tmp_path), ElementData(elements={"Heading": ["//h1"], "Field": ["id:field"]}))
+    c.recorded = [("enter_text", ["${Field}", "hello"])]
+    c.save("TC", "New")
+    assert read(str(seeded)) == saved
