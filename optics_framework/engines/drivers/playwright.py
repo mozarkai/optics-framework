@@ -899,7 +899,8 @@ class Playwright(DriverInterface):
         except PlaywrightError as e:
             if blocked := self._blocked_message():
                 raise OpticsError(Code.E0501, blocked) from None
-            if "Download is starting" in str(e):
+            primary_error = str(e).partition("\n")[0].strip()
+            if primary_error == "Page.goto: Download is starting":
                 return
             raise
 
