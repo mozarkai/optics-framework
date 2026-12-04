@@ -260,7 +260,11 @@ def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str
     only execution can determine that value.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        checks = list(getattr(func, "_dry_run_defines", ()))
+        existing = getattr(func, "_dry_run_defines", ())
+        if len(existing) == 2 and isinstance(existing[0], str) and callable(existing[1]):
+            checks = [existing]
+        else:
+            checks = list(existing)
         checks.insert(0, (param, defines))
         func._dry_run_defines = tuple(checks)  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
