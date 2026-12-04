@@ -259,8 +259,7 @@ class Playwright(DriverInterface):
                 internal_logger.debug("[Playwright] Navigating to %s", app_identifier)
                 await self._navigate_to(app_identifier)
 
-            if event_name and self.event_sdk:
-                self.event_sdk.capture_event(event_name)
+            self._record_event(event_name)
 
             internal_logger.info("[Playwright] Application launched")
             return "PLAYWRIGHT_SESSION"
@@ -506,8 +505,7 @@ class Playwright(DriverInterface):
                 internal_logger.debug("[Playwright] Navigating to %s", app_name)
                 await self._navigate_to(app_name)
 
-            if event_name and self.event_sdk:
-                self.event_sdk.capture_event(event_name)
+            self._record_event(event_name)
 
             internal_logger.info("[Playwright] Launched other app in new tab")
 
@@ -691,8 +689,7 @@ class Playwright(DriverInterface):
             await locator.select_option(label=option, timeout=self.element_timeout_s() * 1000)
         except PlaywrightTimeoutError as exc:
             raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
-        if event_name and self.event_sdk:
-            self.event_sdk.capture_event(event_name)
+        self._record_event(event_name)
         return True
 
     async def _press_element_async(self, element, repeat, timeout_s, event_name):
@@ -705,8 +702,7 @@ class Playwright(DriverInterface):
             else:
                 await (locator.tap if self._touch else locator.click)(timeout=timeout_ms)
 
-        if event_name and self.event_sdk:
-            self.event_sdk.capture_event(event_name)
+        self._record_event(event_name)
 
     def _zoom(self):
         return self.page.evaluate("visualViewport.scale")
@@ -818,9 +814,11 @@ class Playwright(DriverInterface):
 
     def press_coordinates(self, x: int, y: int, event_name=None):
         self.run(self._press_at(x, y))
+        self._record_event(event_name)
 
     def press_percentage_coordinates(self, px, py, repeat=1, event_name=None):
         self.run(self._press_percentage_async(px, py, repeat))
+        self._record_event(event_name)
 
     async def _viewport(self) -> dict:
         """The page's viewport; a browser's own context, adopted over CDP, emulates none."""
@@ -839,8 +837,7 @@ class Playwright(DriverInterface):
         """Press a key by its web name, such as Escape, Enter, ArrowDown or Control+A."""
         self.run(self._press_key(self._web_key(keycode)))
 
-        if event_name and self.event_sdk:
-            self.event_sdk.capture_event(event_name)
+        self._record_event(event_name)
 
     # =====================================================
     # TEXT INPUT
@@ -848,15 +845,18 @@ class Playwright(DriverInterface):
 
     def enter_text(self, text, event_name=None):
         self.run(self._type(self.page.keyboard, text))
+        self._record_event(event_name)
 
     def enter_text_using_keyboard(self, text, event_name=None):
         self.run(self._type(self.page.keyboard, text))
+        self._record_event(event_name)
 
     def enter_text_element(self, element: str, text, event_name=None):
         self.run(
             self._enter_text_async(self._as_locator(element), text),
             timeout_s=self._call_budget_s(self.element_timeout_s()),
         )
+        self._record_event(event_name)
 
     async def _enter_text_async(self, locator, text):
         field = await self._field_for(locator)
@@ -927,12 +927,18 @@ class Playwright(DriverInterface):
     def clear_text(self, event_name=None):
         self.run(self.page.keyboard.press("ControlOrMeta+A"))
         self.run(self.page.keyboard.press("Backspace"))
+        self._record_event(event_name)
 
     def clear_text_element(self, element: str, event_name=None):
         self.run(self._clear_async(self._as_locator(element)), timeout_s=self._call_budget_s(self.element_timeout_s()))
+        self._record_event(event_name)
 
     async def _clear_async(self, locator):
         await (await self._field_for(locator)).fill("")
+
+    def _record_event(self, event_name: Optional[str]) -> None:
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     def _as_locator(self, element):
         """A locator for a selector string. Element sources already return a
@@ -947,9 +953,11 @@ class Playwright(DriverInterface):
     def swipe(self, x, y, direction, swipe_length, event_name=None):
         delta = swipe_length if direction == "down" else -swipe_length
         self.run(self._scroll_by(delta))
+        self._record_event(event_name)
 
     def swipe_percentage(self, x_per: int, y_per: int, direction: str, swipe_length_percentage: int, event_name=None):
         self.run(self._swipe_percentage_async(direction, swipe_length_percentage))
+        self._record_event(event_name)
 
     async def _swipe_percentage_async(self, direction: str, swipe_length_percentage: int):
         vp = await self._viewport()
@@ -982,6 +990,7 @@ class Playwright(DriverInterface):
                 f"swipe_element failed for Playwright. "
                 f"Use scroll_from_element instead. Root cause: {e}"
             ) from e
+        self._record_event(event_name)
 
     async def _swipe_element_async(self, element: str, direction: str, swipe_length: int):
         locator = self._as_locator(element)
@@ -1014,6 +1023,7 @@ class Playwright(DriverInterface):
         for _ in range(2):
             self.run(self._scroll_by(delta_y, delta_x))
             self.run(self.page.wait_for_timeout(120))
+        self._record_event(event_name)
 
 
     # =====================================================
@@ -1025,8 +1035,7 @@ class Playwright(DriverInterface):
             self._go_back_async(),
             timeout_s=self._call_budget_s(self._navigation_timeout_ms() / 1000),
         )
-        if event_name and self.event_sdk:
-            self.event_sdk.capture_event(event_name)
+        self._record_event(event_name)
 
     async def _go_back_async(self):
         if not self.page:
@@ -1113,8 +1122,7 @@ class Playwright(DriverInterface):
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
 
-        if event_name and self.event_sdk:
-            self.event_sdk.capture_event(event_name)
+        self._record_event(event_name)
 
         try:
             result = await self._evaluate(script, args)

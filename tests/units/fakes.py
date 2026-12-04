@@ -187,6 +187,14 @@ class PhoneDriver(DriverInterface):
         self._name(event_name)
         self.phone.typed.append((element.at, text))
 
+    def enter_text(self, text, event_name=None):
+        self._name(event_name)
+        self.phone.typed.append((self.phone.taps[-1] if self.phone.taps else None, text))
+
+    def clear_text(self, event_name=None):
+        self._name(event_name)
+        self.phone.typed.append((self.phone.taps[-1] if self.phone.taps else None, ""))
+
     def scroll(self, direction, duration=1000, event_name=None):
         self.phone.scroll(direction)
 
