@@ -82,8 +82,15 @@ def _prefixed(page: Any, element: str, exact: bool) -> list[Any] | None:
 
 
 def _unquote(value: str) -> str | None:
-    """The text inside ``"..."``, which asks for an exact match, or ``None`` when ``value`` is not quoted."""
-    return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
+    """The text inside a matching pair of quotes, which asks for an exact match, or ``None`` when unquoted.
+
+    Playwright reads either quote style, and a backslash escapes the quote it sits inside, so a value
+    that was written quoted reaches the page as the text it stands for rather than with its quoting.
+    """
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        quote = value[0]
+        return value[1:-1].replace("\\" + quote, quote)
+    return None
 
 
 def _frame_step(element: str) -> tuple[str, str] | None:
