@@ -51,12 +51,13 @@ def _state_partition(passed: list[str], failed: list[str]) -> float:
     frequencies = Counter(passed + failed)
     if min(frequencies.values()) < 2 or not set(passed).isdisjoint(failed):
         return 1.0
-    assignments = Counter({0: 1})
+    # ways[total]: how many sets of whole fingerprint groups hold ``total`` attempts. Walking totals downward uses
+    # each group at most once.
+    ways = [1] + [0] * len(failed)
     for frequency in frequencies.values():
-        for count, ways in list(assignments.items()):
-            if count + frequency <= len(failed):
-                assignments[count + frequency] += ways
-    return assignments[len(failed)] / comb(len(passed) + len(failed), len(failed))
+        for total in range(len(failed), frequency - 1, -1):
+            ways[total] += ways[total - frequency]
+    return ways[len(failed)] / comb(len(passed) + len(failed), len(failed))
 
 
 def _pending(observations: list[dict]) -> list[int] | None:
