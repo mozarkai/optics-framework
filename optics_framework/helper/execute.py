@@ -31,6 +31,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
+from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatRecorder, RepeatTrace, TraceTarget
 from optics_framework.common.models import (
     CaseKind,
@@ -48,6 +49,7 @@ from optics_framework.common.models import (
 )
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
+from optics_framework.helper.pool_report import PoolRun, write_report
 
 
 def _reader_accepts_module_names(reader) -> bool:
@@ -1250,7 +1252,12 @@ def _trace_project(runner: ExecuteRunner):
         yield
     finally:
         try:
-            trace.publish(handler.testsuites)
+            flaky = trace.publish(handler.testsuites)
+            elapsed = sum(float(suite.get('time', '0')) for suite in handler.testsuites.iter('testsuite'))
+            write_report(PoolRun(project=handler.suite_name or Path(runner.folder_path).name, devices=[], split=False,
+                                 elapsed=elapsed, suites=handler.testsuites, notes={}, output_dir=trace.output,
+                                 repeat=runner.repeat, flaky=flaky, solo=True))
+            emit_flaky_cases(flaky, runner.output)
         finally:
             trace.close()
 

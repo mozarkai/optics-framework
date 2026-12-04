@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from multiprocessing.connection import Connection, wait
@@ -27,6 +27,7 @@ from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_pl
 from optics_framework.common.logging_config import console_logs_to_stderr
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
+from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
@@ -104,6 +105,9 @@ class _Pool:
             tests = _longest_first(tests, _times(self.output_dir / "junit_output.xml"))
         self.queue: deque[str] = deque(tests if split else ())
         self.own = {device: deque(tests) for device in ([] if split else project.devices)}
+        # A repeat compares devices, so no device runs ahead of another on attempts of the same test case.
+        self.attempt_of = {case.name: case.repeat["logical_case"] for case in self.plan if case.repeat}
+        self.attempts: dict[str, Counter] = defaultdict(Counter)
         self.report = JUnitEventHandler(self.output_dir / "junit_output.xml", suite_name=suite_name(project.config), per_device=True)
         self.view = _view(project.output, [case.name for case in self.plan if case.kind not in _WRAPPED], project.devices)
         self.devices: dict[Connection, _Device] = {}
@@ -149,15 +153,15 @@ class _Pool:
                         self.notes[name].append(phone)
                 self._leftovers()
                 self.report.close()
-                if self.trace is not None:
-                    self.trace.publish(self.report.testsuites)
+                flaky = self.trace.publish(self.report.testsuites) if self.trace is not None else []
                 elapsed = time.monotonic() - started
                 page = write_report(PoolRun(
                     project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
                     split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
-                    output_dir=self.output_dir, repeat=self.project.repeat,
+                    output_dir=self.output_dir, repeat=self.project.repeat, flaky=flaky,
                     case_order=tuple(case.name for case in self.plan) if self.trace is not None else ()))
                 self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
+                emit_flaky_cases(flaky, self.project.output)
             finally:
                 self.loop.close()
                 if self.trace is not None:
@@ -267,6 +271,8 @@ class _Pool:
                 self.broker.opened(device.name, body[0])
             case Ask.GIVE_BACK:
                 self._give_back(device)
+                if device.assigned in self.attempt_of:
+                    self.attempts[device.name][self.attempt_of[device.assigned]] -= 1
                 self.queue.appendleft(device.assigned)
                 device.assigned, device.case, device.held = None, None, []
                 _tell(device.link, (Answer.LOST,) if device.lost or self.stopping else (Answer.DONE,))
@@ -336,21 +342,34 @@ class _Pool:
         """Answer the devices that wait for a test case, in the order they asked.
 
         When they split the suite and the queue is empty, a device waits while another still runs a case: a device
-        lost on it hands it back."""
-        while self.waiting:
-            device = self.waiting[0]
+        lost on it hands it back. In a repeat, a device that is ahead on every queued case waits for the others."""
+        for device in list(self.waiting):
             queue = self.queue if self.split else self.own[device.name]
             if device.lost or self.stopping:
                 answer: tuple = (Answer.LOST,)
             elif queue:
-                device.assigned = queue.popleft()
+                device.assigned = self._take(queue, device)
+                if device.assigned is None:
+                    continue
                 answer = (Answer.RUN, device.assigned)
             elif self.split and any(other.assigned for other in self.devices.values()):
-                return
+                continue
             else:
                 answer = (Answer.DONE,)
-            self.waiting.popleft()
+            self.waiting.remove(device)
             _tell(device.link, answer)
+
+    def _take(self, queue: deque[str], device: _Device) -> Optional[str]:
+        """The first queued case ``device`` is not ahead on; every case outside a repeat qualifies."""
+        live = [other.name for other in self.devices.values() if not other.lost]
+        for case in queue:
+            attempt = self.attempt_of.get(case)
+            if attempt is None or self.attempts[device.name][attempt] <= min(self.attempts[name][attempt] for name in live):
+                queue.remove(case)
+                if attempt is not None:
+                    self.attempts[device.name][attempt] += 1
+                return case
+        return None
 
     def _give_back(self, device: _Device) -> None:
         """Note why ``device`` hands its test case back: the reason its run skipped the case, as a failed suite setup."""

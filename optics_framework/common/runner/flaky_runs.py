@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from optics_framework.common.error import Code
+from optics_framework.common.runner.event_stream import OutputMode, resolve_output_mode
+from optics_framework.common.runner.flaky_causes import compare
 
 
 TraceRow = dict[str, Any]
@@ -144,16 +146,43 @@ def _first_split(runs: Runs, passed: list[TraceRow], failed: list[TraceRow]) -> 
     return None
 
 
+def _matched_steps(runs: Runs, attempts: list[TraceRow]) -> dict[tuple[Location, ...], list[TraceRow]]:
+    maps = [{step.path: step.row for step in runs.steps.get(run['execution_id'], ())} for run in attempts]
+    return {path: [step_map[path] for step_map in maps] for path in maps[0]
+            if all(path in step_map for step_map in maps[1:])}
+
+
+def _previous_step(runs: Runs, run: TraceRow, path: tuple[Location, ...], phase: str, matched: dict):
+    previous = None
+    for boundary in runs.boundaries(run):
+        if boundary.identity() == (path, phase):
+            return previous
+        if boundary.phase == 'after' and boundary.step.path in matched:
+            previous = boundary.step.path
+    return None
+
+
+def _compare_runs(runs: Runs, passed: list[TraceRow], failed: list[TraceRow], split: dict | None) -> dict:
+    attempts = [*passed, *failed]
+    matched = _matched_steps(runs, attempts)
+    path = tuple(Location(**part) for part in (split or {}).get('path', []))
+    previous = _previous_step(runs, passed[0], path, split['phase'], matched) if path else None
+    assigned = [run.get('assigned_device') for run in attempts]
+    causes, comparisons, count = compare(assigned, len(passed), matched, path, previous)
+    return {'causes': causes, 'comparisons_at_split': comparisons, 'comparison_count': count}
+
+
 def _mixed(runs: Runs) -> Iterator[dict]:
     for attempts in runs.cases.values():
         passed = [run for run in attempts if run['status'] == 'PASS']
         failed = [run for run in attempts if run['status'] == 'FAIL' and run.get('code') not in _INFRASTRUCTURE_FAILURES]
         if passed and failed:
+            split = _first_split(runs, passed, failed)
             yield {'case': attempts[0]['case'], 'passed': len(passed), 'failed': len(failed),
                    'unscored': len(attempts) - len(passed) - len(failed),
                    'passing_runs': sorted(run['repeat_index'] for run in passed),
                    'failing_runs': sorted(run['repeat_index'] for run in failed),
-                   'split': _first_split(runs, passed, failed)}
+                   'split': split, **_compare_runs(runs, passed, failed, split)}
 
 
 def write_flaky_runs(trace: Path, target: Path) -> list[dict]:
@@ -162,3 +191,24 @@ def write_flaky_runs(trace: Path, target: Path) -> list[dict]:
     flaky = list(_mixed(runs))
     target.write_text(json.dumps({'schema_version': 1, 'repeat': runs.repeat, 'flaky': flaky}, indent=2) + '\n', encoding='utf-8')
     return flaky
+
+
+def emit_flaky_cases(flaky: list[dict], output: OutputMode) -> None:
+    mode = resolve_output_mode(output)
+    if mode is OutputMode.NONE:
+        return
+    for case in flaky:
+        if mode is OutputMode.JSONL:
+            print(json.dumps({'entity_type': 'flaky_case', 'name': case['case'], 'details': case}))
+            continue
+        split = case['split']
+        if split is None:
+            location = 'split unresolved'
+        elif split['kind'] == 'control_flow':
+            location = 'control flow differs'
+        else:
+            step = split['path'][-1]
+            location = f"step {step['index']} {step['module']} › {step['keyword']}"
+        names = ', '.join(item['kind'].replace('_', ' ') for item in case['causes'])
+        cause = f"likely {names} ({case['causes'][0]['summary']})" if names else 'cause unresolved'
+        print(f"Flaky {case['case']} · {case['failed']}/{case['passed'] + case['failed']} failed · {location} · {cause}")

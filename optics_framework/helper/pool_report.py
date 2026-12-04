@@ -13,6 +13,8 @@ from typing import Optional
 from urllib.parse import quote
 from xml.etree.ElementTree import Element  # nosec B405 - builds nothing from outside data
 
+from optics_framework.common.utils import capture_file_label
+
 _PROBLEMS = ("FAIL", "ERROR")
 
 
@@ -40,6 +42,8 @@ class PoolRun:
     output_dir: Path
     repeat: int = 1
     case_order: tuple[str, ...] = ()
+    flaky: list[dict] = field(default_factory=list)
+    solo: bool = False
 
 
 def write_report(run: PoolRun) -> Path:
@@ -52,7 +56,7 @@ def write_report(run: PoolRun) -> Path:
 
 
 def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
-    suite = next((suite for suite in run.suites.iter("testsuite") if suite.get("id") == device), None)
+    suite = next((suite for suite in run.suites.iter("testsuite") if run.solo or suite.get("id") == device), None)
     if suite is None:
         return {}
     found = {}
@@ -67,19 +71,20 @@ def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
             message=problem.get("message", "") if problem is not None else "",
             code=problem.get("code", "") if problem is not None else "",
             moved_from=case.get("moved_from", ""),
-            captures=_captures(run.output_dir, device, name) if case.get("status") in _PROBLEMS else [],
+            captures=_captures(run.output_dir, device, name, solo=run.solo) if case.get("status") in _PROBLEMS else [],
         )
     return found
 
 
-def _captures(output_dir: Path, device: str, case: str) -> list[str]:
+def _captures(output_dir: Path, device: str, case: str, *, solo: bool = False) -> list[str]:
     """The screenshot a device saved when ``case`` failed there, inside the report so it travels with the one file,
     and a link to its page source, which stays beside it."""
-    if not device:
+    if not device and not solo:
         return []
-    pattern = f"*-failure_{glob.escape(case)}_{glob.escape(device)}.*"
+    label = "_".join(filter(None, (f"failure_{case}", device)))
+    pattern = f"*-{glob.escape(capture_file_label(label))}.*"
     return [f"data:image/jpeg;base64,{base64.b64encode(path.read_bytes()).decode()}" if path.suffix == ".jpg"
-            else f"{quote(device)}/{quote(path.name)}" for path in sorted((output_dir / device).glob(pattern))]
+            else quote(f"{device}/{path.name}" if device else path.name) for path in sorted((output_dir / device).glob(pattern))]
 
 
 def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]]) -> str:
@@ -89,21 +94,60 @@ def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]
     mode = "shared out (--split)" if run.split else "on every device"
     if run.repeat > 1:
         mode = f"repeated {run.repeat} times across the pool"
+    heading = f"Optics {'repeat' if run.solo else 'pool'} run"
+    title = run.project if run.solo else f"{run.project} on {len(run.devices)} devices"
+    scope = f"{run.repeat} attempts per case" if run.solo else f"{len(run.devices)} devices: {', '.join(run.devices)} · test cases {mode}"
     stats = "".join(f'<li class="stat {status.lower()}"><b>{count}</b> {label}</li>' for status, label, count in (
         ("PASS", "passed", counts["PASS"]), ("FAIL", "failed", counts["FAIL"]), ("ERROR", "errors", counts["ERROR"]),
         ("NOT_RUN", "not run", others)))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(run.project)} on {len(run.devices)} devices</title><style>{_STYLE}</style></head>
+<title>{escape(title)}</title><style>{_STYLE}</style></head>
 <body><main>
-<header><p class="eyebrow">Optics pool run</p><h1>{escape(run.project)}</h1>
-<p class="meta">{len(run.devices)} devices: {escape(", ".join(run.devices))} · test cases {mode} · {run.elapsed:.1f}s</p>
+<header><p class="eyebrow">{heading}</p><h1>{escape(run.project)}</h1>
+<p class="meta">{escape(scope)} · {run.elapsed:.1f}s</p>
 <ul class="stats">{stats}</ul></header>
-{_differs(cases, outcomes, run.devices)}{_notes(run.notes)}
-<section><h2>Test cases by device</h2><div class="scroll">{_matrix(cases, outcomes, run.devices)}</div></section>
-<section><h2>Timeline</h2>{_timeline(outcomes, run.devices)}</section>
+{_flaky(run.flaky) if run.repeat > 1 else _differs(cases, outcomes, run.devices)}{_notes(run.notes)}
+<section><h2>{'Test cases' if run.solo else 'Test cases by device'}</h2><div class="scroll">{_matrix(cases, outcomes, run.devices)}</div></section>
+<section><h2>Timeline</h2>{_timeline(outcomes, run.devices or [''])}</section>
 </main><script>{_SCRIPT}</script></body></html>
 """
+
+
+def _flaky_location(split: dict | None) -> str:
+    if split is None:
+        return "No comparable step showed a split."
+    if split['kind'] == 'control_flow':
+        passing = ', '.join(item['path'][-1]['module'] for item in split['passing_paths'])
+        failing = ', '.join(item['path'][-1]['module'] for item in split['failing_paths'])
+        return f"Control flow split into {passing} on passes and {failing} on failures."
+    step = split['path'][-1]
+    return f"First split {split['phase']} step {step['index']} · {step['module']} › {step['keyword']}"
+
+
+def _comparison(item: dict) -> str:
+    kind = item['kind'].replace('_', ' ')
+    summary = escape(item['summary'])
+    step = item.get('path', [])
+    where = f" · {escape(step[-1]['module'])} › {escape(step[-1]['keyword'])}" if step else ''
+    return f"<li><b>{escape(kind)}</b>{where} · {summary} · adjusted p={item['adjusted_p_value']:.3g}</li>"
+
+
+def _flaky(cases: list[dict]) -> str:
+    if not cases:
+        return '<section><h2>Flaky</h2><p>No case both passed and failed in this run.</p></section>'
+    items = []
+    for case in cases:
+        counts = f"{case['failed']} failed · {case['passed']} passed"
+        if case['unscored']:
+            counts += f" · {case['unscored']} unscored"
+        location = escape(_flaky_location(case['split']))
+        comparisons = case['causes'] or case['comparisons_at_split']
+        measurements = ''.join(_comparison(item) for item in comparisons)
+        verdict = 'Likely causes' if case['causes'] else 'Cause unresolved'
+        items.append(f"<li><h3>{escape(case['case'])}</h3><p>{counts} · {location}</p>"
+                     f"<b>{verdict}</b>{f'<ul>{measurements}</ul>' if measurements else ''}</li>")
+    return f'<section class="callout"><h2>Flaky</h2><ul class="differs">{"".join(items)}</ul></section>'
 
 
 def _differs(cases: list[str], outcomes: dict[str, dict[str, Outcome]], devices: list[str]) -> str:
@@ -129,12 +173,14 @@ def _notes(notes: dict[str, list[str]]) -> str:
 
 def _matrix(cases: list[str], outcomes: dict[str, dict[str, Outcome]], devices: list[str]) -> str:
     columns = [*devices, *([""] if outcomes[""] else [])]
-    head = "".join(f'<th scope="col">{escape(device) or "No device"}</th>' for device in columns)
+    unnamed = "No device" if devices else "Result"
+    head = "".join(f'<th scope="col">{escape(device) or unnamed}</th>' for device in columns)
     rows = []
     for number, case in enumerate(cases):
         cells, details = [], []
         for device in columns:
-            cell, detail = _cell(outcomes[device].get(case), device, f"d{number}-{len(details)}", len(columns) + 1)
+            label = device if devices else "Session"
+            cell, detail = _cell(outcomes[device].get(case), label, f"d{number}-{len(details)}", len(columns) + 1)
             cells.append(cell)
             details.extend([detail] if detail else [])
         rows.append(f'<tr><th scope="row">{escape(case)}</th>{"".join(cells)}</tr>{"".join(details)}')
@@ -174,7 +220,7 @@ def _timeline(outcomes: dict[str, dict[str, Outcome]], devices: list[str]) -> st
             f'width:{max(outcome.time / span * 100, 0.4):.2f}%" title="{escape(outcome.name)}: {outcome.status} '
             f'{outcome.time:.1f}s"></span>'
             for outcome in outcomes[device].values() if outcome.start is not None)
-        lanes.append(f'<div class="lane"><span class="device">{escape(device)}</span><div class="track">{bars}</div></div>')
+        lanes.append(f'<div class="lane"><span class="device">{escape(device) or "Session"}</span><div class="track">{bars}</div></div>')
     return f'<div class="timeline">{"".join(lanes)}<p class="axis"><span>0s</span><span>{span:.1f}s</span></p></div>'
 
 

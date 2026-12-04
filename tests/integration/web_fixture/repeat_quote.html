@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Review a quote</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Review a quote</title></head>
 <body>
   <h1>Order quote</h1>
   <button id="review" type="button">Review quote</button>
@@ -9,9 +9,58 @@
     localStorage.setItem('quote-reads', String(previous + 1));
     window.quoteReady = previous % 2 === 0;
     window.showEstimate = Math.floor(previous / 2) % 2 === 0;
-    document.querySelector('#review').addEventListener('click', () => {
+    // ?noise=1: the third load also does unrelated slow or networked work that does not decide its outcome.
+    const noisy = new URLSearchParams(location.search).has('noise') && previous === 2;
+
+    function showQuote() {
+      document.body.insertAdjacentHTML('beforeend', '<p id="ready">Quote ready</p>');
+    }
+
+    function doSynchronousWork(cost) {
+      const start = performance.now();
+      while (performance.now() - start < cost) { /* synchronous application work */ }
+    }
+
+    // Every other page load starts cold and its preparation overruns the review deadline: the slow step is the cause.
+    const DEADLINE_MS = 150;
+    let prepared = null;
+    window.prepareQuote = () => {
+      const start = performance.now();
+      doSynchronousWork(previous % 2 === 0 ? 20 : 230);
+      prepared = performance.now() - start < DEADLINE_MS;
+      if (noisy) doSynchronousWork(320);  // a cache flush after the deadline was met
+    };
+
+    window.leaveDraft = () => {
+      localStorage.removeItem('draft');
       if (window.quoteReady) {
-        document.body.insertAdjacentHTML('beforeend', '<p id="ready">Quote ready</p>');
+        showQuote();
+      } else {
+        localStorage.setItem('draft', 'open');
+        document.body.insertAdjacentHTML('beforeend', '<p id="draft">A draft is still open</p>');
+      }
+    };
+
+    window.loadQuote = async () => {
+      const fast = window.quoteReady;
+      window.quoteReady = false;
+      if (noisy) fetch('/quote?held=1').catch(() => {});  // an analytics beacon nobody waits on
+      const response = await fetch(fast ? '/quote?fast=1' : '/quote?held=1');
+      const body = response.text().then(() => { window.quoteReady = true; });
+      if (fast) await body;
+    };
+
+    window.reviewByViewport = () => {
+      // The narrow layout fails slowly, as a real device stuck behind an overlay would, so a fast device could take its turns.
+      if (matchMedia('(min-width: 601px)').matches) showQuote(); else doSynchronousWork(400);
+    };
+
+    document.querySelector('#review').addEventListener('click', () => {
+      if (prepared === null) {
+        if (window.quoteReady) showQuote();
+      } else if (prepared) {
+        doSynchronousWork(145);  // laying out a prepared quote
+        showQuote();
       }
     });
   </script>
