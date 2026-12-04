@@ -98,6 +98,62 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):
     assert run_project(project, use_printer=False) is False
 
 
+def test_selenium_lists_and_uses_css_locators_in_open_shadow_roots(tmp_path, server_url):
+    from optics_framework import Optics
+
+    with Optics() as optics:
+        optics.setup(config={
+            "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+            "elements_sources": [
+                {"selenium_find_element": {"enabled": True}},
+                {"selenium_page_source": {"enabled": True}},
+            ],
+            "execution_output_path": str(tmp_path),
+        })
+        optics.launch_app((FIXTURE / "shadow.html").as_uri())
+
+        rows = {(element["label"], element.get("loc")) for element in optics.get_interactive_elements(compact=True)}
+        summer_apply = "css=#summer button.apply"
+        coupon = 'css=input[placeholder="Coupon code"]'
+        pay = 'css=[data-testid="pay"]'
+        assert ("Apply", summer_apply) in rows
+        assert ("Coupon code", coupon) in rows
+        assert ("Pay now", pay) in rows
+        assert "Save draft" in [element["text"] for element in optics.get_interactive_elements(["buttons"])]
+
+        # A selector that already matches the document keeps that match.
+        optics.press_element('css=[data-testid="save"]')
+        optics.assert_text("css=#status", "Draft saved", "2")
+
+        optics.press_element(summer_apply)
+        optics.assert_text("css=#status", "Summer sale applied", "2")
+        optics.press_element("css=button.apply", index="1")
+        optics.assert_text("css=#status", "Winter sale applied", "2")
+        optics.press_element('css=#summer /* host */ > :is(button.apply, [data-name="a > b"])')
+        optics.assert_text("css=#status", "Summer sale applied", "2")
+
+        optics.enter_text(coupon, "SPRING")
+        optics.press_element(pay)
+        optics.assert_text("css=#status", "Paid with SPRING", "2")
+
+
+@pytest.mark.parametrize("source", ["selenium_find_element", "selenium_page_source"])
+def test_the_page_source_holds_open_shadow_roots(tmp_path, server_url, source):
+    from optics_framework import Optics
+
+    with Optics() as optics:
+        optics.setup(config={
+            "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+            "elements_sources": [{source: {"enabled": True}}],
+            "execution_output_path": str(tmp_path),
+        })
+        optics.launch_app((FIXTURE / "shadow.html").as_uri())
+
+        page_source = optics.capture_pagesource()["page_source"]
+        assert '<template shadowrootmode="open">' in page_source
+        assert 'placeholder="Coupon code"' in page_source.split("<script>")[0]
+
+
 def test_a_missing_element_fails_the_run(tmp_path, server_url):
     project = _project(tmp_path, server_url, ["Assert Presence,css=#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
