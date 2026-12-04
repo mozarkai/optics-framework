@@ -16,6 +16,7 @@ from optics_framework.api.verifier import Verifier
 from optics_framework.common import expose_api, http_guard
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.engines.drivers.appium import Appium
 from optics_framework.common.logging_config import register_secret, use_secrets
 from optics_framework.common.models import ElementData
 from tests.units.fake_appium import AppiumServer
@@ -74,6 +75,50 @@ def test_a_session_whose_app_does_not_close_is_still_stopped(client):
     resp = client.delete(f"/v1/sessions/{session_id}/stop")
     assert (resp.status_code, resp.json()["status"]) == (200, "terminated")
     assert expose_api.session_manager.get_session(session_id) is None
+
+
+@pytest.mark.parametrize(
+    ("llm_model", "failure_type"),
+    [(None, "model"), ("test-model", "key")],
+    ids=["missing-model", "missing-api-key"],
+)
+def test_a_session_with_an_unavailable_self_heal_model_fails_during_startup(
+    client, monkeypatch, llm_model, failure_type
+):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPTICS_LLM_MODEL", raising=False)
+    terminated_drivers = []
+    original_terminate = Appium.terminate
+
+    def track_terminate(driver, *args, **kwargs):
+        terminated_drivers.append(driver)
+        return original_terminate(driver, *args, **kwargs)
+
+    monkeypatch.setattr(Appium, "terminate", track_terminate)
+    config = {
+        "driver_sources": [{"appium": {
+            "url": "http://appium.test:4723",
+            "capabilities": {"platformName": "Android"},
+        }}],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": llm_model,
+    }
+    before = set(expose_api.session_manager.sessions)
+
+    response = client.post("/v1/sessions/start", json=config)
+    payload = response.json()["detail"]
+    assert response.status_code == 500
+    assert payload["code"] == str(Code.E0603)
+    assert "provider and model settings" in payload["hint"]
+    if failure_type == "model":
+        assert "capabilities.model" in payload["message"]
+    else:
+        assert "no API key" in payload["message"]
+    assert set(expose_api.session_manager.sessions) == before
+    assert len(terminated_drivers) == 1
 
 
 @pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],
