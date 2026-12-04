@@ -254,6 +254,7 @@ class NaturalLanguageAgent:
     curate_on_done: bool = False
     vision: Vision = "auto"
     escalation_llm: LLMInterface | None = None
+    assert_on_done: bool = False
 
     def run(
         self, instruction: str, on_step: StepCallback | None = None, should_abort: Callable[[], bool] | None = None,
@@ -434,9 +435,10 @@ class NaturalLanguageAgent:
         a = d.action
         state.turns.append(step)
         unverified = snap is None or not (a.present or a.absent)
-        missing = "" if unverified else self._look(state, a, record=False)[1]
+        ran, missing = (None, "") if unverified else self._look(state, a, record=False)
         if not missing:
             message = (d.thought or "Goal reached.") + (self._curate(instruction, state) if self.curate_on_done else "")
+            message += self._record_done(state, a, ran)
             return self._result("done_unverified" if unverified else "done", state, message)
         step.observation, step.outcome, step.verdict = f"DONE rejected: {missing}", "done rejected", "fail"
         state.on_step(step)
@@ -445,6 +447,18 @@ class NaturalLanguageAgent:
         state.done_rejected = True
         state.notes.append(f"DONE rejected: {missing}; keep working or reply fail")
         return None
+
+    def _record_done(self, state: _RunState, action: Action, ran: Step | None) -> str:
+        """Append an optional final presence check after curation and explain omissions."""
+        if not self.assert_on_done:
+            return ""
+        if ran is None or not ran.ok or ran.after is None:
+            return " No final Assert Presence was recorded: the goal was not verified."
+        if state.session.recorder.add_check(
+            len(state.session.steps) + 1, action.present, action.absent, ran.after, terminal=True,
+        ):
+            return " Some goal checks could not be saved as Assert Presence; add them manually."
+        return ""
 
     @staticmethod
     def _look(state: _RunState, a: Action, record: bool = True) -> tuple[Step | None, str]:
