@@ -91,7 +91,10 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path):
     ("test_case,test_step\nLogin,Open App,Sign In", "\n\n"),
     ('test_case,test_step,notes\nLogin,Open App,"first\r\nsecond"\n', "\n"),
     ("test_case,test_step\rLogin,Open App\r", "\r"),
-], ids=["extra_columns", "reordered_crlf", "cells_past_header_no_final_newline", "crlf_inside_a_quoted_cell", "cr_only"])
+    ('test_case,test_step,a"b\r\nLogin,Open App,x\r\n', "\r\n"),
+    ('test_case,test_step,notes\nLogin,Open App,"say ""hi"",\r\nthen go"\n', "\n"),
+], ids=["extra_columns", "reordered_crlf", "cells_past_header_no_final_newline", "crlf_inside_a_quoted_cell", "cr_only",
+        "quote_inside_an_unquoted_cell", "escaped_quotes_in_a_quoted_cell"])
 def test_save_appends_a_test_case_and_keeps_every_existing_cell(tmp_path, original, breaks):
     test_cases = tmp_path / "test_cases" / "test_cases.csv"
     test_cases.parent.mkdir()

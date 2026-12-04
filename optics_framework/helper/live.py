@@ -969,13 +969,25 @@ class LiveController:
         """The line ending of the first record break in CSV text, ``\\n`` when it has none.
 
         A CR or LF inside a quoted cell is the cell's data, not a record break, so it is skipped.
+        As for the csv module, a quote opens a quoted cell only at the cell's start, and ``""``
+        inside one is an escaped quote.
         """
         quoted = False
-        for index, char in enumerate(text):
-            if char == '"':
-                quoted = not quoted
-            elif char in "\r\n" and not quoted:
+        cell_start = True
+        index = 0
+        while index < len(text):
+            char = text[index]
+            if quoted:
+                if text.startswith('""', index):
+                    index += 1
+                elif char == '"':
+                    quoted = False
+            elif char == '"' and cell_start:
+                quoted = True
+            elif char in "\r\n":
                 return "\r\n" if text.startswith("\r\n", index) else char
+            cell_start = not quoted and char == ","
+            index += 1
         return "\n"
 
     @staticmethod
