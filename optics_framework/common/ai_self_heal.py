@@ -411,7 +411,7 @@ class AISelfHealHandler:
             line = keyword_line(action.keyword, params)
             attempted.append(line)
             heal_log.append(f"{line} -> FAIL: {exc}")
-            _keep(turns, replace(_turn(action, screen), params=tuple(params), ok=False, note=str(exc)))
+            _keep(turns, trajectory.HealTurn(action.reason, time.time(), ok=False, note=f"{line} not run: {exc}", screen=screen))
             return None
 
         return self._run_action(

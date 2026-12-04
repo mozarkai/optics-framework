@@ -174,14 +174,19 @@ class TestPressElement:
         assert [t["reasoning_content"] for t in turns] == ["reveal", "press it"]
 
     def test_a_heal_that_gives_up_is_kept_for_the_trajectory_too(self, tmp_path):
-        model = ScriptedModel({"action": "give_up", "reason": "no login on this screen"})
+        stale = {"action": "keyword", "keyword": "press_element", "target": "e999", "params": [], "reason": "try e999"}
+        model = ScriptedModel(stale, {"action": "give_up", "reason": "no login on this screen"})
         keywords = phone_keywords(Phone([Node("Welcome", (50, 10))]), tmp_path, llm=model)
         with trajectory.collecting_heals() as heals, pytest.raises(OpticsError):
             keywords.action_keyword.press_element("Sign in")
         heal, = heals
+        unbound, gave_up = heal["steps"][1:3]
 
         assert heal["extra"]["healed"] is False
-        assert heal["steps"][1]["reasoning_content"] == "no login on this screen"
+        assert "tool_calls" not in unbound
+        assert "e999" in unbound["message"]
+        assert unbound["observation"]["results"][0]["content"].startswith("FAIL")
+        assert gave_up["reasoning_content"] == "no login on this screen"
 
     def test_an_llm_that_cannot_be_built_leaves_the_step_to_fail_unhealed(self, tmp_path):
         keywords = phone_keywords(below_the_fold(), tmp_path, llm=ImportError("the gemini extra is not installed"))

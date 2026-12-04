@@ -590,16 +590,13 @@ class LiveController:
                 error=exc,
                 elapsed=time.time() - start,
             )
-            self._trace_typed(raw, func_name, params, failed, [], start, ran=False)
+            secret = self._secret_unless_unreadable(method, func_name, params)
+            self._trace_typed(raw, func_name, params, failed, [], start, secret=secret, ran=False)
             return failed
 
         if self._action_keyword is not None:
             self._action_keyword._start_popup_run()
-        typing = self._typing(method, func_name, params)
-        secret = self._typed_secret(func_name, typing)
-        if secret:
-            mask_typed_secret(secret)
-            self.trace.typed_secrets.add(secret)
+        typing, secret = self._typing_and_secret(method, func_name, params)
         with trajectory.collecting_heals() as heals:
             result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
         self._trace_typed(raw, func_name, params, result, heals, start, secret=secret)
@@ -709,6 +706,23 @@ class LiveController:
         if result.error is not None:
             raise result.error
         return result.value, result.strategy
+
+    def _typing_and_secret(self, method: Callable[..., Any], func_name: str, params: list[str]) -> tuple[Typing, str]:
+        """The step's typing, and the raw value it types into a secret field, masked in every later log line and
+        everywhere in the trajectory."""
+        typing = self._typing(method, func_name, params)
+        secret = self._typed_secret(func_name, typing)
+        if secret:
+            mask_typed_secret(secret)
+            self.trace.typed_secrets.add(secret)
+        return typing, secret
+
+    def _secret_unless_unreadable(self, method: Callable[..., Any], func_name: str, params: list[str]) -> str:
+        """The value a step that never ran would have typed into a secret field, or none if the screen cannot be read."""
+        try:
+            return self._typing_and_secret(method, func_name, params)[1]
+        except OpticsError:
+            return ""
 
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
         """``params`` bound, the field they name and the field their typed value goes into, read before the step."""
@@ -1373,7 +1387,7 @@ class LiveController:
         """A typed keyword as the person's request, then Optics running it: no model chose it.
 
         A value typed into a secret field is masked here whatever its length, since only longer ones reach the log
-        masking, and the screen the keyword left is read once it ran.
+        masking, and the screen the keyword left is read once it ran. A keyword that never ran has no tool call.
         """
         if secret:
             params = [_mask_typed(param, secret) for param in params]
@@ -1391,7 +1405,8 @@ class LiveController:
         if ran:
             lines.append(self._screen_rows())
         self.trace.user(raw, start)
-        self.trace.agent(raw, [(keyword, {"params": params})], "\n".join(lines), time.time(), deterministic=True, heals=heals)
+        calls = [(keyword, {"params": params})] if ran else []
+        self.trace.agent(raw, calls, "\n".join(lines), time.time(), deterministic=True, heals=heals)
 
     def _screen_rows(self) -> str:
         """The screen as text rows for the trace; a screen that cannot be read is said so, never a failed keyword."""

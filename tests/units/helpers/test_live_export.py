@@ -63,6 +63,7 @@ def test_every_typed_keyword_passed_or_failed_is_exported_as_run_without_a_model
     assert '"Add"' in pressed["observation"]["results"][0]["content"]
     assert '"Add"' in missed["observation"]["results"][0]["content"]
     assert unbound["observation"]["results"][0]["content"].startswith("FAIL")
+    assert "tool_calls" not in unbound
 
 
 def test_a_heal_inside_a_typed_keyword_is_embedded_under_it(tmp_path):
@@ -106,7 +107,7 @@ def test_an_instruction_keeps_each_step_its_agent_ran_with_the_thought_before_it
     assert ended["message"] == "done"
 
 
-def _types_unless_password(element, text):
+def _types_unless_password(element, text, event_name=None):
     if "password" in element:
         _not_found(element)
 
@@ -117,12 +118,14 @@ def test_a_marked_value_a_secret_element_and_a_typed_secret_never_reach_the_expo
     ctrl.run_keyword("enter_text //user @:pa55-word-x")
     ctrl.run_keyword("enter_text //pass hunter2-secret")
     ctrl.run_keyword("enter_text //input[@type='password'] zq9")
+    ctrl.run_keyword("enter_text //input[@type='password'] k7w ${undefined}")
 
     written = Path(ctrl.export()).read_text()
 
     assert "pa55-word-x" not in written
     assert "hunter2-secret" not in written
     assert "zq9" not in written
+    assert "k7w" not in written
 
 
 def test_a_secret_a_failed_keyword_typed_is_masked_on_the_screen_it_left(tmp_path, monkeypatch):
