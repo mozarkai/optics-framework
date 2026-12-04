@@ -36,7 +36,7 @@ def owned(monkeypatch):
 
     def own(*sids: str) -> None:
         for sid in sids:
-            agent = SimpleNamespace(expand_refs=lambda params: params, refs=SimpleNamespace(latest=None))
+            agent = SimpleNamespace(expand_refs=lambda keyword, params: params, refs=SimpleNamespace(latest=None))
             slot = mcp_server._Slot(agent, _no_screenshot, owner="client")
             monkeypatch.setitem(mcp_server._STATES, sid, slot)
 
