@@ -128,17 +128,20 @@ def _first_split(runs: Runs, passed: list[TraceRow], failed: list[TraceRow]) -> 
     streams = [list(runs.boundaries(run)) for run in [*passed, *failed]]
     indexes = [{boundary.identity(): position for position, boundary in enumerate(stream)} for stream in streams]
     positions = [0] * len(streams)
+    shared: Boundary | None = None
     while all(position < len(stream) for stream, position in zip(streams, positions, strict=True)):
         values = tuple(stream[position] for stream, position in zip(streams, positions, strict=True))
         if all(boundary.identity() == values[0].identity() for boundary in values):
             signal = _signal(list(values), len(passed))
             if signal:
                 return {'kind': signal, **_location(values[0])}
+            shared = values[0]
             positions = [position + 1 for position in positions]
             continue
         branch = _flow_split(values, len(passed))
         if branch:
-            return branch
+            # The last boundary every attempt shared is where the causes of the branch are looked for.
+            return {**branch, **(_location(shared) if shared is not None else {})}
         joined = _rejoin(streams[0], indexes, positions)
         if joined is None:
             break
@@ -205,7 +208,9 @@ def emit_flaky_cases(flaky: list[dict], output: OutputMode) -> None:
         if split is None:
             location = 'split unresolved'
         elif split['kind'] == 'control_flow':
-            location = 'control flow differs'
+            anchor = split.get('path')
+            location = (f"control flow differs at step {anchor[-1]['index']} {anchor[-1]['module']} › {anchor[-1]['keyword']}"
+                        if anchor else 'control flow differs')
         else:
             step = split['path'][-1]
             location = f"step {step['index']} {step['module']} › {step['keyword']}"

@@ -204,12 +204,20 @@ def test_repeat_preserves_failures_and_records_browser_state_without_secrets(tmp
     assert not list(out.glob('.optics-runs-*'))
 
 
+HELD = "return fetch('/quote?held=1').then(response => response.text())"
+
+
 @pytest.mark.skipif(sys.platform == 'win32', reason='Send a POSIX signal to the executing subprocess')
-def test_stopping_a_repeat_reports_the_interrupted_step_and_pending_attempts(tmp_path):
+@pytest.mark.parametrize(('steps', 'stopped'), [
+    ([('UI', 'Execute Script', HELD)], [('Execute Script', 1, 'ERROR', 'E0706')]),
+    ([('UI', 'Run Loop', 'Hold', '1'), ('Hold', 'Execute Script', HELD)],
+     [('Execute Script', 2, 'ERROR', 'E0706'), ('Run Loop', 1, 'ERROR', 'E0706')]),
+], ids=['keyword', 'nested keyword'])
+def test_stopping_a_repeat_reports_the_interrupted_step_and_pending_attempts(tmp_path, steps, stopped):
     with _quote_server() as (site, requested):
         out = _project(tmp_path, 'single', [('Probe', 'UI')], [
             ('UI', 'Launch App', site),
-            ('UI', 'Execute Script', "return fetch('/quote?held=1').then(response => response.text())"),
+            *steps,
             ('UI', 'Assert Presence', 'css=#city', '0'),
         ])
         cmd = [sys.executable, '-m', 'optics_framework.helper.cli', 'execute', str(tmp_path), '--repeat', '3', '--output', 'none']
@@ -224,10 +232,10 @@ def test_stopping_a_repeat_reports_the_interrupted_step_and_pending_attempts(tmp
 
     rows = _rows(out)
     steps = [row for row in rows if row['record'] == 'step']
-    assert [(row['path'][-1]['keyword'], row['status'], row['code']) for row in steps] == [
-        ('Launch App', 'PASS', None), ('Execute Script', 'ERROR', 'E0706'),
+    assert [(row['path'][-1]['keyword'], len(row['path']), row['status'], row['code']) for row in steps] == [
+        ('Launch App', 1, 'PASS', None), *stopped,
     ]
-    assert steps[-1]['after'] is None
+    assert all(row['after'] is None for row in steps[1:])
     assert sorted((row['repeat_index'], row['status'], row['reported']) for row in rows if row['record'] == 'case') == [
         (1, 'ERROR', True), (2, 'NOT_RUN', True), (3, 'NOT_RUN', True),
     ]
@@ -452,3 +460,87 @@ def test_repeat_cli_writes_one_flaky_jsonl_event_and_escapes_the_report(tmp_path
             assert screenshot.evaluate('img => img.decode().then(() => img.naturalWidth)') > 0
         finally:
             browser.close()
+
+
+def test_repeat_names_the_screen_the_keyword_before_the_split_started_from(tmp_path):
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri() + '?draftGate=1'
+    out = _project(tmp_path, 'single', [('Previous case', 'Draft'), ('Quote', 'Review')], [
+        ('Draft', 'Launch App', quote),
+        ('Draft', 'Execute Script', 'return window.leaveDraft()'),
+        ('Review', 'Launch App', quote),
+        ('Review', 'Press Element', 'css=#review'),
+        ('Review', 'Assert Presence', 'css=#ready', '0'),
+    ])
+    assert _launch(tmp_path, 'single', 16) is False
+
+    case, = json.loads((out / 'flaky.json').read_text())['flaky']
+    assert case['split']['path'][-1]['keyword'] == 'Press Element'
+    # The page the review opens looks the same every time; the one the previous case left behind does not.
+    cause, = [item for item in case['causes'] if item['kind'] == 'screen_state']
+    assert cause['path'][-1]['keyword'] == 'Launch App'
+    assert set(cause['passing_fingerprints']).isdisjoint(cause['failing_fingerprints'])
+
+
+def test_repeat_names_a_cause_before_a_branch_the_outcome_groups_take_differently(tmp_path, capsys):
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri()
+    out = _project(tmp_path, 'single', [('Quote', 'Review')], [
+        ('Review', 'Launch App', quote),
+        ('Review', 'Execute Script', "window.prepareQuote(); return window.quotePrepared() ? 'available' : 'late'",
+         'store_as=readiness'),
+        ('Review', 'Condition', '${readiness} == "available"', 'Confirm', 'Missing'),
+        ('Confirm', 'Assert Presence', 'css=#review', '0'),
+        ('Missing', 'Assert Presence', 'css=#missing', '0'),
+    ])
+    assert _launch(tmp_path, 'single', 16, output='plain') is False
+
+    case, = json.loads((out / 'flaky.json').read_text())['flaky']
+    split = case['split']
+    assert (split['kind'], split['phase'], split['path'][-1]['keyword']) == ('control_flow', 'before', 'Condition')
+    cause, = [item for item in case['causes'] if item['kind'] == 'timing']
+    assert cause['path'][-1]['index'] == 2
+    line, = [line for line in capsys.readouterr().out.splitlines() if line.startswith('Flaky ')]
+    assert 'control flow differs at step 3 Review › Condition' in line
+    assert 'likely timing' in line
+
+
+def _with_captures(config):
+    text = config.read_text().replace('save_captures: false', 'save_captures: true')
+    if 'devices:' in text:
+        text = text.replace('    elements_sources:\n', '    elements_sources:\n      - playwright_screenshot:\n          enabled: true\n')
+    else:
+        text += '  - playwright_screenshot:\n      enabled: true\n'
+    config.write_text(text)
+
+
+def _report_images(out, case):
+    report = (out / 'report.html').read_text()
+    row = report[report.index(f'>{case}</th>'):]
+    return row[:row.index('</tr>', row.index('</tr>') + 1)].count('data:image/jpeg')
+
+
+def test_repeat_report_shows_each_case_only_its_own_failure_screenshot(tmp_path):
+    cases = [('Sign in!', 'Fail'), ('Sign in?', 'Fail')]
+    out = _project(tmp_path, 'single', cases, [
+        ('Fail', 'Launch App', FIXTURE.as_uri()),
+        ('Fail', 'Assert Presence', 'css=#absent', '0'),
+    ])
+    _with_captures(tmp_path / 'config.yaml')
+    assert _launch(tmp_path, 'single', 2) is False
+
+    # Both names save their captures as "failure_Sign in run N".
+    assert len(list(out.glob('*-failure_Sign in run 1.jpg'))) == 2
+    assert [_report_images(out, f'{name} [run {index}]') for name, _ in cases for index in (1, 2)] == [1, 1, 1, 1]
+
+
+def test_repeat_report_shows_the_failure_screenshot_of_a_step_that_names_its_device(tmp_path):
+    out = _project(tmp_path, 'pool', [], [
+        ('Fail', 'Launch App', FIXTURE.as_uri()),
+        ('Fail', 'Assert Presence', 'css=#absent', '0'),
+    ])
+    (tmp_path / 'cases.csv').write_text('test_case,test_step,device\nMissing,Fail,Wide\n')
+    _with_captures(tmp_path / 'config.yaml')
+    assert run_project(str(tmp_path), repeat=2, use_printer=False) is False
+
+    assert sorted(path.name.split('-failure_')[1] for path in out.glob('*-failure_*.jpg')) == [
+        'Missing run 1_Wide.jpg', 'Missing run 2_Wide.jpg']
+    assert [_report_images(out, f'Missing [run {index}]') for index in (1, 2)] == [1, 1]

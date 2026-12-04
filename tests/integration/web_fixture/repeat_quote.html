@@ -11,6 +11,8 @@
     window.showEstimate = Math.floor(previous / 2) % 2 === 0;
     // ?noise=1: the third load also does unrelated slow or networked work that does not decide its outcome.
     const noisy = new URLSearchParams(location.search).has('noise') && previous === 2;
+    // ?draftGate=1: reviewing is refused while a draft left by an earlier case is open.
+    const draftGate = new URLSearchParams(location.search).has('draftGate');
 
     function showQuote() {
       document.body.insertAdjacentHTML('beforeend', '<p id="ready">Quote ready</p>');
@@ -32,14 +34,19 @@
     };
 
     window.leaveDraft = () => {
+      // Its own count, so every other call leaves a draft however many pages a run opens.
+      const drafts = Number(localStorage.getItem('drafts') || '0');
+      localStorage.setItem('drafts', String(drafts + 1));
       localStorage.removeItem('draft');
-      if (window.quoteReady) {
+      if (drafts % 2 === 0) {
         showQuote();
       } else {
         localStorage.setItem('draft', 'open');
         document.body.insertAdjacentHTML('beforeend', '<p id="draft">A draft is still open</p>');
       }
     };
+
+    window.quotePrepared = () => prepared === true;
 
     window.loadQuote = async () => {
       const fast = window.quoteReady;
@@ -56,6 +63,10 @@
     };
 
     document.querySelector('#review').addEventListener('click', () => {
+      if (draftGate) {
+        if (!localStorage.getItem('draft')) showQuote();
+        return;
+      }
       if (prepared === null) {
         if (window.quoteReady) showQuote();
       } else if (prepared) {
