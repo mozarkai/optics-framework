@@ -1,5 +1,6 @@
 """Web journeys through a chromedriver WebDriver server against the local fixture site."""
 
+import html
 import json
 import pathlib
 import xml.etree.ElementTree as ET  # nosec B405
@@ -176,6 +177,19 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
         'Assert Equality,${titles},"[""Tools""]"',
     ])
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize(("step", "reason"), [
+    ("Execute Script,document.title", "the script returned no value; on Selenium, start it with `return`"),
+    ("Execute Script,return null", "the keyword returned no value"),
+    ("Press Element,Sign in", "the keyword returned no value"),
+], ids=["no_return", "returns_null", "other_keyword"])
+def test_storing_no_value_says_when_the_script_lacks_a_return(tmp_path, server_url, step, reason):
+    project = _project(tmp_path, server_url, [f"{step},store_as=title"])
+
+    assert run_project(project, use_printer=False) is False
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert f"Cannot store 'title': {reason}." in html.unescape(report)
 
 
 def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):

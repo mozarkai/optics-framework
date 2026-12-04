@@ -9,7 +9,7 @@ from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
-from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
+from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, missing_return, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -501,6 +501,9 @@ class SeleniumDriver(DriverInterface):
 
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
+
+    def why_no_value(self, script: str) -> Optional[str]:
+        return missing_return(script, "Selenium")
 
     def get_driver_session_id(self) -> Optional[str]:
         """Not applicable for Selenium; report unsupported."""

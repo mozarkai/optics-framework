@@ -2343,3 +2343,6 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    def why_no_value(self, script: str) -> Optional[str]:
+        return utils.missing_return(script, "Appium")
