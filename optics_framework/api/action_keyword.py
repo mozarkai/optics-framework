@@ -852,7 +852,7 @@ class ActionKeyword:
         choice = answer.strip().lower()
         if choice not in ("accept", "dismiss"):
             raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
-        self.driver.handle_dialogs(choice == "accept", text)
+        self.driver.handle_dialogs(choice == "accept", utils.strip_sensitive_prefix(text))
 
     def get_dialog_message(self) -> Optional[str]:
         """The message of the last dialog that came, or None."""
