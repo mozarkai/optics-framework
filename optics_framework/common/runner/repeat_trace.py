@@ -48,7 +48,7 @@ class RepeatTrace:
         self._targets.append(target)
         return target
 
-    def publish(self, suites: Element) -> None:
+    def publish(self, suites: Element) -> list[dict]:
         destination = Path(self.parts.name) / 'runs.jsonl'
         with destination.open('w', encoding='utf-8') as stream:
             reported = {case.get('id') for case in suites.iter('testcase') if case.get('id')}
@@ -67,9 +67,10 @@ class RepeatTrace:
                     if row is not None:
                         stream.write(_jsonl({**row, 'reported': True}))
         analysis = destination.with_name('flaky.json')
-        write_flaky_runs(destination, analysis)
+        flaky = write_flaky_runs(destination, analysis)
         destination.replace(self.output / destination.name)
         analysis.replace(self.output / analysis.name)
+        return flaky
 
     def close(self) -> None:
         self.parts.cleanup()

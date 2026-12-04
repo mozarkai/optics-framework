@@ -8,6 +8,7 @@ import sys
 from collections import Counter
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from math import comb
 from pathlib import Path
 from threading import Event, Thread
 from xml.etree import ElementTree
@@ -134,13 +135,14 @@ class _QuoteSite(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             self.server.requested_quote.set()
-            if self.server.release_quote.wait(10):
+            if self.path == '/quote?fast=1' or self.server.release_quote.wait(10):
                 try:
                     self.wfile.write(b'ok')
                 except (BrokenPipeError, ConnectionResetError):
                     pass
             return
-        body = FIXTURE.read_bytes()
+        page = FIXTURE.with_name('repeat_quote.html') if self.path.split('?')[0] == '/repeat_quote.html' else FIXTURE
+        body = page.read_bytes()
         self.send_response(200)
         self.send_header('Content-Type', 'text/html')
         self.send_header('Content-Length', str(len(body)))
@@ -303,3 +305,150 @@ def test_repeat_rejoins_after_branches_that_both_outcome_groups_take(tmp_path):
     assert case['split'] == {'kind': 'screen', 'phase': 'after', 'path': [
         {'module': 'Review', 'occurrence': 1, 'keyword': 'Press Element', 'index': 4},
     ]}
+
+
+@pytest.mark.parametrize('mode', ['single', 'pool'])
+@pytest.mark.parametrize('repeat', [2, 16])
+@pytest.mark.parametrize('kind', ['timing', 'device', 'screen_state', 'network'])
+def test_repeat_names_causes_with_enough_chrome_runs(tmp_path, capsys, mode, repeat, kind):
+    with _quote_server() as (site, _):
+        quote = f'{site}/repeat_quote.html'
+        cases = [('Quote', 'Review')]
+        opening = ('Review', 'Launch App', quote)
+        review = ('Review', 'Press Element', 'css=#review')
+        check = ('Review', 'Assert Presence', 'css=#ready', '0')
+        if kind == 'timing':
+            steps = [opening, ('Review', 'Execute Script', 'return window.prepareQuote()'), review, check]
+        elif kind == 'device':
+            steps = [opening, ('Review', 'Execute Script', 'return window.reviewByViewport()'), check]
+        elif kind == 'network':
+            steps = [opening, ('Review', 'Execute Script', 'return window.loadQuote()'), review, check]
+        else:
+            prior = 'Previous case' if mode == 'single' else 'Per-case Setup'
+            cases.insert(0, (prior, 'Draft'))
+            steps = [('Draft', 'Launch App', quote), ('Draft', 'Execute Script', 'return window.leaveDraft()'),
+                     ('Review', 'Assert Presence', 'css=#ready', '1')]
+        out = _project(tmp_path, mode, cases, steps)
+        passed = _launch(tmp_path, mode, repeat, output='jsonl')
+
+    analysis = json.loads((out / 'flaky.json').read_text())
+    assert analysis['repeat'] == repeat
+    report = (out / 'report.html').read_text()
+    assert '<h2>Flaky</h2>' in report
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{')]
+    summaries = [event for event in events if event['entity_type'] == 'flaky_case']
+    assert [event['details'] for event in summaries] == analysis['flaky']
+    if mode == 'single' and kind == 'device':
+        assert passed is True
+        assert analysis['flaky'] == []
+        return
+    if repeat == 2:
+        assert all(case['causes'] == [] for case in analysis['flaky'])
+        return
+
+    assert passed is False
+    case, = analysis['flaky']
+    assert case['case'] == 'Quote'
+    assert case['failed'] > 0
+    assert case['passed'] > 0
+    assert case['failed'] + case['passed'] == repeat
+    cause, = [item for item in case['causes'] if item['kind'] == kind]
+    assert 0 < cause['p_value'] <= cause['adjusted_p_value'] <= 0.05
+    assert cause['summary'] in report
+    if kind == 'device':
+        assert cause['device'] == 'Narrow'
+        assert cause['passed'] == cause['elsewhere_failed'] == 0
+        assert cause['p_value'] == pytest.approx(1 / comb(repeat, case['failed']))
+        assert case['failed'] == case['passed'] == repeat // 2
+    elif kind == 'timing':
+        assert cause['failing_range_s'][0] > cause['passing_range_s'][1]
+        assert cause['path'][-1]['index'] == 2
+        assert case['split']['path'][-1]['index'] == 3
+        timings = [item for item in case['comparisons_at_split'] if item['kind'] == 'timing' and item['adjusted_p_value'] <= 0.05]
+        assert {item['path'][-1]['index'] for item in timings} == {2, 3}
+    elif kind == 'screen_state':
+        assert set(cause['passing_fingerprints']).isdisjoint(cause['failing_fingerprints'])
+        assert case['split']['path'][-1]['index'] == 1
+        assert all(item['kind'] != 'timing' for item in case['causes'])
+    else:
+        assert cause['failed_with_open_requests'] == case['failed']
+        assert cause['passed_with_open_requests'] == 0
+
+
+@pytest.mark.parametrize('kind', ['timing', 'network'])
+def test_repeat_names_a_cause_when_one_passing_run_overlaps_the_failures(tmp_path, kind):
+    with _quote_server() as (site, _):
+        work = 'return window.prepareQuote()' if kind == 'timing' else 'return window.loadQuote()'
+        out = _project(tmp_path, 'single', [('Quote', 'Review')], [
+            ('Review', 'Launch App', f'{site}/repeat_quote.html?noise=1'),
+            ('Review', 'Execute Script', work),
+            ('Review', 'Press Element', 'css=#review'),
+            ('Review', 'Assert Presence', 'css=#ready', '0'),
+        ])
+        assert _launch(tmp_path, 'single', 20) is False
+
+    case, = json.loads((out / 'flaky.json').read_text())['flaky']
+    assert (case['passed'], case['failed']) == (10, 10)
+    cause, = [item for item in case['causes'] if item['kind'] == kind]
+    assert cause['adjusted_p_value'] <= 0.05
+    if kind == 'timing':
+        assert cause['path'][-1]['index'] == 2
+        assert cause['passing_range_s'][1] > cause['failing_range_s'][0]
+    else:
+        assert (cause['passed_with_open_requests'], cause['failed_with_open_requests']) == (1, 10)
+
+
+def test_repeat_corrects_for_multiple_chrome_comparisons(tmp_path):
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri()
+    out = _project(tmp_path, 'single', [('Quote', 'Review')], [
+        ('Review', 'Launch App', quote),
+        ('Review', 'Execute Script', 'return window.prepareQuote()'),
+        ('Review', 'Press Element', 'css=#review'),
+        ('Review', 'Assert Presence', 'css=#ready', '0'),
+    ])
+    assert _launch(tmp_path, 'single', 8) is False
+
+    case, = json.loads((out / 'flaky.json').read_text())['flaky']
+    assert (case['passed'], case['failed']) == (4, 4)
+    preceding, = [item for item in case['comparisons_at_split']
+                  if item['kind'] == 'timing' and item['path'][-1]['index'] == 2]
+    assert preceding['p_value'] == pytest.approx(2 / comb(8, 4))
+    assert preceding['p_value'] < 0.05 < preceding['adjusted_p_value']
+    assert case['causes'] == []
+
+
+def test_repeat_cli_writes_one_flaky_jsonl_event_and_escapes_the_report(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    name = 'Quote <b>draft</b>'
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri()
+    out = _project(tmp_path, 'single', [(name, 'Review')], [
+        ('Review', 'Launch App', quote),
+        ('Review', 'Press Element', 'css=#review'),
+        ('Review', 'Assert Presence', 'css=#ready', '0'),
+    ])
+    config = tmp_path / 'config.yaml'
+    config.write_text(config.read_text().replace('save_captures: false', 'save_captures: true') +
+                      '  - playwright_screenshot:\n      enabled: true\n')
+    command = [sys.executable, '-m', 'optics_framework.helper.cli', 'execute', str(tmp_path),
+               '--repeat', '4', '--output', 'jsonl']
+    run = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert run.returncode == 1
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    event, = [row for row in events if row['entity_type'] == 'flaky_case']
+    assert event['name'] == name
+    assert event['details']['failing_runs'] == [2, 4]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel='chrome', headless=True)
+        try:
+            page = browser.new_page()
+            page.goto((out / 'report.html').as_uri())
+            flaky = page.locator('section').filter(has=page.get_by_role('heading', name='Flaky', exact=True))
+            assert flaky.get_by_role('heading', name=name, exact=True).count() == 1
+            failed = page.get_by_role('row').filter(has=page.get_by_role('rowheader', name=f'{name} [run 2]', exact=True))
+            failed.get_by_role('button').click()
+            detail = page.locator('#' + failed.get_by_role('button').get_attribute('aria-controls'))
+            screenshot = detail.get_by_role('img')
+            assert screenshot.evaluate('img => img.decode().then(() => img.naturalWidth)') > 0
+        finally:
+            browser.close()
