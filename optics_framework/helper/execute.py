@@ -945,14 +945,11 @@ class BaseRunner:
         validate_required_files(test_case_files, module_files, self.folder_path)
 
         self._init_data_readers()
-        try:
-            self._load_test_cases(test_case_files)
-            self._load_modules(module_files)
-            self._load_elements(element_files)
-            self._load_api_data(api_files)
-            self._load_error_definitions(error_definition_files)
-        except OpticsError as e:
-            abort_with_panel(e.summary.splitlines(), e.code.value)
+        self._load_test_cases(test_case_files)
+        self._load_modules(module_files)
+        self._load_elements(element_files)
+        self._load_api_data(api_files)
+        self._load_error_definitions(error_definition_files)
 
         if not self.test_cases_data:
             internal_logger.debug(f"No test cases found in {test_case_files}")

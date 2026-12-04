@@ -379,13 +379,12 @@ def csv_rows(lines: Iterable[str], source: str) -> list[CsvRow]:
     return rows
 
 
-_FURTHER_STEP = re.compile(r"test_step[_#]?\d+")
+_STEP = re.compile(r"test_step(?:[_#]?\d+)?")
 
 
 def test_steps(row: dict) -> list[str]:
-    """The non-empty steps of a test_cases row: test_step, then each test_step_<n> column and cell past the header, in column order."""
-    names = ["test_step", *(key for key in row if _FURTHER_STEP.fullmatch(key))]
-    return [step for name in names if (step := row.get(name, "").strip())]
+    """The non-empty steps of a test_cases row: the test_step and test_step_<n> columns and the cells past the header, in column order."""
+    return [step for key, cell in row.items() if _STEP.fullmatch(key) and (step := cell.strip())]
 
 
 def named_entries(section: object) -> list[tuple[str, object]]:
