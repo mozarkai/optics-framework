@@ -69,28 +69,38 @@ def test_serve_never_returns_a_typed_password(request, site, session_config, pas
     lists_elements = any(source.endswith("page_source") for source in config["elements_sources"])
     playwright = "playwright" in config["driver_sources"][0]
     # A running Selenium session's Launch App opens its configured browserURL; Launch Other App opens the one given.
-    steps = [
-        ("Launch App" if playwright else "Launch Other App", [f"{site}/controlled_form.html"]),
+    launch = "Launch App" if playwright else "Launch Other App"
+    form = [
+        (launch, [f"{site}/controlled_form.html"]),
         ("Enter Text", ["css=#email", "ann@example.com"]),
         ("Enter Text", ["css=#password", password]),
         ("Enter Text", ["css=#confirm", password]),
     ]
+    # Its only password field is nested deeper than lxml keeps, so the parse never holds the field it must mask.
+    deep = [("Launch Other App", [f"{site}/controlled_deep.html"]), ("Enter Text", ["css=#pin", password])]
     with TestClient(expose_api.app) as client:
         started = client.post("/v1/sessions/start", json=config)
         assert started.status_code == 200, started.text
         session = f"/v1/sessions/{started.json()['session_id']}"
-        try:
+
+        def read_after(steps):
             for keyword, params in steps:
                 ran = client.post(f"{session}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
                 assert ran.status_code == 200, ran.text
-            source = list(_texts(client.get(f"{session}/source")))
             lists = [
                 list(_texts(client.get(f"{session}/{path}", params=params)))
                 for path, params in (("elements", {}), ("elements", {"compact": "true"}), ("screen_elements", {}))
             ] if lists_elements else []
+            return list(_texts(client.get(f"{session}/source"))), lists
+
+        try:
+            source, lists = read_after(form)
+            deep_source, deep_lists = read_after(deep)
         finally:
             client.delete(f"{session}/stop")
 
+    for texts in (deep_source, *deep_lists):
+        assert not any(password in text for text in texts)
     for texts in (source, *lists):
         assert not any(password in text for text in texts)
     assert any("ann@example.com" in text for text in source)
