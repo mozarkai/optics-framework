@@ -70,6 +70,27 @@ def test_windows_ocr_refuses_a_language_windows_cannot_read(language):
     assert raised.value.code == Code.E0501
 
 
+@pytest.mark.skipif(sys.platform != "win32" or "windows_ocr" not in installed_local_engines(), reason="needs Windows and the windows-ocr extra")
+@pytest.mark.parametrize("degrees", [-6, 6])
+def test_windows_ocr_finds_tilted_text_where_it_is_drawn(degrees):
+    import cv2
+
+    from optics_framework.engines.vision_models.ocr_models.windows_ocr import WindowsOCRHelper
+
+    ocr, level = WindowsOCRHelper({}), _rendered_screen()
+    height, width = level.shape[:2]
+    turn = cv2.getRotationMatrix2D((width / 2, height / 2), degrees, 1.0)
+    tilted = cv2.warpAffine(level, turn, (width, height), borderValue=(255, 255, 255))
+    for text in ["Continue with Google", "Forgot password", "Profile", "Payment"]:
+        (left, top), (right, bottom) = ocr.find_element(level, text)[2]
+        found = ocr.find_element(tilted, text)
+        assert found, text
+        # Turned back level, the tap lands on the text as it was drawn.
+        x, y = cv2.invertAffineTransform(turn) @ np.array([*found[1], 1.0])
+        assert left <= x <= right, f"{text!r} tapped at {found[1]}, drawn across {left}..{right} before the turn"
+        assert top <= y <= bottom, f"{text!r} tapped at {found[1]}, drawn down {top}..{bottom} before the turn"
+
+
 @pytest.mark.parametrize("name", _real_engines())
 def test_real_engines_find_multi_word_text_and_reject_partial_words(name, monkeypatch):
     if name == "pytesseract":

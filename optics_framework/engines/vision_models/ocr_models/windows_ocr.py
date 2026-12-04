@@ -1,3 +1,5 @@
+import math
+
 import cv2
 import numpy as np
 from winrt.windows.globalization import Language
@@ -23,6 +25,9 @@ def _engine(language: str | None) -> OcrEngine:
 
 
 def _segments(words: list[tuple[float, float, float, float, str]]) -> list[list[tuple[float, float, float, float, str]]]:
+    if len(words) > 1 and abs(words[-1][1] - words[0][1]) > abs(words[-1][0] - words[0][0]):
+        # A vertical line (Japanese, Chinese) runs down the frame, so each of its words keeps its own box.
+        return [[word] for word in words]
     # A line can join controls far apart on one row; the text matcher shares a box out evenly over its characters, so
     # it is cut where a gap is wider than the text is tall, the rule the matcher uses to tell controls apart.
     segments = [[words[0]]]
@@ -53,13 +58,24 @@ class WindowsOCRHelper(TextInterface):
                 result = self._engine.recognize_async(bitmap).get()
             except OSError as e:
                 raise ValueError(f"windows_ocr could not read the frame: {e}") from e
+        # Windows measures tilted text as if it were level: its boxes turn back by text_angle around the frame's centre.
+        angle = math.radians(result.text_angle or 0)
+        cos, sin = math.cos(angle), math.sin(angle)
+        centre_x, centre_y = bgra.shape[1] / 2, bgra.shape[0] / 2
+
+        def on_frame(x: float, y: float) -> tuple[int, int]:
+            dx, dy = x - centre_x, y - centre_y
+            return int((centre_x + dx * cos - dy * sin) / scale), int((centre_y + dx * sin + dy * cos) / scale)
+
         results = []
         for line in result.lines:
             words = [(w.bounding_rect.x, w.bounding_rect.y, w.bounding_rect.width, w.bounding_rect.height, w.text) for w in line.words]
+            # A segment stays one box so a phrase in it still matches; the matcher reads a box as level text, so at a tilt
+            # a word at the far end of a long segment is placed at the segment's middle height, near its own edge.
             for segment in _segments(words) if words else []:
-                left, top = min(w[0] for w in segment) / scale, min(w[1] for w in segment) / scale
-                right, bottom = max(w[0] + w[2] for w in segment) / scale, max(w[1] + w[3] for w in segment) / scale
-                box = [(int(left), int(top)), (int(right), int(top)), (int(right), int(bottom)), (int(left), int(bottom))]
+                left, top = min(w[0] for w in segment), min(w[1] for w in segment)
+                right, bottom = max(w[0] + w[2] for w in segment), max(w[1] + w[3] for w in segment)
+                box = [on_frame(left, top), on_frame(right, top), on_frame(right, bottom), on_frame(left, bottom)]
                 # Windows reports no confidence, as Google Vision does not.
                 results.append((box, " ".join(w[4] for w in segment), None))
         return " ".join(text for _, text, _ in results), results
