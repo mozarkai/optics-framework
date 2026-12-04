@@ -1365,7 +1365,7 @@ def _request_rows(text: str, field: str) -> list:
     if text.strip() and not headers.issuperset(required):
         raise OpticsError(Code.E0501, message=f"{field} needs the columns {', '.join(required)}")
     if field == "elements_csv" and text.strip() and not is_elements_header(headers):
-        raise OpticsError(Code.E0503, message=NO_ELEMENT_ID_COLUMN)
+        raise OpticsError(Code.E0503, message=NO_ELEMENT_ID_COLUMN, hint="Send elements_csv with the header Element_Name,Element_ID.")
     rows = csv_rows(io.StringIO(text))
     for n, row in enumerate(rows, 1):
         filled = any(str(value).strip() for key, value in row.items() if key is not None)
@@ -1387,7 +1387,7 @@ def _read_session_modules(modules_csv: str, elements_csv: str) -> Tuple[Optional
 @app.put(
     "/v1/sessions/{session_id}/modules",
     responses={
-        400: {"description": "Modules or elements that cannot be read (E0501)"},
+        400: {"description": "Modules or elements that cannot be read (E0501, E0503)"},
         404: {"description": SESSION_NOT_FOUND},
     },
 )

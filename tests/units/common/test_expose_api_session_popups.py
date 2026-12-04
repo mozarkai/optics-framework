@@ -61,5 +61,6 @@ def test_an_elements_csv_without_a_locator_column_is_refused_as_the_runner_refus
     assert caught.value.status_code == 400
     assert caught.value.detail["code"] == "E0503"
     assert "no Element_ID column" in caught.value.detail["message"]
+    assert "elements_csv" in caught.value.detail["hint"]
     assert session.modules is None
     assert session.elements.elements == {"kept": ["Kept"]}
