@@ -361,6 +361,11 @@ def _header_keys(written: list[str], source: str) -> list[str]:
     return keys
 
 
+def csv_columns(lines: Iterable[str], source: str) -> list[str]:
+    """The columns of the CSV text ``source`` holds, in header order, keyed as ``csv_rows`` keys a row's cells."""
+    return _header_keys(next(csv.reader(lines), []), source)
+
+
 def csv_rows(lines: Iterable[str], source: str) -> list[CsvRow]:
     """The rows of the CSV text ``source`` holds, keyed by ``_header_keys``, with a short row's missing cells empty
     and cells past the header continuing its last column."""

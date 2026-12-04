@@ -59,7 +59,10 @@ from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
     DataReader,
+    csv_columns,
     csv_rows,
+    is_element_id_column,
+    is_elements_header,
     named_locators,
     param_columns,
     test_steps,
@@ -901,9 +904,11 @@ class LiveController:
 
     @staticmethod
     def _ensure_elements_stub(path: str) -> None:
-        """Create a header-only ``elements.csv`` if one does not already exist."""
+        """Give ``elements.csv`` the header Element_Name,Element_ID when it is missing or holds only whitespace."""
         if os.path.isfile(path):
-            return
+            with open(path, "r", encoding="utf-8-sig", newline="") as fh:
+                if fh.read().strip():
+                    return
         with open(path, "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh).writerow(["Element_Name", "Element_ID"])
 
@@ -962,10 +967,23 @@ class LiveController:
         elements = self.session.elements
         if elements is None or not elements.elements:
             return
-        present = self._existing_element_names(path)
-        rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
-        if not rows:
+        to_save = list(self._elements_to_save(self._existing_element_names(path), only))
+        if not to_save:
             return
+        with open(path, "r", encoding="utf-8-sig", newline="") as fh:
+            columns = csv_columns(fh, path)
+        if not is_elements_header(set(columns)):
+            raise OpticsError(Code.E0503, message=(
+                f"{path} has no Element_Name and Element_ID columns, so /save cannot add the session's elements to it. "
+                "Give it the header Element_Name,Element_ID or move it."
+            ))
+        name_at = columns.index("element_name")
+        locator_at = next(index for index, column in enumerate(columns) if is_element_id_column(column))
+        rows = []
+        for name, value in to_save:
+            row = [""] * (max(name_at, locator_at) + 1)
+            row[name_at], row[locator_at] = escape_csv_value(name), escape_csv_value(value)
+            rows.append(row)
         with open(path, "r", encoding="utf-8", newline="") as fh:
             raw = fh.read()
         terminator = "\r\n" if raw.endswith("\r\n") else "\n"
