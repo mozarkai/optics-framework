@@ -123,6 +123,9 @@ class ElectronApp:
         if gone := self._exit_error():
             raise gone
         url = await asyncio.to_thread(self._find_inspector)
+        # The app can exit while its inspector is being looked for, and then no inspector is found.
+        if gone := self._exit_error():
+            raise gone
         if url is None:
             raise OpticsError(
                 Code.E0105, message="This Electron app has no main-process inspector",
@@ -147,7 +150,7 @@ class ElectronApp:
             # An app that exits as the connection opens, or while the script runs, still needs a moment to report it.
             if self._process is not None:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    self._process.wait(_STOP_S)
+                    await asyncio.to_thread(self._process.wait, _STOP_S)
             if gone := self._exit_error():
                 raise gone from e
             raise
