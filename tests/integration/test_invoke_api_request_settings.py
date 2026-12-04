@@ -48,9 +48,10 @@ class _Backend(BaseHTTPRequestHandler):
             self.end_headers()
             return
         status = 500 if self.path == "/v1/error" else 200
-        payload = json.dumps({"status": "PENDING"}).encode("utf-8")
+        text = self.path == "/v1/text"
+        payload = b"<html>maintenance</html>" if text else json.dumps({"status": "PENDING"}).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/html" if text else "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         try:
@@ -113,16 +114,17 @@ def test_configured_request_timeout_is_honored_end_to_end(tmp_path, backend):
 
 
 @pytest.mark.parametrize(
-    ("endpoint", "expected_result", "expected_code"),
+    ("endpoint", "expected_result", "expected_code", "expected_message"),
     [
-        ("/error", {"expected_status": 200}, "E0410"),
-        ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.status", "condition": "$ == 'PAID'"}]}, "E0410"),
-        ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.missing", "condition": "$ == 'PAID'"}]}, "E0410"),
-        ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.[", "condition": "$ == 'PAID'"}]}, "E0503"),
+        ("/error", {"expected_status": 200}, "E0410", "API 'Check response' returned status 500"),
+        ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.status", "condition": "$ == 'PAID'"}]}, "E0410", "JSONPath assertion failed: Path '$.status'"),
+        ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.missing", "condition": "$ == 'PAID'"}]}, "E0410", "JSONPath '$.missing' found no match"),
+        ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.[", "condition": "$ == 'PAID'"}]}, "E0503", "Error evaluating JSONPath assertion"),
+        ("/text", {"expected_status": 200, "extract": {"order_status": "$.status"}}, "E0410", "API 'Check response' response is not valid JSON"),
     ],
-    ids=["status mismatch", "jsonpath condition failed", "jsonpath no match", "invalid jsonpath"],
+    ids=["status mismatch", "jsonpath condition failed", "jsonpath no match", "invalid jsonpath", "body not json"],
 )
-def test_api_assertion_and_definition_failures_report_junit_code(tmp_path, backend, endpoint, expected_result, expected_code):
+def test_api_assertion_and_definition_failures_report_junit_code(tmp_path, backend, endpoint, expected_result, expected_code, expected_message):
     case = _run_api_project(tmp_path, backend, {
         "name": "Check response",
         "endpoint": endpoint,
@@ -132,6 +134,7 @@ def test_api_assertion_and_definition_failures_report_junit_code(tmp_path, backe
     failure = case.find("failure")
     assert failure is not None
     assert failure.get("code") == expected_code
+    assert failure.get("message", "").startswith(expected_message)
 
 
 @pytest.mark.parametrize("endpoint", ["/late", "/hop"], ids=["slow answer", "slow redirect hop"])

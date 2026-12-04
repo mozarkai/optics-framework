@@ -1566,7 +1566,7 @@ class FlowControl:
             raise ValueError(NO_SESSION_PRESENT)
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
-        response_data = self._parse_response_json(response)
+        response_data = self._parse_response_json(response, api_def.name)
         if response_data is None:
             return
 
@@ -1580,15 +1580,12 @@ class FlowControl:
                 response_data, api_def.expected_result.jsonpath_assertions
             )
 
-    def _parse_response_json(self, response: requests.Response):
+    def _parse_response_json(self, response: requests.Response, api_name: str):
         """Parses the JSON response or raises OpticsError if it is invalid."""
         try:
             return response.json()
         except json.JSONDecodeError as e:
-            internal_logger.warning(
-                f"API response is not valid JSON; cannot extract values. Error: {e}"
-            )
-            raise OpticsError(Code.E0403, message=f"API response is not valid JSON: {plain(e)}", cause=e)
+            raise OpticsError(Code.E0410, message=f"API '{api_name}' response is not valid JSON: {plain(e)}", cause=e)
 
     def _log_extraction_attempt(self, extract_paths):
         """Logs the extraction attempt based on available paths."""
