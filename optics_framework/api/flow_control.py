@@ -18,7 +18,7 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
+from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData, HeaderValue
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
@@ -1293,7 +1293,7 @@ class FlowControl:
             raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection_key}'.{utils.did_you_mean(name, list(collection.apis))}")
         return api_def
 
-    def _prepare_request_details(self, collection, api_def) -> Tuple[str, dict[str, str], Optional[bytes]]:
+    def _prepare_request_details(self, collection, api_def) -> tuple[str, dict[str, str], bytes | None]:
         """Constructs the full request URL, the headers and the body's bytes as sent."""
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
@@ -1306,7 +1306,7 @@ class FlowControl:
         return full_url, headers, payload
 
     @staticmethod
-    def _merged_headers(*layers: Mapping[str, str | int | float | bool]) -> dict[str, str]:
+    def _merged_headers(*layers: Mapping[str, HeaderValue]) -> dict[str, str]:
         """One header per name in any case, a later layer's replacing an earlier one's, as the server receives them."""
         merged: dict[str, str] = {}
         for layer in layers:
@@ -1317,14 +1317,14 @@ class FlowControl:
         return merged
 
     @staticmethod
-    def _header_text(value: str | int | float | bool) -> str:
+    def _header_text(value: HeaderValue) -> str:
         """YAML reads ``2`` and ``true`` as a number and a boolean, and a header is text."""
         if isinstance(value, bool):
             return "true" if value else "false"
         return str(value)
 
     @staticmethod
-    def _content_type_name(headers: Mapping[str, str]) -> Optional[str]:
+    def _content_type_name(headers: Mapping[str, str]) -> str | None:
         return next((name for name in headers if name.lower() == "content-type"), None)
 
     @staticmethod
@@ -1334,11 +1334,11 @@ class FlowControl:
         return headers[name] if name else ""
 
     @staticmethod
-    def _media_type(headers: Mapping[str, str]) -> Optional[str]:
+    def _media_type(headers: Mapping[str, str]) -> str | None:
         """The Content-Type's type/subtype in lower case without its parameters; None when it is absent or blank."""
         return FlowControl._content_type(headers).split(";", 1)[0].strip().lower() or None
 
-    def _request_body(self, api_name: str, written: Any, headers: dict[str, str]) -> Tuple[Any, Optional[bytes]]:
+    def _request_body(self, api_name: str, written: Any, headers: dict[str, str]) -> tuple[Any, bytes | None]:
         """Decides the bytes a request sends and the Content-Type they go under, the one place that does, and
         returns what they hold (their JSON, else their text).
 
@@ -1376,7 +1376,7 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not UTF-8 text", cause=e)
 
     @staticmethod
-    def _json_or_text(text: str) -> Tuple[Any, bool]:
+    def _json_or_text(text: str) -> tuple[Any, bool]:
         """What ``text`` holds and whether it is JSON: its JSON when it is, else the text."""
         try:
             return json.loads(text), True
@@ -1444,7 +1444,7 @@ class FlowControl:
         return value
 
     def _execute_request(
-        self, url: str, headers: Mapping[str, str], payload: Optional[bytes], method: str, timeout: int | None = None,
+        self, url: str, headers: Mapping[str, str], payload: bytes | None, method: str, timeout: int | None = None,
     ) -> tuple[requests.Response, float]:
         """Executes the HTTP request and returns the response with the milliseconds it took (``_answer_ms``)."""
         if timeout is not None and timeout <= 0:
@@ -1745,7 +1745,7 @@ def _redirect_location(response: requests.Response) -> str | None:
     return None
 
 
-def _strip_headers(headers: dict, drop: frozenset[str], *, drop_secrets: bool = False) -> dict:
+def _strip_headers(headers: dict[str, str], drop: frozenset[str], *, drop_secrets: bool = False) -> dict[str, str]:
     return {
         k: v for k, v in headers.items()
         if k.lower() not in drop and (not drop_secrets or not is_secret_name(k))
@@ -1757,8 +1757,8 @@ def _changes_to_get(status_code: int, method: str) -> bool:
 
 
 def _next_redirect_request(
-    status_code: int, method: str, current_url: str, next_url: str, headers: dict, payload: bytes | None,
-) -> tuple[str, dict, bytes | None, bool]:
+    status_code: int, method: str, current_url: str, next_url: str, headers: dict[str, str], payload: bytes | None,
+) -> tuple[str, dict[str, str], bytes | None, bool]:
     next_method = method.upper()
     # Match requests.Session.resolve_redirects: drop explicit Cookie so updated jar cookies are sent.
     next_headers = _strip_headers(headers, _REDIRECT_DROP_HEADERS)
