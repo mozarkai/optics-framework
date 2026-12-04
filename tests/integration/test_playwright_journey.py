@@ -1234,3 +1234,38 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
     assert all(r["level"] in ("warning", "error") for r in resource)
+
+def test_live_verified_goal_is_saved_and_checked_on_replay(tmp_path):
+    from optics_framework.common.base_factory import InstanceFallback
+    from optics_framework.common.llm_interface import LLMInterface
+    from optics_framework.helper.live import LiveController, NLRunStatus
+
+    class DoneModel(LLMInterface):
+        def generate(self, prompt, images=None, system=None, response_schema=None, *, temperature=None):
+            return json.dumps({"action": "done", "expect_present": ["Receipt ready"]})
+
+    page = tmp_path / "receipt.html"
+    page.write_text("<button>Receipt ready</button>", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(CONFIG + "nl_agent:\n  assert_on_done: true\n", encoding="utf-8")
+    controller = LiveController(str(tmp_path))
+    controller.session.optics.get_llm = lambda: InstanceFallback([DoneModel()])
+    try:
+        assert controller.run_keyword(f"Launch App {page.as_uri()}").status.value == "PASS"
+        summary = controller.run_natural_language("Check the receipt", on_step=lambda step: None)
+        assert summary.status is NLRunStatus.PASS
+        saved = controller.save("Receipt", "Journey")
+        assert controller.run_keyword("Close And Terminate App").status.value == "PASS"
+    finally:
+        controller.teardown()
+
+    modules = pathlib.Path(saved.modules_path).read_text(encoding="utf-8")
+    assert "Journey,Assert Presence,Receipt ready,rule=all" in modules
+    assert run_project(str(tmp_path), use_printer=False) is True
+
+    page.write_text("<button>Order pending</button>", encoding="utf-8")
+    assert run_project(str(tmp_path), use_printer=False) is False
+    output_dir = tmp_path / "execution_output"
+    screenshots = list(output_dir.glob("*-failure_*.jpg"))
+    sources = list(output_dir.glob("*-failure_*.html"))
+    assert any(path.stat().st_size > 0 for path in screenshots)
+    assert any("Order pending" in path.read_text(encoding="utf-8") for path in sources)
