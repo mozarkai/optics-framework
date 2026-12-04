@@ -315,6 +315,14 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
+        """Turn the screen to ``portrait`` or ``landscape``."""
+        self._unsupported("rotate")
+
+    def background_app(self, seconds: float, event_name: Optional[str] = None) -> None:
+        """Put the app in the background for ``seconds``, then bring it back to the front."""
+        self._unsupported("background_app")
+
     def device_platform(self) -> Optional[str]:
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None

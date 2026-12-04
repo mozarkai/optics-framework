@@ -1109,6 +1109,20 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.action_keyword.go_back(event_name=event_name)
 
+    @keyword("Rotate Device")
+    def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
+        """Turn the screen to portrait or landscape."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.rotate_device(orientation=orientation, event_name=event_name)
+
+    @keyword("Send App To Background")
+    def send_app_to_background(self, seconds: str | float = "5", event_name: Optional[str] = None) -> None:
+        """Leave the app for some seconds, then bring it back to the front."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.send_app_to_background(seconds=str(seconds), event_name=event_name)
+
     @keyword("Clear Element Text")
     @fallback_params
     def clear_element_text(

@@ -199,6 +199,9 @@ MAX_REPEAT = 100
 MAX_HOLD_S = 60
 _MAX_SCREEN_PX = 16_384
 _NO_AOI = (0.0, 0.0, 100.0, 100.0)
+# The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
+_MAX_BACKGROUND_S = 60
+_ORIENTATIONS = ("portrait", "landscape")
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -1529,6 +1532,35 @@ class ActionKeyword:
         internal_logger.info(f"Going back one screen with the {type(self.driver).__name__} driver (event: {event_name})")
         self.driver.go_back(event_name=event_name)
 
+    def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
+        """
+        Turn the screen to portrait or landscape, as a person turns the phone.
+
+        On Android the screen's Activity restarts unless the app handles the change itself, so the steps
+        after this one show whether the app kept what the screen held, such as typed text.
+
+        :param orientation: portrait or landscape.
+        :param event_name: The event triggering the rotation.
+        """
+        wanted = str(orientation).strip().lower()
+        if wanted not in _ORIENTATIONS:
+            raise OpticsError(Code.E0403, message=f"'orientation' must be portrait or landscape, got '{str(orientation)[:20]}'")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "rotate_device")
+        self.driver.rotate(wanted, event_name=event_name)
+
+    def send_app_to_background(self, seconds: str = "5", event_name: Optional[str] = None) -> None:
+        """
+        Leave the app for some seconds, then bring it back to the front, as a person who switches away and returns.
+
+        The app is paused and resumed as in a real switch, so the steps after this one show whether it
+        kept its state.
+
+        :param seconds: How long the app stays in the background, from 0 to 60. Default: 5.
+        :param event_name: The event triggering the switch.
+        """
+        duration = _bounded(seconds, "seconds", 0, _MAX_BACKGROUND_S, float)
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "send_app_to_background")
+        self.driver.background_app(duration, event_name=event_name)
 
     def clear_element_text(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                            aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:
