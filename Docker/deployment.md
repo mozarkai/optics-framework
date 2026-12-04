@@ -27,9 +27,10 @@ prod/
 ```
 
 ### Build
+Build from the repository root: the Dockerfile copies `poetry.lock` and `scripts/lock_pins.py`, so both must be inside the build context.
 ```sh
-cd prod/
-docker build -t optics-api-prod .
+cd /path/to/optics-framework
+docker build -f Docker/prod/Dockerfile -t optics-api-prod .
 ```
 
 ### Run
@@ -50,7 +51,7 @@ The production Dockerfile supports multiple vision backends via the `VISION_BACK
 
 Example (Google Vision):
 ```sh
-docker build --build-arg VISION_BACKEND=google-vision -t optics-api-prod .
+docker build -f Docker/prod/Dockerfile --build-arg VISION_BACKEND=google-vision -t optics-api-prod .
 ```
 
 If using Google Vision, mount your service account JSON and set the env variable:
@@ -67,10 +68,9 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost \
 ### 📁 Folder Structure
 ```
 dev/
-├── Dockerfile
-├── dist/
-│   └── optics_framework-0.x.x-py3-none-any.whl
+└── Dockerfile
 ```
+The wheel is read from `dist/` at the repository root, which is where `poetry build` writes it.
 
 ### Build the .whl package
 ```sh
@@ -78,15 +78,11 @@ cd /path/to/optics-framework
 poetry build
 ```
 
-### Copy the built .whl package into `dev/dist/`:
-```sh
-cp dist/*.whl /path/to/optics-framework/Docker/dev/dist/
-```
-
 ### Build (specify the .whl filename)
+Build from the repository root, as for production.
 ```sh
-cd dev/
-docker build \
+cd /path/to/optics-framework
+docker build -f Docker/dev/Dockerfile \
   --build-arg WHL_FILE=optics_framework-0.x.x-py3-none-any.whl \
   -t optics-api-dev .
 ```
