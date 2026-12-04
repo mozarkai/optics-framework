@@ -191,3 +191,57 @@ class TestDryRunAll:
             record("module", "Bogus Step", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", NOT_A_KEYWORD),
             record("test_case", "T", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", {**NOT_A_KEYWORD, **TEST}),
         ]
+
+
+class TestCheckedInDryRun:
+    def test_stacked_checks_are_all_registered_and_run_in_decorator_order(self):
+        from optics_framework.common.runner.step_params import checked_in_dry_run, dry_run_names
+
+        calls = []
+
+        def first(instance, value):
+            calls.append(("first", value))
+            return ["first_output"]
+
+        def second(instance, value):
+            calls.append(("second", value))
+            return ["second_output"]
+
+        @checked_in_dry_run("one", first)
+        @checked_in_dry_run("two", second)
+        def keyword(self, one, two):
+            pass
+
+        method = type("Keyword", (), {"keyword": keyword})().keyword
+        assert dry_run_names(method, ["one-value", "two-value"]) == ["first_output", "second_output"]
+        assert calls == [("first", "one-value"), ("second", "two-value")]
+
+    def test_unknown_values_from_all_stacked_checks_are_counted(self):
+        from optics_framework.common.runner.step_params import checked_in_dry_run, names_a_step_may_define
+
+        @checked_in_dry_run("one", lambda instance, value: ["first_output"])
+        @checked_in_dry_run("two", lambda instance, value: ["second_output"])
+        def keyword(self, one, two):
+            pass
+
+        method = type("Keyword", (), {"keyword": keyword})().keyword
+        assert names_a_step_may_define(method, []) == ["first_output", "second_output"]
+
+    def test_optional_checked_parameter_uses_its_default(self):
+        from collections import Counter
+        from optics_framework.common.runner.step_params import checked_in_dry_run, dry_run_value
+        from optics_framework.common.models import ElementData
+
+        seen = []
+
+        def check(instance, value):
+            seen.append(value)
+            return []
+
+        @checked_in_dry_run("optional", check)
+        def keyword(self, required, optional="default-value"):
+            pass
+
+        method = type("Keyword", (), {"keyword": keyword})().keyword
+        assert dry_run_value(method, ["required-value"], ElementData(), Counter()) == ["default-value"]
+        assert seen == []
