@@ -216,7 +216,7 @@ def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> 
     for secret in ordered:
         text = text.replace(secret, mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
-    text = _QUERY_PARAM.sub(lambda param: _mask_secret_param(param, mask), text)
+    text = _QUERY_PARAM.sub(lambda param: _masked_query_value(param, mask), text)
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(lambda _marked: f"{SENSITIVE_PREFIX}{mask}", text)
 
@@ -237,7 +237,7 @@ def mask_secret_values(value: Any) -> Any:
     return value
 
 
-def _mask_secret_param(param: re.Match[str], mask: str) -> str:
+def _masked_query_value(param: re.Match[str], mask: str) -> str:
     return f"{param.group(1)}{mask}" if is_secret_name(param.group(2)) else param.group(0)
 
 
