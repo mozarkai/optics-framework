@@ -22,6 +22,7 @@ import pytest
 playwright_api = pytest.importorskip("playwright.async_api")
 
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.helper.live import ActionStatus, LiveController  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -193,6 +194,35 @@ def test_closing_and_reopening_browser_flushes_events_only_on_quit(tmp_path, mon
             assert batches == []
 
     assert batches == [["First browser", "Second browser"]]
+
+
+def test_a_live_recording_replays_in_a_fresh_browser(tmp_path, cli):
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    page = (FIXTURE / "locators.html").as_uri()
+    controller = LiveController(str(tmp_path))
+    try:
+        for command in (
+            f'launch_app "{page}"',
+            'press_element "Save changes"',
+            'assert_text "#status" "hit save"',
+        ):
+            result = controller.run_keyword(command)
+            assert result.status is ActionStatus.PASS, (command, result.message)
+        controller.save("Save_Changes", "Record_Save")
+    finally:
+        controller.teardown()
+
+    replay = cli("execute", str(tmp_path), "--output", "plain")
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    case = report.find(".//testcase[@name='Save_Changes']")
+    assert case is not None
+    assert case.attrib["status"] == "PASS"
+    assert [(step.attrib["name"], step.attrib["status"]) for step in case.findall("./kw/kw")] == [
+        ("Launch App", "PASS"),
+        ("Press Element", "PASS"),
+        ("Assert Text", "PASS"),
+    ]
 
 
 def test_a_missing_css_element_fails_the_run(tmp_path):
