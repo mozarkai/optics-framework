@@ -44,6 +44,7 @@ from optics_framework.helper.live import (
     LiveController, ActionResult, NLStep, NLSummary,
     ActionStatus, NLRunStatus, NLStepKind, SaveConflictError, UnsavedStepsError,
 )
+from optics_framework.common.session_logs import format_log_rows
 
 
 _STATUS_HINT_BASE = "/help · /quit · Tab complete · Ctrl-K keywords"
@@ -62,6 +63,9 @@ _POPUP_MAX_ROWS = 30
 _POPUP_MAX_COLS = 72
 # Rows/columns the surrounding Frame's border takes off the popup body.
 _FRAME_BORDER = 2
+
+# Room for the rows Get Logs reads: the history scrolls, so as many as an MCP reply holds.
+_LOG_CHARS = 4000
 
 _HELP_TEXT = """\
 Optics Live — command reference
@@ -336,6 +340,9 @@ class LiveTUI:
             msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: "class:warn"}.get(result.status, _META)
             out.append((msg_style, f"  {result.message}"))
         out.append(("", "\n"))
+        if result.status == ActionStatus.PASS:
+            rows = format_log_rows(result.keyword, result.value, _LOG_CHARS) or []
+            out += [(_META, f"{detail_lead}{row}\n") for row in rows]
         return out
 
     def _history_cursor(self) -> Point:
@@ -790,6 +797,7 @@ class LiveTUI:
                 pending.elapsed = result.elapsed
                 pending.strategy = result.strategy
                 pending.message = result.message
+                pending.value = result.value
             except Exception as exc:  # noqa: BLE001 - never crash the UI
                 pending.status = ActionStatus.FAIL
                 pending.message = f"{type(exc).__name__}: {exc}"
