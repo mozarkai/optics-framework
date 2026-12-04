@@ -136,7 +136,7 @@ Web pages on a device run through the **same Appium session** as native apps, wi
 
 A Tizen or webOS app is a web page with no native tree and no touch. Both profiles set `PlatformProfile.web_ui` (`engines/drivers/appium_platforms.py`), read by `Appium.is_web_ui` (`engines/drivers/appium.py:415`).
 
-1. **Lookup.** `AppiumFindElement._query` (`engines/elementsources/appium_find_element.py:102`) accepts `css=` and turns a text locator into `utils.dom_text_xpath` (`common/utils.py:310`).
+1. **Lookup.** `AppiumFindElement._query` (`engines/elementsources/appium_find_element.py:110`) accepts `css=` and turns a text locator into `utils.dom_text_xpath` (`common/utils.py:310`).
 2. **Dispatch.** `press_element`, `enter_text_element`, `clear_text_element` and `get_text_element` carry `@_on_tv` (`engines/drivers/appium.py:254`) above `@supported_on(*POINTER)`, which calls the same method on `TvWebApp` (`engines/drivers/appium_tv.py:263`, one per session via `Appium._tv_app` (`appium.py:431`)). Other phone and desktop methods raise `E0105`.
 3. **Focus.** `TvWebApp.focus` (`appium_tv.py:309`) reads focus from the DOM after each key press; `_Route` (`appium_tv.py:224`) picks keys toward the target. `press_element` is focus plus ENTER.
 4. **Typing.** A real `<input>` gets `send_keys`; an app-drawn field is typed key by key on the on-screen keyboard by `_type` (`appium_tv.py:375`). The field is checked before and after: a mismatch, or any error after the first key, raises `E0405`, so no fallback types the text again.

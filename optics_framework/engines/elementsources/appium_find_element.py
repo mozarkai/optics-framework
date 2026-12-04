@@ -13,6 +13,14 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
 
 
+def find_nth(driver: WebDriver, by: str, value: str, position: int) -> Any:
+    """The match at ``position`` or None; the first is fetched alone, as XCUITest resolves every match of a list lookup."""
+    if position == 0:
+        return driver.find_element(by, value)
+    matches = driver.find_elements(by, value)
+    return matches[position] if 0 <= position < len(matches) else None
+
+
 class AppiumFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
     """
@@ -122,16 +130,16 @@ class AppiumFindElement(ElementSourceInterface):
         """
         driver = self._require_driver()
         element_type = utils.determine_element_type(element)
+        position = 0 if index is None else index
 
         if element_type == 'Image':
             return None
         elif element_type == 'XPath':
-            return self._locate_xpath(driver, element)
+            return self._locate_xpath(driver, element, position)
         elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
             by, value = self._query(element, element_type)
-            position = 0 if index is None else index
             try:
-                found_element = self._find_nth(driver, by, value, position)
+                found_element = find_nth(driver, by, value, position)
             except NoSuchElementException as e:
                 raise ElementNotFound(element, cause=e) from e
             except Exception as e:
@@ -142,13 +150,18 @@ class AppiumFindElement(ElementSourceInterface):
             return found_element
         return None
 
-    def _locate_xpath(self, driver: Any, element: str) -> Any:
+    def _locate_xpath(self, driver: Any, element: str, position: int) -> Any:
+        xpath = utils.without_prefix(element, utils.XPATH_PREFIX)
         try:
-            found_element = driver.find_element(AppiumBy.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))
+            found_element = find_nth(driver, AppiumBy.XPATH, xpath, position)
+        except NoSuchElementException as e:
+            raise ElementNotFound(element, cause=e) from e
         except (AttributeError, TypeError) as e:
             internal_logger.error('Error finding element: %s', element, exc_info=True)
             raise ElementNotFound(element, cause=e) from e
-        return found_element or None
+        if found_element is None:
+            raise ElementNotFound(element)
+        return found_element
 
     def count(self, element: str) -> Optional[int]:
         element_type = utils.determine_element_type(element)
@@ -159,14 +172,6 @@ class AppiumFindElement(ElementSourceInterface):
         else:
             return None
         return len(self._require_driver().find_elements(*query))
-
-    @staticmethod
-    def _find_nth(driver: WebDriver, by: str, value: str, position: int) -> Any:
-        """The match at ``position`` or None; the first is fetched alone, as XCUITest resolves every match of a list lookup."""
-        if position == 0:
-            return driver.find_element(by, value)
-        matches = driver.find_elements(by, value)
-        return matches[position] if 0 <= position < len(matches) else None
 
     def get_element_bboxes(
         self, elements: List[str]

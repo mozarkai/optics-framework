@@ -1,7 +1,7 @@
 """How the Appium page source matches a name on an Android screen, strict and loose."""
 import pytest
 
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources import appium_page_source
 from optics_framework.engines.elementsources.appium_page_source import AppiumPageSource
 from tests.units.fake_appium import AppiumServer, appium_driver
@@ -89,3 +89,30 @@ def test_an_index_picks_that_match_of_a_repeated_name(source):
 
 def test_one_look_answers_each_element(source):
     assert source().check_elements(["Buy 101 devices", "Checkout"]) == [True, False]
+
+
+ADD = '//android.widget.Button[@text="Add"]'
+
+
+@pytest.mark.parametrize(("index", "y"), [
+    pytest.param(None, 100, id="no index is the first match"),
+    pytest.param(0, 100, id="index 0"),
+    pytest.param(1, 200, id="index 1"),
+])
+def test_an_index_picks_that_match_of_an_xpath(source, index, y):
+    assert source().locate(ADD, index=index).rect["y"] == y
+
+
+@pytest.mark.parametrize("xpath", [
+    pytest.param(ADD, id="past the last match"),
+    pytest.param('//android.widget.Button[@text="Ad"]', id="a partial match, which may match others"),
+])
+def test_an_xpath_without_that_match_is_not_found(source, xpath):
+    on_screen = source()
+    with pytest.raises(OpticsError) as caught:
+        on_screen.locate(xpath, index=2 if xpath == ADD else 1)
+    assert caught.value.code == Code.E0201
+
+
+def test_a_partial_xpath_match_still_finds_its_first_match(source):
+    assert source().locate('//android.widget.Button[@text="Ad"]').rect["y"] == 100
