@@ -197,9 +197,16 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
     assert device.calls == []
 
 
-def test_a_dry_run_counts_names_that_evaluate_and_read_data_define(run, tmp_path):
+@pytest.mark.parametrize("evaluate, read_data", [
+    (("${total}", "1 + 1"), ("${city}", "{csv}", "select=city")),
+    (("param1=total", "param2=1 + 1"), ("input_element=city", "file_path={csv}", "query=select=city")),
+    (("param1=${total}", "param2=1 + 1"), ("input_element=${city}", "file_path={csv}", "query=select=city")),
+    (("param2=1 + 1", "param1=total"), ("query=select=city", "file_path={csv}", "input_element=city")),
+])
+def test_a_dry_run_counts_names_that_evaluate_and_read_data_define(run, tmp_path, evaluate, read_data):
     (tmp_path / "people.csv").write_text("name,city\nalice,Pune\n")
-    results = run({"M": [("Evaluate", "${total}", "1 + 1"), ("Read Data", "${city}", (tmp_path / "people.csv").as_posix(), "select=city"),
+    csv = (tmp_path / "people.csv").as_posix()
+    results = run({"M": [("Evaluate", *evaluate), ("Read Data", *(p.replace("{csv}", csv) for p in read_data)),
                          ("Press Element", "//row[@n='${total}' and @city='${city}']")]}, {"TC": ["M"]}, dry=True)
 
     assert results["TC"].status == "PASS"
