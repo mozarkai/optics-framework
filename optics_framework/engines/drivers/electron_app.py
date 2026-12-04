@@ -98,12 +98,19 @@ class ElectronApp:
                 log = self._log_tail()
                 raise OpticsError(
                     Code.E0102, f"The Electron app exited with code {self._process.returncode}: {log}",
-                    hint=no_display_hint(electron=True, app_env=self._app_env, args=self._args) if shows_no_display(log) else None,
+                    hint=self._no_display_hint(log),
                 )
             if endpoint := self._devtools(port_file):
                 return endpoint
             time.sleep(_POLL_S)
-        raise OpticsError(Code.E0102, f"The Electron app opened no DevTools port in time: {self._log_tail()}")
+        log = self._log_tail()
+        raise OpticsError(
+            Code.E0102, f"The Electron app opened no DevTools port in time: {log}", hint=self._no_display_hint(log)
+        )
+
+    def _no_display_hint(self, log: str) -> str | None:
+        """The fix when the app's log says it found no display, as it does when it cannot open its window."""
+        return no_display_hint(electron=True, app_env=self._app_env, args=self._args) if shows_no_display(log) else None
 
     def _devtools(self, port_file: pathlib.Path) -> str | None:
         # The log line also finds an app that moves its user data folder away from --user-data-dir.

@@ -69,6 +69,7 @@ _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
 _CONFIG_DEVICES = "config: devices"
+_CONFIG_YAML = "config.yaml"
 _EDIT_CONFIG = "Edit config.yaml in this project folder."
 _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
@@ -412,7 +413,7 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
     environment references and relative paths. Returns
     ``(data, None)`` or ``(None, failing row)`` — never constructs ConfigHandler,
     whose constructor would create execution_output/ as a side effect."""
-    path = os.path.join(folder, "config.yaml")
+    path = os.path.join(folder, _CONFIG_YAML)
     recreate = "Re-create the project with `optics quickstart`."
     if not os.path.isfile(path):
         return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
@@ -1005,7 +1006,7 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     Without ``folder``, the diagnosed folder is the current directory: when it
     holds a config.yaml it is diagnosed as ``.``, else a ⚠️ row says there is
     none (a warning, never a --check failure)."""
-    if folder is None and os.path.isfile("config.yaml"):
+    if folder is None and os.path.isfile(_CONFIG_YAML):
         folder = "."
     stacks = _project(folder)[0] if folder else {}
     sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks, folder)]
