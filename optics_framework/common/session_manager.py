@@ -4,6 +4,7 @@ import tempfile
 import uuid
 import asyncio
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from typing import Dict, Optional
 from pathlib import Path
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
@@ -13,6 +14,11 @@ from optics_framework.common.models import TestCaseNode, ElementData, ApiData, M
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+
+
+request_template_overrides: ContextVar[dict[str, str]] = ContextVar(
+    "optics_request_template_overrides", default={}
+)
 
 
 def _to_dict_list(configs: list) -> list:
@@ -96,7 +102,7 @@ class SessionTemplateResolver:
 
     def get_template_path(self, name: str) -> Optional[str]:
         """Return path for a template name; checks request overrides, then inline, then project."""
-        overrides = getattr(self._session, "request_template_overrides", None) or {}
+        overrides = request_template_overrides.get()
         path = overrides.get(name)
         if path is not None:
             return path
@@ -146,7 +152,6 @@ class Session:
         self.apis = apis
         self.templates = templates
         self.error_definitions = error_definitions
-        self.request_template_overrides: Dict[str, str] = {}
         self.inline_templates: Dict[str, str] = {}
         self._template_resolver = SessionTemplateResolver(self)
 

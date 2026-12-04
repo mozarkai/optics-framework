@@ -17,6 +17,7 @@ from optics_framework.common import expose_api, http_guard
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import register_secret, use_secrets
+from optics_framework.common.session_manager import request_template_overrides
 from optics_framework.common.models import ElementData
 from tests.units.fake_appium import AppiumServer
 
@@ -179,11 +180,14 @@ def test_uploading_a_template_again_under_the_same_name_replaces_it(client, sess
 def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(session):
     images = {"Pay Now!": base64.b64encode(_png(0)).decode("ascii"), "Pay Now?": base64.b64encode(_png(255)).decode("ascii")}
 
+    token = request_template_overrides.set({})
     temp_dirs = asyncio.run(expose_api._setup_request_template_overrides(session, images))
     try:
-        assert pathlib.Path(session.request_template_overrides["Pay Now!"]).read_bytes() == _png(0)
-        assert pathlib.Path(session.request_template_overrides["Pay Now?"]).read_bytes() == _png(255)
+        overrides = request_template_overrides.get()
+        assert pathlib.Path(overrides["Pay Now!"]).read_bytes() == _png(0)
+        assert pathlib.Path(overrides["Pay Now?"]).read_bytes() == _png(255)
     finally:
+        request_template_overrides.reset(token)
         for temp_dir in temp_dirs:
             expose_api.shutil.rmtree(temp_dir, ignore_errors=True)
 
