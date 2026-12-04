@@ -205,15 +205,17 @@ class TestDryRunCheckedParametersThroughRunner:
 
         if scenario in {"first_reject", "second_reject", "stacked_pass"}:
             def first(instance, value):
-                calls.append(("first", value))
-                if scenario == "first_reject":
-                    raise OpticsError(Code.E0403, message="first check rejected")
+                if value is not None:
+                    calls.append(("first", value))
+                    if scenario == "first_reject":
+                        raise OpticsError(Code.E0403, message="first check rejected")
                 return ["first_output"]
 
             def second(instance, value):
-                calls.append(("second", value))
-                if scenario == "second_reject":
-                    raise OpticsError(Code.E0403, message="second check rejected")
+                if value is not None:
+                    calls.append(("second", value))
+                    if scenario == "second_reject":
+                        raise OpticsError(Code.E0403, message="second check rejected")
                 return ["second_output"]
 
             @checked_in_dry_run("one", first)
@@ -234,7 +236,8 @@ class TestDryRunCheckedParametersThroughRunner:
                 steps.append(("Consume Outputs", ["${first_output}", "${second_output}"]))
         elif scenario == "optional_default":
             def optional_check(instance, value):
-                calls.append(("optional", value))
+                if value is not None:
+                    calls.append(("optional", value))
                 return []
 
             @checked_in_dry_run("optional", optional_check)
