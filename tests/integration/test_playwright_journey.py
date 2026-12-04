@@ -1234,3 +1234,102 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
     assert all(r["level"] in ("warning", "error") for r in resource)
+
+
+def _scroll_page(tmp_path, container):
+    content = '<div id="target" style="width:2000px;height:2000px">Content</div>'
+    if container in {"visible", "clip"}:
+        content = f'<div style="width:1800px;height:1800px;overflow:{container}">{content}</div>'
+    if container in {"pane", "visible", "clip"}:
+        content = f'<div id="pane" style="margin:50px;width:200px;height:200px;overflow:auto">{content}</div>'
+    if container == "nested-axes":
+        content = (
+            '<div id="vertical" style="width:220px;height:200px;overflow-y:auto">'
+            '<div id="pane" style="width:200px;height:2000px;overflow-x:auto">'
+            f'{content}</div></div>'
+        )
+    body_style = "margin:0"
+    html_style = ""
+    if container.startswith("body-"):
+        body_style += ";width:200px;height:200px;overflow:auto"
+    if container == "body-independent":
+        html_style = "overflow:auto"
+    if container == "body-contained":
+        body_style += ";contain:layout"
+    if container == "body-content-visibility":
+        body_style += ";content-visibility:auto"
+    if container in {"body-inline-size", "body-size"}:
+        body_style += f";container-type:{container.removeprefix('body-')}"
+    if container in {"body-root-inline-size", "body-root-size"}:
+        html_style = f"container-type:{container.removeprefix('body-root-')}"
+    page = tmp_path / f"{container}.html"
+    page.write_text(
+        f'<!doctype html><html style="{html_style}"><body style="{body_style}">{content}</body></html>',
+        encoding="utf-8",
+    )
+    selector = "body" if container.startswith("body-") else "#pane"
+    read_offset = (
+        "() => [window.scrollX, window.scrollY]" if container in {"viewport", "body-viewport"} else
+        f"() => {{ const pane = document.querySelector('{selector}'); return [pane.scrollLeft, pane.scrollTop]; }}"
+    )
+    if container == "nested-axes":
+        read_offset = "() => [document.querySelector('#pane').scrollLeft, document.querySelector('#vertical').scrollTop]"
+    return page.as_uri(), read_offset
+
+
+def _assert_scroll_offset(optics, read_offset, expected):
+    deadline = time.monotonic() + 3
+    while (actual := optics.execute_script(read_offset)) != expected and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_element_scroll_uses_the_requested_axis(tmp_path, engine):
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {
+            "headless": True, "browser": engine, "viewport": {"width": 800, "height": 600},
+        }}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "output"),
+    })
+    containers = ["pane", "visible", "clip", "viewport", "body-viewport",
+                  "body-independent", "body-contained", "nested-axes", "body-inline-size",
+                  "body-size", "body-root-inline-size", "body-root-size"]
+    if engine == "chromium":
+        # WebKit does not create a scrollable body for content-visibility: auto.
+        containers.append("body-content-visibility")
+    try:
+        for container in containers:
+            page, read_offset = _scroll_page(tmp_path, container)
+            optics.launch_app(page)
+            for forward, backward, offset in (("right", "left", [80, 0]), ("down", "up", [0, 80])):
+                for move in (optics.scroll_from_element, optics.swipe_from_element):
+                    move("css=#target", forward, "80")
+                    _assert_scroll_offset(optics, read_offset, offset)
+                    move("css=#target", backward, "80")
+                    _assert_scroll_offset(optics, read_offset, [0, 0])
+        _point_scroll_journey(optics, tmp_path)
+    finally:
+        optics.quit()
+
+
+def _point_scroll_journey(optics, tmp_path):
+    for container in ("pane", "viewport"):
+        page, read_offset = _scroll_page(tmp_path, container)
+        optics.launch_app(page)
+        for forward, backward, offset, percentage_offset in (
+            ("right", "left", [80, 0], [80, 0]),
+            ("down", "up", [0, 80], [0, 60]),
+        ):
+            optics.swipe("100", "100", forward, "80")
+            _assert_scroll_offset(optics, read_offset, offset)
+            optics.swipe("100", "100", backward, "80")
+            _assert_scroll_offset(optics, read_offset, [0, 0])
+            optics.swipe_by_percentage("12", "16", forward, "10")
+            _assert_scroll_offset(optics, read_offset, percentage_offset)
+            optics.swipe_by_percentage("12", "16", backward, "10")
+            _assert_scroll_offset(optics, read_offset, [0, 0])
