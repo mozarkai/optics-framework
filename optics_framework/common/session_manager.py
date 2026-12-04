@@ -213,6 +213,7 @@ class SessionManager(SessionHandler):
             except Exception as e:
                 internal_logger.warning("Failed to flush session events: %s", e)
             session.inline_templates.clear()
+            session.optics.drop_engines()
         _release(session_id, getattr(session, "_session_dir", None))
 
     def terminate_all(self) -> None:

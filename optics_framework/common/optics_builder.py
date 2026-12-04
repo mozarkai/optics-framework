@@ -143,6 +143,13 @@ class OpticsBuilder:
             if close is not None:
                 close()
 
+    def drop_engines(self) -> None:
+        """Empty every fallback this builder made, so keywords a caller still holds cannot keep the engines alive."""
+        for built in self._instances.values():
+            built.instances.clear()
+            built.current_instance = None
+        self._instances.clear()
+
     def instantiate_image_detection(self) -> Optional[InstanceFallback[ImageInterface]]:
         if not self.config.image_config:
             return None

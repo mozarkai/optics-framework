@@ -1,4 +1,5 @@
 import tempfile
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,18 @@ def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch
     session_id = manager.create_session(Config(execution_output_path=output), None, None, None, None)
     manager.terminate_session(session_id)
     assert sorted(path.name for path in (tmp_path / "output").glob("junit_output*.xml")) == ["junit_output.xml"]
+
+
+def test_a_terminated_session_frees_its_engines_while_a_caller_still_holds_them(tmp_path):
+    manager = SessionManager()
+    config = Config(image_detection=[{"templatematch": {"enabled": True}}], execution_output_path=str(tmp_path))
+    session_id = manager.create_session(config, None, None, None, None)
+    held = manager.get_session(session_id).optics.get_image_detection()
+    engine = weakref.ref(held.instances[0])
+
+    manager.terminate_session(session_id)
+
+    assert engine() is None
 
 
 @pytest.mark.parametrize("driver_fails", [False, True])

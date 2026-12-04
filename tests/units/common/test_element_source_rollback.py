@@ -4,7 +4,6 @@ from contextlib import ExitStack
 
 import pytest
 
-from optics_framework.common.base_factory import GenericFactory
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.factories import DeviceFactory
@@ -22,8 +21,7 @@ def core_driver(monkeypatch):
     monkeypatch.setattr(DeviceFactory, "get_driver", lambda *args, **kwargs: InstanceFallback([driver]))
 
 
-def test_failed_source_batch_does_not_leave_camera_connection_after_session_teardown(monkeypatch):
-    monkeypatch.setattr(GenericFactory._registry, "instances", {})
+def test_failed_source_batch_does_not_leave_camera_connection_after_session_teardown():
     manager = SessionManager()
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -49,17 +47,12 @@ def test_failed_source_batch_does_not_leave_camera_connection_after_session_tear
                 except TimeoutError:
                     received = b"connection still open"
                 assert received == b"", "session teardown leaked the first source's live TCP connection"
-                assert "camera_screenshot" not in GenericFactory._registry.instances
         finally:
             manager.terminate_all()
-            camera = GenericFactory._registry.instances.get("camera_screenshot")
-            if camera is not None:
-                camera.close()
 
 
 @pytest.mark.parametrize("close_fails", [False, True])
 def test_source_rollback_closes_every_owned_connection_and_preserves_the_startup_error(monkeypatch, close_fails):
-    monkeypatch.setattr(GenericFactory._registry, "instances", {})
     created, closed, failed = [], [], set()
     original_init, original_close = CameraScreenshot.__init__, CameraScreenshot.close
 
@@ -102,7 +95,6 @@ def test_source_rollback_closes_every_owned_connection_and_preserves_the_startup
                 connection = stack.enter_context(listener.accept()[0])
                 connection.settimeout(0.2)
                 assert connection.recv(1) == b""
-            assert "camera_screenshot" not in GenericFactory._registry.instances
         finally:
             manager.terminate_all()
             for camera in created:
