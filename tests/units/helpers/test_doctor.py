@@ -224,7 +224,7 @@ def _display_row(folder):
 
 
 @pytest.fixture
-def display_session(tmp_path, monkeypatch, request):
+def display_session(tmp_path, monkeypatch):
     """No display, and a Wayland compositor's socket at ``{run}/wayland-0`` that a case may point at."""
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
         monkeypatch.delenv(name, raising=False)
@@ -233,7 +233,6 @@ def display_session(tmp_path, monkeypatch, request):
     compositor = socket.socket(socket.AF_UNIX)
     compositor.bind(str(run / "wayland-0"))
     compositor.listen()
-    request.addfinalizer(compositor.close)
     (run / "wayland-9").touch()  # a socket file nothing listens on
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "empty"))
 
@@ -245,7 +244,8 @@ def display_session(tmp_path, monkeypatch, request):
         monkeypatch.chdir(tmp_path)
         return "demo"
 
-    return project
+    with compositor:
+        yield project
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux can lack a display for a window")

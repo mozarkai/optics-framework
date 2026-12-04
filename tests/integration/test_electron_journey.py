@@ -153,16 +153,23 @@ def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_ser
                  id="the-app-env-pins-a-display"),
     pytest.param(FIXTURE, "\n        args: [--ozone-platform=wayland]", "capabilities.args has --ozone-platform=wayland",
                  id="the-app-is-forced-onto-wayland"),
-    pytest.param(None, "", None, id="the-app-fails-for-another-reason"),
+    pytest.param("exits", "", None, id="the-app-fails-for-another-reason"),
+    # an app that reports no display but keeps running fails at the DevTools deadline, with the same fix
+    pytest.param("stays", "\n        connect_timeout_ms: 2000", "Run under a virtual display: put xvfb-run -a in front",
+                 id="the-app-says-no-display-and-hangs"),
 ])
 def test_an_app_with_no_display_says_to_run_under_a_virtual_one(tmp_path, monkeypatch, app, env, says):
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.delenv("XDG_SESSION_TYPE", raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    if app is None:
+    if app in ("exits", "stays"):
+        script = {
+            "exits": "echo 'Error: Cannot find module main.js' >&2\nexit 3",
+            "stays": "echo 'ERROR:ozone_platform_x11.cc Missing X server or $DISPLAY' >&2\nexec sleep 30",
+        }[app]
         app = tmp_path / "broken-app"
-        app.write_text("#!/bin/sh\necho 'Error: Cannot find module main.js' >&2\nexit 3\n", encoding="utf-8")
+        app.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         app.chmod(0o755)
 
     assert run_project(_project(tmp_path, ["Assert Presence,No notes"], app=app, env=env), use_printer=False) is False
