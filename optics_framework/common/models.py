@@ -298,9 +298,12 @@ class ElementData(BaseModel):
         raise OpticsError(Code.X0201, f"None of the {attempts} values of {name} worked{last}", cause=last_exc)
 
 
+HeaderValue = str | int | float | bool
+
+
 class RequestDefinition(BaseModel):
     method: str
-    headers: Dict[str, str | int | float | bool] = Field(default_factory=dict)
+    headers: Dict[str, HeaderValue] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)
 
@@ -330,7 +333,7 @@ class ApiDefinition(BaseModel):
 class ApiCollection(BaseModel):
     name: str
     base_url: str
-    global_headers: Dict[str, str | int | float | bool] = Field(default_factory=dict)
+    global_headers: Dict[str, HeaderValue] = Field(default_factory=dict)
     apis: Dict[str, ApiDefinition] = Field(default_factory=dict)
 
     def add_api(self, api: ApiDefinition):
