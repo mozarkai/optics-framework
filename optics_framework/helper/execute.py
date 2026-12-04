@@ -610,7 +610,7 @@ def _preflight(config: Config | None, folder_path: str = "<folder>") -> StartPro
     test executes so failures surface as guidance instead of a fake
     "Launch App | PASS".
 
-    Checks the first enabled driver from the project's config:
+    Checks enabled drivers in order until one can proceed:
 
     - playwright: self-contained, skipped silently.
     - selenium: probes the configured WebDriver URL (~2s).
@@ -618,11 +618,10 @@ def _preflight(config: Config | None, folder_path: str = "<folder>") -> StartPro
       say Android, additionally requires adb on PATH and one attached device.
       iOS projects get the server probe only.
 
-    On failure returns what is wrong and how to fix it, so the caller can
-    report it before it stops the run (dry_run never invokes this gate). Callers pass
-    ``None`` when no Config is available (e.g. test doubles) and the gate
-    quietly steps aside; a no-driver-enabled config is likewise left to the
-    existing gate in ``BaseRunner._setup_session``.
+    When every enabled driver is blocked, return the first startup problem so
+    the caller can explain why the run stopped. Dry runs never invoke this gate.
+    With no Config, there is nothing to check. ``BaseRunner._setup_session``
+    handles projects without an enabled driver.
 
     Set the environment variable ``OPTICS_SKIP_PREFLIGHT`` to ``1`` or
     ``true`` to skip the entire preflight (e.g. for CI images where servers
@@ -633,21 +632,20 @@ def _preflight(config: Config | None, folder_path: str = "<folder>") -> StartPro
     """
     if os.environ.get(_PREFLIGHT_SKIP_ENV, "").strip().lower() in {"1", "true"}:
         return None
-    enabled = next(
-        ((name, details)
-         for source in (config.driver_sources if config else [])
-         for name, details in source.items()
-         if details.enabled),
-        None,
+    enabled = (
+        (name, details)
+        for source in (config.driver_sources if config else [])
+        for name, details in source.items()
+        if details.enabled
     )
-    if enabled is None:
-        return None
-    name, details = enabled
-    if name == "appium":
-        return _preflight_appium(details, folder_path)
-    if name == "selenium":
-        return _preflight_selenium(details, folder_path)
-    return None
+    checks = {"appium": _preflight_appium, "selenium": _preflight_selenium}
+    first_problem = None
+    for name, details in enabled:
+        check = checks.get(name)
+        if check is None or (problem := check(details, folder_path)) is None:
+            return None
+        first_problem = first_problem or problem
+    return first_problem
 
 
 def _is_local_server(url: str) -> bool:
