@@ -17,7 +17,7 @@ from optics_framework.common.error import Code, OpticsError
 _X11_SOCKETS = "/tmp/.X11-unix"  # nosec B108 - the X server's own socket directory, only connected to
 _X11_TCP_BASE = 6000
 _TIMEOUT_S = 1.0
-_DISPLAY_NUMBER = re.compile(r"[0-9]+")
+_DISPLAY_NUMBER = re.compile(r"\d+", re.ASCII)  # Match ASCII digits only.
 # libwayland's socket when WAYLAND_DISPLAY is unset, which Chromium finds on its own.
 _WAYLAND_DEFAULT = "wayland-0"
 # The variables that decide which display a program opens its window on.
@@ -146,11 +146,10 @@ def _uses_wayland(env: Mapping[str, str], electron: bool, forced: str | None) ->
 def _why_no_display(env: Mapping[str, str], electron: bool, forced: str | None) -> str:
     wayland, display = env.get("WAYLAND_DISPLAY"), env.get("DISPLAY")
     if forced == "wayland":
-        where = (
-            f"at {_WAYLAND_DEFAULT if wayland is None else wayland}"
-            if wayland != ""
-            else "(WAYLAND_DISPLAY is empty)"
-        )
+        if wayland == "":
+            where = "(WAYLAND_DISPLAY is empty)"
+        else:
+            where = f"at {wayland or _WAYLAND_DEFAULT}"
         return f"--ozone-platform=wayland is set, but no Wayland compositor answers {where}"
     if display:
         return f"DISPLAY={display} is set, but no X server answers there"
