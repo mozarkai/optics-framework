@@ -898,11 +898,17 @@ class AgentSession:
         return key
 
     async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, int]:
-        """The last call's result, the strategy that won, the first error and how many calls ran, the failing one included."""
+        """The last call's result, the strategy that won, the first error and how many calls ran, the failing one included.
+
+        A lost session is returned like any other error, so ``act`` can record its step before it raises.
+        """
         result, strategy, error, ran = None, None, None, 0
         for call in p.calls:
             ran += 1
-            result, won, error = await self._run(call.keyword, call.params, p.tried)
+            try:
+                result, won, error = await self._run(call.keyword, call.params, p.tried)
+            except Fail as lost:
+                return result, strategy, lost, ran
             if error is not None:
                 break
             strategy = won or strategy
@@ -922,7 +928,10 @@ class AgentSession:
         return snap, checks
 
     async def act(self, action: Action) -> Step:
-        """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
+        """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise.
+
+        A lost session still raises, after its step is recorded, so a trajectory keeps the action that lost it.
+        """
         before = self.refs.latest or await self._read()
         p = prepare(action, self.refs, self.keywords, self.elements)
         key = self._guard_loop(p)
@@ -939,12 +948,24 @@ class AgentSession:
         def judge(snap: Snapshot | None) -> Verdict:
             return verify(ok, before, snap, action.present, action.absent, typed=typed, strategy=strategy, exact=p.exact)
 
-        after, verdict, error = await self._judged(action, p, typed, error, before, judge)
-        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret, heals=tuple(heals), calls_run=ran)
+        def recorded(after: Snapshot | None, verdict: Verdict, error: Fail | None) -> Step:
+            step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret,
+                        heals=tuple(heals), calls_run=ran)
+            self.steps.append(step)
+            return step
+
+        if error is not None and error.kind in _FATAL_KINDS:
+            recorded(None, judge(None), error)
+            raise error
+        try:
+            after, verdict, error = await self._judged(action, p, typed, error, before, judge)
+        except Fail as lost:
+            recorded(None, judge(None), lost)
+            raise
+        step = recorded(after, verdict, error)
         if ok:
             self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
-            self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
-        self.steps.append(step)
+            self.recorder.add(len(self.steps), p, secret, secret_hint(into))
         return step
 
     async def _judged(

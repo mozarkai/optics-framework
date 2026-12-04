@@ -1319,7 +1319,8 @@ class LiveController:
         seen: List[AgentStep] = []
 
         def emit(step: AgentStep) -> None:
-            seen.append(step)
+            if all(step is not kept for kept in seen):
+                seen.append(step)
             self._emit_nl_step(step, on_step)
 
         try:

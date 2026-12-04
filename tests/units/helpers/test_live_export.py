@@ -80,18 +80,28 @@ def test_an_instruction_keeps_each_step_its_agent_ran_with_the_thought_before_it
     action = Action("tap", target="e2")
     ran = Step(action, True, Verdict("pass", (), (), None, False),
                prepared=Prepared(action, (Call("press_element", {"element": "//button[@name='Add']"}),)))
+    look = Action("run", target="e3", keyword="get_text")
+    read = Step(look, True, Verdict("pass", (), (), None, False), result="Signed in as tok-9f3k2 on Pixel",
+                prepared=Prepared(look, (Call("get_text", {"element": "//p[@id='who']"}),)))
     agent = MagicMock()
-    agent.run.return_value = AgentResult("done", steps=[AgentStep("the add button opens the form", "keyword", ran=ran)])
-    ctrl = _controller(tmp_path, {})
+    agent.run.return_value = AgentResult("done", steps=[
+        AgentStep("the add button opens the form", "keyword", ran=ran),
+        AgentStep("the header names who is signed in", "keyword", ran=read),
+    ])
+    elements = ElementData(elements={"token": ["tok-9f3k2"]}, secrets={"tok-9f3k2"})
+    ctrl = _controller(tmp_path, {}, elements)
     ctrl._action_keyword = MagicMock()
     monkeypatch.setattr(ctrl, "_get_nl_agent", lambda: agent)
 
     ctrl.run_natural_language("add an event", on_step=lambda _step: None)
-    asked, tapped, ended = _exported(ctrl)["steps"]
+    document = _exported(ctrl)
+    asked, tapped, got, ended = document["steps"]
 
     assert (asked["source"], asked["message"]) == ("user", "add an event")
     assert tapped["reasoning_content"] == "the add button opens the form"
     assert tapped["tool_calls"][0]["function_name"] == "press_element"
+    assert "result: Signed in as **** on Pixel" in got["observation"]["results"][0]["content"]
+    assert "tok-9f3k2" not in json.dumps(document)
     assert ended["message"] == "done"
 
 
@@ -143,7 +153,10 @@ def test_an_instruction_that_fails_keeps_what_its_agent_ran_and_why(tmp_path, mo
                prepared=Prepared(action, (Call("press_element", {"element": "//button[@name='Add']"}),)))
 
     def run(instruction, on_step, should_abort):
-        on_step(AgentStep("the add button opens the form", "keyword", ran=ran))
+        chosen = AgentStep("the add button opens the form", "keyword")
+        on_step(chosen)
+        chosen.ran = ran
+        on_step(chosen)
         raise OpticsError(Code.E0401, message="the model reply was cut off")
     agent = MagicMock()
     agent.run.side_effect = run

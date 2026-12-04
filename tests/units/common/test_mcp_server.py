@@ -424,12 +424,17 @@ def test_the_trajectory_holds_every_step_and_its_heals_and_outlives_the_session(
     def not_found():
         raise OpticsError(Code.E0201, message="Element not found: Add Event")
 
+    def gone():
+        raise OpticsError(Code.E0106, message="The browser closed")
+
     desktop.effect = heals
     _calls(("tap", {"target": "Add Event"}))
     desktop.effect = not_found
-    _calls(("tap", {"target": "Add Event"}), ("terminate_session", {}))
+    _calls(("tap", {"target": "Add Event"}))
+    desktop.effect = gone
+    _calls(("tap", {"target": "Add Event"}))
     document = _trajectory_of(S1)
-    healed, failed = (step["observation"]["results"][0] for step in document["steps"])
+    healed, failed, lost = (step["observation"]["results"][0] for step in document["steps"])
 
     assert document["agent"]["extra"] == {"surface": "mcp"}
     assert healed["content"].startswith("ok")
@@ -437,6 +442,8 @@ def test_the_trajectory_holds_every_step_and_its_heals_and_outlives_the_session(
     assert healed["subagent_trajectory_ref"] == [{"trajectory_id": document["subagent_trajectories"][0]["trajectory_id"]}]
     assert failed["content"].startswith("FAIL")
     assert "E0201" in failed["content"]
+    assert lost["content"].startswith("FAIL")
+    assert "E0106" in lost["content"]
 
 
 def test_a_session_ended_before_a_restart_names_what_was_kept(desktop, monkeypatch):
