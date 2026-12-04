@@ -22,6 +22,7 @@ import logging
 import tempfile
 import subprocess  # nosec B404 - used only for local adb/idevice_id device discovery
 import inspect
+import itertools
 from contextlib import contextmanager
 from functools import partial
 from dataclasses import dataclass, field
@@ -63,6 +64,7 @@ from optics_framework.common.runner.data_reader import (
     DataReader,
     csv_rows,
     named_locators,
+    param_columns,
     test_steps,
 )
 from optics_framework.common.runner.step_params import step_arguments, step_candidates
@@ -975,19 +977,27 @@ class LiveController:
                 writer.writerow({key: (row.get(key) or "") for key in header})
 
     def _append_module_csv(self, path: str, module_name: str) -> None:
-        """Append the recorded keywords as rows for ``module_name``, keeping the file's columns in their order."""
+        """Append the recorded keywords as rows for ``module_name``, keeping the file's columns in their order.
+
+        A step's params go under the file's param columns in column order, as the runner reads them back, so a
+        ``Param 2,Param 1`` header takes the first param under ``Param 2``; ``param_<n>`` columns are added only
+        past the last of them."""
         rows = self._read_rows(path)
+        header = dict.fromkeys(["module_name", "module_step"])
+        for row in rows:
+            header.update(dict.fromkeys(key for key in row if key))
+        columns = param_columns(header)
         for func_name, params in self.recorded:
             row: Dict[str, str] = {
                 "module_name": module_name,
                 "module_step": keyword_to_title(func_name),
             }
-            for index, value in enumerate(params, start=1):
-                row[f"param_{index}"] = escape_csv_value(value)
+            for index, value in enumerate(params):
+                if index == len(columns):
+                    columns.append(next(name for n in itertools.count(1) if (name := f"param_{n}") not in header))
+                    header[columns[-1]] = None
+                row[columns[index]] = escape_csv_value(value)
             rows.append(row)
-        header = dict.fromkeys(["module_name", "module_step"])
-        for row in rows:
-            header.update(dict.fromkeys(key for key in row if key))
         self._write_rows(path, list(header), rows)
 
     def _append_test_case_csv(self, path: str, test_case: str, module_name: str) -> None:

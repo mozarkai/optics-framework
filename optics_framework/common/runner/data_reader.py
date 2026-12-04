@@ -436,6 +436,12 @@ def yaml_steps(written: object) -> list[str]:
 _PARAM = re.compile(r"param(_.*|\d+)|module_step#\d+")
 
 
+def param_columns(columns: Iterable[str]) -> list[str]:
+    """The columns a modules row's params are read from, in column order: the param_* and param<n> columns and the
+    cells past the header that continue module_step."""
+    return [key for key in columns if _PARAM.fullmatch(key)]
+
+
 def modules_from_rows(rows: list[CsvRow], source: str) -> dict:
     """Module name to its (module_step, params) steps, from ``module_name,module_step,param_n`` rows of ``source``.
     Params are the param_* and param<n> columns and the cells past the header that continue module_step or a
@@ -446,7 +452,7 @@ def modules_from_rows(rows: list[CsvRow], source: str) -> dict:
     modules: dict = {}
     for row in rows:
         name, step = row.get("module_name", "").strip(), row.get("module_step", "").strip()
-        cells = [unescape_csv_value(cell.strip()) for key, cell in row.items() if _PARAM.fullmatch(key)]
+        cells = [unescape_csv_value(row[key].strip()) for key in param_columns(row)]
         if not step and any(cells):
             raise OpticsError(Code.E0503, message=(
                 f"{source} row {row.number} has params but no module_step. "
