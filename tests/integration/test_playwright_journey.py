@@ -320,6 +320,29 @@ def site_headers():
     server.server_close()
 
 
+@pytest.fixture
+def download_site():
+    body = b"downloaded report"
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="report.zip"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/report.zip"
+    server.shutdown()
+    server.server_close()
+
+
 def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, site_headers, full_chromium):
     url, received = site_headers
     project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
@@ -983,3 +1006,17 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("launch", ["Launch App", "Launch Other App"])
+def test_launch_accepts_a_direct_download_url(tmp_path, download_site, engine, launch):
+    project = _project(tmp_path, [
+        f"{launch},{download_site}",
+        "Wait For Download,report,10",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
+    assert (
+        tmp_path / "execution_output" / "downloads" / "report.zip"
+    ).read_bytes() == b"downloaded report"

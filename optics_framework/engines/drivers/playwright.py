@@ -575,6 +575,11 @@ class Playwright(DriverInterface):
                 )
                 return
             raise OpticsError(Code.E0102, str(e), cause=e)
+        except PlaywrightError as e:
+            primary_error = str(e).partition("\n")[0].strip()
+            if primary_error == "Page.goto: Download is starting":
+                return
+            raise
 
     def window_titles(self) -> list[str]:
         return [title for _, title in self.run(self._titled_pages())]
