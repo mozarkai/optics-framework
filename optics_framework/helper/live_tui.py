@@ -948,12 +948,25 @@ class LiveTUI:
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
 
     def _cmd_export(self, arg: str) -> None:
-        try:
-            path = self.controller.export(arg)
-        except Exception as exc:  # noqa: BLE001 - a failed export never ends the session
-            self._info(f"Export failed: {exc}")
-            return
-        self._info(f"Exported {len(self.controller.trace.steps)} trajectory step(s) → {path}")
+        self._busy = True
+        app = get_app()
+        pending = ActionResult(raw=f"/export {arg}".strip(), status=ActionStatus.RUNNING)
+        self.entries.append(pending)
+
+        async def task() -> None:
+            loop = asyncio.get_event_loop()
+            try:
+                path = await loop.run_in_executor(None, self.controller.export, arg)
+                pending.status = ActionStatus.INFO
+                pending.message = f"Exported {len(self.controller.trace.steps)} trajectory step(s) → {path}"
+            except Exception as exc:  # noqa: BLE001 - a failed export never ends the session
+                pending.status = ActionStatus.FAIL
+                pending.message = f"Export failed: {exc}"
+            finally:
+                self._finish_command()
+
+        app.create_background_task(task())
+        app.invalidate()
 
     def _pause_for_save(self) -> None:
         if not self._commands:

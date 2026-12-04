@@ -1120,6 +1120,25 @@ def _add_keyword_tools(mcp: "FastMCP") -> set[str]:
     return reflected
 
 
+def _caller_trajectory(sid: str) -> dict[str, Any]:
+    """The caller's session, open or ended, as an ATIF trajectory; a ToolError when it has none to give."""
+    slot, ended = _owned(sid), _ended_for_caller(sid)
+    if slot is not None:
+        document = _trajectory(sid, slot, _slot_secrets(sid, slot))
+    elif ended is None:
+        raise ToolError(str(_unknown_session(sid)))
+    elif ended.trajectory is None:
+        raise ToolError(
+            f"Session '{sid}' has no trajectory here: it ended before this server started, or too many "
+            "sessions have ended since; only its steps were kept."
+        )
+    else:
+        document = ended.trajectory
+    if not document["steps"]:
+        raise ToolError(f"Session '{sid}' has run no steps, and a trajectory needs at least one.")
+    return document
+
+
 def _add_resources(mcp: "FastMCP") -> None:
     """Add the catalog, format and per-session state resources."""
     @mcp.resource("optics://keywords", mime_type="application/json")
@@ -1184,17 +1203,7 @@ def _add_resources(mcp: "FastMCP") -> None:
     def session_trajectory(session_id: str) -> dict[str, Any]:
         """Every step this session ran, passed or failed, as an ATIF agent trajectory with its screens as text
         rows and each AI self-heal embedded; secret values masked. Kept after it ends, until the server stops."""
-        slot, ended = _owned(session_id), _ended_for_caller(session_id)
-        if slot is not None:
-            return _trajectory(session_id, slot, _slot_secrets(session_id, slot))
-        if ended is not None and ended.trajectory is not None:
-            return ended.trajectory
-        if ended is not None:
-            raise ToolError(
-                f"Session '{session_id}' has no trajectory here: it ended before this server started, or too many "
-                "sessions have ended since; only its steps were kept."
-            )
-        raise ToolError(str(_unknown_session(session_id)))
+        return _caller_trajectory(session_id)
 
 
 def build_server(toolset: str | None = None) -> "FastMCP":

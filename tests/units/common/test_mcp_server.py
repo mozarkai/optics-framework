@@ -446,6 +446,11 @@ def test_the_trajectory_holds_every_step_and_its_heals_and_outlives_the_session(
     assert "E0106" in lost["content"]
 
 
+def test_a_session_that_ran_no_steps_has_no_trajectory_to_read(desktop):
+    with pytest.raises(Exception, match="has run no steps"):
+        _trajectory_of(S1)
+
+
 def test_a_session_ended_before_a_restart_names_what_was_kept(desktop, monkeypatch):
     monkeypatch.setattr(mcp_server, "_caller", lambda: "")
     monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")

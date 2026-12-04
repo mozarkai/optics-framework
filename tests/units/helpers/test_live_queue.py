@@ -54,6 +54,10 @@ class Controller:
         self._call("screenshot")
         return "capture.png"
 
+    def export(self, folder):
+        self._call(f"export: {folder}")
+        return "traces/session/trajectory.json"
+
     def supports_device_switching(self):
         return True
 
@@ -409,13 +413,13 @@ def test_full_queue_reports_rejection_without_losing_accepted_commands(monkeypat
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("operation", ["keyword", "ai", "screenshot", "device"])
+@pytest.mark.parametrize("operation", ["keyword", "ai", "screenshot", "export", "device"])
 def test_background_cancellation_clears_queue_without_starting_another_operation(monkeypatch, operation):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
         if operation == "ai":
             press(tui, Keys.ControlN)
-        command = {"screenshot": "/screenshot", "device": "/device second"}.get(operation, "first action")
+        command = {"screenshot": "/screenshot", "export": "/export", "device": "/device second"}.get(operation, "first action")
         submit(tui, command)
         await asyncio.wait_for(ctrl.started.wait(), 5)
         try:

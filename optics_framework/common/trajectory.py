@@ -34,8 +34,10 @@ AGENT_NAME = "optics"
 HEAL_AGENT_NAME = "optics-self-heal"
 FILE_NAME = "trajectory.json"
 MASK = REDACTED
-# Written for each secret first, so no secret can cut into a MASK being written; no text holds it.
+# Private-use characters no text holds: each secret is first written as _HOLD, and a MASK the text already holds
+# as _KEEP, so no secret can cut into a MASK, and one that holds MASK is still found.
 _HOLD = "\ue000"
+_KEEP = "\ue001"
 # Root metadata a reader needs to trust the file: what was left out, and how secrets look.
 CONTENT_NOTE = {
     "screens": "Each observation ends with the screen as text rows; screenshots are never kept.",
@@ -170,7 +172,8 @@ def _masked_text(text: str, secrets: Collection[str]) -> str:
     """``text`` with each secret written as MASK, keeping a MASK it already holds whole, even from a secret like ``act``."""
     if text.startswith(SENSITIVE_PREFIX):
         return f"{SENSITIVE_PREFIX}{MASK}"
-    return MASK.join(mask_secrets(part, secrets, mask=_HOLD).replace(_HOLD, MASK) for part in text.split(MASK))
+    kept = mask_secrets(text.replace(MASK, _KEEP), [secret.replace(MASK, _KEEP) for secret in secrets], mask=_HOLD)
+    return kept.replace(_KEEP, MASK).replace(_HOLD, MASK)
 
 
 _PROTOCOL = frozenset({

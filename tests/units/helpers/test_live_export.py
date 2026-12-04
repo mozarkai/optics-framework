@@ -131,16 +131,17 @@ def test_a_marked_value_a_secret_element_and_a_typed_secret_never_reach_the_expo
     assert "enter_text //input[@type=password] <redacted>" in messages
 
 
-def test_a_secret_a_failed_keyword_typed_is_masked_on_the_screen_it_left(tmp_path, monkeypatch):
-    pin = {"text": "PIN zq9", "act": [], "bounds": [0, 0, 40, 10], "loc": "//span", "extra": {"class": "label"}}
+@pytest.mark.parametrize("secret", ["zq9", "ab<redacted>9"])
+def test_a_secret_a_failed_keyword_typed_is_masked_on_the_screen_it_left(tmp_path, monkeypatch, secret):
+    pin = {"text": f"PIN {secret}", "act": [], "bounds": [0, 0, 40, 10], "loc": "//span", "extra": {"class": "label"}}
     monkeypatch.setattr(live, "read_screen", lambda _keywords, png=None: [pin])
     ctrl = _controller(tmp_path, {"enter_text": _types_unless_password})
-    ctrl.run_keyword("enter_text //input[@type='password'] zq9")
+    ctrl.run_keyword(f"enter_text //input[@type='password'] {secret}")
 
     document = json.dumps(_exported(ctrl))
 
     assert "PIN" in document
-    assert "zq9" not in document
+    assert secret not in document
 
 
 def test_an_export_goes_to_the_folder_a_person_names(tmp_path):
