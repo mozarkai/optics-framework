@@ -98,18 +98,21 @@ class ElectronApp:
                 log = self._log_tail()
                 raise OpticsError(
                     Code.E0102, f"The Electron app exited with code {self._process.returncode}: {log}",
-                    hint=self._no_display_hint(log),
+                    hint=self._no_display_hint(),
                 )
             if endpoint := self._devtools(port_file):
                 return endpoint
             time.sleep(_POLL_S)
         log = self._log_tail()
         raise OpticsError(
-            Code.E0102, f"The Electron app opened no DevTools port in time: {log}", hint=self._no_display_hint(log)
+            Code.E0102, f"The Electron app opened no DevTools port in time: {log}", hint=self._no_display_hint()
         )
 
-    def _no_display_hint(self, log: str) -> str | None:
-        """The fix when the app's log says it found no display, as it does when it cannot open its window."""
+    def _no_display_hint(self) -> str | None:
+        """The fix when the app's log says it found no display, as it does when it cannot open its window.
+
+        The whole log is read, not the tail the message shows: the app can write more after that line."""
+        log = self._log.read_text(encoding="utf-8", errors="replace")
         return no_display_hint(electron=True, app_env=self._app_env, args=self._args) if shows_no_display(log) else None
 
     def _devtools(self, port_file: pathlib.Path) -> str | None:
