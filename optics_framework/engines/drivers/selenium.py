@@ -99,7 +99,7 @@ class SeleniumDriver(DriverInterface):
             options.add_argument("--disable-blink-features=AutomationControlled")
             options.add_experimental_option("excludeSwitches", ["enable-automation"])
         elif browser_name_val == "firefox":
-            options = FirefoxOptions()
+            options = _ConfiguredFirefoxOptions()
         else:
             raise ValueError(f"Unsupported browser: {browser_name_val}")
         return options
@@ -267,8 +267,8 @@ class SeleniumDriver(DriverInterface):
             with driver.file_detector_context(LocalFileDetector):
                 field.send_keys("\n".join(paths))
         except WebDriverException as e:
-            # A Grid takes the files uploaded; a lone driver server has no upload command and reads the paths itself.
-            if "unknown command" not in (e.msg or ""):
+            # Standalone ChromeDriver and GeckoDriver refuse the Grid upload endpoint differently.
+            if "unknown command" not in (e.msg or "") and e.msg != "HTTP method not allowed":
                 raise
             with driver.file_detector_context(UselessFileDetector):
                 field.send_keys("\n".join(paths))
@@ -489,3 +489,17 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to execute script: {e}")
             raise
+
+
+class _ConfiguredFirefoxOptions(FirefoxOptions):
+    def to_capabilities(self) -> dict:
+        # Selenium rebuilds moz:firefoxOptions, discarding capabilities set from project config.
+        configured = self.capabilities.get(self.KEY, {})
+        capabilities = super().to_capabilities()
+        generated = capabilities.get(self.KEY, {})
+        capabilities[self.KEY] = {
+            **generated,
+            **configured,
+            "prefs": {**generated.get("prefs", {}), **configured.get("prefs", {})},
+        }
+        return capabilities
