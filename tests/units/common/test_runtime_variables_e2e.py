@@ -129,6 +129,29 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
     assert device.calls[-1] == ("press_element", "second")
 
 
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_a_dry_run_refuses_a_run_loop_with_no_pairs(run, runner):
+    modules = {"Body": [("Get Text", "${price_label}", "store_as=price")],
+               "Loop": [("Run Loop", "Body")]}
+    if runner == "pytest":
+        with pytest.raises(OpticsError):
+            run(modules, {"TC": ["Loop"]}, dry=True, runner=runner)
+        return
+
+    results = run(modules, {"TC": ["Loop"]}, dry=True)
+
+    assert results["TC"].status == "FAIL"
+    assert "at least one variable-iterable pair" in _reasons(results, "TC")[0]
+
+
+def test_a_dry_run_accepts_a_run_loop_by_count(run):
+    results = run({"Body": [("Get Text", "${price_label}", "store_as=price")],
+                   "Loop": [("Run Loop", "Body", "2")]},
+                  {"TC": ["Loop"]}, dry=True)
+
+    assert results["TC"].status == "PASS"
+
+
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
     results = run({"Hit": [("Press Element", "#hit")],
                    "M": [("Get Text", "${price_label}", "store_as=price"),

@@ -66,6 +66,12 @@ from optics_framework.common.error_detection import (
 )
 
 
+def _check_variable_pairs(name: str, method: Callable, written: List[Any]) -> None:
+    """Refuse a target-only loop in dry_run, as the keyword itself would when it runs."""
+    if getattr(method, "_requires_variable_pairs", False) and len(written) < 2:
+        raise OpticsError(Code.E0403, message=f"{name} needs at least one variable-iterable pair.")
+
+
 class Runner:
     test_case: TestCaseNode
     result_printer: IResultPrinter
@@ -1055,6 +1061,7 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
+        _check_variable_pairs(keyword_node.name, method, written)
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
         """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
@@ -1272,7 +1279,7 @@ class PytestRunner(Runner):
         func_name = "_".join(keyword.split()).lower()
 
         if dry_run:
-            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id)
+            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id, params)
 
         self._queue_event_running(keyword, keyword_id, module_id)
         method = self.keyword_map.get(func_name)
@@ -1292,9 +1299,12 @@ class PytestRunner(Runner):
                     self.event_manager,
                 )
 
-    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id):
-        if not self.keyword_map.get(func_name):
+    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id, params):
+        method = self.keyword_map.get(func_name)
+        if not method:
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
+        written, _ = utils.split_store_as(params)
+        _check_variable_pairs(keyword, method, written)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,

@@ -103,6 +103,12 @@ def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
     return func
 
 
+def requires_variable_pairs(func: Callable[..., Any]) -> Callable[..., Any]:
+    """The keyword needs at least one variable-iterable pair after its target, so a dry run can refuse a target-only call."""
+    func._requires_variable_pairs = True  # pylint: disable=protected-access  # type: ignore[attr-defined]
+    return func
+
+
 def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
     if os.path.exists(path):
@@ -241,6 +247,7 @@ class FlowControl:
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
+    @requires_variable_pairs
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
