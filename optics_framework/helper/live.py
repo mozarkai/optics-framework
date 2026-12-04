@@ -1039,12 +1039,17 @@ class LiveController:
 
     @staticmethod
     def _require_writable(paths: Iterable[str]) -> None:
-        """Refuse before the first write when any file /save writes, or the folder it would be made in, cannot be written."""
+        """Refuse before the first write when any file /save writes, or the folder it would be made in, cannot be written.
+
+        An existing target must be a file, and a missing one is made under its nearest existing
+        ancestor, which must be a folder: anything else would fail only once earlier files are written.
+        """
         for path in paths:
             target = path
             while not os.path.exists(target):
                 target = os.path.dirname(target)
-            if not os.access(target, os.W_OK):
+            usable = os.path.isfile(target) if target == path else os.path.isdir(target)
+            if not usable or not os.access(target, os.W_OK):
                 raise OpticsError(Code.E0501, message=f"/save cannot write {path}, so it saved nothing")
 
     def _append_test_case_csv(self, path: str, header: List[str], test_case: str, module_name: str) -> None:
