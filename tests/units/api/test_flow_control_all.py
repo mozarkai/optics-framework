@@ -307,6 +307,12 @@ class TestRunLoop:
         with pytest.raises(OpticsError):
             flow_control.run_loop(*args)
 
+    def test_no_variable_iterable_pair_is_refused(self, flow_control):
+        with pytest.raises(OpticsError) as excinfo:
+            flow_control.run_loop("mod")
+        assert excinfo.value.code == Code.E0403
+        assert "at least one variable-iterable pair" in excinfo.value.message
+
 
 def test_condition_requires_at_least_one_pair(flow_control):
     with pytest.raises(OpticsError):

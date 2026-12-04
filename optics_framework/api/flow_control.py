@@ -291,6 +291,8 @@ class FlowControl:
         variables = args[0::2]
         iterables = args[1::2]
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] variables={variables}, iterables={iterables}")
+        if not iterables:
+            raise OpticsError(Code.E0403, message="Run Loop needs at least one variable-iterable pair.")
         var_names, parsed_iterables = self._parse_variable_iterable_pairs(variables, iterables)
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
