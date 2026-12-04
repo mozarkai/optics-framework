@@ -229,6 +229,10 @@ class RepeatRecorder:
         self._step = step
         try:
             yield
+        except (KeyboardInterrupt, SystemExit):
+            # Record the child the stop landed in before the parent takes its place; the stopped screen is not read.
+            self._finish(step, 'ERROR', Code.E0706.value, None, read_after=False)
+            raise
         except Exception as failure:
             self._finish(step, 'FAIL', explain(failure).code, None)
             raise

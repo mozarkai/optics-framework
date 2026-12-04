@@ -122,13 +122,15 @@ def _devices(assigned: list[str | None], pass_count: int):
 
 def _step_comparisons(path, rows: list[dict], passed: int, split, previous):
     step = [entry['before'] for entry in rows]
+    # The split and the keyword before it: what they started from or took to run can set the split off.
+    observed = path in (split, previous)
     pending = _pending(step)
     if pending is not None:
-        yield replace(_network(pending, passed, path == split), path=path)
-    state = _state(step, passed, path == split)
+        yield replace(_network(pending, passed, observed), path=path)
+    state = _state(step, passed, observed)
     if state is not None:
         yield replace(state, path=path)
-    timing = _timing(rows, passed, path in (split, previous))
+    timing = _timing(rows, passed, observed)
     if timing is not None:
         yield replace(timing, path=path)
 
