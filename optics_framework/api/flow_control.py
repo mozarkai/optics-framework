@@ -103,6 +103,16 @@ def defines_variable(func: Callable[..., Any]) -> Callable[..., Any]:
     return func
 
 
+def pool_params(*names: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Declare parameter names whose full candidate pool the keyword reads (via ``fallback.alternatives``)."""
+
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._pool_params = names  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+
+    return decorator
+
+
 def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
     if os.path.exists(path):
@@ -205,7 +215,7 @@ class FlowControl:
             execution_logger.info(f"Executing {keyword} with params: {positional} {named or ''}".rstrip())
             return utils.call_and_store(elements, method, positional, named, store_as)[0]
 
-        return fallback.run(step_candidates(method, params, elements), attempt, f"keyword '{keyword}'")
+        return fallback.run(step_candidates(method, params, elements), attempt, f"keyword '{keyword}'", method=method, elements=elements)
 
     def _execute_single_keyword(
         self, module_name: str, keyword: str, params: List[Any]

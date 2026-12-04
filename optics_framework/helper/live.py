@@ -651,8 +651,16 @@ class LiveController:
     ) -> ActionResult:
         """Try the fallback combinations in order; return the first success."""
         self.ensure_elements_loaded()
+        elements = self._session_elements()
         try:
-            value, strategy = fallback.run(param_candidates, partial(self._run_single_combo, method), f"'{func_name}'")
+            value, strategy = fallback.run(
+                param_candidates,
+                partial(self._run_single_combo, method),
+                f"'{func_name}'",
+                method=method,
+                elements=elements,
+                undefined=_undefined_element,
+            )
         # Surfaced to the user, never crashes the controller.
         except Exception as exc:  # noqa: BLE001
             return ActionResult(

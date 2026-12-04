@@ -217,7 +217,7 @@ def run_step(name: str, method: Callable, candidates: list[list[Any]], elements:
         bind_params(name, method, positional, keywords)
         return utils.call_and_store(elements, method, positional, keywords, store_as)[1]
 
-    return fallback.run(candidates, attempt, f"keyword '{name}'")
+    return fallback.run(candidates, attempt, f"keyword '{name}'", method=method, elements=elements)
 
 
 def pop_heal(keyword_map: Dict[str, Callable[..., Any]]) -> dict[str, Any] | None:

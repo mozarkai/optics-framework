@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from optics_framework.api.flow_control import pool_params, raw_params, substitutes_own_vars
 from optics_framework.common import fallback, test_context, utils
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
@@ -12,7 +13,8 @@ from optics_framework.common.execution import ExecutionEngine
 from optics_framework.common.expose_api import _execute_keyword_with_fallback
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.popup_guard import PopupRun
-from optics_framework.optics import Optics
+from optics_framework.common.runner.step_params import step_arguments, step_candidates
+from optics_framework.optics import Optics, fallback_params, fallback_str
 from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, phone_keywords
 from tests.units.popup_helpers import rule
 
@@ -377,6 +379,168 @@ class TestIsElement:
             keywords.flow_control.session.elements.add_element("events", name)
         assert keywords.flow_control.execute_module("check") == [None]
         assert "Submit" not in phone.lookups
+
+    def test_optics_sdk_and_api_expand_var_pools(self, tmp_path):
+        config = Config(execution_output_path=str(tmp_path), save_captures=False)
+        phone = Phone([Node("Login", SUBMIT)])
+        keywords = phone_keywords(phone, tmp_path)
+        elements = ElementData()
+        for value in ("Sign in", "Login"):
+            elements.add_element("login", value)
+
+        optics = Optics()
+        optics.verifier = keywords.verifier
+        optics.session_id = "s1"
+        optics.session_manager.sessions["s1"] = SimpleNamespace(elements=elements)
+
+        assert optics.is_element("${login}", "visible", "0") is None
+        expect_failure(lambda: optics.is_element(timeout="0", element="${login}", element_state="invisible"),
+                       Code.E0401, "Element 'Login' is visible but expected invisible.")
+
+        builder = PhoneBuilder(phone, config)
+        session = SimpleNamespace(
+            session_id="api_s2",
+            optics=builder,
+            driver=builder.get_driver(),
+            modules=ModuleData(),
+            elements=elements,
+            apis=ApiData(),
+            config_handler=ConfigHandler(config),
+            test_cases=None,
+            templates=None,
+            error_definitions=None,
+        )
+
+        async def exercise_api():
+            session.keyword_lock = asyncio.Lock()
+            engine = ExecutionEngine(SimpleNamespace(get_session=lambda _sid: session))
+            try:
+                for params in (
+                    {"timeout": "0", "element": "${login}", "element_state": "invisible"},
+                    ["${login}", "invisible", "0"],
+                    ["timeout=0", "element=${login}", "element_state=invisible"],
+                ):
+                    with pytest.raises(OpticsError) as failure:
+                        await _execute_keyword_with_fallback(engine, "api_s2", "is_element", params, keywords.verifier.is_element)
+                    assert (failure.value.code, failure.value.message) == (
+                        Code.E0401, "Element 'Login' is visible but expected invisible."
+                    )
+            finally:
+                get_event_manager_registry().remove_session("api_s2")
+
+        asyncio.run(exercise_api())
+
+    def test_pool_params_binds_non_element_parameter_everywhere(self):
+        class CustomTargetHelper:
+            def __init__(self, session_id: str, elements: ElementData):
+                self.session_id = session_id
+                self.session_manager = SimpleNamespace(sessions={session_id: SimpleNamespace(elements=elements)})
+
+            @fallback_params
+            @pool_params("targets")
+            def inspect_targets(self, targets: fallback_str) -> tuple[str, ...]:
+                return fallback.alternatives(targets, "targets")
+
+        @pool_params("targets")
+        def collect(targets: str, state: str = "ready") -> tuple[str, tuple[str, ...]]:
+            return state, fallback.alternatives(targets, "targets")
+
+        elements = ElementData()
+        for value in ("alpha", "beta"):
+            elements.add_element("pair", value)
+
+        candidates = step_candidates(collect, ["${pair}", "ok"], elements)
+        direct_state, direct_pool = fallback.run(
+            candidates,
+            lambda combo: collect(*step_arguments(collect, combo, elements)[0], **step_arguments(collect, combo, elements)[1]),
+            "collect",
+            method=collect,
+            elements=elements,
+        )
+        assert direct_state == "ok"
+        assert direct_pool == ("alpha", "beta")
+
+        helper = CustomTargetHelper("sdk_s1", elements)
+        assert helper.inspect_targets(["alpha", "beta"]) == ("alpha", "beta")
+        assert helper.inspect_targets("${pair}") == ("alpha", "beta")
+
+        class DirectEngine:
+            def __init__(self, session_id: str, element_store: ElementData):
+                self.session_manager = SimpleNamespace(
+                    get_session=lambda sid: SimpleNamespace(elements=element_store) if sid == session_id else None
+                )
+
+            async def execute(self, exec_params):
+                return collect(*exec_params.params)
+
+        async def exercise_custom_pool():
+            engine = DirectEngine("api_custom", elements)
+            for params in (
+                {"targets": "${pair}", "state": "live"},
+                ["${pair}", "live"],
+                ["targets=${pair}", "state=live"],
+            ):
+                result = await _execute_keyword_with_fallback(engine, "api_custom", "collect", params, collect)
+                assert result == ("live", ("alpha", "beta"))
+
+        asyncio.run(exercise_custom_pool())
+
+    def test_sdk_preserves_spaces_and_raw_list_params(self):
+        class SdkHelper:
+            def __init__(self, session_id: str, elements: ElementData):
+                self.session_id = session_id
+                self.session_manager = SimpleNamespace(sessions={session_id: SimpleNamespace(elements=elements)})
+
+            @fallback_params
+            def type_text(self, text: fallback_str) -> str:
+                return text
+
+            @fallback_params
+            @pool_params("targets")
+            def inspect_pool(self, targets: fallback_str) -> tuple[str, tuple[str, ...]]:
+                return targets, fallback.alternatives(targets, "targets")
+
+            @fallback_params
+            @substitutes_own_vars
+            @raw_params(0)
+            def read_var(self, element: fallback_str, source: fallback_str) -> tuple[str, str]:
+                return element, source
+
+        elements = ElementData()
+        elements.add_element("src", "items.csv")
+        helper = SdkHelper("sdk_spaces", elements)
+        assert helper.type_text(" world") == " world"
+        assert helper.type_text("  Ava  ") == "  Ava  "
+        assert helper.inspect_pool([" alpha ", "beta"]) == (" alpha ", (" alpha ", "beta"))
+        assert helper.read_var("${out}", "${src}") == ("${out}", "items.csv")
+
+        runner_args, _ = step_arguments(helper.type_text, ["  Ava  "], elements)
+        assert runner_args == ["Ava"]
+
+        @substitutes_own_vars
+        @raw_params(0)
+        def read_api(element: str, source: str) -> tuple[str, str]:
+            return element, source
+
+        class RawEngine:
+            def __init__(self, element_store: ElementData):
+                self.session_manager = SimpleNamespace(
+                    get_session=lambda _sid: SimpleNamespace(elements=element_store)
+                )
+
+            async def execute(self, exec_params):
+                return read_api(*exec_params.params)
+
+        api_result = asyncio.run(
+            _execute_keyword_with_fallback(
+                RawEngine(elements),
+                "api_raw",
+                "read_api",
+                {"element": "${out}", "source": "${src}"},
+                read_api,
+            )
+        )
+        assert api_result == ("${out}", "items.csv")
 
 
 class TestValidateScreen:

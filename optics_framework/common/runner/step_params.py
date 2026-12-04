@@ -1,7 +1,7 @@
 """How a step's written params become a keyword's arguments: ``${name}`` values, ``key=value`` params and ``store_as``."""
 import inspect
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from optics_framework.common import test_context, utils
@@ -48,12 +48,32 @@ def is_keyword_param(param: str) -> bool:
     return bool(re.search(r'(?<![=!<>])=(?!=)', param))
 
 
+def _trim_value(value: str, strip_spaces: bool) -> str:
+    return value.strip(" ") if strip_spaces else value
+
+
+def _keyword_entry(
+    param: str,
+    index: int,
+    valid: Optional[set[str]],
+    locator_first: bool,
+) -> Optional[Tuple[str, str]]:
+    if not is_keyword_param(param):
+        return None
+    key, value = param.split("=", 1)
+    key = key.strip()
+    element_slot = index == 0 and locator_first and key in _LOCATOR_PREFIXES
+    if (valid is None or key in valid) and not element_slot:
+        return key, value
+    return None
+
+
 def _split_params_with_slots(
-    method: Callable, param_strings: List[str]
+    method: Callable, param_strings: List[str], strip_spaces: bool = True
 ) -> Tuple[List[str], Dict[str, str], List[int], Dict[str, int]]:
     signature = readable_signature(method)
     names = list(signature.parameters) if signature else []
-    valid: Optional[set] = set(names) if signature else None
+    valid: Optional[set[str]] = set(names) if signature else None
     positional: List[str] = []
     pos_slots: List[int] = []
     keywords: Dict[str, str] = {}
@@ -61,17 +81,15 @@ def _split_params_with_slots(
     named = {p.split("=", 1)[0].strip() for p in param_strings if is_keyword_param(p)}
     locator_first = names[:1] == ["element"] and "element" not in named
     for i, param in enumerate(param_strings):
-        if is_keyword_param(param):
-            key, value = param.split("=", 1)
-            key = key.strip()
-            element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
-            if (valid is None or key in valid) and not element_slot:
-                keywords[key] = value.strip(" ")
-                named_slots[key] = i
-                continue
-        # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
-        positional.append(param.strip(" "))
-        pos_slots.append(i)
+        entry = _keyword_entry(param, i, valid, locator_first)
+        if entry is not None:
+            key, value = entry
+            keywords[key] = _trim_value(value, strip_spaces)
+            named_slots[key] = i
+        else:
+            # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
+            positional.append(_trim_value(param, strip_spaces))
+            pos_slots.append(i)
     return positional, keywords, pos_slots, named_slots
 
 
@@ -123,14 +141,35 @@ def _named_param_var(param: Any, valid_named: Optional[Iterable[str]] = None) ->
     return (key, name) if name is not None else None
 
 
+def _expand_scalar_candidate(
+    param: Any,
+    elements: ElementData,
+    valid_named: set[str],
+    undefined: Callable[[str], OpticsError],
+) -> List[Any]:
+    name = utils.whole_var_name(param)
+    prefix = None
+    if name is None:
+        named_var = _named_param_var(param, valid_named)
+        if named_var is not None:
+            prefix, name = named_var
+    if name is None:
+        return [param]
+    values = elements.get_element(name)
+    if not values:
+        raise undefined(str(name))
+    return [f"{prefix}={v}" for v in values] if prefix else list(values)
+
+
 def name_locators(
-    params: Iterable[str],
+    params: Iterable[Any],
     locators: Callable[[str], list[str] | None],
     valid_named: Optional[Iterable[str]] = None,
 ) -> None:
     """Record, for the keyword about to run, the element name each locator of its ``${name}`` params comes from; the first name wins."""
     names: dict[str, str] = {}
-    for param in params:
+    items = [item for p in params for item in (p if isinstance(p, list) else [p])]
+    for param in items:
         named_var = _named_param_var(param, valid_named) if valid_named is not None else None
         name = utils.whole_var_name(param) or (named_var[1] if named_var else None)
         if not name:
@@ -141,34 +180,32 @@ def name_locators(
 
 
 def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
-    """Each param's values for the fallback ladder: every value of a whole ``${name}`` or expandable ``key=${name}`` param, else the param itself."""
+    """Each param's values for the fallback ladder: every value of a whole ``${name}``, expandable ``key=${name}``, or list param, else the param itself."""
     raw = utils.raw_param_indices(method)
     valid_named = _expandable_named_params(method)
     candidates = []
     for i, param in enumerate(params):
         if i in raw:
-            candidates.append([param])
+            candidates.append(list(param) if isinstance(param, list) else [param])
             continue
-        name = utils.whole_var_name(param)
-        prefix = None
-        if name is None:
-            named_var = _named_param_var(param, valid_named)
-            if named_var is not None:
-                prefix, name = named_var
-        if name is None:
-            candidates.append([param])
+        if isinstance(param, list):
+            expanded: List[Any] = []
+            for item in param:
+                expanded.extend(_expand_scalar_candidate(item, elements, valid_named, undefined))
+            candidates.append(expanded)
             continue
-        values = elements.get_element(name)
-        if not values:
-            raise undefined(str(name))
-        candidates.append([f"{prefix}={v}" for v in values] if prefix else list(values))
+        candidates.append(_expand_scalar_candidate(param, elements, valid_named, undefined))
     name_locators(params, elements.get_element, valid_named)
     return candidates
 
 
 def _bind_combo(
-    method: Callable, combo_list: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError]
-) -> Tuple[List[Any], Dict[str, Any], Optional[int]]:
+    method: Callable,
+    combo_list: List[Any],
+    elements: ElementData,
+    undefined: Callable[[str], OpticsError],
+    strip_spaces: bool = True,
+) -> Tuple[List[Any], Dict[str, Any], Dict[str, int]]:
     def resolve(param: Any) -> Any:
         name = utils.whole_var_name(param)
         if name is None:
@@ -179,41 +216,63 @@ def _bind_combo(
         return value
 
     params = utils.substitute_inline(method, combo_list, elements)
-    positional, named, pos_slots, named_slots = _split_params_with_slots(method, params)
+    positional, named, pos_slots, named_slots = _split_params_with_slots(method, params, strip_spaces=strip_spaces)
     raw = utils.raw_param_indices(method)
     signature = readable_signature(method)
     sig_params = list(signature.parameters.values()) if signature else []
     raw_names = {p.name for i, p in enumerate(sig_params) if i in raw}
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
     kwargs = {key: value if key in raw_names else resolve(value) for key, value in named.items()}
-    if "element" in named_slots:
-        element_slot: Optional[int] = named_slots["element"]
-    elif pos_slots and sig_params and sig_params[0].name == "element":
-        element_slot = pos_slots[0]
-    else:
-        element_slot = None
-    return args, kwargs, element_slot
+    param_slots = dict(named_slots)
+    for pos_index, combo_slot in enumerate(pos_slots):
+        if pos_index < len(sig_params):
+            param_slots.setdefault(sig_params[pos_index].name, combo_slot)
+    return args, kwargs, param_slots
 
 
-def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> Tuple[List[Any], Dict[str, Any]]:
-    """One combination's positional and named args, split by the keyword's signature, with ``${name}`` resolved."""
+def resolve_pool(
+    method: Callable[..., Any],
+    candidates: Sequence[Sequence[Any]],
+    combo: Sequence[Any],
+    param_name: str,
+    elements: Optional[ElementData] = None,
+    undefined: Callable[[str], OpticsError] = undefined_element,
+    strip_spaces: bool = True,
+) -> Optional[List[Any]]:
+    """All resolved candidate values for ``param_name`` in this step, or ``None`` when unbound or singleton."""
+    store = elements if elements is not None else ElementData()
     combo_list = list(combo)
-    args, kwargs, element_slot = _bind_combo(method, combo_list, elements, undefined)
-    candidates = test_context.fallback_candidates.get()
-    if candidates is not None and element_slot is not None and element_slot < len(candidates):
-        pool = candidates[element_slot]
-        if len(pool) > 1:
-            def resolve_alternatives() -> List[Any]:
-                resolved = []
-                for alt in pool:
-                    alt_combo = [*combo_list[:element_slot], alt, *combo_list[element_slot + 1:]]
-                    alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, elements, undefined)
-                    resolved.append(alt_kwargs["element"] if "element" in alt_kwargs else alt_args[0])
-                return resolved
+    _, _, param_slots = _bind_combo(method, combo_list, store, undefined, strip_spaces=strip_spaces)
+    slot = param_slots.get(param_name)
+    if slot is None or slot >= len(candidates):
+        return None
+    pool = candidates[slot]
+    if len(pool) <= 1:
+        return None
+    signature = readable_signature(method)
+    sig_names = [p.name for p in signature.parameters.values()] if signature else []
+    pos_index = sig_names.index(param_name) if param_name in sig_names else None
+    resolved = []
+    for alt in pool:
+        alt_combo = [*combo_list[:slot], alt, *combo_list[slot + 1:]]
+        alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, store, undefined, strip_spaces=strip_spaces)
+        if param_name in alt_kwargs:
+            resolved.append(alt_kwargs[param_name])
+        elif pos_index is not None and pos_index < len(alt_args):
+            resolved.append(alt_args[pos_index])
+    return resolved or None
 
-            bound = dict(test_context.fallback_alternatives.get() or ())
-            bound["element"] = resolve_alternatives
-            test_context.fallback_alternatives.set(bound)
+
+def step_arguments(
+    method: Callable,
+    combo: Iterable[Any],
+    elements: ElementData,
+    undefined: Callable[[str], OpticsError] = undefined_element,
+    *,
+    strip_spaces: bool = True,
+) -> Tuple[List[Any], Dict[str, Any]]:
+    """One combination's positional and named args, split by the keyword's signature, with ``${name}`` resolved."""
+    args, kwargs, _ = _bind_combo(method, list(combo), elements, undefined, strip_spaces=strip_spaces)
     return args, kwargs
 
 

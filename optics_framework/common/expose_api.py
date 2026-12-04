@@ -14,7 +14,7 @@ import hashlib
 import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
+from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
@@ -35,6 +35,7 @@ from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
+from optics_framework.common.runner.step_params import step_arguments, step_candidates
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, redact_url
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
@@ -807,14 +808,111 @@ def _normalize_param_value(name: str, val: str | List[str], is_list_param: bool 
     raise TypeError(f"Parameter '{name}' must be str or List[str], got {type(val)}")
 
 
-class _NamedParamsContext(NamedTuple):
-    """Holds normalized named-param state for fallback execution."""
+def _session_elements(engine: ExecutionEngine, session_id: str) -> ElementData:
+    get_session = getattr(getattr(engine, "session_manager", None), "get_session", None)
+    session = get_session(session_id) if callable(get_session) else None
+    elements = getattr(session, "elements", None)
+    return elements if isinstance(elements, ElementData) else ElementData()
 
-    normalized_param_lists: List[List[str]]
-    provided_param_names: List[str]
-    all_param_names: List[str]
-    param_defaults: Dict[str, Any]
-    param_is_list: Dict[str, bool]
+
+def _prepare_named_params(
+    method: Callable[..., Any], params: Dict[str, str | List[str]]
+) -> tuple[List[Any], List[str], Dict[str, Any], Dict[str, bool]]:
+    """Validate named params against ``method``'s signature and return ``step_candidates`` inputs + default metadata."""
+    sig = inspect.signature(method)
+    all_param_names = [
+        p.name
+        for p in sig.parameters.values()
+        if p.name != "self" and p.kind != inspect.Parameter.KEYWORD_ONLY
+    ]
+    raw_params: List[Any] = []
+    param_defaults: Dict[str, Any] = {}
+    param_is_list: Dict[str, bool] = {}
+    for param_name in all_param_names:
+        param = sig.parameters[param_name]
+        is_list_param = _is_list_type(param.annotation)
+        param_is_list[param_name] = is_list_param
+        if param_name in params:
+            values = _normalize_param_value(param_name, params[param_name], is_list_param)
+            raw_params.append([f"{param_name}={item}" for item in values])
+        elif param.default != inspect.Parameter.empty:
+            param_defaults[param_name] = param.default
+        else:
+            raise ValueError(f"Required parameter '{param_name}' not provided in named params")
+    return raw_params, all_param_names, param_defaults, param_is_list
+
+
+def _default_arg_str(default_val: Any, is_list: bool) -> str | None:
+    if default_val is None:
+        return None
+    if is_list and isinstance(default_val, list):
+        return json.dumps(default_val)
+    return default_val if isinstance(default_val, str) else str(default_val)
+
+
+def _execution_args(
+    positional: List[Any],
+    named: Dict[str, Any],
+    all_param_names: List[str],
+    param_defaults: Dict[str, Any],
+    param_is_list: Dict[str, bool],
+) -> List[str | None]:
+    """Arrange bound args into positional list form expected by ``KeywordExecutor``."""
+    if not named:
+        return [str(arg) for arg in positional]
+    bound = {**dict(zip(all_param_names, positional)), **named}
+    last_provided = max((i for i, name in enumerate(all_param_names) if name in bound), default=-1)
+    out: List[str | None] = []
+    for param_name in all_param_names[: last_provided + 1]:
+        if param_name in bound:
+            out.append(bound[param_name])
+        elif param_name in param_defaults:
+            out.append(_default_arg_str(param_defaults[param_name], param_is_list.get(param_name, False)))
+    return out
+
+
+async def _execute_keyword_with_fallback(
+    engine: ExecutionEngine,
+    session_id: str,
+    keyword: str,
+    params: List[str | List[str]] | Dict[str, str | List[str]],
+    method: Callable[..., Any],
+) -> Any:
+    """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
+    elements = _session_elements(engine, session_id)
+    sig = inspect.signature(method)
+    all_param_names = [
+        p.name
+        for p in sig.parameters.values()
+        if p.name != "self" and p.kind != inspect.Parameter.KEYWORD_ONLY
+    ]
+    param_defaults = {
+        p.name: p.default
+        for p in sig.parameters.values()
+        if p.name != "self" and p.default != inspect.Parameter.empty
+    }
+    param_is_list = {
+        p.name: _is_list_type(p.annotation)
+        for p in sig.parameters.values()
+        if p.name != "self"
+    }
+    if isinstance(params, dict):
+        raw_params, all_param_names, param_defaults, param_is_list = _prepare_named_params(method, params)
+    else:
+        fallback.check_arity(method, len(params), keyword)
+        raw_params = [
+            _normalize_param_value(f"param_{i}", p) if isinstance(p, list) else p
+            for i, p in enumerate(params)
+        ]
+
+    candidates = step_candidates(method, raw_params, elements)
+
+    async def attempt(combo: tuple) -> Any:
+        positional, named = step_arguments(method, combo, elements)
+        args = _execution_args(positional, named, all_param_names, param_defaults, param_is_list)
+        return await engine.execute(_keyword_execution_params(session_id, keyword, args))
+
+    return await fallback.run_async(candidates, attempt, f"keyword '{keyword}'", method=method, elements=elements)
 
 
 def _keyword_execution_params(session_id: str, keyword: str, param_list: List[str | None]) -> ExecutionParams:
@@ -865,112 +963,6 @@ def _safe_template_filename(name: str) -> str:
     return f"{stem}-{digest}"
 
 
-def _build_named_param_context(
-    method: Callable[..., Any], params: Dict[str, str | List[str]]
-) -> _NamedParamsContext:
-    """Normalize named params and build context for fallback combos."""
-    sig = inspect.signature(method)
-    all_param_names = [
-        p.name
-        for p in sig.parameters.values()
-        if p.name != "self" and p.kind != inspect.Parameter.KEYWORD_ONLY
-    ]
-    normalized_param_lists: List[List[str]] = []
-    provided_param_names: List[str] = []
-    param_defaults: Dict[str, Any] = {}
-    param_is_list: Dict[str, bool] = {}
-    for param_name in all_param_names:
-        param = sig.parameters[param_name]
-        is_list_param = _is_list_type(param.annotation)
-        param_is_list[param_name] = is_list_param
-        if param_name in params:
-            normalized_param_lists.append(
-                _normalize_param_value(param_name, params[param_name], is_list_param)
-            )
-            provided_param_names.append(param_name)
-        elif param.default != inspect.Parameter.empty:
-            param_defaults[param_name] = param.default
-        else:
-            raise ValueError(f"Required parameter '{param_name}' not provided in named params")
-    return _NamedParamsContext(
-        normalized_param_lists=normalized_param_lists,
-        provided_param_names=provided_param_names,
-        all_param_names=all_param_names,
-        param_defaults=param_defaults,
-        param_is_list=param_is_list,
-    )
-
-
-def _build_positional_normalized(
-    params: List[str | List[str]]
-) -> List[List[str]]:
-    """Normalize positional params to list-of-lists for fallback combos."""
-    return [_normalize_param_value(f"param_{i}", p) for i, p in enumerate(params)]
-
-
-def _combo_to_positional_named(
-    combo: tuple,
-    ctx: _NamedParamsContext,
-) -> List[str | None]:
-    """Map one named-param combo to positional args in method order."""
-    combo_dict = dict(zip(ctx.provided_param_names, combo))
-    out: List[str | None] = []
-    for param_name in ctx.all_param_names:
-        if param_name in combo_dict:
-            out.append(combo_dict[param_name])
-        elif param_name in ctx.param_defaults:
-            default_val = ctx.param_defaults[param_name]
-            if default_val is None:
-                out.append(None)
-            elif ctx.param_is_list.get(param_name, False) and isinstance(default_val, list):
-                out.append(json.dumps(default_val))
-            else:
-                out.append(default_val if isinstance(default_val, str) else str(default_val))
-    return out
-
-
-async def _try_combos_named(
-    engine: ExecutionEngine,
-    session_id: str,
-    keyword: str,
-    ctx: _NamedParamsContext,
-) -> Any:
-    """Try the named-param combos in order; return the first success."""
-    element_pool = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists)).get("element", ())
-
-    async def attempt(combo: tuple) -> Any:
-        if len(element_pool) > 1:
-            fallback.bind_alternatives("element", element_pool)
-        args = _combo_to_positional_named(combo, ctx)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, args))
-
-    return await fallback.run_async(ctx.normalized_param_lists, attempt, f"keyword '{keyword}'")
-
-
-async def _try_combos_positional(
-    engine: ExecutionEngine,
-    session_id: str,
-    keyword: str,
-    normalized_param_lists: List[List[str]],
-    method: Callable[..., Any] | None = None,
-) -> Any:
-    """Try the positional combos in order; return the first success."""
-    first_param = (
-        next((p.name for p in inspect.signature(method).parameters.values() if p.name != "self"), None)
-        if method
-        else None
-    )
-    first_pool = next(iter(normalized_param_lists), ())
-    element_pool = first_pool if first_param == "element" and len(first_pool) > 1 else ()
-
-    async def attempt(combo: tuple) -> Any:
-        if element_pool:
-            fallback.bind_alternatives("element", element_pool)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
-
-    return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
-
-
 def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
     """Refuse ``Read Data`` ``ENV:NAME``: the server has no caller authentication, so
     honouring it would return any server environment variable to whoever asks."""
@@ -983,23 +975,6 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
     candidates = file_path if isinstance(file_path, list) else [file_path]
     if any(reads_environment(item) for item in candidates):
         raise OpticsError(Code.E0501, "Read Data ENV: is only available to project runs, not API callers")
-
-
-async def _execute_keyword_with_fallback(
-    engine: ExecutionEngine,
-    session_id: str,
-    keyword: str,
-    params: List[str | List[str]] | Dict[str, str | List[str]],
-    method: Callable[..., Any],
-) -> Any:
-    """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
-    if isinstance(params, dict):
-        ctx = _build_named_param_context(method, params)
-        if ctx.normalized_param_lists:
-            return await _try_combos_named(engine, session_id, keyword, ctx)
-        params = []
-    fallback.check_arity(method, len(params), keyword)
-    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), method)
 
 
 async def _setup_request_template_overrides(

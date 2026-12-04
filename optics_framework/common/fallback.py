@@ -9,8 +9,9 @@ from itertools import islice, product
 from typing import Any
 
 from optics_framework.common import test_context
-from optics_framework.common.error import Code, ElementNotFound, OpticsError, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, OpticsError, is_element_not_found, undefined_element
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.runner import step_params
 
 MAX_ATTEMPTS = 20
 KEPT_FAILURES = 5
@@ -42,10 +43,10 @@ def alternatives(value: Any, param_name: str = "element") -> tuple[Any, ...]:
         return (value,)
     entry = bound[param_name]
     if callable(entry):
-        resolved = tuple(entry())
+        resolved = tuple(entry() or ())
         test_context.fallback_alternatives.set({**bound, param_name: resolved})
-        return resolved
-    return entry
+        entry = resolved
+    return entry if entry else (value,)
 
 
 def stop_advancing() -> None:
@@ -137,13 +138,42 @@ class _Ladder:
         return FallbackExhausted(self.subject, list(self._failures), self.tried, self.total, varying)
 
 
+def _bind_declared_pools(
+    ladder: _Ladder,
+    combo: Combo,
+    method: Callable[..., Any] | None,
+    elements: Any,
+    undefined: Callable[[str], OpticsError],
+    strip_spaces: bool = True,
+) -> None:
+    names: tuple[str, ...] = getattr(method, "_pool_params", ())
+    if not names:
+        return
+    for name in names:
+        bind_alternatives(
+            name,
+            lambda param_name=name: step_params.resolve_pool(
+                method, ladder.candidates, combo, param_name, elements, undefined, strip_spaces=strip_spaces
+            )
+            or (),
+        )
+
+
 @contextmanager
-def _step_context(ladder: _Ladder) -> Iterator[None]:
+def _step_context(
+    ladder: _Ladder,
+    combo: Combo = (),
+    method: Callable[..., Any] | None = None,
+    elements: Any = None,
+    undefined: Callable[[str], OpticsError] = undefined_element,
+    strip_spaces: bool = True,
+) -> Iterator[None]:
     more_token = _more_to_try.set(ladder.tried < ladder.limit)
     ladder_token = _active_ladder.set(ladder)
     candidates_token = test_context.fallback_candidates.set(tuple(ladder.candidates))
     bound_token = test_context.fallback_alternatives.set(None)
     try:
+        _bind_declared_pools(ladder, combo, method, elements, undefined, strip_spaces=strip_spaces)
         yield
     finally:
         test_context.fallback_alternatives.reset(bound_token)
@@ -152,11 +182,20 @@ def _step_context(ladder: _Ladder) -> Iterator[None]:
         _more_to_try.reset(more_token)
 
 
-def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subject: str) -> R:
+def run[R](
+    candidates: Sequence[Sequence[Any]],
+    call: Callable[[Combo], R],
+    subject: str,
+    *,
+    method: Callable[..., Any] | None = None,
+    elements: Any = None,
+    undefined: Callable[[str], OpticsError] = undefined_element,
+    strip_spaces: bool = True,
+) -> R:
     """``call`` on each combination until one succeeds; a non-element error is raised as is."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
-        with _step_context(ladder):
+        with _step_context(ladder, combo, method, elements, undefined, strip_spaces=strip_spaces):
             try:
                 return call(combo)
             except Exception as exc:
@@ -164,11 +203,20 @@ def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subj
     raise ladder.exhausted()
 
 
-async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], Awaitable[R]], subject: str) -> R:
+async def run_async[R](
+    candidates: Sequence[Sequence[Any]],
+    call: Callable[[Combo], Awaitable[R]],
+    subject: str,
+    *,
+    method: Callable[..., Any] | None = None,
+    elements: Any = None,
+    undefined: Callable[[str], OpticsError] = undefined_element,
+    strip_spaces: bool = True,
+) -> R:
     """``run`` for a coroutine ``call``."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
-        with _step_context(ladder):
+        with _step_context(ladder, combo, method, elements, undefined, strip_spaces=strip_spaces):
             try:
                 return await call(combo)
             except Exception as exc:

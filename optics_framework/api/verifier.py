@@ -5,6 +5,7 @@ from typing import Callable, Optional, Any, List, Tuple
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
 from optics_framework.common import fallback, utils
+from optics_framework.api.flow_control import pool_params
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -77,6 +78,7 @@ class Verifier:
         self._popup_step("validate_element", element, lambda: self._assert_common(
             element, seconds, rule, event_name, True, method_name="assert_presence"))
 
+    @pool_params("element")
     def is_element(
         self,
         element: str,

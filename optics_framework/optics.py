@@ -29,8 +29,10 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import SessionManager
+from optics_framework.api.flow_control import pool_params, raw_params, substitutes_own_vars
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common import utils
+from optics_framework.common.runner.step_params import step_arguments, step_candidates
 from optics_framework.common.models import (
     TemplateData,
     TestCaseNode,
@@ -107,26 +109,30 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         bound.apply_defaults()
 
         fallback_keys = _extract_fallback_keys(func)
-        fallback_lists: Dict[str, List[str]] = {
-            k: _normalize_fallback_values(k, bound.arguments[k])
-            for k in fallback_keys
-            if bound.arguments.get(k) is not None
-        }
         non_fallback: Dict[str, Any] = {
             k: bound.arguments[k]
             for k in sig.parameters
             if k not in fallback_keys and k != "self"
         }
-        keys = list(fallback_lists.keys())
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
-        element_pool = fallback_lists.get("element")
+        raw_params_list = [
+            [f"{k}={item}" for item in _normalize_fallback_values(k, bound.arguments[k])]
+            for k in fallback_keys
+            if bound.arguments.get(k) is not None
+        ]
+        sessions = getattr(getattr(self, "session_manager", None), "sessions", None)
+        session = sessions.get(self.session_id) if isinstance(sessions, dict) and getattr(self, "session_id", None) else None
+        elements = session.elements if session and isinstance(session.elements, ElementData) else ElementData()
+        bound_method = func.__get__(self)
+        candidates = step_candidates(bound_method, raw_params_list, elements)
 
-        def attempt(combo: tuple[str, ...]) -> Any:
-            if element_pool and len(element_pool) > 1:
-                fallback.bind_alternatives("element", element_pool)
-            return func(self, **{**call_args, **dict(zip(keys, combo)), **non_fallback})
+        def attempt(combo: tuple[Any, ...]) -> Any:
+            _, named = step_arguments(bound_method, combo, elements, strip_spaces=False)
+            return func(self, **{**call_args, **named, **non_fallback})
 
-        return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
+        return fallback.run(
+            candidates, attempt, func.__name__, method=bound_method, elements=elements, strip_spaces=False
+        )
 
     return wrapper
 
@@ -1206,6 +1212,7 @@ class Optics:
 
     @keyword("Is Element")
     @fallback_params
+    @pool_params("element")
     def is_element(
         self,
         element: fallback_str,
@@ -1295,6 +1302,8 @@ class Optics:
 
     @keyword("Read Data")
     @fallback_params
+    @substitutes_own_vars
+    @raw_params(0)
     def read_data(
         self, element: fallback_str, source: fallback_str, query: fallback_str = ""
     ) -> Any:
