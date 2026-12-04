@@ -576,7 +576,8 @@ class Playwright(DriverInterface):
                 return
             raise OpticsError(Code.E0102, str(e), cause=e)
         except PlaywrightError as e:
-            if "Download is starting" in str(e):
+            primary_error = str(e).partition("\n")[0].strip()
+            if primary_error == "Page.goto: Download is starting":
                 return
             raise
 
