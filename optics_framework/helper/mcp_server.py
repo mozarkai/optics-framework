@@ -71,6 +71,7 @@ from optics_framework.common.screen_snapshot import (
     render_rows,
 )
 from optics_framework.common.models import ElementData
+from optics_framework.common.session_logs import format_log_rows
 from optics_framework.common.session_manager import Session
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.elementsources import camera_screenshot
@@ -771,35 +772,11 @@ def _step_notes(step: Step, keyword: str) -> list[str]:
 
 def _result_lines(result: Any, keyword: str) -> list[str]:
     """A keyword's return value; Get Logs' a row per line."""
-    if keyword == "get_logs" and isinstance(result, list):
-        return _log_rows(result)
+    if (rows := format_log_rows(keyword, result, _LOG_CHARS)) is not None:
+        return [f"result: {rows[0]}", *rows[1:]]
     # A line break stays visible as \n: an agent that typed two lines must see two lines.
     text = "\\n".join(" ".join(line.split()) for line in str(result).splitlines() if line.strip())
     return [f"result: {text[:_RESULT_CHARS]}{'…' if len(text) > _RESULT_CHARS else ''}"]
-
-
-def _log_rows(records: list[Any]) -> list[str]:
-    """Get Logs' records a row each, the newest whole rows that fit in ``_LOG_CHARS``.
-
-    They come oldest first and the newest matter most, such as a crash that just happened; a row is the message
-    after its level and source, not the record's dict, which takes twice the room. Their order gives the time.
-    """
-    rows = [
-        f"  {r.get('level')} {r.get('source')}: {' '.join(str(r.get('message', '')).split())}"
-        for r in records if isinstance(r, dict)
-    ]
-    shown: list[str] = []
-    used = 0
-    for row in reversed(rows):
-        row = row[:_RESULT_CHARS]
-        if shown and used + len(row) > _LOG_CHARS:
-            break
-        shown.append(row)
-        used += len(row) + 1
-    head = f"result: {len(rows)} log lines, oldest first"
-    if len(shown) < len(rows):
-        head += f"; the newest {len(shown)} shown. Narrow with level, contains or since_last_call to see the rest"
-    return [head, *reversed(shown)]
 
 
 def _step_reply(step: Step, screen: str) -> Any:
