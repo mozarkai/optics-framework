@@ -343,21 +343,27 @@ class _Pool:
 
         When they split the suite and the queue is empty, a device waits while another still runs a case: a device
         lost on it hands it back. In a repeat, a device that is ahead on every queued case waits for the others."""
-        for device in list(self.waiting):
-            queue = self.queue if self.split else self.own[device.name]
-            if device.lost or self.stopping:
-                answer: tuple = (Answer.LOST,)
-            elif queue:
-                device.assigned = self._take(queue, device)
-                if device.assigned is None:
-                    continue
-                answer = (Answer.RUN, device.assigned)
-            elif self.split and any(other.assigned for other in self.devices.values()):
-                continue
+        still: deque[_Device] = deque()
+        while self.waiting:
+            device = self.waiting.popleft()
+            answer = self._answer(device)
+            if answer is None:
+                still.append(device)
             else:
-                answer = (Answer.DONE,)
-            self.waiting.remove(device)
-            _tell(device.link, answer)
+                _tell(device.link, answer)
+        self.waiting = still
+
+    def _answer(self, device: _Device) -> Optional[tuple]:
+        """What to tell a waiting device now, or None while it must keep waiting."""
+        queue = self.queue if self.split else self.own[device.name]
+        if device.lost or self.stopping:
+            return (Answer.LOST,)
+        if queue:
+            device.assigned = self._take(queue, device)
+            return None if device.assigned is None else (Answer.RUN, device.assigned)
+        if self.split and any(other.assigned for other in self.devices.values()):
+            return None
+        return (Answer.DONE,)
 
     def _take(self, queue: deque[str], device: _Device) -> Optional[str]:
         """The first queued case ``device`` is not ahead on; every case outside a repeat qualifies."""
