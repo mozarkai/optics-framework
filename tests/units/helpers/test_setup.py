@@ -29,6 +29,8 @@ class TestInstallExtras:
          ["Installed Playwright (playwright).", "Downloaded Playwright's Chromium browser."]),
         (["apple-vision", "easyocr"],
          ["Installed EasyOCR (easyocr).", "Skipped Apple Vision: not available on linux."]),
+        (["windows-ocr", "easyocr"],
+         ["Installed EasyOCR (easyocr).", "Skipped Windows OCR: not available on linux."]),
     ])
     def test_a_successful_install_names_what_it_installed(self, tools, monkeypatch, tokens, lines):
         tools()
