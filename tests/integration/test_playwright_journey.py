@@ -1,6 +1,9 @@
 """Web journeys against a local fixture site in headless Playwright browsers."""
 
 import asyncio
+import contextlib
+import functools
+import http.server
 import json
 import os
 import pathlib
@@ -8,7 +11,10 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
+import time
 from html import escape
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
 
 import pytest
@@ -75,6 +81,21 @@ def _require_chromium():
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
 
 
+@pytest.fixture(scope="module")
+def full_chromium():
+    """Skip where only the headless shell is installed: it names itself HeadlessChrome in its client hints."""
+    async def launch():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, channel="chromium")
+            await browser.close()
+    try:
+        asyncio.run(launch())
+    except Exception as e:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"the full Chromium build is not installed for Playwright: {e}")
+
+
 def _project(tmp_path, steps, config=CONFIG):
     modules = [
         "module_name,module_step,param_1,param_2",
@@ -131,6 +152,49 @@ def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     assert run_project(project, use_printer=False) is True
 
 
+def _strict_config(engine, strict):
+    return _browser_config(engine) + f"strict_element_match: {str(strict).lower()}\n"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine):
+    exact = _project(tmp_path / "exact", ["Assert Presence,text=Sign in,2"], config=_strict_config(engine, True))
+    near = _project(tmp_path / "near", ["Assert Presence,text=Sign,2"], config=_strict_config(engine, True))
+    loose = _project(tmp_path / "loose", ["Assert Presence,text=Sign,2"], config=_strict_config(engine, False))
+
+    assert run_project(exact, use_printer=False) is True
+    assert run_project(near, use_printer=False) is False
+    assert run_project(loose, use_printer=False) is True
+
+
+def test_closing_and_reopening_browser_flushes_events_only_on_quit(tmp_path, monkeypatch):
+    from optics_framework.optics import Optics
+
+    event_config = tmp_path / "events.json"
+    event_config.write_text("{}")
+    with Optics() as optics:
+        optics.setup(config={
+            "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+            "elements_sources": [],
+            "event_attributes_json": str(event_config),
+            "execution_output_path": str(tmp_path),
+        })
+        event_sdk = optics.session_manager.get_session(optics.session_id).event_sdk
+        batches = []
+
+        def record_batch(events):
+            batches.append([event["eventName"] for event in events])
+            return True
+
+        monkeypatch.setattr(event_sdk, "send_batch_events", record_batch)
+        for name in ("First browser", "Second browser"):
+            optics.launch_app(event_name=name)
+            optics.close_and_terminate_app()
+            assert batches == []
+
+    assert batches == [["First browser", "Second browser"]]
+
+
 def test_a_missing_css_element_fails_the_run(tmp_path):
     project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
@@ -167,6 +231,24 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
         assert webkit_reason in failed_press.attrib["message"]
 
 
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path, cli, runner):
+    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
+
+    assert cli("execute", project, "--runner", runner, "--output", "none").returncode == 1
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    found, asserted, missing = [kw for kw in report.iter("kw") if kw.get("name") in ("Press Element", "Assert Presence")]
+    for kw in (found, asserted, missing):
+        lookups = {lookup.get("strategy"): float(lookup.get("time")) for lookup in kw.findall("lookup")}
+        assert "Text" in lookups
+        # The pytest runner gives a step no elapsed. Elapsed has 2 decimals and each lookup 3, so allow for rounding.
+        if kw.get("elapsed") is not None:
+            assert sum(lookups.values()) <= float(kw.get("elapsed")) + 0.005 + 0.0005 * len(lookups)
+    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
+    assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
+    assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+
+
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
@@ -174,6 +256,22 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
         "Enter Text,text=First Name,John",
         "Enter Text,Last Name,Doe",
         "Assert Presence,text=9876543210/John/Doe,2",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_suite_acts_inside_nested_iframes(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'frames.html').as_uri()}",
+        "Enter Text,Card number,4242",
+        # The top document wins a text both it and a frame hold; frame= picks the frame's.
+        "Press Element,Pay now",
+        "Assert Presence,Top pay pressed,2",
+        "Press Element,frame=#checkout >> Pay now",
+        "Assert Presence,Paid with 4242,2",
+        "Press Element,Accept terms",
+        "Assert Presence,Terms accepted,2",
     ])
 
     assert run_project(project, use_printer=False) is True
@@ -195,6 +293,104 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     clipped = _project(tmp_path / "clipped", [f"Launch App,{orders}", "Assert Visibility,Gift wrap,2"])
     assert run_project(visible, use_printer=False) is True
     assert run_project(clipped, use_printer=False) is False
+
+
+@pytest.fixture
+def site_headers():
+    """A local site and the identity headers every request to it carried."""
+    received: list[dict[str, str]] = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append({name.lower(): value for name, value in self.headers.items()})
+            body = b"<html><body><h1>Welcome</h1></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/", received
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, site_headers, full_chromium):
+    url, received = site_headers
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
+
+    assert run_project(project, use_printer=False) is True
+    identity = [(name, value) for request in received for name, value in request.items() if name in ("user-agent", "sec-ch-ua")]
+    assert {name for name, _ in identity} == {"user-agent", "sec-ch-ua"}
+    assert not [value for _, value in identity if "headless" in value.lower()]
+
+
+def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cannot_start(tmp_path, monkeypatch, site_headers):
+    url, received = site_headers
+    launched = []
+    launch = playwright_api.BrowserType.launch
+
+    async def launch_without_new_headless(self, **options):
+        launched.append(options.get("channel"))
+        if options.get("channel") == "chromium":
+            raise playwright_api.Error("Executable doesn't exist")
+        return await launch(self, **options)
+
+    monkeypatch.setattr(playwright_api.BrowserType, "launch", launch_without_new_headless)
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
+
+    assert run_project(project, use_printer=False) is True
+    assert launched == ["chromium", None]
+    assert "headless" not in received[-1]["user-agent"].lower()
+
+
+@pytest.fixture
+def remote_headless_chromium(tmp_path, full_chromium):
+    """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
+    async def executable():
+        async with playwright_api.async_playwright() as pw:
+            return pw.chromium.executable_path
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    browser = subprocess.Popen(
+        [asyncio.run(executable()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
+         f"--user-data-dir={tmp_path / 'remote-profile'}", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            with socket.socket() as ready:
+                if ready.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.1)
+        else:
+            if os.environ.get("CI"):
+                pytest.fail("a headless Chromium would not open its debugging port")
+            pytest.skip("a headless Chromium would not open its debugging port")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        browser.terminate()
+        try:
+            browser.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            browser.kill()
+            browser.wait()
+
+
+def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, site_headers, remote_headless_chromium):
+    url, received = site_headers
+    config = CONFIG.replace("      enabled: true\n      capabilities:", f"      enabled: true\n      url: {remote_headless_chromium}\n      capabilities:", 1)
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"], config=config)
+
+    assert run_project(project, use_printer=False) is True
+    assert "HeadlessChrome" in received[-1]["user-agent"]
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():
@@ -233,10 +429,56 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
             await client.call_tool("terminate_session", {"session_id": session_id})
 
 
-async def _core_session(client, page):
+@pytest.fixture
+def cross_origin_frames():
+    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(SimpleHTTPRequestHandler, directory=FIXTURE))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    yield f"http://127.0.0.1:{port}/frames.html?checkout=http://localhost:{port}/frame_checkout.html"
+    server.shutdown()
+
+
+async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(cross_origin_frames):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server()) as client:
+        started = await client.call_tool("start_session", {"driver": "playwright", "capabilities": {"headless": True}})
+        session_id = started.content[0].text.split()[1]
+        try:
+            await client.call_tool("launch_app", {"session_id": session_id, "app_identifier": cross_origin_frames})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Accept terms"})
+            resource = await client.read_resource(f"optics://session/{session_id}/elements")
+            rows = {(el["label"], el.get("loc", "").startswith("frame=")): el for el in json.loads(resource[0].text)}
+            checkout, frame_pay, terms = rows[("Checkout", False)], rows[("Pay now", True)], rows[("Accept terms", True)]
+
+            # The nested iframe's title holds " >> ", so its frame step must keep the quoted selector whole.
+            assert terms["loc"].startswith('frame=css=#checkout >> frame=css=iframe[title="Terms >> conditions"] >> ')
+            screen = await client.read_resource(f"optics://session/{session_id}/screen_elements")
+            framed = [el for el in json.loads(screen[0].text)["elements"] if el.get("loc", "").startswith("frame=")]
+            # An xpath is unique only in its own document, so a frame row's carries its frame steps too.
+            assert framed
+            assert all(el["xpath"].startswith("frame=css=#checkout >> ") for el in framed)
+            left, top, right, bottom = checkout["bounds"]
+            for row in (frame_pay, terms):
+                x1, y1, x2, y2 = row["bounds"]
+                assert left <= x1 < x2 <= right
+                assert top <= y1 < y2 <= bottom
+
+            await client.call_tool("press_element", {"session_id": session_id, "element": frame_pay["loc"]})
+            await client.call_tool("press_element", {"session_id": session_id, "element": terms["loc"]})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Paid with"})
+            await client.call_tool("assert_presence", {"session_id": session_id, "elements": "Terms accepted"})
+            source = await client.read_resource(f"optics://session/{session_id}/source")
+            assert "Terms accepted" in source[0].text
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+
+async def _core_session(client, page, **capabilities):
     started = await client.call_tool(
         "start_session",
-        {"driver": "playwright", "app": (FIXTURE / page).as_uri(), "capabilities": {"headless": True}},
+        {"driver": "playwright", "app": (FIXTURE / page).as_uri(), "capabilities": {"headless": True, **capabilities}},
     )
     return started.content[0].text.split()[1]
 
@@ -358,19 +600,29 @@ async def test_mcp_rows_show_what_a_field_holds_but_never_a_password():
     assert '= "Small"' in seen.content[0].text
 
 
-async def test_mcp_selects_an_option_of_a_native_list():
+async def test_mcp_selects_only_options_of_the_native_list():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
     async with fastmcp.Client(build_server("core")) as client:
-        session_id = await _core_session(client, "state.html")
+        session_id = await _core_session(client, "state.html", element_timeout_ms=700)
         try:
             chosen = await client.call_tool(
                 "run_keyword", {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Large"}},
             )
+            missing = await client.call_tool(
+                "run_keyword",
+                {"keyword": "select_dropdown_option", "params": {"element": "css=#size", "option": "Size guide"}},
+                raise_on_error=False,
+            )
+            seen = await client.call_tool("observe", {})
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
     assert '= "Large"' in chosen.content[0].text
+    assert missing.is_error
+    assert "E0201" in missing.content[0].text
+    assert '= "Large"' in seen.content[0].text
+    assert 'button "Size guide"' in seen.content[0].text
 
 
 async def test_mcp_a_large_change_lists_the_controls_first_and_counts_the_rest():
@@ -550,6 +802,101 @@ def test_a_launched_browser_does_not_announce_automation():
         driver.terminate()
 
 
+@contextlib.contextmanager
+def _driver_on(page, ready="Accept terms"):
+    """A browser on frames.html once ``ready`` has loaded in its frames, closed afterwards even if it never loads."""
+    from optics_framework.engines.drivers import playwright_locator
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    try:
+        driver.launch_app(f"{(FIXTURE / 'frames.html').as_uri()}{page}")
+        assert playwright_locator.find(driver, ready, visible_only=False, timeout_s=10)
+        yield driver
+    finally:
+        driver.terminate()
+
+
+@pytest.mark.parametrize(("page", "shown", "hidden"), [
+    ("?below", "Pay now", "Accept terms"),
+    ("?clipped", "Card number", "Accept terms"),
+], ids=["iframe_below_the_fold", "iframe_clipped_by_its_container"])
+def test_an_element_its_iframe_does_not_show_is_present_but_not_on_screen(page, shown, hidden):
+    from optics_framework.engines.drivers import playwright_locator
+    from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
+
+    with _driver_on(page) as driver:
+        assert not playwright_locator.is_visible(driver, hidden)
+        assert playwright_locator.is_visible(driver, shown)
+        rows = {}
+        for row in PlaywrightPageSource(driver=driver).get_interactive_elements(None):
+            rows.setdefault(row["text"], row)  # the top document's comes first
+    assert rows[hidden].get("offscreen") is True
+    assert not rows[shown].get("offscreen")
+
+
+def test_a_frame_match_below_the_page_fold_does_not_hide_the_next_one_on_screen():
+    from optics_framework.engines.drivers import playwright_locator
+
+    with _driver_on("?tall&checkout=frame_twice.html", ready="Help") as driver:
+        match = playwright_locator.find(driver, "Help", on_screen=True)
+        box = driver.run(match.bounding_box()) if match else None
+        height = driver.run(driver.page.evaluate("innerHeight"))
+    assert box is not None
+    assert box["y"] < height
+
+
+def test_an_index_counts_the_matches_of_the_page_and_then_of_its_frames():
+    from optics_framework.engines.drivers import playwright_locator
+
+    with _driver_on("") as driver:
+        second = playwright_locator.find(driver, "Pay now", index=1)
+        title = driver.run(second.evaluate("el => el.ownerDocument.title")) if second else None
+        total = playwright_locator.count(driver, "Pay now")
+    assert title == "Checkout"
+    assert total == 2
+
+
+def test_a_hidden_iframe_holds_present_elements_that_never_count_as_visible():
+    from optics_framework.engines.drivers import playwright_locator
+
+    with _driver_on("?hidden") as driver:
+        assert playwright_locator.is_present(driver, "Card number")
+        assert playwright_locator.find(driver, "Card number") is None
+        assert playwright_locator.count(driver, "Pay now") == 1
+
+
+def test_both_page_sources_hold_each_frame_as_elements_whose_markup_never_reads_as_text():
+    from lxml import etree
+
+    from optics_framework.common.error_detection import extract_visible_text
+    from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
+    from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
+
+    with _driver_on("") as driver:
+        sources = [source(driver=driver).get_page_source()[0] for source in (PlaywrightFindElement, PlaywrightPageSource)]
+    nested = "//iframe[@id='checkout']/following-sibling::optics-frame[1]//iframe/following-sibling::optics-frame[1]//button"
+    for html in sources:
+        assert [button.text for button in etree.HTML(html).xpath(nested)] == ["Accept terms"]
+        text = extract_visible_text(html)
+        assert "Accept terms" in text
+        assert not [leak for leak in ("<", "onclick", "getElementById") if leak in text]
+
+
+@pytest.mark.parametrize("page", ["", "?scale"], ids=["plain_iframe", "scaled_bordered_iframe"])
+def test_a_frame_row_has_the_bounds_the_browser_draws_it_at(page):
+    from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
+
+    with _driver_on(page) as driver:
+        rows = PlaywrightPageSource(driver=driver).get_interactive_elements(None)
+        row = next(r for r in rows if r["text"] == "Accept terms")
+        button = driver.page.frame_locator("#checkout").frame_locator("iframe").get_by_role("button", name="Accept terms")
+        drawn = driver.run(button.bounding_box())
+    expected = (drawn["x"], drawn["y"], drawn["x"] + drawn["width"], drawn["y"] + drawn["height"])
+    got = tuple(row["bounds"][k] for k in ("x1", "y1", "x2", "y2"))
+    # Rows are whole pixels of the page.
+    assert got == pytest.approx(expected, abs=1)
+
 @pytest.mark.parametrize("locator, reaction", [
     ("alt=Company logo", "hit alt"),
     ("title=Close dialog", "hit title"),
@@ -593,17 +940,20 @@ async def test_an_id_rung_finds_an_id_that_holds_quotes():
     assert texts == [["Go"], ["Go"]], (css, xpath)
 
 
-def test_a_journey_moves_between_windows(tmp_path):
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_moves_between_windows(tmp_path, engine):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'tools.html').as_uri()}",
         "Press Element,Open help",
+        "Switch Window,Tools",
+        "Assert Presence,Open help",
         "Switch Window,help",
         "Assert Presence,Ask a question",
         "Close Window",
         "Assert Presence,Open help",
         "Get Window Titles,store_as=titles",
         'Assert Equality,${titles},"[""Tools""]"',
-    ])
+    ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 
 

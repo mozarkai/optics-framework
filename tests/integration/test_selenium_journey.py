@@ -2,15 +2,11 @@
 
 import json
 import pathlib
-import socket
-import subprocess
-import time
+import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
 pytest.importorskip("selenium")
-
-from selenium.webdriver.common.selenium_manager import SeleniumManager  # noqa: E402
 
 from optics_framework.helper.execute import run_project  # noqa: E402
 
@@ -50,33 +46,6 @@ Element_Name,Element_ID
 password_field,css=#password
 orders_link,css=#welcome a
 """
-
-
-@pytest.fixture(scope="module")
-def server_url():
-    try:
-        chromedriver = SeleniumManager().binary_paths(["--browser", "chrome", "--offline"])["driver_path"]
-    except Exception as e:
-        pytest.skip(f"chromedriver is not installed: {e}")
-    if not chromedriver:
-        pytest.skip("chromedriver is not installed")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = subprocess.Popen(
-        [chromedriver, f"--port={port}", "--url-base=/wd/hub"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        for _ in range(50):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
-                    break
-            time.sleep(0.2)
-        yield f"http://127.0.0.1:{port}/wd/hub"
-    finally:
-        server.kill()
-        server.wait()
 
 
 def _project(tmp_path, server_url, steps):
@@ -143,6 +112,24 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
 
 
+def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
+        "Select Dropdown Option,css=#size,Large",
+        "Assert Text,css=#size,Large,2",
+        "Select Dropdown Option,css=#size,Size guide,1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    output = tmp_path / "execution_output"
+    report = ET.parse(output / "junit_output.xml")  # nosec B314
+    failure = report.find(".//kw[@name='Select Dropdown Option'][@status='FAIL']")
+    assert failure is not None
+    assert failure.get("code") == "E0201"
+    failures = json.loads((output / "failed_steps_elements.json").read_text())
+    assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.common import expose_api
@@ -199,3 +186,24 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
+    from selenium.webdriver.common.by import By
+
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    capabilities = {**CAPABILITIES, "browserURL": (FIXTURE / "grab.html").as_uri()}
+    driver = SeleniumDriver({"url": server_url, "capabilities": capabilities}, event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.launch_app()
+    try:
+        browser = driver.require_webdriver()
+        grab, zone = browser.find_element(By.ID, "grab"), browser.find_element(By.ID, "zone")
+        with pytest.raises(OpticsError) as failed:
+            driver.drag(grab, zone)
+        assert (failed.value.code, browser.find_element(By.ID, "buttons").text) == (Code.E0401, "down up")
+    finally:
+        driver.terminate()

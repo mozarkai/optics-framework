@@ -37,6 +37,11 @@ class TestComposeConfig:
         assert "needs a config.yaml" in exc.value.message
 
 
+    @pytest.mark.parametrize(("extra", "expected"), [("", True), ("ocr_while_waiting: false\n", False)], ids=["omitted", "off"])
+    def test_ocr_while_waiting_in_config_yaml_reaches_the_live_session(self, extra, expected):
+        assert live_mod._compose_config(_project(_PLAYWRIGHT + extra)).ocr_while_waiting is expected
+
+
 class TestConfigErrorSurfacing:
 
     def test_unrelated_malformed_yaml_is_skipped(self):

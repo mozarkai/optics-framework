@@ -100,12 +100,12 @@ class AppManagement:
 
     def close_and_terminate_app(self) -> None:
         """
-        Tears down the active driver session and flushes all pending events.
+        Tears down the active driver session.
 
         Behaviour depends on the configured driver: WebDriver-based drivers
         (Appium, Selenium) call quit(); Playwright closes the page, context,
-        and browser; BLE releases held input and closes the serial port. All variants flush pending
-        EventSDK events and release the driver reference.
+        and browser; BLE releases held input and closes the serial port. Pending
+        EventSDK events are flushed when the owning Optics session ends.
         """
         self.driver.terminate()
 

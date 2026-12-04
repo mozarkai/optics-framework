@@ -25,6 +25,7 @@ from optics_framework.common.config_handler import (
     config_from,
     load_project_yaml,
     parse_yaml,
+    resolve_config_file,
 )
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import SessionManager
@@ -118,8 +119,11 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         }
         keys = list(fallback_lists.keys())
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
+        element_pool = fallback_lists.get("element")
 
         def attempt(combo: tuple[str, ...]) -> Any:
+            if element_pool and len(element_pool) > 1:
+                fallback.bind_alternatives("element", element_pool)
             return func(self, **{**call_args, **dict(zip(keys, combo)), **non_fallback})
 
         return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
@@ -353,7 +357,8 @@ class Optics:
             with open(config_file_path, "r", encoding="utf-8") as file:
                 config_content = file.read()
 
-            self.setup(config=self._parse_config_string(config_content))
+            config = self._parse_config_string(config_content)
+            self.setup(config=resolve_config_file(config, str(Path(config_file_path).absolute().parent)))
 
         except FileNotFoundError as exc:
             raise FileNotFoundError(
@@ -716,6 +721,33 @@ class Optics:
             event_name=event_name,
         )
 
+    @keyword("Long Press Element")
+    @fallback_params
+    def long_press_element(
+        self,
+        element: fallback_str,
+        duration: fallback_str = "1",
+        index: fallback_str = "0",
+        aoi_x: fallback_str = "0",
+        aoi_y: fallback_str = "0",
+        aoi_width: fallback_str = "100",
+        aoi_height: fallback_str = "100",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Press an element and hold it for ``duration`` seconds."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.long_press_element(
+            element=cast(str, element),
+            duration=cast(str, duration),
+            index=cast(str, index),
+            aoi_x=cast(str, aoi_x),
+            aoi_y=cast(str, aoi_y),
+            aoi_width=cast(str, aoi_width),
+            aoi_height=cast(str, aoi_height),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Press By Percentage")
     @fallback_params
     def press_by_percentage(
@@ -913,6 +945,27 @@ class Optics:
             element=cast(str, element),
             direction=cast(str, direction),
             scroll_length=cast(str, scroll_length),
+            event_name=cast(Optional[str], event_name),
+        )
+
+    @keyword("Drag Element")
+    @fallback_params
+    def drag_element(
+        self,
+        element: fallback_str,
+        target: fallback_str,
+        index: fallback_str = "0",
+        target_index: fallback_str = "0",
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Drag an element and drop it on a target element."""
+        if not self.action_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.action_keyword.drag_element(
+            element=cast(str, element),
+            target=cast(str, target),
+            index=cast(str, index),
+            target_index=cast(str, target_index),
             event_name=cast(Optional[str], event_name),
         )
 
