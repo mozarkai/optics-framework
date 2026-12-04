@@ -83,6 +83,33 @@ class TestSelectDropdownOption:
         assert phone.swipes == [(50, 60, "up", 5)]
 
 
+class TestWaitForDownload:
+    @pytest.mark.parametrize("timeout", ["abc", "-1", "nan", "inf", "-inf", "86401", "", None])
+    def test_an_invalid_timeout_is_refused_before_the_driver_is_called(self, keywords, monkeypatch, timeout):
+        _, action = keywords()
+        calls = []
+        monkeypatch.setattr(action.driver.instances[0], "wait_for_download", lambda *args: calls.append(args))
+        with pytest.raises(OpticsError) as refused:
+            action.wait_for_download(timeout=timeout)
+        assert refused.value.code == Code.E0403
+        assert "'timeout' must be a number from 0 to 86400" in refused.value.message
+        assert calls == []
+
+    @pytest.mark.parametrize(("timeout", "seconds"), [("0", 0.0), ("0.25", 0.25), ("30", 30.0), ("86400", 86400.0)])
+    def test_a_valid_timeout_and_file_filter_reach_the_driver(self, keywords, monkeypatch, timeout, seconds, tmp_path):
+        _, action = keywords()
+        calls = []
+        saved = str(tmp_path / "downloads" / "report.csv")
+
+        def download(*args):
+            calls.append(args)
+            return saved
+
+        monkeypatch.setattr(action.driver.instances[0], "wait_for_download", download)
+        assert action.wait_for_download("report", timeout) == saved
+        assert calls == [("report", seconds, str(tmp_path / "downloads"))]
+
+
 class TestSwipeUntilElementAppears:
     def test_an_element_already_shown(self, keywords):
         phone, action = keywords(Node("Terms", (50, 50)))
