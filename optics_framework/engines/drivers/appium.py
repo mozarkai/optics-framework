@@ -944,7 +944,6 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event(event_name)
             self.driver.quit()
             self.driver = None
-            self.event_sdk.send_all_events()
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:

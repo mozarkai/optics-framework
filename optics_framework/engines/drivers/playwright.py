@@ -293,8 +293,8 @@ class Playwright(DriverInterface):
             await self._open_persistent(browser_type)
         else:
             internal_logger.info("[Playwright] Launching browser")
-            self._browser = await browser_type.launch(headless=self._setting("headless", False), **self._launch_options())
-            await self._open_new_context()
+            self._browser = await self._launch_browser(browser_type)
+            await self._open_new_context(unmask_headless=self._headless_chromium())
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         self._follow_pages()
 
@@ -418,12 +418,40 @@ class Playwright(DriverInterface):
         self._touch = bool(options.get("has_touch"))
         return options
 
-    async def _open_new_context(self):
+    def _headless_chromium(self) -> bool:
+        return bool(self._setting("headless", False)) and self._setting("browser", "chromium") == "chromium"
+
+    async def _launch_browser(self, browser_type):
+        """Launch the browser. Headless Chromium runs as the new headless mode when this install has it: the old
+        headless shell names itself HeadlessChrome in its client hints, which sites read as automation."""
+        headless = self._setting("headless", False)
+        options = self._launch_options()
+        if self._headless_chromium() and "channel" not in options:
+            try:
+                return await browser_type.launch(headless=True, channel="chromium", **options)
+            except PlaywrightError as e:
+                internal_logger.warning("[Playwright] New headless Chromium did not start, so the headless shell runs instead: %s", plain(e))
+        return await browser_type.launch(headless=headless, **options)
+
+    async def _open_new_context(self, unmask_headless: bool = False):
         options = self._context_options()
         if self._setting("storage_state", None):
             options["storage_state"] = self._storage_state()
+        if unmask_headless and "user_agent" not in options:
+            agent = await self._unmasked_user_agent()
+            if agent:
+                options["user_agent"] = agent
         self._context = await self._browser.new_context(**options)
         self.page = await self._context.new_page()
+
+    async def _unmasked_user_agent(self) -> Optional[str]:
+        """The browser's own user agent with "Headless" taken out of its name, or None when it never had it."""
+        probe = await self._browser.new_context()
+        try:
+            agent = await (await probe.new_page()).evaluate("navigator.userAgent")
+        finally:
+            await probe.close()
+        return agent.replace("HeadlessChrome", "Chrome") if "HeadlessChrome" in agent else None
 
     def _storage_state(self) -> dict:
         """The ``storage_state`` setting: a state object, or a file path read from the project folder."""
@@ -1053,7 +1081,7 @@ class Playwright(DriverInterface):
         )
 
     def force_terminate_app(self, app_name: str, event_name=None):
-        raise NotImplementedError("force_terminate_app not supported")
+        self._unsupported("force_terminate_app")
 
     def terminate(self):
         self.run(self._terminate_async())
@@ -1087,8 +1115,6 @@ class Playwright(DriverInterface):
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
         await self._cleanup_resources()
-        if self.event_sdk:
-            self.event_sdk.send_all_events()
         internal_logger.info("[Playwright] Session terminated successfully")
 
     def get_driver_session_id(self):

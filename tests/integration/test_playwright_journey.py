@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import functools
+import http.server
 import json
 import os
 import pathlib
@@ -11,6 +12,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -77,6 +79,21 @@ def _require_chromium():
         if os.environ.get("CI"):
             raise
         pytest.skip(f"Chromium is not installed for Playwright: {e}")
+
+
+@pytest.fixture(scope="module")
+def full_chromium():
+    """Skip where only the headless shell is installed: it names itself HeadlessChrome in its client hints."""
+    async def launch():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, channel="chromium")
+            await browser.close()
+    try:
+        asyncio.run(launch())
+    except Exception as e:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"the full Chromium build is not installed for Playwright: {e}")
 
 
 def _project(tmp_path, steps, config=CONFIG):
@@ -148,6 +165,34 @@ def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine)
     assert run_project(exact, use_printer=False) is True
     assert run_project(near, use_printer=False) is False
     assert run_project(loose, use_printer=False) is True
+
+
+def test_closing_and_reopening_browser_flushes_events_only_on_quit(tmp_path, monkeypatch):
+    from optics_framework.optics import Optics
+
+    event_config = tmp_path / "events.json"
+    event_config.write_text("{}")
+    with Optics() as optics:
+        optics.setup(config={
+            "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+            "elements_sources": [],
+            "event_attributes_json": str(event_config),
+            "execution_output_path": str(tmp_path),
+        })
+        event_sdk = optics.session_manager.get_session(optics.session_id).event_sdk
+        batches = []
+
+        def record_batch(events):
+            batches.append([event["eventName"] for event in events])
+            return True
+
+        monkeypatch.setattr(event_sdk, "send_batch_events", record_batch)
+        for name in ("First browser", "Second browser"):
+            optics.launch_app(event_name=name)
+            optics.close_and_terminate_app()
+            assert batches == []
+
+    assert batches == [["First browser", "Second browser"]]
 
 
 def test_a_missing_css_element_fails_the_run(tmp_path):
@@ -248,6 +293,104 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     clipped = _project(tmp_path / "clipped", [f"Launch App,{orders}", "Assert Visibility,Gift wrap,2"])
     assert run_project(visible, use_printer=False) is True
     assert run_project(clipped, use_printer=False) is False
+
+
+@pytest.fixture
+def site_headers():
+    """A local site and the identity headers every request to it carried."""
+    received: list[dict[str, str]] = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append({name.lower(): value for name, value in self.headers.items()})
+            body = b"<html><body><h1>Welcome</h1></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/", received
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, site_headers, full_chromium):
+    url, received = site_headers
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
+
+    assert run_project(project, use_printer=False) is True
+    identity = [(name, value) for request in received for name, value in request.items() if name in ("user-agent", "sec-ch-ua")]
+    assert {name for name, _ in identity} == {"user-agent", "sec-ch-ua"}
+    assert not [value for _, value in identity if "headless" in value.lower()]
+
+
+def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cannot_start(tmp_path, monkeypatch, site_headers):
+    url, received = site_headers
+    launched = []
+    launch = playwright_api.BrowserType.launch
+
+    async def launch_without_new_headless(self, **options):
+        launched.append(options.get("channel"))
+        if options.get("channel") == "chromium":
+            raise playwright_api.Error("Executable doesn't exist")
+        return await launch(self, **options)
+
+    monkeypatch.setattr(playwright_api.BrowserType, "launch", launch_without_new_headless)
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
+
+    assert run_project(project, use_printer=False) is True
+    assert launched == ["chromium", None]
+    assert "headless" not in received[-1]["user-agent"].lower()
+
+
+@pytest.fixture
+def remote_headless_chromium(tmp_path, full_chromium):
+    """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
+    async def executable():
+        async with playwright_api.async_playwright() as pw:
+            return pw.chromium.executable_path
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    browser = subprocess.Popen(
+        [asyncio.run(executable()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
+         f"--user-data-dir={tmp_path / 'remote-profile'}", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            with socket.socket() as ready:
+                if ready.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.1)
+        else:
+            if os.environ.get("CI"):
+                pytest.fail("a headless Chromium would not open its debugging port")
+            pytest.skip("a headless Chromium would not open its debugging port")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        browser.terminate()
+        try:
+            browser.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            browser.kill()
+            browser.wait()
+
+
+def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, site_headers, remote_headless_chromium):
+    url, received = site_headers
+    config = CONFIG.replace("      enabled: true\n      capabilities:", f"      enabled: true\n      url: {remote_headless_chromium}\n      capabilities:", 1)
+    project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"], config=config)
+
+    assert run_project(project, use_printer=False) is True
+    assert "HeadlessChrome" in received[-1]["user-agent"]
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():

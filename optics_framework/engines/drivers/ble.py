@@ -447,7 +447,6 @@ class BLEDriver(DriverInterface):
 
     def terminate(self) -> None:
         self._dongle.close()
-        self.event_sdk.send_all_events()
 
     def launch_app(self, app_identifier: str | None = None, app_activity: str | None = None, event_name: str | None = None) -> None:
         # A session opens the configured app with no name; a ble project configures none, so the screen stays as it is.
