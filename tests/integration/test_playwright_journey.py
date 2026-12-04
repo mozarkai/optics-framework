@@ -982,16 +982,23 @@ def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_i
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url(tmp_path, engine, fixture_port):
+# A popup a sandboxed frame opens has an opaque origin, where the Navigation API has no current entry.
+@pytest.mark.parametrize(("opener", "opener_title"), [("tools.html", "Tools"), ("sandbox.html", "Sandbox")],
+                         ids=["navigation API", "opaque origin"])
+def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url_then_closes_the_tab(
+        tmp_path, engine, fixture_port, opener, opener_title):
     project = _project(tmp_path, [
-        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
+        f"Launch App,http://127.0.0.1:{fixture_port}/{opener}",
         "Press Element,Open hop tab",
         "Press Element,Next step",
         "Assert Presence,Step 2",
         "Go Back",
         "Assert Presence,Step 1",
         "Get Window Titles,store_as=titles",
-        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+        f'Assert Equality,${{titles}},"[""Hop start"", ""{opener_title}""]"',
+        "Go Back",
+        "Get Window Titles,store_as=titles",
+        f'Assert Equality,${{titles}},"[""{opener_title}""]"',
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 

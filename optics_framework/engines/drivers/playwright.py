@@ -1048,12 +1048,18 @@ class Playwright(DriverInterface):
     # =====================================================
 
     # The Navigation API's index of the current entry moves even on a back that keeps the URL and loads
-    # nothing. A page without a current entry (an opaque origin) only tells whether its history has another entry.
-    _HISTORY_SCRIPT = (
-        "() => window.navigation?.currentEntry"
-        " ? {index: navigation.currentEntry.index}"
-        " : {index: null, earlier: history.length > 1}"
-    )
+    # nothing. A page without a current entry (an opaque origin) gets a one-time popstate listener instead:
+    # history.length counts forward entries too, so it cannot tell a back from one that did nothing.
+    _HISTORY_SCRIPT = """() => {
+        const entry = window.navigation?.currentEntry;
+        if (entry) return {index: entry.index};
+        window.__opticsWentBack = false;
+        addEventListener("popstate", () => { window.__opticsWentBack = true; }, {once: true});
+        return {index: null, href: location.href};
+    }"""
+    _ENTRY_INDEX_SCRIPT = "() => navigation.currentEntry.index"
+    _WENT_BACK_SCRIPT = "href => window.__opticsWentBack || location.href !== href"
+    WENT_BACK_WAIT_S = 0.5
 
     def go_back(self, event_name=None):
         self.run(
@@ -1079,9 +1085,14 @@ class Playwright(DriverInterface):
 
     async def _moved_back(self, page: Page, before: dict) -> bool:
         """Whether a back that loaded nothing and kept the URL still reached an earlier entry of the page."""
-        if before["index"] is None:
-            return before["earlier"]
-        return (await page.evaluate(self._HISTORY_SCRIPT))["index"] < before["index"]
+        if before["index"] is not None:
+            return await page.evaluate(self._ENTRY_INDEX_SCRIPT) < before["index"]
+        deadline = time.monotonic() + self.WENT_BACK_WAIT_S
+        while not await page.evaluate(self._WENT_BACK_SCRIPT, before["href"]):
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(self.SETTLE_POLL_S)
+        return True
 
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
