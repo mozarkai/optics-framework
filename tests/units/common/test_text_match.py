@@ -56,6 +56,8 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  [match((50, 10), (0, 0), (100, 20))], id="loose, a curly apostrophe on the screen"),
     pytest.param([detection("“Hello”", 0, 0, 140, 20)], '"Hello"', True,
                  [match((70, 10), (0, 0), (140, 20))], id="curly double quotes on the screen"),
+    pytest.param([detection("‚Hallo‘", 0, 0, 140, 20)], "'Hallo'", True,
+                 [match((70, 10), (0, 0), (140, 20))], id="german single quotes on the screen"),
     pytest.param([detection("東京駅", 0, 0, 60, 20)], "東京", True,
                  [match((20, 10), (0, 0), (40, 20))], id="characters of a script without spaces"),
     pytest.param([detection("Payment", 0, 0, 140, 20)], "Pay", True, [], id="strict, a part of a word"),

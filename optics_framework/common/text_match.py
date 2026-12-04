@@ -30,7 +30,7 @@ class _Token(NamedTuple):
 
 
 # NFKC keeps typographic quotes, so a locator typed as ``Don't`` would never find ``Don’t`` on the screen.
-_PLAIN_QUOTES = str.maketrans("‘’‛“”„‟", "'''\"\"\"\"")
+_PLAIN_QUOTES = str.maketrans("‘’‚‛“”„‟", "''''\"\"\"\"")
 
 
 def _normalized(text: str) -> str:
