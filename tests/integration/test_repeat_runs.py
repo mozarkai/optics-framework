@@ -205,6 +205,13 @@ def test_repeat_preserves_failures_and_records_browser_state_without_secrets(tmp
 
 
 HELD = "return fetch('/quote?held=1').then(response => response.text())"
+# A tile whose copy, as the read after a keyword makes one, asks the server for a quote and then stays busy.
+SLOW_COPY = (
+    "customElements.define('slow-tile', class extends HTMLElement { constructor() { super(); if (window.tileMade) {"
+    " const request = new XMLHttpRequest(); request.open('GET', '/quote?fast=1', false); request.send();"
+    " const start = performance.now(); while (performance.now() - start < 3000) {} } window.tileMade = true; } });"
+    " document.body.append(document.createElement('slow-tile')); return 1"
+)
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='Send a POSIX signal to the executing subprocess')
@@ -212,7 +219,9 @@ HELD = "return fetch('/quote?held=1').then(response => response.text())"
     ([('UI', 'Execute Script', HELD)], [('Execute Script', 1, 'ERROR', 'E0706')]),
     ([('UI', 'Run Loop', 'Hold', '1'), ('Hold', 'Execute Script', HELD)],
      [('Execute Script', 2, 'ERROR', 'E0706'), ('Run Loop', 1, 'ERROR', 'E0706')]),
-], ids=['keyword', 'nested keyword'])
+    ([('UI', 'Run Loop', 'Tile', '1'), ('Tile', 'Execute Script', SLOW_COPY)],
+     [('Execute Script', 2, 'PASS', None), ('Run Loop', 1, 'ERROR', 'E0706')]),
+], ids=['keyword', 'nested keyword', 'read after a nested keyword'])
 def test_stopping_a_repeat_reports_the_interrupted_step_and_pending_attempts(tmp_path, steps, stopped):
     with _quote_server() as (site, requested):
         out = _project(tmp_path, 'single', [('Probe', 'UI')], [
@@ -544,3 +553,24 @@ def test_repeat_report_shows_the_failure_screenshot_of_a_step_that_names_its_dev
     assert sorted(path.name.split('-failure_')[1] for path in out.glob('*-failure_*.jpg')) == [
         'Missing run 1_Wide.jpg', 'Missing run 2_Wide.jpg']
     assert [_report_images(out, f'Missing [run {index}]') for index in (1, 2)] == [1, 1]
+
+
+def test_repeat_does_not_blame_a_branch_for_the_time_of_the_branch_it_took(tmp_path):
+    quote = FIXTURE.with_name('repeat_quote.html').as_uri()
+    out = _project(tmp_path, 'single', [('Quote', 'Review')], [
+        ('Review', 'Launch App', quote),
+        ('Review', 'Execute Script', "return window.quoteAvailable() ? 'available' : 'unavailable'", 'store_as=readiness'),
+        ('Review', 'Condition', '${readiness} == "available"', 'Confirm', 'Wait'),
+        ('Review', 'Assert Presence', 'css=#ready', '0'),
+        ('Confirm', 'Execute Script', "document.body.insertAdjacentHTML('beforeend', '<p id=\"ready\">Ready</p>')"),
+        ('Wait', 'Execute Script', 'const start = performance.now(); while (performance.now() - start < 300) {}'),
+    ])
+    assert _launch(tmp_path, 'single', 16) is False
+
+    case, = json.loads((out / 'flaky.json').read_text())['flaky']
+    assert (case['split']['kind'], case['split']['path'][-1]['keyword']) == ('control_flow', 'Condition')
+    # Both branches pass, the waiting one 300 ms slower: the Condition's own time is the branch's, not a cause of it.
+    condition = [item for item in case['comparisons_at_split'] if item['kind'] == 'timing'
+                 and item['path'][-1]['keyword'] == 'Condition']
+    assert condition == []
+    assert [item for item in case['causes'] if item.get('path', [{}])[-1].get('keyword') == 'Condition'] == []

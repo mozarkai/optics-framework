@@ -120,7 +120,7 @@ def _devices(assigned: list[str | None], pass_count: int):
                          _fisher_greater(failed, passed, other_fails, other_passes), True)
 
 
-def _step_comparisons(path, rows: list[dict], passed: int, split, previous):
+def _step_comparisons(path, rows: list[dict], passed: int, split, previous, encloses: bool):
     step = [entry['before'] for entry in rows]
     # The split and the keyword before it: what they started from or took to run can set the split off.
     observed = path in (split, previous)
@@ -130,16 +130,17 @@ def _step_comparisons(path, rows: list[dict], passed: int, split, previous):
     state = _state(step, passed, observed)
     if state is not None:
         yield replace(state, path=path)
-    timing = _timing(rows, passed, observed)
+    timing = _timing(rows, passed, path == previous or (path == split and not encloses))
     if timing is not None:
         yield replace(timing, path=path)
 
 
-def compare(assigned: list[str | None], passed: int, matched: dict, split, previous) -> tuple[list[dict], list[dict], int]:
+def compare(assigned: list[str | None], passed: int, matched: dict, split, previous, *, encloses: bool = False,
+            ) -> tuple[list[dict], list[dict], int]:
     """Return named causes, the measurements at the split, and the case-wide Holm family size."""
     candidates = list(_devices(assigned, passed))
     for path, rows in matched.items():
-        candidates.extend(_step_comparisons(path, rows, passed, split, previous))
+        candidates.extend(_step_comparisons(path, rows, passed, split, previous, encloses))
     candidates.sort(key=lambda test: test.p_value)
     comparisons = []
     adjusted = 0.0

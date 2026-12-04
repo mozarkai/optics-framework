@@ -171,7 +171,9 @@ def _compare_runs(runs: Runs, passed: list[TraceRow], failed: list[TraceRow], sp
     path = tuple(Location(**part) for part in (split or {}).get('path', []))
     previous = _previous_step(runs, passed[0], path, split['phase'], matched) if path else None
     assigned = [run.get('assigned_device') for run in attempts]
-    causes, comparisons, count = compare(assigned, len(passed), matched, path, previous)
+    # A split before a step that holds the branch (a Condition) cannot blame that step's time: it includes the branch.
+    encloses = bool(path) and split['phase'] == 'before'
+    causes, comparisons, count = compare(assigned, len(passed), matched, path, previous, encloses=encloses)
     return {'causes': causes, 'comparisons_at_split': comparisons, 'comparison_count': count}
 
 
