@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import io
+import sys
 from unittest.mock import patch
 
 import pytest
 from rich.console import Console
 
 from optics_framework.helper import onboarding
+from optics_framework.helper.console import safe_console
 from tests.conftest import set_home
 
 
@@ -37,3 +39,13 @@ class TestPrintNextSteps:
         assert "optics dry_run /tmp/demo" in out
         assert ("optics configure /tmp/demo" in out) is not configured
         assert ("optics execute /tmp/demo" in out) is configured
+
+
+class TestWelcome:
+    def test_welcome_survives_non_utf8_stdout(self, monkeypatch):
+        buffer = io.BytesIO()
+        stream = io.TextIOWrapper(buffer, encoding="cp1252", write_through=True)
+        monkeypatch.setattr(sys, "stdout", stream)
+        with patch(f"{MODULE}._console", safe_console()):
+            onboarding.welcome(first_run=True)
+        assert b"? First time here?" in buffer.getvalue()
