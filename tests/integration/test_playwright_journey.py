@@ -1108,6 +1108,9 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
         "Assert Presence,Deleted",
         "Get Dialog Message,store_as=message",
         "Assert Equality,${message},Delete the draft?",
+        "Handle Dialogs,accept,@:Zebra9Only",
+        "Press Element,Ask",
+        "Assert Presence,Got Zebra9Only",
         "Upload File,Attachment,notes.txt|photo.txt",
         'Assert Presence,"Attached: notes.txt, photo.txt"',
         "Upload File,Choose photo,photo.txt",
@@ -1118,6 +1121,7 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
         "Wait For Download,draft,10",
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
+    assert "Zebra9Only" not in (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
