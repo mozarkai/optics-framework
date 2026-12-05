@@ -227,7 +227,7 @@ def test_cross_origin_redirect_strips_credential_headers_and_cookies(client, mon
 def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_307(client, monkeypatch):
     def responder(method, path, _headers):
         if path == "/login-302":
-            return 302, (("Location", "/dashboard"), ("Set-Cookie", "sid=abc123; Path=/")), None
+            return 302, (("Location", "/dashboard"), ("Set-Cookie", "sid=new-secret-cookie; Path=/")), None
         if path == "/login-307":
             return 307, (("Location", "/dashboard"),), None
         return 200, (), {"method": method, "path": path}
@@ -247,7 +247,11 @@ def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_30
                                 "r302": {
                                     "name": "R302",
                                     "endpoint": "/login-302",
-                                    "request": {"method": "POST", "headers": {"X-Api-Key": "same-origin-key"}, "timeout": 2},
+                                    "request": {
+                                        "method": "POST",
+                                        "headers": {"X-Api-Key": "same-origin-key", "Cookie": "sid=old-cookie"},
+                                        "timeout": 2,
+                                    },
                                 },
                                 "r307": {
                                     "name": "R307",
@@ -266,7 +270,10 @@ def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_30
             assert resp.json()["data"]["body"] == {"method": "GET", "path": "/dashboard"}
             second_headers = srv.requests_seen[1][2]
             assert second_headers["x-api-key"] == "same-origin-key"
-            assert "sid=abc123" in second_headers.get("cookie", "")
+            assert second_headers.get("cookie") == "sid=new-secret-cookie"
+            session = expose_api.session_manager.get_session(session_id)
+            assert session is not None
+            assert "new-secret-cookie" in session.elements.secrets
 
             resp307 = _invoke(client, session_id, "internal.r307")
             assert resp307.status_code == 200, resp307.text
