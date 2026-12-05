@@ -190,3 +190,22 @@ class TestOnFailure:
             Verdict.STOP, Code.E0407, False, "Popup 'Rate Us' came back too often (step 0/5, run 1/1)")
         assert device.taps == ["Maybe Later"]
         assert run.counts == {"Rate Us": Counter(handled=1, limit=1)}
+
+    def test_chained_popups_matching_same_rule_advance_until_clear(self):
+        page_one = android(node(resource_id="android:id/alertTitle", text="Welcome ***"),
+                           node("android.widget.Button", text="Maybe Later"))
+        page_two = android(node(resource_id="android:id/alertTitle", text="Fortune ***"),
+                           node("android.widget.Button", text="Maybe Later"))
+        page_three = android(node(resource_id="android:id/alertTitle", text="Notice ***"),
+                             node("android.widget.Button", text="Maybe Later"))
+        device = Device(page_one, after=page_two)
+        more_rule = rule("More", detect={"text_contains": ["***"]}, max_per_step=2, max_per_run=5)
+        guard, run, _ = setup(device, more_rule)
+        assert guard.on_failure().verdict is Verdict.HANDLED
+        device.after = page_three
+        assert guard.on_failure().verdict is Verdict.HANDLED
+        assert guard.on_failure().code is Code.E0407
+        device.after = PLAIN
+        guard.begin_step("press_element", "Transfer")
+        assert guard.on_failure().verdict is Verdict.HANDLED
+        assert run.counts == {"More": Counter(handled=3, limit=1)}
