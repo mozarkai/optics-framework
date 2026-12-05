@@ -1019,7 +1019,7 @@ class StrategyManager:
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
-        strategies = self._locate_strategies(text_only)
+        strategies = self._locate_strategies(text_only, effective_element)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
@@ -1055,6 +1055,12 @@ class StrategyManager:
             return found, None
         probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
         return None, probe.hit
+
+    @property
+    def has_terminal_source(self) -> bool:
+        """True when this session includes a ``tn3270_screen`` element source."""
+        sources = getattr(self.element_source, "instances", None) or (self.element_source,)
+        return any(getattr(src, "NAME", None) == "tn3270_screen" for src in sources)
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
