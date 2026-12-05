@@ -1,9 +1,14 @@
 import json
+import math
 import os
 from abc import ABC, abstractmethod
 from typing import Optional, List, Dict, Any
 
+import cv2
+
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.image_decode import decode_image
+from optics_framework.common.logging_config import internal_logger
 
 
 def missing_extra_error(engine: str, package: str, import_error: Exception | None) -> OpticsError:
@@ -55,6 +60,36 @@ def image_mime_type(data: bytes) -> str:
     )
 
 
+def max_image_pixels(caps: dict[str, Any]) -> int | None:
+    """Most pixels an image sent to the model may have (``capabilities.max_image_pixels``); ``None`` sends images as they are."""
+    value = caps.get("max_image_pixels")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise OpticsError(Code.E0601, message=f"capabilities.max_image_pixels must be a positive integer, got {value!r}.")
+    return value
+
+
+def capped_image(data: bytes, max_pixels: int) -> bytes:
+    """``data`` scaled down by area to at most ``max_pixels``, aspect ratio kept, as PNG.
+
+    An image that already fits, or that cannot be decoded, is returned unchanged.
+    """
+    try:
+        frame = decode_image(data)
+    except OpticsError as exc:
+        internal_logger.debug("Image sent to the LLM uncapped: %s", exc.message)
+        return data
+    height, width = frame.shape[:2]
+    scale = math.sqrt(max_pixels / (width * height))
+    if scale >= 1:
+        return data
+    # Rounding down keeps the product under the cap; bounding each side covers a side held at one pixel.
+    size = (min(max(1, int(width * scale)), max_pixels), min(max(1, int(height * scale)), max_pixels))
+    ok, buffer = cv2.imencode(".png", cv2.resize(frame, size, interpolation=cv2.INTER_AREA))
+    return buffer.tobytes() if ok else data
+
+
 class LLMInterface(ABC):
     """
     Abstract base class for multimodal LLM engines.
@@ -64,6 +99,8 @@ class LLMInterface(ABC):
     natural-language ``optics live`` agent. Implementers wrap a concrete provider SDK
     (``gemini``, ``openai``, ``anthropic`` under ``engines/llm_models``).
     """
+
+    max_image_pixels: int | None = None
 
     @abstractmethod
     def generate(
@@ -101,10 +138,13 @@ class LLMInterface(ABC):
         """
         Convenience wrapper: call :meth:`generate` in JSON mode and parse the result.
 
-        Concrete (non-abstract) so every engine inherits consistent JSON handling.
+        Concrete (non-abstract) so every engine inherits consistent JSON handling. With
+        ``max_image_pixels`` set, each image is first scaled down to at most that many pixels.
 
         :raises OpticsError: ``Code.E0801`` if the model returns undecodable JSON.
         """
+        if images and self.max_image_pixels is not None:
+            images = [capped_image(image, self.max_image_pixels) for image in images]
         text = self.generate(
             prompt,
             images=images,
