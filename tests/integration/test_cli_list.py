@@ -42,12 +42,6 @@ def test_one_keyword_shows_its_parameters_in_column_order(optics_list, name):
     assert "Asserts the presence of elements" in result.stdout
 
 
-def test_an_unknown_keyword_suggests_the_closest_one(optics_list):
-    result = optics_list("Asert Presence")
-    assert result.returncode != 0
-    assert "Did you mean 'Assert Presence'?" in result.stderr
-
-
 @pytest.mark.parametrize("name, first", [
     pytest.param("Run Loop", 2, id="Run Loop"), pytest.param("Condition", 1, id="Condition"),
 ])

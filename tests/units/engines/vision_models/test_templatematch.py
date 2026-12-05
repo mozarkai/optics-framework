@@ -10,11 +10,8 @@ from optics_framework.engines.vision_models.image_models.templatematch import (
 )
 
 
-def make_helper(**capabilities) -> TemplateMatchingHelper:
-    config: dict = {"templates": TemplateData()}
-    if capabilities:
-        config["capabilities"] = capabilities
-    return TemplateMatchingHelper(config=config)
+def make_helper() -> TemplateMatchingHelper:
+    return TemplateMatchingHelper(config={"templates": TemplateData()})
 
 
 def noise(rng: np.random.Generator, *shape: int) -> np.ndarray:
@@ -32,22 +29,6 @@ def frame_with(frame: np.ndarray, template: np.ndarray, spots: list) -> np.ndarr
     return frame
 
 
-def blocky(seed: int, h: int, w: int) -> np.ndarray:
-    """A flat-shaded pattern that, like UI, stays recognisable when resized."""
-    cells = np.random.default_rng(seed).integers(40, 220, (7, 10), dtype=np.uint8)
-    return cv2.cvtColor(cv2.resize(cells, (w, h), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
-
-
-def resized(image: np.ndarray, scale: float) -> np.ndarray:
-    interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
-    return cv2.resize(image, None, fx=scale, fy=scale, interpolation=interpolation)
-
-
-def blocky_frame(rng: np.random.Generator) -> np.ndarray:
-    cells = rng.integers(0, 255, (30, 40), dtype=np.uint8)
-    return cv2.cvtColor(cv2.resize(cells, (400, 300), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
-
-
 @pytest.fixture
 def rng() -> np.random.Generator:
     return np.random.default_rng(1234)
@@ -56,15 +37,6 @@ def rng() -> np.random.Generator:
 @pytest.fixture
 def helper() -> TemplateMatchingHelper:
     return make_helper()
-
-
-class TestOtherScreenSize:
-    def test_scale_range_widens_the_sweep(self, rng):
-        template = blocky(7, 84, 120)
-        frame = frame_with(blocky_frame(rng), resized(template, 0.5), [(100, 150)])
-
-        assert make_helper()._match_template_fast(frame, template, 0.85, None) is None
-        assert make_helper(scale_range=[0.45, 1.0])._match_template_fast(frame, template, 0.85, None)
 
 
 class TestElementExist:

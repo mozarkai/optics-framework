@@ -6,7 +6,6 @@ import pytest
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.session_manager import SessionManager
-from optics_framework.helper.execute import run_project
 
 
 def test_a_session_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch):
