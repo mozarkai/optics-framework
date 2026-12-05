@@ -1,0 +1,210 @@
+"""Unit and surface-integration tests for TN3270 security, CLI onboarding, doctor, live, generate, and MCP."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import socket
+
+import pytest
+import yaml
+
+from optics_framework.common import caller_policy, expose_api
+from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.eventSDK import EventSDK
+from optics_framework.engines.drivers.tn3270 import Tn3270
+from optics_framework.helper import doctor, generate, initialize, live, mcp_server, project_config, quickstart
+from tests.integration.tn3270_mock_server import MockTn3270Server
+
+
+def _write_tn3270_project(folder: Path, url: str, extra_caps: str = "") -> Path:
+    (folder / "test_cases").mkdir(parents=True)
+    (folder / "modules").mkdir()
+    (folder / "test_data").mkdir()
+    (folder / "config.yaml").write_text(
+        "\n".join([
+            "name: tn3270-surface",
+            "driver_sources:",
+            "  - tn3270:",
+            "      enabled: true",
+            f"      url: {url}",
+            "      capabilities:",
+            "        model: IBM-3278-2-E",
+            "        codepage: cp037",
+            "        settle_quiet_ms: 30",
+            extra_caps,
+            "elements_sources:",
+            "  - tn3270_screen:",
+            "      enabled: true",
+        ]),
+        encoding="utf-8",
+    )
+    (folder / "test_cases" / "cases.csv").write_text(
+        "test_case,test_step\nSign On,Sign On Flow\n",
+        encoding="utf-8",
+    )
+    (folder / "modules" / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        "Sign On Flow,Launch App\n"
+        "Sign On Flow,Enter Text,${userid_field},IBMUSER\n"
+        "Sign On Flow,Press Keycode,ENTER\n",
+        encoding="utf-8",
+    )
+    (folder / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID\nuserid_field,label=USERID\n",
+        encoding="utf-8",
+    )
+    return folder
+
+
+def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+    monkeypatch.delenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, raising=False)
+    monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
+
+    with pytest.raises(OpticsError) as no_allow:
+        expose_api._refuse_server_side_reads("tn3270", "tn3270://zos.corp:3270", {}, True)
+    assert no_allow.value.code == Code.E0501
+
+    monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1,*.zos.corp,10.0.0.0/8")
+
+    with pytest.raises(OpticsError) as cert_err:
+        expose_api._refuse_server_side_reads("tn3270", "tn3270s://app.zos.corp:992", {"ca_cert": "/etc/passwd"}, True)
+    assert cert_err.value.code == Code.E0501
+
+    expose_api._refuse_server_side_reads("tn3270", "tn3270://10.1.2.3:3270", {}, True)
+    expose_api._refuse_server_side_reads("tn3270", "tn3270s://app.zos.corp:992", {}, True)
+
+    with pytest.raises(OpticsError) as denied:
+        expose_api._refuse_server_side_reads("tn3270", "tn3270://evil.example.com:3270", {}, True)
+    assert denied.value.code == Code.E0501
+
+    monkeypatch.setenv(caller_policy.ENV_TN3270_REQUIRE_TLS, "1")
+    with pytest.raises(OpticsError) as plain_err:
+        caller_policy.refuse_tn3270_remote_target("tn3270://app.zos.corp:3270", {})
+    assert plain_err.value.code == Code.E0501
+
+    with pytest.raises(OpticsError) as noverify_err:
+        caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": False})
+    assert noverify_err.value.code == Code.E0501
+
+    caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": True})
+
+    cfg = Config(
+        driver_sources=[{"tn3270": DependencyConfig(enabled=True, url="tn3270://127.0.0.1:3270")}],
+        elements_sources=[{"tn3270_screen": DependencyConfig(enabled=True)}],
+        remote_caller=True,
+    )
+    driver = Tn3270({"url": "tn3270://127.0.0.1:3270"}, event_sdk=EventSDK(ConfigHandler(cfg)))
+    with pytest.raises(OpticsError) as app_id_err:
+        driver.launch_app("tn3270://evil.example.com:3270")
+    assert app_id_err.value.code == Code.E0501
+
+
+def test_mainframe_onboarding_starter_and_quickstart(typed, tmp_path: Path) -> None:
+    typed("tn3270://mainframe.local:3270", "IBM-3278-2-E", "cp037", "LU01", "n", "INFO")
+    answers = project_config.prompt_project_config(domain="mainframe")
+    rendered = project_config.render_project_config(answers)
+    parsed = yaml.safe_load(rendered)
+    enabled_drivers = [next(iter(d)) for d in parsed["driver_sources"] if next(iter(d.values())).get("enabled")]
+    enabled_sources = [next(iter(s)) for s in parsed["elements_sources"] if next(iter(s.values())).get("enabled")]
+    assert enabled_drivers == ["tn3270"]
+    assert enabled_sources == ["tn3270_screen"]
+
+    proj = tmp_path / "mf_proj"
+    proj.mkdir()
+    project_config.write_project_config(str(proj), rendered)
+    checks = doctor.validate_project(str(proj))
+    assert any(c.name == "config: project" and c.status == "ok" for c in checks)
+
+    starter = yaml.safe_load(initialize._STARTER_CONFIG.format(ocr_entry="  - rapidocr:"))
+    assert any("tn3270" in d for d in starter["driver_sources"])
+    assert any("tn3270_screen" in s for s in starter["elements_sources"])
+    assert quickstart._DOMAIN_SAMPLE["mainframe"] == "mainframe"
+
+
+def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> None:
+    bad_dir = _write_tn3270_project(
+        tmp_path / "bad",
+        "http://not-tn3270:23",
+        extra_caps="        ca_cert: missing.pem",
+    )
+    bad_rows = doctor.validate_project(str(bad_dir))
+    assert any(r.name == "config: tn3270 settings" and r.status == "fail" for r in bad_rows)
+
+    missing_cert_dir = _write_tn3270_project(
+        tmp_path / "nocert",
+        "tn3270s://127.0.0.1:992",
+        extra_caps="        ca_cert: does_not_exist.pem",
+    )
+    nocert_rows = doctor.validate_project(str(missing_cert_dir))
+    assert any(r.name == "config: tn3270 settings" and "ca_cert not found" in r.detail for r in nocert_rows)
+
+    with MockTn3270Server(tn3270e=True) as server:
+        ok_dir = _write_tn3270_project(tmp_path / "ok", server.url)
+        diag = doctor.diagnose(str(ok_dir))
+        mf_rows = dict(diag.sections).get("Mainframe", [])
+        assert mf_rows
+        assert mf_rows[0].status == "ok"
+        assert diag.failed is False
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    dead_port = sock.getsockname()[1]
+    sock.close()
+    warn_rows = doctor.check_mainframe({"url": f"tn3270://127.0.0.1:{dead_port}"})
+    assert warn_rows[0].status == "warn"
+
+
+def test_mcp_server_mainframe_session_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    fastmcp = pytest.importorskip("fastmcp")
+    assert mcp_server._default_sources_for_driver("tn3270") == ["tn3270_screen"]
+    monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1")
+    monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
+
+    server_app = mcp_server.build_server("core")
+
+    async def _run_session(url: str) -> tuple[str, str, str]:
+        async with fastmcp.Client(server_app) as client:
+            started = await client.call_tool("start_session", {"driver": "tn3270", "url": url})
+            start_text = started.content[0].text
+            observed = await client.call_tool("observe", {})
+            obs_text = observed.content[0].text
+            await client.call_tool("type_text", {"target": "e3", "text": "IBMUSER"})
+            await client.call_tool("type_text", {"target": "e4", "text": "SYS1"})
+            pressed = await client.call_tool("press_key", {"key": "ENTER", "expect_present": ["SIMBANK MAIN MENU"]})
+            press_text = pressed.content[0].text
+            await client.call_tool("terminate_session", {})
+            return start_text, obs_text, press_text
+
+    with MockTn3270Server(tn3270e=True) as mock_srv:
+        start_text, obs_text, press_text = asyncio.run(_run_session(mock_srv.url))
+
+    assert "tn3270" in start_text
+    assert "USERID" in obs_text
+    assert "SIMBANK MAIN MENU" in press_text
+
+
+def test_live_controller_and_generate_for_tn3270(tmp_path: Path) -> None:
+    proj = _write_tn3270_project(tmp_path / "live_proj", "tn3270://127.0.0.1:3270")
+    generate.generate_test_file(str(proj), framework="pytest", output_filename="generated_test.py")
+    gen_code = (proj / "generated" / "Tests" / "generated_test.py").read_text(encoding="utf-8")
+    assert "tn3270" in gen_code
+    assert "press_keycode" in gen_code
+
+    with MockTn3270Server(tn3270e=True) as mock_srv:
+        live_dir = _write_tn3270_project(tmp_path / "live_run", mock_srv.url)
+        controller = live.LiveController(str(live_dir))
+        try:
+            r1 = controller.run_keyword("Launch App")
+            r2 = controller.run_keyword('Assert Presence "FIRST NATIONAL BANK" 5')
+            r3 = controller.run_keyword("Enter Text label=USERID IBMUSER")
+            r4 = controller.run_keyword("Close And Terminate App")
+        finally:
+            controller.manager.terminate_session(controller.session_id)
+
+        assert r1.status == live.ActionStatus.PASS
+        assert r2.status == live.ActionStatus.PASS
+        assert r3.status == live.ActionStatus.PASS
+        assert r4.status == live.ActionStatus.PASS
