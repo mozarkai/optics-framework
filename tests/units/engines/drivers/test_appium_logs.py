@@ -127,7 +127,10 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
                 "12-04 10:52:20.000  4321  4321 W GoogleApp: another app given the app's old process id")
 
     after = optics.get_logs(level="all", since_last_call="true")
-    logs.arrive("logcat", "12-04 10:52:23.639  4500  4500 E AndroidRuntime: FATAL EXCEPTION: main",
+    logs.arrive("logcat", "12-04 10:52:22.000  4500  4500 I Other: written while another app held the id",
+                "12-04 10:52:22.500   580   600 I ActivityManager: Process other.app (pid 4500) has died",
+                "12-04 10:52:23.639  4500  4500 E AndroidRuntime: FATAL EXCEPTION: main",
+                "12-04 10:52:23.639  4500  4500 E AndroidRuntime: java.lang.IllegalStateException: cart",
                 "12-04 10:52:23.639  4500  4500 E AndroidRuntime: Process: in.app, PID: 4500",
                 "12-04 10:52:23.700  1859  1900 W GoogleApp: Process: in.app, PID: 2200",
                 "12-04 10:52:23.800  2200  2200 I Contacts: another app's line")
@@ -135,7 +138,7 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
     assert before == []
     assert [r["message"].split(": ", 1)[1] for r in after] == ["home shown"]
     assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all", since_last_call="true")] == [
-        "FATAL EXCEPTION: main", "Process: in.app, PID: 4500",
+        "FATAL EXCEPTION: main", "java.lang.IllegalStateException: cart", "Process: in.app, PID: 4500",
     ]
 
 
