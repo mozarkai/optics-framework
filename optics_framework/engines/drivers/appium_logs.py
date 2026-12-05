@@ -68,22 +68,34 @@ class AppLogcat:
         name = re.escape(package)
         self._started = re.compile(rf"Start proc (\d+):{name}(?::[\w.]+)?/|Process: {name}(?::[\w.]+)?, PID: (\d+)")
         self._named = re.compile(rf"(?<![\w.]){name}(?!\w|\.\w)")
+        # Android may give a process id to another app once the app's process has died, so a dead one stops counting.
+        self._ended = re.compile(rf"Process {name}(?::[\w.]+)? \(pid (\d+)\) has died|Killing (\d+):{name}(?::[\w.]+)?/")
         self._pids: set[str] = set()
+        self._seen = False
 
     def lines(self, records: list[LogRecord], own_only: bool = False) -> list[LogRecord]:
-        """The app's lines of one read; a process id learned anywhere in it counts for the whole read, so the
-        "FATAL EXCEPTION" line of a crash is kept although the line naming its process comes after it."""
-        for record in records:
-            found = self._started.search(record["message"])
-            if found:
-                self._pids.add(found.group(1) or found.group(2))
-        if not self._pids and not own_only:
+        """The app's lines of one read, in order; a process id learned anywhere in it counts from the start of the
+        read, so the "FATAL EXCEPTION" line of a crash is kept although the line naming its process comes after it,
+        and stops counting after the line that says the process ended."""
+        started = [self._started.search(record["message"]) for record in records]
+        pids = self._pids | {found.group(1) or found.group(2) for found in started if found}
+        self._seen = self._seen or bool(pids)
+        if not self._seen and not own_only:
             return records
-        return [record for record in records if self._is_the_apps(record["message"], own_only)]
+        kept = []
+        for record, found in zip(records, started):
+            if found:
+                pids.add(found.group(1) or found.group(2))
+            if self._is_the_apps(record["message"], own_only, pids):
+                kept.append(record)
+            if ended := self._ended.search(record["message"]):
+                pids.discard(ended.group(1) or ended.group(2))
+        self._pids = pids
+        return kept
 
-    def _is_the_apps(self, line: str, own_only: bool) -> bool:
+    def _is_the_apps(self, line: str, own_only: bool, pids: set[str]) -> bool:
         found = _LOGCAT_PID.search(line)
-        if found is not None and (found.group(1) or found.group(2)) in self._pids:
+        if found is not None and (found.group(1) or found.group(2)) in pids:
             return True
         if own_only:
             return False
