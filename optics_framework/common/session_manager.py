@@ -1,21 +1,35 @@
-import shutil
+import asyncio
+import importlib.util
 import os
+import shutil
 import tempfile
 import threading
 import uuid
 from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, Optional, Sequence
 from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Sequence
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.factories import DeviceFactory
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
+
+
+def _check_driver_names(enabled_driver_configs: list[dict[str, Any]]) -> None:
+    """Confirm each enabled driver module exists without importing its optional client SDK (used by dry_run)."""
+    for item in enabled_driver_configs:
+        for name in item:
+            if importlib.util.find_spec(f"{DeviceFactory.DEFAULT_PACKAGE}.{name}") is None:
+                raise OpticsError(
+                    Code.E0601,
+                    message=f"Module '{name}' not found in package '{DeviceFactory.DEFAULT_PACKAGE}'.",
+                )
 
 
 def _to_dict_list(configs: list) -> list:
@@ -195,8 +209,9 @@ class Session:
                 if thing is not None and got.setdefault(thing, identifier) != identifier:
                     raise OpticsError(Code.E0501, message=(
                         f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
-            except OpticsError as error:
-                raise OpticsError(error.code, message=f"Device {identifier} did not connect", cause=error) from error
+            except Exception as error:
+                code = error.code if isinstance(error, OpticsError) else Code.E0102
+                raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
 
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
@@ -267,6 +282,8 @@ class Session:
         if reports:
             _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
+        if enabled_driver_configs and not open_devices:
+            _check_driver_names(enabled_driver_configs)
         self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
