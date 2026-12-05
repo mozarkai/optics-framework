@@ -2,8 +2,8 @@
 
 A text that only OCR can see makes the web lookup wait out its element timeout before OCR even starts. The probe spends
 that wait on reading the screen: after a head start it captures a frame (on the caller's thread, like every driver
-call), recognises it on one worker thread, and keeps a hit only when a fresh frame still shows the same pixels in the
-hit's box. Movement elsewhere on the page (a spinner, a caret) does not matter.
+call), recognises it on one worker thread, and compares the hit's box with a fresh frame relative to its own contrast.
+Movement elsewhere on the page does not matter.
 """
 import time
 from concurrent import futures
@@ -11,6 +11,7 @@ from contextvars import copy_context
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
+import cv2
 import numpy as np
 
 from optics_framework.common import keyword_outcome
@@ -23,9 +24,10 @@ MAX_READS = 3
 READ_GAP_S = 1.0
 # When the lookup ends with a read still running, how long to wait for it before the ladder's own OCR reads again.
 FINISH_WAIT_S = 5.0
-# How far the hit's box may change (mean absolute difference, 0-255) and still be the same text.
 BOX_MARGIN_PX = 4
-BOX_TOLERANCE = 12.0
+MIN_BOX_CONTRAST = 4.0  # 8-bit levels; a nearly uniform box cannot corroborate a hit
+PIXEL_TOLERANCE = 0.15  # fraction of old contrast absorbed by fading and small antialiasing differences
+BOX_TOLERANCE = 0.04  # fraction of old contrast, after pixel tolerance, in the most changed window
 
 Box = tuple[tuple[int, int], tuple[int, int]]
 
@@ -43,18 +45,70 @@ class ScreenHit(NamedTuple):
 
 
 def region_unchanged(old: Any, new: Any, box: Box) -> bool:
-    """Whether ``box`` (plus a margin, clamped to the frame) shows the same in ``old`` and ``new``."""
-    if new is None or old.shape != new.shape:
+    """Whether a fresh screenshot corroborates the text in a speculative OCR hit."""
+    if not isinstance(old, np.ndarray) or not isinstance(new, np.ndarray):
         return False
+    if old.shape != new.shape or old.dtype != np.uint8 or new.dtype != old.dtype:
+        return False
+    if old.ndim != 2 and (old.ndim != 3 or old.shape[2] not in (1, 3, 4)):
+        return False
+
+    bounds = _clipped_box(box, *old.shape[:2])
+    if bounds is None:
+        return False
+    left, top, right, bottom = bounds
+    core = np.s_[top:bottom, left:right]
+    contrast = _contrast(old[core])
+    if contrast < MIN_BOX_CONTRAST:
+        return False
+
     height, width = old.shape[:2]
-    (left, top), (right, bottom) = box
-    left, top = max(int(left) - BOX_MARGIN_PX, 0), max(int(top) - BOX_MARGIN_PX, 0)
-    right, bottom = min(int(right) + BOX_MARGIN_PX, width), min(int(bottom) + BOX_MARGIN_PX, height)
-    if right <= left or bottom <= top:
+    roi = np.s_[max(top - BOX_MARGIN_PX, 0):min(bottom + BOX_MARGIN_PX, height),
+                max(left - BOX_MARGIN_PX, 0):min(right + BOX_MARGIN_PX, width)]
+    delta = cv2.absdiff(old[roi], new[roi])
+    if cv2.norm(delta, cv2.NORM_INF) == 0:
+        return True
+    if _contrast(new[core]) < MIN_BOX_CONTRAST:
         return False
-    before = old[top:bottom, left:right].astype(np.int16)
-    after = new[top:bottom, left:right].astype(np.int16)
-    return float(np.abs(before - after).mean()) <= BOX_TOLERANCE
+    return _small_change(delta, contrast, bottom - top)
+
+
+def _clipped_box(box: Box, height: int, width: int) -> tuple[int, int, int, int] | None:
+    try:
+        (left, top), (right, bottom) = box
+        left, top = max(int(left), 0), max(int(top), 0)
+        right, bottom = min(int(right), width), min(int(bottom), height)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return (left, top, right, bottom) if left < right and top < bottom else None
+
+
+def _contrast(crop: np.ndarray) -> float:
+    limits = [cv2.minMaxLoc(channel) for channel in cv2.split(crop)]
+    return sum(high - low for low, high, _, _ in limits) / len(limits)
+
+
+def _small_change(delta: np.ndarray, contrast: float, box_height: int) -> bool:
+    height, width = delta.shape[:2]
+    delta = delta.astype(np.float32)
+    if delta.ndim == 3:
+        channels = delta.shape[2]
+        delta = cv2.transform(delta, np.full((1, channels), 1 / channels, dtype=np.float32))
+    delta -= contrast * PIXEL_TOLERANCE
+    np.maximum(delta, 0, out=delta)
+    # A whole-box average dilutes an edited letter in a long label.
+    side = max(3, box_height // 2)
+    w, h = min(width, side), min(height, side)
+    # Only score full windows. Replicating border pixels could amplify a clipped stroke.
+    pooled = cv2.blur(delta, (w, h), borderType=cv2.BORDER_CONSTANT)
+    full_windows = pooled[h // 2:height - (h - 1) // 2, w // 2:width - (w - 1) // 2]
+    if cv2.minMaxLoc(full_windows)[1] <= contrast * BOX_TOLERANCE:
+        return True
+    # A caret can produce a strong change, but its difference is an isolated, solid vertical strip.
+    mask = cv2.compare(delta, 0, cv2.CMP_GT)
+    _, _, changed_width, changed_height = cv2.boundingRect(mask)
+    return (1 <= changed_width <= 2 and changed_height >= max(3, box_height // 2)
+            and cv2.countNonZero(mask) == changed_width * changed_height)
 
 
 class OcrProbe:
