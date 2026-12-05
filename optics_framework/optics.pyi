@@ -548,7 +548,7 @@ class Optics:
         :param input_element: Variable name where the result is stored (e.g. ``${data}``). Prefer ``${name}`` form.
         :param file_path: Data source. One of: (1) path to a ``.csv`` or ``.json`` file; (2) string
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
-            (3) a 2D list with first row as headers (Python API only).
+            (3) a 2D list with first row as headers (direct ``FlowControl`` API only; ``Optics.read_data`` accepts string or fallback ``List[str]`` sources).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
             (pandas-style). Any ``${varname}`` in the query is resolved from `session.elements` before
             evaluation. Default ``""``.

@@ -1,4 +1,5 @@
 """End-to-end smoke tests for the public ``Optics`` SDK facade."""
+import importlib.util
 import os
 from typing import Optional
 
@@ -186,7 +187,8 @@ def test_new_api_keyword_is_auto_exposed_with_robot_name_and_fallback():
         pass
 
     _install_api_keywords(DynamicOptics, (ActionKeyword,))
-    assert getattr(DynamicOptics.custom_tap, "robot_name", None) == "Custom Tap"
+    if importlib.util.find_spec("robot") is not None:
+        assert getattr(DynamicOptics.custom_tap, "robot_name", None) == "Custom Tap"
     facade = DynamicOptics()
     facade.action_keyword = ActionKeyword()
     assert facade.custom_tap(["missing", "submit"], retries="2") == "submit:2:None"
