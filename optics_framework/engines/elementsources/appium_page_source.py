@@ -8,6 +8,7 @@ from optics_framework.common.logging_config import internal_logger, execution_lo
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
+from optics_framework.engines.elementsources.playwright_page_source import masked_page
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 
@@ -65,7 +66,11 @@ class AppiumPageSource(ElementSourceInterface):
 
         driver = self._require_webdriver()
         page_source = driver.page_source
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
+        if callable(getattr(self.driver, "is_web_page", None)) and self.driver.is_web_page():
+            tree, page_source = masked_page(str(page_source))
+            self.tree = tree.getroottree() if tree is not None else None
+        else:
+            self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
         if self.tree is not None:
             self.root = self.tree.getroot()
         else:

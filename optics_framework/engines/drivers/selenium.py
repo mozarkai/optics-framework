@@ -64,8 +64,6 @@ class SeleniumDriver(DriverInterface):
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
         options = self._get_browser_options(browser_name_val)
-        if browser_url:
-            self.browser_url = browser_url
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
@@ -127,6 +125,10 @@ class SeleniumDriver(DriverInterface):
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         return self.driver
+
+    def connect(self) -> Optional[tuple[str, str]]:
+        self.start_session()
+        return None
 
     def keep_alive(self) -> None:
         if self.driver is not None:

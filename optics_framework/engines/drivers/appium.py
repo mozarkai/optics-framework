@@ -40,7 +40,14 @@ from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common import test_context, utils
-from optics_framework.common.utils import SpecialKey, promote_appium_options, server_address
+from optics_framework.common.utils import (
+    DEFAULT_APPIUM_URL,
+    SESSION_ID_CAPS,
+    SpecialKey,
+    promote_appium_options,
+    server_address,
+    session_to_attach,
+)
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_fields
@@ -50,9 +57,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     PlatformProfile,
     get_profile,
     normalize_platform,
-    SESSION_ID_CAPS,
     require_app_at_start,
-    session_to_attach,
     session_app,
     supported_platforms,
     supported_on,
@@ -366,7 +371,7 @@ class Appium(DriverInterface):
     RESPONSE_CAPABILITIES = "capabilities"
     CONFIG_URL = "url"
     CONFIG_CAPABILITIES = "capabilities"
-    DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
+    DEFAULT_APPIUM_URL = DEFAULT_APPIUM_URL
     CONNECTION_TIMEOUT = 300
     VERSION_NAME_PREFIX = "versionName="
     KEY_PLATFORMNAME = "platformname"
@@ -428,6 +433,8 @@ class Appium(DriverInterface):
         if self.driver is None:
             internal_logger.debug(self.NOT_INITIALIZED)
             raise OpticsError(Code.E0101, message=self.NOT_INITIALIZED)
+        # Once any non-keep-alive command uses the connected session, a later Launch App must not restart the app.
+        self._launch_starts_app = False
         return self.driver
 
     def _session_capabilities(self) -> dict[str, Any]:
@@ -462,6 +469,10 @@ class Appium(DriverInterface):
         """Whether the app is a web page in the session's own context (a TV), so its DOM is the element tree."""
         profile = get_profile(self._active_platform())
         return bool(profile and profile.web_ui)
+
+    def is_web_page(self) -> bool:
+        """Whether the session's own context returns an HTML page source (TV web app or iOS web/browser session)."""
+        return self.native_ui_platform() is None and (self.is_web_ui() or _starts_in_web(self._session_capabilities()))
 
     def supports(self, capability: str) -> bool:
         method = getattr(type(self), capability)
@@ -748,8 +759,7 @@ class Appium(DriverInterface):
             return None
         platform = self.native_ui_platform()
         if platform is None:
-            web = self.is_web_ui() or _starts_in_web(self._session_capabilities())
-            platform = "html" if web else self._active_platform()
+            platform = "html" if self.is_web_page() else self._active_platform()
         return StepObservation(f"appium_{platform}", self.driver.page_source)
 
     def _is_session_alive(self) -> bool:
@@ -1250,12 +1260,16 @@ class Appium(DriverInterface):
             self._start_app_again(app, app_activity)
 
     def _start_app_again(self, app: str, app_activity: Optional[str]) -> None:
-        """Open the app as the start of a session does: stopped first when forceAppLaunch is on, then at its activity."""
+        """Open the app as the start of a session does: stopped first when the platform's reset option asks, then at its activity."""
         caps = self._session_capabilities()
         android = self._active_platform() == ANDROID
         if android and not caps.get("skipUnlock", caps.get("appium:skipUnlock")):
             self._unlock_screen()
-        if caps.get("forceAppLaunch", caps.get("appium:forceAppLaunch")):
+        if android:
+            stop_first = not caps.get("dontStopAppOnReset", caps.get("appium:dontStopAppOnReset"))
+        else:
+            stop_first = bool(caps.get("forceAppLaunch", caps.get("appium:forceAppLaunch")))
+        if stop_first:
             self.force_terminate_app(app)
         activity = app_activity or self._own_activity(app, caps)
         if activity and android:
