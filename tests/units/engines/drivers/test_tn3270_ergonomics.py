@@ -26,9 +26,10 @@ from optics_framework.common.models import (
 )
 from optics_framework.common.popup_guard import PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.runner.step_params import split_params_by_signature
-from optics_framework.common.strategies import TextDetectionStrategy
-from optics_framework.engines.drivers.tn3270_model import PFKey, Screen3270
+from optics_framework.common.strategies import StrategyManager, TextDetectionStrategy
+from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, PFKey, Screen3270
 from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
+from optics_framework.engines.drivers.tn3270_transport import resolve_model_geometry
 
 
 def _build_demo_screen() -> Screen3270:
@@ -107,16 +108,24 @@ def test_structured_locators_bypass_ocr_and_stay_positional(locator: str) -> Non
     assert kw_args == {}
 
     detector = MagicMock()
-    elem_source = MagicMock()
-    strategy = TextDetectionStrategy(elem_source, detector, MagicMock())
-    assert strategy.can_assert(locator) is False
-    assert strategy.locate(locator) is None
-    assert strategy.locate_with_aoi(locator, 0, 0, 50, 50) is None
-    hits, frame = strategy.check_elements([locator], visible=False, frame=np.zeros((10, 10, 3), dtype=np.uint8))
+    tn_source = MagicMock()
+    tn_source.NAME = "tn3270_screen"
+    mgr = StrategyManager(tn_source, detector, MagicMock())
+    ocr_strategy = TextDetectionStrategy(tn_source, detector, mgr)
+    assert ocr_strategy.can_assert(locator) is False
+    assert all(type(s).__name__ != "TextDetectionStrategy" for s in mgr._locate_strategies(False, locator))
+    hits, frame = ocr_strategy.check_elements([locator], visible=False, frame=np.zeros((10, 10, 3), dtype=np.uint8))
     assert hits == [False]
     assert frame is None
     detector.find_element.assert_not_called()
     detector.detect_text.assert_not_called()
+
+    # Explicit TEXT_ONLY: keeps OCR in _locate_strategies, and non-terminal sessions treat key=value as literal text.
+    assert any(type(s).__name__ == "TextDetectionStrategy" for s in mgr._locate_strategies(True, locator))
+    web_source = MagicMock()
+    web_source.NAME = "playwright_page_source"
+    web_mgr = StrategyManager(web_source, detector, MagicMock())
+    assert TextDetectionStrategy(web_source, detector, web_mgr).can_assert(locator) is True
 
 
 def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
@@ -126,8 +135,10 @@ def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
     assert normal_popup.platform == "mainframe"
     assert normal_popup.app_id == "LU1"
     assert normal_popup.has_dialog() is False
-    assert normal_popup.point_of("key=Exit") is not None
-    assert normal_popup.point_of("//key[@aid='PF3']") is not None
+    # PFKeys must never resolve to screen tap coordinates; they fire AID keys through driver tap fallback.
+    assert normal_popup.point_of("key=Exit") is None
+    assert normal_popup.point_of("//key[@aid='PF3']") is None
+    assert normal_popup.point_of("XPATH=//field[@id='r2c9']") is not None
     assert normal_popup.matches(PopupDetect(resource_id="line1", xpath="//key[@aid='PF1']")) == ["resource_id", "xpath"]
     assert normal_popup.matches(PopupDetect(text_contains=["NOT_PRESENT_XYZ"])) is None
 
@@ -148,17 +159,24 @@ def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
     assert interstitial.matches(rule.detect) == ["text_contains"]
 
     pressed_keys: list[str] = []
+    tapped_targets: list[str] = []
+    tapped_points: list[tuple[int, int]] = []
     current = {"src": popup_xml}
 
     def _press_key(key: str) -> None:
         pressed_keys.append(key)
         current["src"] = screen.to_xml()
 
+    def _tap(target: str) -> bool:
+        tapped_targets.append(target)
+        current["src"] = screen.to_xml()
+        return True
+
     io = PopupIO(
         read_source=lambda: current["src"],
         screen_of=Tn3270PopupScreen,
-        tap=lambda _t: False,
-        tap_at=lambda _x, _y: None,
+        tap=_tap,
+        tap_at=lambda x, y: tapped_points.append((x, y)),
         back=lambda: None,
         alert=lambda _b: None,
         run_module=lambda _m: None,
@@ -174,6 +192,70 @@ def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
     outcome = guard.on_failure()
     assert outcome.verdict is Verdict.HANDLED
     assert pressed_keys == ["ENTER"]
+
+    # Tapping a PFKey rule falls through point_of -> io.tap(target) without coordinate tap_at.
+    current["src"] = screen.to_xml()
+    pf_rule = PopupRule(
+        name="ExitLegend",
+        detect=PopupDetect(xpath="//key[@aid='PF3']"),
+        action=PopupAction(type="tap", target="key=Exit"),
+        then="retry_step",
+    )
+    pf_screen_after = _build_demo_screen().to_xml().replace("PF3", "DONE")
+    io_pf = PopupIO(
+        read_source=lambda: current["src"],
+        screen_of=Tn3270PopupScreen,
+        tap=lambda t: (tapped_targets.append(t), current.__setitem__("src", pf_screen_after), True)[-1],
+        tap_at=lambda x, y: tapped_points.append((x, y)),
+        back=lambda: None,
+        alert=lambda _b: None,
+        run_module=lambda _m: None,
+        read_alert=lambda: None,
+        screenshot=lambda: None,
+        save_image=lambda _i, _n: None,
+        save_text=lambda _t, _n: None,
+        key=_press_key,
+    )
+    pf_guard = PopupGuard(lambda: [pf_rule], io_pf, lambda: PopupRun(id="pf1"), sleep=lambda _s: None, now=lambda: datetime.now(timezone.utc))
+    pf_guard.begin_step("press_element", "USER:")
+    assert pf_guard.on_failure().verdict is Verdict.HANDLED
+    assert tapped_targets == ["key=Exit"]
+    assert tapped_points == []
+
+
+def test_model_geometry_pairing_bbox_and_punctuation_text_edge_cases() -> None:
+    assert resolve_model_geometry("IBM-3278-3-E") == (32, 80, "IBM-3278-3-E")
+    assert resolve_model_geometry("IBM-3279-4-E") == (43, 80, "IBM-3279-4-E")
+    assert resolve_model_geometry("IBM-3278-5-E") == (27, 132, "IBM-3278-5-E")
+    assert resolve_model_geometry("IBM-DYNAMIC") == (24, 80, "IBM-DYNAMIC")
+
+    rows, cols = 4, 40
+    size = rows * cols
+    fa, dc, zeros = bytearray(size), bytearray(size), bytes(size)
+
+    def _put(r: int, c: int, attr: int, text: str) -> None:
+        addr = (r - 1) * cols + (c - 1)
+        fa[addr] = attr
+        enc = text.encode("cp037")
+        dc[addr + 1 : addr + 1 + len(enc)] = enc
+
+    # Caption at (1, 1) has NO same-row input; must NOT steal (2, 18) which belongs to (2, 10).
+    _put(1, 1, 0xE0, "HEADER")
+    _put(1, 18, 0xC0, "        ")
+    _put(2, 10, 0xE0, "AMOUNT:")
+    _put(2, 18, 0xC0, "        ")
+    _put(3, 1, 0xE0, "   ")  # blank spaces
+
+    scr = Screen3270.from_planes(rows, cols, 0, False, bytes(fa), bytes(dc), zeros, zeros, zeros)
+    amt = scr.locate("label=AMOUNT")
+    assert len(amt) == 1
+    assert amt[0].row == 2
+    assert amt[0].col == 19
+    assert scr.locate("...") == []
+
+    region = scr.locate("region=1,1,3,10")[0]
+    (x1, y1), (x2, y2) = region.bbox(cols, CELL_W, CELL_H)
+    assert (x1, y1, x2, y2) == (0, 0, 10 * CELL_W, 3 * CELL_H)
 
 
 def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -201,7 +283,7 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
             "zosmf": ApiCollection(
                 name="zosmf",
                 base_url="http://localhost:10443",
-                global_headers={"X-CSRF-ZOSMF-HEADER": "1"},
+                global_headers={"Authorization": "Bearer TOP_SECRET_TOKEN", "X-CSRF-ZOSMF-HEADER": "1"},
                 apis={
                     "submit": ApiDefinition(
                         name="submit",
@@ -212,7 +294,17 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
                             body=jcl,
                         ),
                         expected_result=ExpectedResultDefinition(expected_status=202),
-                    )
+                    ),
+                    "json_str": ApiDefinition(
+                        name="json_str",
+                        endpoint="/zosmf/restjobs/json",
+                        request=RequestDefinition(
+                            method="POST",
+                            headers={"Content-Type": "application/json", "X-API-Key": "KEY123"},
+                            body="hello-json",
+                        ),
+                        expected_result=ExpectedResultDefinition(expected_status=202),
+                    ),
                 },
             )
         }
@@ -234,5 +326,15 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
     assert res["body"] == "JOB00123 SUBMITTED"
     assert captured["kwargs"]["data"] == jcl.encode("utf-8")
     assert "json" not in captured["kwargs"]
+
+    fc.invoke_api("zosmf.json_str")
+    assert captured["kwargs"]["json"] == "hello-json"
+    assert "data" not in captured["kwargs"]
+
     har_text = (tmp_path / "api_details.har").read_text(encoding="utf-8")
+    log_text = (tmp_path / "api_details.log").read_text(encoding="utf-8")
     assert "text/plain" in har_text
+    assert "TOP_SECRET_TOKEN" not in har_text
+    assert "TOP_SECRET_TOKEN" not in log_text
+    assert "KEY123" not in har_text
+    assert "KEY123" not in log_text
