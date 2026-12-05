@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Gestures</title>
   <style>
-    li { width: 200px; margin: 6px 0; padding: 10px; border: 1px solid #555; list-style: none; user-select: none; }
+    li { width: 200px; margin: 6px 0; padding: 10px; border: 1px solid #555; list-style: none; user-select: none; touch-action: none; }
     img { vertical-align: middle; margin-left: 8px; }
   </style>
 </head>
@@ -53,6 +53,17 @@
       const onto = event.target.closest("li");
       if (dragged && onto && onto !== dragged) onto.before(dragged);
       showOrder();
+    });
+    // A phone's browser starts no HTML5 drag from a touch, so a finger moves a task with pointer events.
+    let touched = null;
+    tasks.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch") touched = event.target.closest("li");
+    });
+    document.addEventListener("pointerup", (event) => {
+      const onto = touched && document.elementFromPoint(event.clientX, event.clientY)?.closest("li");
+      if (onto && onto !== touched) onto.before(touched);
+      if (touched) showOrder();
+      touched = null;
     });
     showOrder();
   </script>
