@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass, replace
+from functools import cache
 from math import ceil, comb, floor
 from statistics import median
 from typing import Any
@@ -26,6 +27,7 @@ def _fisher_greater(fails: int, passes: int, other_fails: int, other_passes: int
     return upper / comb(n, row)
 
 
+@cache
 def _rank_shift_counts(total: int, group: int) -> list[int]:
     """How many ways ``group`` of ``total`` distinct values give each Mann-Whitney U: the Gaussian binomial coefficient."""
     counts = [1]
@@ -36,15 +38,17 @@ def _rank_shift_counts(total: int, group: int) -> list[int]:
             counts[value] -= counts[value - shift]
         for value in range(step, len(counts)):
             counts[value] += counts[value - step]
+        del counts[-step:]
     return counts
 
 
 def _mann_whitney(passed: list[float], failed: list[float]) -> float:
     """Two-sided exact Mann-Whitney p-value; a tie counts half a pair and widens both tails, so ties only make it larger."""
     u = sum((one < other) + 0.5 * (one == other) for one in passed for other in failed)
-    counts = _rank_shift_counts(len(passed) + len(failed), len(passed))
+    small = min(len(passed), len(failed))
+    counts = _rank_shift_counts(len(passed) + len(failed), small)
     lower, upper = sum(counts[:ceil(u) + 1]), sum(counts[floor(u):])
-    return min(1.0, 2 * min(lower, upper) / comb(len(passed) + len(failed), len(passed)))
+    return min(1.0, 2 * min(lower, upper) / comb(len(passed) + len(failed), small))
 
 
 def _state_partition(passed: list[str], failed: list[str]) -> float:

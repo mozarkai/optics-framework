@@ -1,6 +1,7 @@
 """Find the first comparable difference between passed and failed repeat attempts."""
 
 import json
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -198,13 +199,23 @@ def write_flaky_runs(trace: Path, target: Path) -> list[dict]:
     return flaky
 
 
+def _write_line(line: str, stream: Any = None) -> None:
+    out = sys.stdout if stream is None else stream
+    try:
+        out.write(f'{line}\n')
+    except UnicodeEncodeError:
+        encoding = getattr(out, 'encoding', None) or 'ascii'
+        out.write(line.encode(encoding, 'replace').decode(encoding) + '\n')
+    out.flush()
+
+
 def emit_flaky_cases(flaky: list[dict], output: OutputMode) -> None:
     mode = resolve_output_mode(output)
     if mode is OutputMode.NONE:
         return
     for case in flaky:
         if mode is OutputMode.JSONL:
-            print(json.dumps({'entity_type': 'flaky_case', 'name': case['case'], 'details': case}))
+            _write_line(json.dumps({'entity_type': 'flaky_case', 'name': case['case'], 'details': case}))
             continue
         split = case['split']
         if split is None:
@@ -218,4 +229,4 @@ def emit_flaky_cases(flaky: list[dict], output: OutputMode) -> None:
             location = f"step {step['index']} {step['module']} › {step['keyword']}"
         names = ', '.join(item['kind'].replace('_', ' ') for item in case['causes'])
         cause = f"likely {names} ({case['causes'][0]['summary']})" if names else 'cause unresolved'
-        print(f"Flaky {case['case']} · {case['failed']}/{case['passed'] + case['failed']} failed · {location} · {cause}")
+        _write_line(f"Flaky {case['case']} · {case['failed']}/{case['passed'] + case['failed']} failed · {location} · {cause}")

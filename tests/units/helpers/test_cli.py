@@ -89,3 +89,9 @@ class TestCommandForwarding:
         with patch.object(cli, entry) as run:
             _run([command, "myproj", *flags])
         assert run.call_args.kwargs["output"] is expected
+
+    def test_execute_repeat_zero_is_rejected(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _run(["execute", "myproj", "--repeat", "0"])
+        assert exc.value.code == 2
+        assert "--repeat" in capsys.readouterr().err

@@ -367,7 +367,7 @@ class _Pool:
 
     def _take(self, queue: deque[str], device: _Device) -> Optional[str]:
         """The first queued case ``device`` is not ahead on; every case outside a repeat qualifies."""
-        live = [other.name for other in self.devices.values() if not other.lost]
+        live = [other.name for other in self.devices.values() if not other.lost and other.name not in self.stopped] or [device.name]
         for case in queue:
             attempt = self.attempt_of.get(case)
             if attempt is None or self.attempts[device.name][attempt] <= min(self.attempts[name][attempt] for name in live):

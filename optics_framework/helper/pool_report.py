@@ -56,23 +56,29 @@ def write_report(run: PoolRun) -> Path:
     return path
 
 
+def _case_outcome(case: Element) -> Outcome:
+    problem = case.find("failure")
+    if problem is None:
+        problem = case.find("error")
+    if problem is None:
+        problem = case.find("skipped")
+    started = case.get("timestamp")
+    return Outcome(
+        name=case.get("name", ""),
+        status=case.get("status", "NOT_RUN"),
+        time=float(case.get("time", "0")),
+        start=datetime.fromisoformat(started).timestamp() if started else None,
+        message=problem.get("message", "") if problem is not None else "",
+        code=problem.get("code", "") if problem is not None else "",
+        moved_from=case.get("moved_from", ""),
+    )
+
+
 def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
     suite = next((suite for suite in run.suites.iter("testsuite") if run.solo or suite.get("id") == device), None)
     if suite is None:
         return {}
-    found = {}
-    for case in suite.iter("testcase"):
-        problem = case.find("failure") if case.find("failure") is not None else case.find("error")
-        if problem is None:
-            problem = case.find("skipped")
-        name = case.get("name", "")
-        found[name] = Outcome(
-            name=name, status=case.get("status", "NOT_RUN"), time=float(case.get("time", "0")),
-            start=datetime.fromisoformat(case.get("timestamp")).timestamp() if case.get("timestamp") else None,
-            message=problem.get("message", "") if problem is not None else "",
-            code=problem.get("code", "") if problem is not None else "",
-            moved_from=case.get("moved_from", ""),
-        )
+    found = {outcome.name: outcome for case in suite.iter("testcase") for outcome in (_case_outcome(case),)}
     failed = [outcome for outcome in found.values() if outcome.status in _PROBLEMS]
     for outcome in failed:
         outcome.captures = _captures(run.output_dir, device, outcome, failed, solo=run.solo)
@@ -116,19 +122,21 @@ def _owner(path: Path, failed: list[Outcome], rivals: dict[str, list[str]]) -> O
     return max(started, key=lambda other: other.start) if started else None
 
 
-def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]]) -> str:
+def _summary_stats(outcomes: dict[str, dict[str, Outcome]]) -> str:
     every = [outcome for by_device in outcomes.values() for outcome in by_device.values()]
     counts = {status: sum(1 for outcome in every if outcome.status == status) for status in ("PASS", "FAIL", "ERROR")}
     others = len(every) - sum(counts.values())
-    mode = "shared out (--split)" if run.split else "on every device"
-    if run.repeat > 1:
-        mode = f"repeated {run.repeat} times across the pool"
+    return "".join(f'<li class="stat {status.lower()}"><b>{count}</b> {label}</li>' for status, label, count in (
+        ("PASS", "passed", counts["PASS"]), ("FAIL", "failed", counts["FAIL"]), ("ERROR", "errors", counts["ERROR"]),
+        ("NOT_RUN", "not run", others)))
+
+
+def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]]) -> str:
+    mode = f"repeated {run.repeat} times across the pool" if run.repeat > 1 else ("shared out (--split)" if run.split else "on every device")
     heading = f"Optics {'repeat' if run.solo else 'pool'} run"
     title = run.project if run.solo else f"{run.project} on {len(run.devices)} devices"
     scope = f"{run.repeat} attempts per case" if run.solo else f"{len(run.devices)} devices: {', '.join(run.devices)} · test cases {mode}"
-    stats = "".join(f'<li class="stat {status.lower()}"><b>{count}</b> {label}</li>' for status, label, count in (
-        ("PASS", "passed", counts["PASS"]), ("FAIL", "failed", counts["FAIL"]), ("ERROR", "errors", counts["ERROR"]),
-        ("NOT_RUN", "not run", others)))
+    stats = _summary_stats(outcomes)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)}</title><style>{_STYLE}</style></head>

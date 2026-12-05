@@ -104,6 +104,7 @@ class Playwright(DriverInterface):
         const live = document.querySelectorAll('input, textarea, option');
         snapshot.querySelectorAll('input, textarea, option').forEach((copy, index) => {
             const control = live[index];
+            if (!control) return;
             if (control.tagName === 'OPTION') {
                 copy.toggleAttribute('selected', control.selected);
             } else if (control.tagName === 'TEXTAREA') {
@@ -350,7 +351,7 @@ class Playwright(DriverInterface):
         return self.run(self._observe_repeat_page(self.page), timeout_s=self.element_timeout_s())
 
     async def _observe_repeat_page(self, page: Page) -> StepObservation:
-        pending = Counter(request.resource_type for request, frame in self._repeat_requests.items() if frame.page is page)
+        pending = Counter(request.resource_type for request, frame in (self._repeat_requests or {}).items() if frame.page is page)
         return StepObservation("playwright_html", await page.evaluate(self._REPEAT_SOURCE), dict(pending))
 
     async def _on_page_closed(self, page: Page):
