@@ -101,6 +101,22 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):
     assert run_project(project, use_printer=False) is False
 
 
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        "Enter Text,${password_field},secret", "Press Element,${sign_in}", "Assert Presence,Welcome",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\npassword_field,css=#password,\nsign_in,css=#stale-sign-in-id,Sign in\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    # The default element_timeout_ms is 10000; "Sign in" is on the page from the start.
+    assert float(press.get("elapsed")) < 5.0
+
+
 def test_a_missing_element_fails_the_run(tmp_path, server_url):
     project = _project(tmp_path, server_url, ["Assert Presence,css=#not-on-the-page,2"])
     assert run_project(project, use_printer=False) is False
