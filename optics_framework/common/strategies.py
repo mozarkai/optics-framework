@@ -8,6 +8,7 @@ from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, 
 import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.page_reads import drop_page_reads, fresh_page_reads
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import keyword_outcome, poll_wait, utils
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
@@ -51,11 +52,12 @@ def one_capture_per_source() -> Iterator[None]:
 
 
 def drop_held_frames() -> None:
-    """The screen has moved on: the next capture of each source is new."""
+    """The screen has moved on: the next capture of each source, and the next read of each page, is new."""
     held = _held_frames.get()
     if held is not None:
         held.clear()
         held[_MOVED] = object()
+    drop_page_reads()
 
 
 @contextmanager
@@ -86,14 +88,25 @@ def read_again(before: dict[int, Any]) -> bool:
 
 
 @contextmanager
-def changing_screen() -> Iterator[None]:
-    """Around an action: the frames held before it are dropped, and every capture inside it is new."""
-    drop_held_frames()
+def changing_frames() -> Iterator[None]:
+    """Around a source lookup that may scroll: the frames held before it are dropped, and every capture inside it is
+    new. A page read is dropped only by a source that knows it moved the screen (``drop_held_frames``)."""
+    held = _held_frames.get()
+    if held is not None:
+        held.clear()
+        held[_MOVED] = object()
     token = _held_frames.set(None)
     try:
         yield
     finally:
         _held_frames.reset(token)
+
+
+@contextmanager
+def changing_screen() -> Iterator[None]:
+    """Around an action: the frames and page reads held before it are dropped, and every read inside it is new."""
+    with fresh_page_reads(), changing_frames():
+        yield
 
 
 def checked_rule(rule: str) -> str:
@@ -608,7 +621,7 @@ def _is_vision(strategy: LocatorStrategy) -> bool:
 
 def _run_locate(strategy: LocatorStrategy, element: str, index: int, aoi: tuple | None) -> Any:
     # A source lookup may scroll an element into view, so a vision read after it needs a new frame.
-    with nullcontext() if _is_vision(strategy) else changing_screen():
+    with nullcontext() if _is_vision(strategy) else changing_frames():
         if aoi is not None:
             return strategy.locate_with_aoi(element, *aoi, index=index)
         return strategy.locate(element, index=index)

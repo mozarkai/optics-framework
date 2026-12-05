@@ -61,6 +61,11 @@ class AppiumFindElement(ElementSourceInterface):
         """
         # Fetch the current UI tree (page source) from the Appium driver.
         self._require_driver()
+        ui_helper = getattr(self.driver, "ui_helper", None)
+        if ui_helper is not None:  # the driver's read, shared with appium_page_source inside one_page_read
+            page_source, timestamp, self.tree = ui_helper.read()
+            self.root = self.tree.getroot()
+            return str(page_source), str(timestamp)
         page_source = utils.appium_page_source(self.driver)
         timestamp = utils.get_timestamp()
         self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
