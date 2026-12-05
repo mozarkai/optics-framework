@@ -3,7 +3,7 @@ import ast
 import itertools
 import operator
 import re
-from urllib.parse import urlparse, parse_qsl, unquote_plus
+from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -17,13 +17,13 @@ from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
-from optics_framework.common.caller_policy import refuse_server_read
+from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, step_arguments, step_candidates,
 )
-
+import time
 
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
 NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or is None."
@@ -1070,11 +1070,18 @@ class FlowControl:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         collection, api_def = self._api_named(api_identifier)
 
-        url, headers, body = self._prepare_request_details(collection, api_def)
+        try:
+            url, headers, body = self._prepare_request_details(collection, api_def)
+        finally:
+            self._forget_extracts(api_def)
         internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
         response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
-        self._process_response(response, api_def)
+        try:
+            self._process_response(response, api_def)
+        except Exception:
+            self._forget_extracts(api_def)
+            raise
         internal_logger.debug(f"[INVOKE_API] Finished processing response for API: {api_identifier}")
         return {
             "status_code": response.status_code,
@@ -1082,6 +1089,13 @@ class FlowControl:
             "body": self._response_body(response),
             "elapsed_ms": round(response.elapsed.total_seconds() * 1000, 3),
         }
+
+    def _forget_extracts(self, api_def) -> None:
+        """Drop what this call extracts, so a later step fails on the missing variable instead of sending an earlier one."""
+        if api_def.expected_result and api_def.expected_result.extract:
+            elements = self._get_or_create_session_elements()
+            for name in api_def.expected_result.extract:
+                elements.remove_element(name)
 
     def _response_body(self, response: requests.Response) -> Any:
         """Parsed JSON body, or the raw text when the response is not JSON."""
@@ -1167,8 +1181,8 @@ class FlowControl:
                 api_har_file_path = os.path.join(api_log_dir, "api_details.har")
 
             start_time = datetime.now(timezone.utc)
-            response = requests.request(
-                method, url, headers=headers, json=body, timeout=30 if timeout is None else timeout
+            response = _send_api_request(
+                config_handler.config, method, url, headers, body, 30 if timeout is None else timeout
             )
             time_taken = response.elapsed.total_seconds() * 1000
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
@@ -1420,18 +1434,11 @@ class FlowControl:
 
     def _extract_and_store_single_value(self, response_data, element_name: str, path: str):
         """Extracts a single value and stores it in session elements."""
-        value = self._extract_from_json(response_data, path)
-        if value is not None:
-            runner_elements = self._get_or_create_session_elements()
-            runner_elements.remove_element(element_name)
-            runner_elements.add_element(element_name, value)
-            internal_logger.debug(
-                f"Extracted '{element_name}' = '{value}' from response."
-            )
-        else:
-            internal_logger.warning(
-                f"Could not extract '{element_name}' using path '{path}'."
-            )
+        value = self._extract_from_json(response_data, element_name, path)
+        runner_elements = self._get_or_create_session_elements()
+        runner_elements.remove_element(element_name)
+        runner_elements.add_element(element_name, value)
+        internal_logger.debug(f"Extracted '{element_name}' = '{value}' from response.")
 
     def _get_or_create_session_elements(self) -> ElementData:
         """Gets session elements or creates if not properly initialized.
@@ -1461,14 +1468,12 @@ class FlowControl:
                 continue
 
             try:
-                jsonpath_expr = jsonpath_parse(path)
-                match = jsonpath_expr.find(data)
+                found, matched_value = expression.jsonpath_first(data, path)
 
-                if not match:
+                if not found:
                     internal_logger.warning(f"[JSONPATH] JSONPath '{path}' found no match.")
                     raise OpticsError(Code.E0410, message=f"JSONPath '{path}' found no match.")
 
-                matched_value = match[0].value
                 if not expression.check_condition(condition, matched_value):
                     internal_logger.warning(f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.")
                     raise OpticsError(
@@ -1485,17 +1490,17 @@ class FlowControl:
                     Code.E0503, message=f"Error evaluating JSONPath assertion {assertion}", cause=e,
                 ) from e
 
-    def _extract_from_json(self, data: Any, path: str) -> Optional[Any]:
+    def _extract_from_json(self, data: Any, element_name: str, path: str) -> Any:
         """Extracts a value using a JSONPath expression, or the bare ``a.b`` form."""
         expression = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
             matches = jsonpath_parse(expression).find(data)
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
-            internal_logger.warning(f"Invalid extract path '{path}': {e}")
-            return None
+            raise OpticsError(Code.E0503, message=f"Extract '{element_name}': '{path}' is not a valid JSONPath", cause=e) from e
         if not matches:
-            internal_logger.warning(f"Extract path '{path}' matched nothing in the response.")
-            return None
+            raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' matched nothing in the response.")
+        if matches[0].value is None:
+            raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' is null in the response.")
         return matches[0].value
 
 
@@ -1506,3 +1511,92 @@ def _join_api_url(base_url: str, endpoint: str) -> str:
     if not endpoint or endpoint.startswith(("?", "#")):
         return f"{base_url}{endpoint}"
     return f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
+
+
+_MAX_API_REDIRECTS = 10
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_REDIRECT_DROP_HEADERS = frozenset({"cookie"})
+_CROSS_ORIGIN_STRIP_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host"})
+_BODY_HEADERS = frozenset({"content-length", "content-type", "transfer-encoding"})
+
+
+def _redirect_location(response: requests.Response) -> str | None:
+    if response.status_code not in _REDIRECT_STATUSES:
+        return None
+    for name, value in response.headers.items():
+        if name.lower() == "location":
+            target = value.strip()
+            return target or None
+    return None
+
+
+def _strip_headers(headers: dict, drop: frozenset[str], *, drop_secrets: bool = False) -> dict:
+    return {
+        k: v for k, v in headers.items()
+        if k.lower() not in drop and (not drop_secrets or not is_secret_name(k))
+    }
+
+
+def _changes_to_get(status_code: int, method: str) -> bool:
+    return (status_code == 303 and method != "HEAD") or (status_code in (301, 302) and method == "POST")
+
+
+def _next_redirect_request(
+    status_code: int, method: str, current_url: str, next_url: str, headers: dict, body: Any,
+) -> tuple[str, dict, Any, bool]:
+    next_method = method.upper()
+    # Match requests.Session.resolve_redirects: drop explicit Cookie so updated jar cookies are sent.
+    next_headers = _strip_headers(headers, _REDIRECT_DROP_HEADERS)
+    next_body = body
+    if _changes_to_get(status_code, next_method):
+        next_method = "GET"
+        next_body = None
+        next_headers = _strip_headers(next_headers, _BODY_HEADERS)
+    origin_before, origin_after = url_origin(current_url), url_origin(next_url)
+    cross_origin = origin_before is None or origin_before != origin_after
+    if cross_origin:
+        next_headers = _strip_headers(next_headers, _CROSS_ORIGIN_STRIP_HEADERS, drop_secrets=True)
+    return next_method, next_headers, next_body, cross_origin
+
+
+def _send_api_request(
+    config: Any, method: str, url: str, headers: dict, body: Any, timeout: int,
+) -> requests.Response:
+    """Execute an HTTP request, checking every redirect hop against caller policy and stripping cross-origin credentials."""
+    current_url, current_method, current_headers, current_body = url, method, dict(headers), body
+    cookies = requests.cookies.RequestsCookieJar()
+    history: list[requests.Response] = []
+    deadline = time.monotonic() + timeout
+    addresses = refuse_private_target(config, current_url)
+    for hop in range(_MAX_API_REDIRECTS + 1):
+        hop_timeout: float = timeout if hop == 0 else deadline - time.monotonic()
+        if hop > 0 and hop_timeout <= 0:
+            raise OpticsError(Code.E0401, message=f"API request to {url} timed out while following redirects")
+        with open_api_session(config, addresses, cookies) as session:
+            response = session.request(
+                current_method,
+                current_url,
+                headers=current_headers,
+                json=current_body,
+                timeout=hop_timeout,
+                allow_redirects=False,
+            )
+            cookies = session.cookies
+        location = _redirect_location(response)
+        if location is None:
+            if history:
+                response.history = history
+            return response
+        response.close()
+        history.append(response)
+        if hop == _MAX_API_REDIRECTS:
+            raise OpticsError(Code.E0401, message=f"API request to {url} exceeded {_MAX_API_REDIRECTS} redirects")
+        next_url = urljoin(current_url, location)
+        addresses = refuse_private_target(config, next_url)
+        current_method, current_headers, current_body, cross_origin = _next_redirect_request(
+            response.status_code, current_method, current_url, next_url, current_headers, current_body,
+        )
+        if cross_origin:
+            cookies = requests.cookies.RequestsCookieJar()
+        current_url = next_url
+    raise AssertionError("unreachable")  # pragma: no cover

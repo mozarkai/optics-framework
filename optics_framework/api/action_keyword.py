@@ -6,7 +6,12 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from optics_framework.common.network_capture import check_response_body, prepare_response_assertion
+from optics_framework.common.logging_config import (
+    internal_logger,
+    is_secret_value,
+    register_marked_secret,
+)
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
@@ -15,7 +20,7 @@ from optics_framework.common.strategies import (
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import fallback, keyword_outcome, test_context, trajectory, utils
-from optics_framework.common.caller_policy import refuse_server_read
+from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
@@ -198,7 +203,11 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 MAX_REPEAT = 100
 MAX_HOLD_S = 60
 _MAX_SCREEN_PX = 16_384
+_MAX_WAIT_S = 3600
 _NO_AOI = (0.0, 0.0, 100.0, 100.0)
+# The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
+_MAX_BACKGROUND_S = 60
+_ORIENTATIONS = ("portrait", "landscape")
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -935,6 +944,42 @@ class ActionKeyword:
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
 
+    def wait_for_response(
+        self, url: str, method: Optional[str] = None, status: Optional[str] = None,
+        path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
+    ) -> dict[str, Any]:
+        """
+        Claim the first completed matching fetch or XHR response from the active page.
+
+        The request must start after the latest action, including Enter Text, Scroll, Execute Script
+        and Execute Main Script. Consecutive waits consume one response each in completion order.
+        Server-sent-event streams are never delivered. The ``set-cookie`` header value is hidden.
+        Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
+        Redirects and empty, binary, oversized or unavailable bodies return metadata with
+        ``body=None`` and a ``reason``.
+
+        :param url: A substring if it has no asterisk (e.g. /api/orders also finds /api/orders/123).
+            With an asterisk, match the whole URL including its query. ``*`` stops at ``/`` and ``**`` can cross it.
+        :param method: The request's method; any when left out.
+        :param status: The response's status; any when left out.
+        :param path: A JSONPath that the response body must match.
+        :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
+        :param timeout: Seconds to wait.
+        :return: The response as ``url``, ``method``, ``status``, ``headers`` and ``body``: parsed JSON, or text, or None with the ``reason`` it is not kept.
+        """
+        if not url or not url.strip():
+            raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
+        if condition is not None and not path:
+            raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
+        parsed = prepare_response_assertion(path, condition) if path is not None else None
+        code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
+        response = self.driver.wait_for_response(
+            url, (method or "").strip() or None, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
+        )
+        if parsed is not None:
+            check_response_body(response, path, condition, parsed)
+        return response
+
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """
         Press an element by percentage coordinates.
@@ -1532,6 +1577,67 @@ class ActionKeyword:
         internal_logger.info(f"Going back one screen with the {type(self.driver).__name__} driver (event: {event_name})")
         self.driver.go_back(event_name=event_name)
 
+    def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
+        """
+        Turn the screen to portrait or landscape, as a person turns the phone.
+
+        On Android the screen's Activity restarts unless the app handles the change itself, so the steps
+        after this one show whether the app kept what the screen held, such as typed text.
+
+        :param orientation: portrait or landscape.
+        :param event_name: The event triggering the rotation.
+        """
+        wanted = str(orientation).strip().lower()
+        if wanted not in _ORIENTATIONS:
+            raise OpticsError(Code.E0403, message=f"'orientation' must be portrait or landscape, got '{str(orientation)[:20]}'")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "rotate_device")
+        self.driver.rotate(wanted, event_name=event_name)
+
+    def send_app_to_background(self, seconds: str = "5", event_name: Optional[str] = None) -> None:
+        """
+        Leave the app for some seconds, then bring it back to the front, as a person who switches away and returns.
+
+        The app is paused and resumed as in a real switch, so the steps after this one show whether it
+        kept its state.
+
+        :param seconds: How long the app stays in the background, from 0 to 60. Default: 5.
+        :param event_name: The event triggering the switch.
+        """
+        duration = _bounded(seconds, "seconds", 0, _MAX_BACKGROUND_S, float)
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "send_app_to_background")
+        self.driver.background_app(duration, event_name=event_name)
+    def get_clipboard_text(self) -> str:
+        """
+        Read plaintext text from the device clipboard.
+
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
+        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
+        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
+        Use ``store_as`` with a secret-named variable (for example ``api_token``) so the
+        value is masked in logs and reports.
+        """
+        refuse_host_clipboard(self._config, self.driver)
+        internal_logger.info("Reading clipboard text")
+        return self.driver.get_clipboard_text()
+
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """
+        Put plaintext text on the device clipboard.
+
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
+        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
+        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
+        Prefix a secret with ``@:`` (for example ``@:invite_token``) so it is masked
+        in logs and reports.
+        """
+        refuse_host_clipboard(self._config, self.driver)
+        register_marked_secret(text)
+        content = utils.strip_sensitive_prefix(text)
+        if is_secret_value(text):
+            internal_logger.info("Setting clipboard text (secret, %s characters)", len(content))
+        else:
+            internal_logger.info("Setting clipboard text (%s characters)", len(content))
+        self.driver.set_clipboard_text(content, event_name=event_name)
 
     def clear_element_text(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                            aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:

@@ -18,7 +18,7 @@ ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
 ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
 ENV_API_TOKENS = "OPTICS_API_TOKENS"  # nosec B105 - an env var name, not a secret
-OPEN_PATHS = frozenset({"/", "/health"})
+OPEN_PATHS = frozenset({"/", "/health", "/livez", "/readyz"})  # probes carry no token
 _CALLER: ContextVar[Optional[str]] = ContextVar("optics_caller", default=None)
 
 
@@ -132,7 +132,7 @@ def current_caller() -> Optional[str]:
 
 
 class TokenGuard:
-    """Refuse a request without a valid bearer token; the health check stays open for probes.
+    """Refuse a request without a valid bearer token; the health checks stay open for probes.
 
     With ``OPTICS_API_TOKEN`` every caller shares one token. With ``OPTICS_API_TOKENS`` each caller has its own, and
     the guard names the caller for the rest of the request (``current_caller``). The tokens are read on each request,

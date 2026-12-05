@@ -1,3 +1,4 @@
+import json
 import logging
 import queue
 import time
@@ -205,20 +206,75 @@ def _reorder() -> None:
 
 
 def is_secret_value(text: str) -> bool:
-    """Whether ``text`` is marked secret inline (``@:``) or is a value registered as a secret."""
-    return text.startswith(SENSITIVE_PREFIX) or text in (_active_secrets.get() or ())
+    """Whether ``text`` is marked secret inline (``@:``) or is a value registered as a secret: the session's, or one
+    this process masks everywhere, such as a value typed into a password field."""
+    return (
+        text.startswith(SENSITIVE_PREFIX)
+        or text in (_active_secrets.get() or ())
+        or text in _config_secrets
+        or text in _unscoped_secrets
+    )
 
 
 def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> str:
     """``text`` with each known secret, URL password, secret-named query value and ``@:`` value written as ``mask``."""
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
     ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
+    # Report fields such as a stored response can already be JSON strings.
+    if "\\" in text:
+        escaped = {
+            json.dumps(secret, ensure_ascii=ascii_only)[1:-1]
+            for secret in ordered
+            for ascii_only in (True, False)
+        }.difference(ordered)
+        for secret in sorted(escaped, key=len, reverse=True):
+            text = text.replace(secret, "****")
     for secret in ordered:
         text = text.replace(secret, mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
     text = _QUERY_PARAM.sub(lambda param: _masked_query_value(param, mask), text)
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(lambda _marked: f"{SENSITIVE_PREFIX}{mask}", text)
+
+
+def mask_log_secrets(text: str, cut: bool = False) -> str:
+    """``text``, a log line, with every known secret masked, both as typed and as JSON writes it inside a string
+    (``pa\\"ss`` for ``pa"ss``), since a browser console log sends its arguments as JSON.
+
+    The spans are found in ``text`` as it is and merged before any is replaced, so a secret that overlaps another is
+    masked whole. With ``cut``, ``text`` was cut from a longer line, and an end that is how a known secret starts is
+    masked too: the cut may have run through that secret, which leaves a prefix no exact match finds. Even a short
+    such end is masked, since one character of a password is still one.
+    """
+    forms = {form for secret in {*(_active_secrets.get() or ()), *_process_order} if secret for form in _written_forms(secret)}
+    spans = [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
+    end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
+    if end:
+        spans.append((len(text) - end, len(text)))
+    masked, at = [], 0
+    for start, stop in sorted(spans):
+        if start > at or not masked:
+            masked += [text[at:start], "****"]
+        at = max(at, stop)
+    return mask_secrets("".join([*masked, text[at:]]))
+
+
+def _written_forms(secret: str) -> set[str]:
+    """``secret`` as typed, and as a JSON string holds it, with and without its non-ASCII and ``<`` escaped."""
+    escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
+    return {secret, escaped, json.dumps(secret)[1:-1], escaped.replace("<", "\\u003C")}
+
+
+def _occurrences(text: str, form: str):
+    start = text.find(form)
+    while start != -1:
+        yield start
+        start = text.find(form, start + 1)
+
+
+def _cut_prefix(text: str, secret: str) -> int:
+    """The length of the longest start of ``secret``, shorter than all of it, that ``text`` ends with."""
+    return next((n for n in range(min(len(secret) - 1, len(text)), 0, -1) if text.endswith(secret[:n])), 0)
 
 
 def escape_control(text: str) -> str:

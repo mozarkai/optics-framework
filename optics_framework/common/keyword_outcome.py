@@ -75,6 +75,11 @@ def acted(strategy: object) -> None:
         o.strategy = _label(strategy)
 
 
+def current() -> Outcome | None:
+    """The outcome an enclosing ``capture`` collects, or None outside one."""
+    return _outcome.get()
+
+
 @contextmanager
 def apart() -> Iterator[None]:
     """Inside, logged errors and lookups count for no keyword: for work on another thread that can outlive its step."""

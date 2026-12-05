@@ -3,9 +3,11 @@ import os
 
 import pytest
 import yaml
+from appium import webdriver as appium_webdriver
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.optics import Optics
+from tests.units.fake_appium import AppiumServer
 from tests.units.fakes import Node, Phone, phone_keywords
 from tests.units.popup_helpers import rule, rule_dict
 
@@ -54,6 +56,49 @@ def test_a_second_setup_ends_the_first_session(optics):
     optics.setup(config=APPIUM_ONLY)
     assert optics.session_id != first
     assert list(optics.session_manager.sessions) == [optics.session_id]
+
+
+ANDROID_PHONE = {"platformName": "Android", "appPackage": "com.example.app"}
+IOS_PHONE = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:bundleId": "com.example.app"}
+
+
+@pytest.fixture
+def phone(monkeypatch, request):
+    """An Optics session on a phone, Android unless the test names other capabilities, that the fake Appium server plays."""
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    optics = Optics()
+    optics.setup(config={"driver_sources": [{"appium": {"enabled": True, "url": "http://appium.test:4723",
+                                                        "capabilities": getattr(request, "param", ANDROID_PHONE)}}],
+                         "elements_sources": []})
+    optics.launch_app()
+    yield optics, server
+    optics.quit()
+
+
+@pytest.mark.parametrize("phone", [ANDROID_PHONE, IOS_PHONE], indirect=True, ids=["android", "ios"])
+def test_a_test_can_rotate_the_phone_and_leave_the_app_and_come_back(phone):
+    optics, server = phone
+    optics.rotate_device(" Landscape ")
+    optics.send_app_to_background("2.5")
+    optics.rotate_device("portrait")
+    assert server.commands("set_orientation", "background_app") == [
+        ("set_orientation", "landscape"), ("background_app", 2.5), ("set_orientation", "portrait")]
+
+
+@pytest.mark.parametrize(("keyword", "value"), [
+    ("rotate_device", "upside down"),
+    ("send_app_to_background", "-1"),
+    ("send_app_to_background", "soon"),
+    ("send_app_to_background", "61"),
+])
+def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_it(phone, keyword, value):
+    optics, server = phone
+    run = getattr(optics, keyword)
+    with pytest.raises(OpticsError) as caught:
+        run(value)
+    assert caught.value.code == Code.E0403
+    assert server.commands("set_orientation", "background_app") == []
 
 
 def test_api_token_and_otp_flow(mock_api_server, optics):

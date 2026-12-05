@@ -1,4 +1,5 @@
 """Playwright launch, input, and tap diagnostics."""
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -102,6 +103,25 @@ def on_page():
     driver = Playwright({})
     driver.page = Page()
     return driver
+
+
+def test_a_popup_dom_timeout_leaves_the_screen_unreadable():
+    class SlowPage:
+        async def evaluate(self, script, arg):
+            await asyncio.Event().wait()
+
+    driver = Playwright({"action_timeout_ms": 5})
+    driver.page = SlowPage()
+
+    assert not driver.popup_screen("<html><body></body></html>").readable
+
+
+def test_a_closed_browser_surfaces_the_popup_dom_error():
+    driver = on_page()
+    driver.page.evaluate = AsyncMock(side_effect=pw_driver.PlaywrightError("Target closed"))
+
+    with pytest.raises(pw_driver.PlaywrightError, match="Target closed"):
+        driver.popup_screen("<html><body></body></html>")
 
 
 def test_a_missing_storage_state_file_fails_the_launch_and_closes_the_browser(process, tmp_path):

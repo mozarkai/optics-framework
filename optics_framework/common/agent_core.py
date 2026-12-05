@@ -19,6 +19,7 @@ from optics_framework.common.utils import substitute_vars, var_refs, whole_var_n
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
 from optics_framework.common.logging_config import (
     is_secret_name,
+    is_secret_value,
     register_config_secret,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
@@ -60,7 +61,11 @@ COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
 TYPED_VALUE_PARAMS = {
     "enter_text": "text", "enter_number": "number", "enter_text_direct": "text", "enter_text_using_keyboard": "text_input",
 }
-VALUE_PARAMS = {**TYPED_VALUE_PARAMS, "assert_text": "expected"}
+VALUE_PARAMS = {
+    **TYPED_VALUE_PARAMS,
+    "assert_text": "expected",
+    "set_clipboard_text": "text",
+}
 _FOCUSING = frozenset({"press_element", "clear_element_text", "select_dropdown_option", *TYPED_VALUE_PARAMS})
 HIDDEN_PARAMS = ("event_name", "fail", "aoi_x", "aoi_y", "aoi_width", "aoi_height")
 ADVICE = {
@@ -502,13 +507,16 @@ def _check_vars(action: Action, elements: Mapping[str, Any] | None) -> None:
 
 
 def _check_var_slots(calls: Sequence[Call]) -> None:
-    """Refuse a ``${name}`` anywhere but a locator or the text a text-entry keyword types, so no secret reaches a URL or script."""
+    """Refuse a ``${name}`` anywhere but a locator or a VALUE_PARAMS write slot, so no secret reaches a URL or script."""
     for call in calls:
-        allowed = {*element_params(call.keyword), TYPED_VALUE_PARAMS.get(call.keyword, "")}
+        allowed = {*element_params(call.keyword), VALUE_PARAMS.get(call.keyword, "")}
         for name, value in call.params.items():
             items = value if isinstance(value, list) else [value]
             if name not in allowed and any(next(var_refs(str(item)), None) for item in items):
-                raise _invalid(f'{call.keyword} cannot take a ${{name}} in "{name}"; use one only in a locator or the text to type')
+                raise _invalid(
+                    f'{call.keyword} cannot take a ${{name}} in "{name}"; '
+                    "use one only in a locator or a typed/clipboard/assert value"
+                )
 
 
 def _keyword_call(
@@ -905,22 +913,51 @@ class AgentSession:
                 raise Fail("loop", f"ran {runs} times in a row without progress; not run again.")
         return key
 
-    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, int]:
-        """The last call's result, the strategy that won, the first error and how many calls ran, the failing one included.
+    def _element_values(self, name: str) -> Sequence[str] | None:
+        """Values for ``name`` from the session's named elements, then this run's recorded ones."""
+        for store in (self.elements, self.recorder.elements, self.recorder.existing):
+            if store and (values := store.get(name)):
+                return values
+        return None
+
+    def _resolved_params(self, call: Call) -> dict[str, Value]:
+        """Resolve a whole-parameter ``${name}`` in a VALUE_PARAMS write slot before the keyword runs."""
+        slot = VALUE_PARAMS.get(call.keyword, "")
+        params = dict(call.params)
+        raw = params.get(slot)
+        if not slot or not isinstance(raw, str):
+            return params
+        name = whole_var_name(raw)
+        if name is None:
+            return params
+        values = self._element_values(name)
+        if values is None:
+            known = sorted({**(self.elements or {}), **self.recorder.elements, **self.recorder.existing})
+            raise _invalid(f"${{{name}}} is not a named element; named elements: {', '.join(known) or 'none'}")
+        params[slot] = values[0]
+        return params
+
+    async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, list[Call]]:
+        """Run each call with VALUE_PARAMS ``${name}`` resolved; return the calls that ran, the failing one included.
 
         A lost session is returned like any other error, so ``act`` can record its step before it raises.
         """
-        result, strategy, error, ran = None, None, None, 0
+        result, strategy, error = None, None, None
+        resolved: list[Call] = []
         for call in p.calls:
-            ran += 1
             try:
-                result, won, error = await self._run(call.keyword, call.params, p.tried)
+                params = self._resolved_params(call)
+            except Fail as unresolved:
+                return None, None, unresolved, resolved
+            resolved.append(Call(call.keyword, params))
+            try:
+                result, won, error = await self._run(call.keyword, params, p.tried)
             except Fail as lost:
-                return result, strategy, lost, ran
+                return result, strategy, lost, resolved
             if error is not None:
                 break
             strategy = won or strategy
-        return result, strategy, error, ran
+        return result, strategy, error, resolved
 
     async def _poll(
         self, judge: Callable[[Snapshot], Sequence[Check]], deadline: float, snap: Snapshot | None = None,
@@ -941,7 +978,9 @@ class AgentSession:
         A lost session still raises, after its step is recorded, so a trajectory keeps the action that lost it.
         """
         before = self.refs.latest or await self._read()
-        p = prepare(action, self.refs, self.keywords, self.elements)
+        # A name this run recorded, such as a marked clipboard value, is as valid as a session one.
+        known = None if self.elements is None else self._known_element_names()
+        p = prepare(action, self.refs, self.keywords, known)
         key = self._guard_loop(p)
         named = None
         if p.tried:
@@ -949,8 +988,8 @@ class AgentSession:
         into = self._focus.into(named, lambda: before)
         secret = self._mask_if_secret(p, into)
         with trajectory.collecting_heals() as heals:
-            result, strategy, error, ran = await self._run_calls(p)
-        typed = _value(p.calls, TYPED_VALUE_PARAMS)
+            result, strategy, error, resolved = await self._run_calls(p)
+        typed = _value(resolved, TYPED_VALUE_PARAMS) if resolved else _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 
         def judge(snap: Snapshot | None) -> Verdict:
@@ -958,7 +997,7 @@ class AgentSession:
 
         def recorded(after: Snapshot | None, verdict: Verdict, error: Fail | None) -> Step:
             step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret,
-                        heals=tuple(heals), calls_run=ran)
+                        heals=tuple(heals), calls_run=len(resolved))
             self.steps.append(step)
             return step
 
@@ -993,12 +1032,37 @@ class AgentSession:
             return None, judge(None), error or unread
         return after, verdict, error
 
+    def _known_element_names(self) -> set[str]:
+        return {*(self.elements or ()), *self.recorder.elements, *self.recorder.existing}
+
     def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
-        """Whether the value ``p`` types goes into a secret field; if so, mask it in the log."""
-        written = _value(p.calls, VALUE_PARAMS)
-        secret = typed_secret(into, written, self.elements or ())
+        """Whether the value ``p`` writes is a new secret to record; if so, mask it.
+
+        A whole ``${name}`` that already names an element keeps that reference in the
+        recording. Its resolved payload is still masked in logs when secret.
+        Clipboard writes are secret only when marked ``@:`` or already registered.
+        Typed text and assert_text still use the focused/target field for secrecy.
+        """
+        typed = _value(p.calls, TYPED_VALUE_PARAMS)
+        written = typed or _value(p.calls, VALUE_PARAMS)
+        if not written:
+            return False
+        known = self._known_element_names()
+        clipboard = bool(_value(p.calls, {"set_clipboard_text": "text"})) and not typed
+        name = whole_var_name(written)
+        if name and name in known:
+            payload = (self._element_values(name) or [written])[0]
+            if name in self.recorder.secrets or is_secret_value(payload) or (
+                not clipboard and typed_secret(into, payload, known)
+            ):
+                mask_typed_secret(utils.strip_sensitive_prefix(payload))
+            return False
+        if clipboard:
+            secret = is_secret_value(written)
+        else:
+            secret = typed_secret(into, written, known) or is_secret_value(written)
         if secret:
-            mask_typed_secret(written)
+            mask_typed_secret(utils.strip_sensitive_prefix(written))
         return secret
 
     async def _look(self, locators: list[str], deadline: float) -> list[Check]:

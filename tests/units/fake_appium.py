@@ -44,6 +44,9 @@ class Element:
     def send_keys(self, text):
         self.server.received("send_keys", self.node.get("bounds"), text)
 
+    def click(self):
+        self.server.received("click", self.node.get("bounds"))
+
 
 class AppiumServer:
     """Each command the client sends is logged, then answered from ``answers`` by its name, or by its script's name:
@@ -141,7 +144,7 @@ class AppiumServer:
 
             @property
             def page_source(self):
-                return server.page
+                return server.received("page_source") or server.page
 
             def find_element(self, by, value):
                 found = server.nodes(by, value)
@@ -158,11 +161,23 @@ class AppiumServer:
             def press_keycode(self, keycode, metastate=None):
                 server.received("press_keycode", keycode)
 
+            def get_clipboard_text(self):
+                return server.received("get_clipboard_text")
+
+            def set_clipboard_text(self, text, label=None):
+                return server.received("set_clipboard_text", text, label)
+
             def activate_app(self, app_id):
                 server.received("activate_app", app_id)
 
             def terminate_app(self, app_id):
                 server.received("terminate_app", app_id)
+
+            def background_app(self, seconds):
+                server.received("background_app", seconds)
+
+            orientation = property(lambda self: server.received("orientation"),
+                                   lambda self, value: server.received("set_orientation", value))
 
             def quit(self):
                 server.received("quit")
