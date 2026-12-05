@@ -68,13 +68,15 @@ def match_and_annotate(
     found_status,
     frame: np.ndarray,
     strict: bool = False,
+    *,
+    matcher=find_text,
 ) -> np.ndarray:
     """Mark each target found in ``ocr_results`` in ``found_status`` and draw its first match on a copy of ``frame``."""
     annotated_frame = frame.copy()
     for target in target_texts:
         if found_status[target]:
             continue
-        matches = find_text(ocr_results, target, strict)
+        matches = matcher(ocr_results, target, strict)
         if matches:
             found_status[target] = True
             center, (top_left, bottom_right) = matches[0]

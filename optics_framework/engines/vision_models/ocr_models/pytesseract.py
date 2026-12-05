@@ -12,6 +12,8 @@ class PytesseractHelper(TextInterface):
     specific reference text.
     """
 
+    _prefer_confidence = True
+
     def __init__(self, config=None):
         """
         Initializes the Pytesseract OCR reader.

@@ -227,7 +227,7 @@ def _blocks(rows: list[list[_Token]]) -> list[list[_Token]]:
     return blocks
 
 
-def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tuple[bool, _Token, TextMatch]]:
+def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tuple[bool, list[_Token], TextMatch]]:
     """Each place ``wanted`` appears, with whether it is whole words; a part of a word counts only when not ``strict``."""
     joined = "".join(t.text for t in tokens)
     starts, offset = {}, 0
@@ -250,21 +250,36 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             line = [w for w in words if _same_row(w, words[0])]
             x = (min(w.left for w in line) + max(w.right for w in line)) / 2
             y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
-            yield whole, words[0], TextMatch((round(x), round(y)), box)
+            yield whole, words, TextMatch((round(x), round(y)), box)
         at = joined.find(wanted, at + 1)
 
 
-def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
+def _mean_confidence(words: list[_Token], scores: dict[int, float]) -> float:
+    if not scores:
+        return 0.0
+    sources = {word.detection for word in words}
+    return sum(scores.get(source, 0.0) for source in sources) / len(sources)
+
+
+def find_text(
+    detections: Iterable[tuple], text: str, strict: bool = False, *, prefer_confidence: bool = False,
+) -> list[TextMatch]:
     """Every place ``text`` appears, on one line or wrapped onto the next: whole words first, each group in reading order.
 
     Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``,
     only whole words count, so ``Pay`` does not find ``Payment``; otherwise a part of a word counts too.
+    If requested, mean confidence per contributing detection ranks each group before reading order.
     """
     wanted = "".join(_normalized(text).split()).casefold()
     if not wanted:
         return []
-    tokens = [token for number, (bbox, detected, *_) in enumerate(detections) for token in _tokens(bbox, detected, number)]
+    tokens, scores = [], {}
+    for number, (bbox, detected, *confidence) in enumerate(detections):
+        tokens.extend(_tokens(bbox, detected, number))
+        if prefer_confidence and confidence and confidence[0] is not None:
+            scores[number] = max(0.0, confidence[0])
     rows = _rows(tokens)
     row_of = {id(token): number for number, row in enumerate(rows) for token in row}
     found = [found for block in _blocks(rows) for found in _matches_in(block, wanted, strict)]
-    return [match for _, _, match in sorted(found, key=lambda f: (not f[0], row_of[id(f[1])], f[1].left))]
+    found.sort(key=lambda f: (not f[0], -_mean_confidence(f[1], scores), row_of[id(f[1][0])], f[1][0].left))
+    return [match for _, _, match in found]

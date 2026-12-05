@@ -7,7 +7,7 @@ from typing import Any, Optional, Tuple, List
 
 import numpy as np
 
-from optics_framework.common.text_match import find_text
+from optics_framework.common.text_match import TextMatch, find_text
 
 FRAMES_REMEMBERED = 4
 _reads_lock = threading.Lock()
@@ -69,6 +69,9 @@ class TextInterface(ABC):
     pixels returns the earlier result.
     """
 
+    _prefer_confidence = False
+
+
     # False for an engine that sends each frame to a remote service, so Optics never reads with it speculatively.
     runs_locally = True
 
@@ -82,12 +85,16 @@ class TextInterface(ABC):
     ) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
         """Return ``(True, center, (top_left, bottom_right))`` for the ``index``-th match of ``text``, else None."""
         detected = self.detect_text(input_data)
-        matches = find_text(detected[1] if detected else [], text, strict)
+        matches = self.find_matches(detected[1] if detected else [], text, strict)
         position = int(index or 0)
         if not 0 <= position < len(matches):
             return None
         center, box = matches[position]
         return True, center, box
+
+    def find_matches(self, detections, text: str, strict: bool = False) -> list[TextMatch]:
+        """Use the same match order for a lookup and its screen row indices."""
+        return find_text(detections, text, strict, prefer_confidence=self._prefer_confidence)
 
     @abstractmethod
     def detect_text(
