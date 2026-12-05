@@ -207,6 +207,93 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
             generate_test_file(folder, framework=framework)
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize("setter", [
+        "Spare,Evaluate,${late},1", "Login Module,Evaluate,${late},1", "Login Module,Get Text,${login_button},store_as=late",
+    ], ids=["in a module no test runs", "after the read", "stored after the read"])
+    def test_generation_rejects_a_name_read_before_a_step_that_runs_sets_it(self, csv_project, framework, setter):
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Enter Text,${username_field},${late}\n"
+               f"{setter}\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework=framework)
+
+    @pytest.mark.parametrize("framework,extension,read", [
+        ("pytest", "py", "optics.get_element_value('late')"), ("robot", "robot", "Get Element Value    late"),
+    ])
+    @pytest.mark.parametrize("runner,popup", [
+        ("Login Module,Run Loop,Setter,1", False), ("Login Module,Condition,1 == 1,Setter", False),
+        ("Outer,Setter,", True),
+        ("Login Module,Evaluate,${target},'Setter'\nLogin Module,Run Loop,${target},1", False),
+    ], ids=["run loop", "condition", "popup rule", "run loop of a module a variable names"])
+    def test_a_name_a_module_run_by_another_sets_is_read_at_run_time(
+        self, csv_project, framework, extension, read, runner, popup
+    ):
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "late,0\n")
+        if popup:
+            _write(csv_project, "config.yaml", CONFIG_YAML + "popup_rules:\n  - name: Rate us\n"
+                   "    detect: {text_contains: [Rate us]}\n    action: {type: module, target: Outer}\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               f"{runner}\n"
+               "Login Module,Enter Text,${username_field},${late}\n"
+               "Setter,Evaluate,${late},1\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        generate_test_file(str(csv_project), framework=framework)
+        generated = csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}"
+        assert read in generated.read_text()
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_a_run_loops_count_is_not_a_module_it_runs(self, csv_project, framework):
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "count,2\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Run Loop,Verify Module,${count}\n"
+               "Login Module,Enter Text,${username_field},${late}\n"
+               "Spare,Evaluate,${late},1\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework=framework)
+
+    def test_robot_passes_a_stored_steps_literal_with_several_equals_signs_by_position(self, csv_project):
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Get Text,css=input[name=email],store_as=label\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        generate_test_file(str(csv_project), framework="robot")
+        suite = (csv_project / "generated" / "Tests" / f"test_{csv_project.name}.robot").read_text()
+        assert "Run And Store    Get Text    css\\=input[name\\=email]    store_as=label" in suite
+
+    def test_a_name_an_earlier_test_sets_counts_only_where_the_session_outlives_the_test(self, csv_project):
+        # A generated pytest module keeps one session for every test, as the runner does; Robot opens one per test.
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nRead,Login Module\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Setter,Evaluate,${late},1\nLogin Module,Enter Text,${username_field},${late}\n")
+        folder = str(csv_project)
+        generate_test_file(folder, framework="pytest")
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework="robot")
+
+    @pytest.mark.parametrize("framework,extension,read", [
+        ("pytest", "py", "optics.get_element_value('late')"), ("robot", "robot", "Get Element Value    late"),
+    ])
+    def test_a_seeded_name_one_path_sets_is_read_from_the_session(self, csv_project, framework, extension, read):
+        # The session starts with elements' late=0, so whichever test runs, it holds a value for late.
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "late,0\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nStore,Login Module\nRead,Login Module\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Setter,Evaluate,${late},1\nLogin Module,Enter Text,${username_field},${late}\n")
+        generate_test_file(str(csv_project), framework=framework)
+        assert read in (csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}").read_text()
+
+    def test_robot_counts_a_name_for_a_module_only_when_every_test_reaching_it_sets_it(self, csv_project):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nStore,Login Module\nRead,Login Module\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Setter,Evaluate,${late},1\nLogin Module,Enter Text,${username_field},${late}\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework="robot")
+
     def test_generation_rejects_a_name_with_no_definition(self, csv_project):
         _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
         folder = str(csv_project)

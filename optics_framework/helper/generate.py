@@ -2,6 +2,7 @@ import ast
 import re
 import os
 import inspect
+import types
 import keyword as keyword_module
 import unicodedata
 from abc import ABC, abstractmethod
@@ -15,10 +16,11 @@ import json
 from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
-from optics_framework.common.utils import VarRef, substitute_vars, var_refs, whole_var_name
+from optics_framework.common.utils import VarRef, split_store_as, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import BASE_KEY, env_names, load_project_yaml, mask_env_defaults
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.step_params import defined_variables
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
 
@@ -241,7 +243,7 @@ class TestFrameworkGenerator(ABC):
         return sanitized
 
     def _arguments(
-        self, params: list[str], elements: Mapping[str, Any], method_name: str, runtime_names: set[str] | None = None,
+        self, params: list[str], elements: Mapping[str, Any], method_name: str, runtime_names: frozenset[str] | None = None,
     ) -> list[_Arg]:
         written = _written_args(params, method_name)
         first_named = next((i for i, arg in enumerate(written) if arg.name is not None), len(written))
@@ -274,17 +276,117 @@ def _is_output(arg: _Arg, position: int, method_name: str) -> bool:
     return parameter is not None and (arg.name == parameter or (arg.name is None and position == 0))
 
 
-def _runtime_names(modules: Modules) -> set[str]:
-    names = set()
-    for steps in modules.values():
-        for keyword, params in steps:
-            method = "_".join(keyword.lower().split())
-            if keyword not in modules and method in _OUTPUT_VARIABLE_PARAMS:
-                names.update(
-                    whole_var_name(arg.value) or arg.value.strip()
-                    for i, arg in enumerate(_written_args(params, method)) if _is_output(arg, i, method)
-                )
-    return names
+@lru_cache(maxsize=None)
+def _runner_keyword(method_name: str) -> Any:
+    """The runner keyword a step names, read only for its params and the names it declares; None when no API class has it."""
+    try:
+        from optics_framework.api.keywords import KEYWORD_SOURCES  # deferred: pulls in the vision stack
+    except ImportError:
+        return None
+    source = next((source for source in KEYWORD_SOURCES if hasattr(source, method_name)), None)
+    return types.MethodType(getattr(source, method_name), source) if source else None
+
+
+def _names_set_by(keyword: str, params: list[str]) -> frozenset[str]:
+    """The names a step sets as it runs: its store_as and the variables its keyword declares, as the runner counts them."""
+    return frozenset(defined_variables(_runner_keyword("_".join(keyword.lower().split())), params))
+
+
+_RUNS_MODULES = frozenset({"run_loop", "condition"})
+
+
+def _modules_run_by(keyword: str, params: list[str]) -> list[str]:
+    """The modules a step may run: Run Loop's first param, and each param of Condition that names one (a condition or
+    a target), its leading ``!`` aside."""
+    method = "_".join(keyword.lower().split())
+    if method not in _RUNS_MODULES:
+        return []
+    written, _ = split_store_as(params)
+    # Run Loop's other params are a count or variables and their values, never a module.
+    candidates = written[:1] if method == "run_loop" else written
+    return [str(param).removeprefix("target=").strip().lstrip("!").strip() for param in candidates]
+
+
+@dataclass(frozen=True)
+class _RunTimeNames:
+    """The names a step reads from the session: those every path reaching it sets, and those a path may set over a
+    value the project's elements seed the session with, so the session holds one whichever path ran."""
+
+    before: Mapping[tuple[str, int], frozenset[str]]
+    maybe: Mapping[tuple[str, int], frozenset[str]]
+    seeded: frozenset[str]
+    everything: frozenset[str]
+
+    def at(self, module: str, index: int) -> frozenset[str]:
+        # A step no test reaches (a module only a popup rule, Run Loop or Condition runs) may follow any step.
+        key = (module, index)
+        if key not in self.before:
+            return self.everything
+        return self.before[key] | (self.maybe[key] & self.seeded)
+
+
+class _NameWalk:
+    """Walks modules as the runner runs them, recording the names set before each step it reaches."""
+
+    def __init__(self, modules: "Modules") -> None:
+        self.steps_of = {name: [(keyword, params) for keyword, params in steps] for name, steps in modules.items()}
+        self.before: dict[tuple[str, int], frozenset[str]] = {}
+        self.maybe: dict[tuple[str, int], frozenset[str]] = {}
+        self.everything = frozenset(
+            name for steps in self.steps_of.values() for keyword, params in steps if keyword not in self.steps_of
+            for name in _names_set_by(keyword, params)
+        )
+
+    def run(self, name: str, current: frozenset[str], reached: bool, running: frozenset[str] = frozenset()) -> frozenset[str]:
+        """The names set once module ``name`` has run after ``current`` was set; a module already running is skipped."""
+        if name not in self.steps_of or name in running:
+            return current
+        return self._steps(name, current, running | {name}, reached)
+
+    def _steps(self, name: str, current: frozenset[str], running: frozenset[str], reached: bool) -> frozenset[str]:
+        # A module that only a popup rule, Run Loop or Condition runs adds its names without marking its steps reached.
+        for index, (keyword, params) in enumerate(self.steps_of[name]):
+            if reached:
+                # A generated module runs the same code on every path, so a name counts only if each path sets it.
+                key = (name, index)
+                self.before[key] = self.before[key] & current if key in self.before else current
+                self.maybe[key] = self.maybe.get(key, frozenset()) | current
+            if keyword in self.steps_of:
+                current = self.run(keyword, current, reached, running)
+                continue
+            current |= _names_set_by(keyword, params)
+            for target in _modules_run_by(keyword, params):
+                # A target named by a variable is known only at run time, so it may be any module.
+                current = current | self.everything if whole_var_name(target) else self.run(target, current, False, running)
+        return current
+
+
+def _run_time_names(
+    test_cases: "TestCases", modules: "Modules", elements: "Elements", config: "Config", one_session: bool,
+) -> _RunTimeNames:
+    """Walk the test cases in order, as the runner does, so a name counts only after a step it reaches sets it.
+
+    With ``one_session``, as in the runner and a generated pytest module, a name set by an earlier test counts in a
+    later one; a generated Robot suite opens a session per test, so there each test starts again. A module that several
+    paths reach counts the names every one of them sets, and those any of them sets over a seeded element value; a
+    popup rule's module may run before any step."""
+    walk = _NameWalk(modules)
+    popups: frozenset[str] = frozenset()
+    for rule in config.get("popup_rules") or []:
+        action = rule.get("action") or {}
+        if action.get("type") == "module":
+            popups = walk.run(str(action.get("target")), popups, reached=False)
+    current = popups
+    for module_names in test_cases.values():
+        current = current if one_session else popups
+        for module in module_names:
+            current = walk.run(module, current, reached=True)
+    # The generated suite seeds its session with each element that has a value (_session_data).
+    seeded = frozenset(
+        name for name, value in elements.items()
+        if any(item not in (None, "") for item in (value if isinstance(value, list) else [value]))
+    )
+    return _RunTimeNames(walk.before, walk.maybe, seeded, walk.everything)
 
 
 @lru_cache(maxsize=None)
@@ -299,12 +401,12 @@ def _fallback_parameters(method_name: str) -> tuple[tuple[str, ...], frozenset[s
 
 
 def _resolve_argument(
-    arg: _Arg, position: int, method: str, elements: Mapping[str, Any], runtime_names: set[str] | None,
+    arg: _Arg, position: int, method: str, elements: Mapping[str, Any], runtime_names: frozenset[str] | None,
 ) -> _Arg:
     if _is_output(arg, position, method):
         return arg
 
-    runtime_names = runtime_names or set()
+    runtime_names = runtime_names or frozenset()
     if method == "evaluate":
         _validate_expression(arg.value, elements, runtime_names)
         return arg
@@ -321,7 +423,7 @@ def _resolve_argument(
     return arg if arg.name else _Arg(name, element=True)
 
 
-def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names: set[str]) -> None:
+def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names: frozenset[str]) -> None:
     refs = tuple(var_refs(value))
     marker = "_optics_reference"
     if refs:
@@ -341,7 +443,7 @@ def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names:
             raise ValueError(f"Element '{node.id}' not found in elements.")
 
 
-def _resolve_inline_argument(arg: _Arg, method: str, elements: Mapping[str, Any], runtime_names: set[str]) -> _Arg:
+def _resolve_inline_argument(arg: _Arg, method: str, elements: Mapping[str, Any], runtime_names: frozenset[str]) -> _Arg:
     if method in {"condition", "read_data"}:
         return arg
     refs = tuple(var_refs(arg.value))
@@ -351,7 +453,7 @@ def _resolve_inline_argument(arg: _Arg, method: str, elements: Mapping[str, Any]
     return _Arg(arg.value, name=arg.name, inline=_inline_parts(arg.value, refs))
 
 
-def _validate_refs(refs: Iterable[VarRef], elements: Mapping[str, Any], runtime_names: set[str]) -> None:
+def _validate_refs(refs: Iterable[VarRef], elements: Mapping[str, Any], runtime_names: frozenset[str]) -> None:
     for ref in refs:
         name = ref.name.strip()
         if not ref.escaped and name not in runtime_names and name not in elements:
@@ -421,7 +523,7 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        runtime_names = _runtime_names(modules)
+        runtime_names = _run_time_names(test_cases, modules, elements, config, one_session=True)
         session = _session_data(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
@@ -434,7 +536,7 @@ class PytestGenerator(TestFrameworkGenerator):
         module_funcs = {name: names.module(name) for name in modules}
         for module_name, steps in modules.items():
             code_parts.append(
-                self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs, runtime_names)
+                self._generate_module_function(module_name, module_funcs, steps, elements, runtime_names)
             )
         code_parts.append("# Test functions\n")
         for test_case_name, module_names in test_cases.items():
@@ -474,7 +576,7 @@ class PytestGenerator(TestFrameworkGenerator):
         return "\n".join(lines)
 
     def _resolve_params(
-        self, params: list[str], elements: Elements, method_name: str, runtime_names: set[str] | None = None,
+        self, params: list[str], elements: Elements, method_name: str, runtime_names: frozenset[str] | None = None,
     ) -> list[str]:
         return [self._render(arg) for arg in self._arguments(params, elements, method_name, runtime_names)]
 
@@ -497,20 +599,26 @@ class PytestGenerator(TestFrameworkGenerator):
 
     def _generate_module_function(
         self,
-        func_name: str,
+        module_name: str,
+        module_funcs: Mapping[str, str],
         steps: List[Tuple[str, List[str]]],
         elements: Elements,
-        module_funcs: Mapping[str, str],
-        runtime_names: set[str],
+        runtime_names: _RunTimeNames,
     ) -> str:
-        lines = [f"def {func_name}(optics: Optics) -> None:"]
-        for keyword, params in steps:
+        lines = [f"def {module_funcs[module_name]}(optics: Optics) -> None:"]
+        for index, (keyword, params) in enumerate(steps):
             if keyword in module_funcs:
                 lines.append(f"    {module_funcs[keyword]}(optics)")
                 continue
             method_name = self._method_name(keyword)
-            param_str = ", ".join(self._resolve_params(params, elements, method_name, runtime_names))
-            lines.append(f"    optics.{method_name}({param_str})")
+            written, store_as = split_store_as(params)
+            args = self._resolve_params(written, elements, method_name, runtime_names.at(module_name, index))
+            if store_as is None:
+                lines.append(f"    optics.{method_name}({', '.join(args)})")
+            else:
+                # One call stores the result, so a secret it returns is masked before any line logs it.
+                stored = [_python_literal(" ".join(keyword.split())), *args, f"store_as={_python_literal(store_as)}"]
+                lines.append(f"    optics.run_and_store({', '.join(stored)})")
         return "\n".join(lines) + "\n"
 
     def _generate_test_function(self, func_name: str, module_funcs: list[str]) -> str:
@@ -531,7 +639,7 @@ class RobotGenerator(TestFrameworkGenerator):
     ) -> str:
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
-        runtime_names = _runtime_names(modules)
+        runtime_names = _run_time_names(test_cases, modules, elements, config, one_session=False)
         session = _session_data(modules, elements, config)
         code_parts = [
             self._generate_header(),
@@ -605,16 +713,16 @@ class RobotGenerator(TestFrameworkGenerator):
 
     def _resolve_params(
         self, params: list[str], keys: dict[str, str], method_name: str,
-        runtime_names: set[str] | None = None, lines: list[str] | None = None,
+        runtime_names: frozenset[str] | None = None, lines: list[str] | None = None, free_named: bool = False,
     ) -> list[str]:
         return [
-            self._render_parameter(arg, keys, i, lines)
+            self._render_parameter(arg, keys, i, lines, free_named)
             for i, arg in enumerate(self._arguments(params, keys, method_name, runtime_names))
         ]
 
-    def _render_parameter(self, arg: _Arg, keys: dict[str, str], index: int, lines: list[str] | None) -> str:
+    def _render_parameter(self, arg: _Arg, keys: dict[str, str], index: int, lines: list[str] | None, free_named: bool) -> str:
         if lines is None or not (arg.runtime or arg.inline):
-            return self._render(arg, keys)
+            return self._render(arg, keys, free_named)
         if arg.runtime:
             variable = f"${{optics_runtime_{index}}}"
             lines.append(f"    {variable}=    Get Element Value    {_robot_cell(arg.value)}")
@@ -638,18 +746,21 @@ class RobotGenerator(TestFrameworkGenerator):
         return value
 
     @staticmethod
-    def _render(arg: _Arg, keys: dict[str, str]) -> str:
+    def _render(arg: _Arg, keys: dict[str, str], free_named: bool = False) -> str:
         if arg.element:
             element = f"${{ELEMENTS}}[{keys[arg.value]}]"
             return f"{arg.name}={element}" if arg.name else element
         if arg.name:
             return f"{arg.name}={_robot_cell(arg.value)}"
         cell = _robot_cell(arg.value)
-        # The name part is an identifier, so the first "=" is the one Robot would split on.
+        # The name part is an identifier, so the first "=" is the one Robot would split on. A keyword that takes free
+        # named arguments, as Run And Store does, splits on the first "=" left unescaped, so there every one is escaped.
+        if free_named:
+            return cell.replace("=", "\\=")
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
     def _generate_keywords(
-        self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: set[str],
+        self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: _RunTimeNames,
     ) -> str:
         lines = [
             "*** Keywords ***",
@@ -665,13 +776,19 @@ class RobotGenerator(TestFrameworkGenerator):
         ]
         for module_name, steps in modules.items():
             lines.append(_robot_cell(str(module_name)))
-            for keyword, params in steps:
+            for index, (keyword, params) in enumerate(steps):
                 method = self._method_name(keyword)
                 name = " ".join(keyword.split())
                 if method == "evaluate" and keyword not in modules:
                     # Robot also has a built-in Evaluate with a different signature.
                     name = "optics_framework.optics.Optics.Evaluate"
-                cells = [_robot_cell(name), *self._resolve_params(params, keys, method, runtime_names, lines)]
+                written, store_as = split_store_as(params)
+                args = self._resolve_params(written, keys, method, runtime_names.at(module_name, index), lines, store_as is not None)
+                if store_as is None:
+                    cells = [_robot_cell(name), *args]
+                else:
+                    # One call stores the result, so a secret it returns is masked before any line logs it.
+                    cells = ["Run And Store", _robot_cell(" ".join(keyword.split())), *args, f"store_as={_robot_cell(store_as)}"]
                 lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
