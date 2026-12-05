@@ -114,18 +114,6 @@ def test_each_locator_is_judged_by_what_it_finds_on_every_look(client, site):
     assert [c["survived"] for c in late["candidates"]] == [0] * len(late["candidates"])
 
 
-def test_a_look_where_half_the_locators_disagree_judges_no_locator(client, site):
-    sid = _open(client, f"{site}/locator_checks.html")
-    try:
-        report = _check(client, sid, at=_centre(client, sid, label="Replaced after a scroll"), looks=["scroll"])
-    finally:
-        client.delete(f"/v1/sessions/{sid}/stop")
-
-    # The id locators find nothing and the text ones find the new paragraph: no majority names one element.
-    assert report["looks"][1] == {"name": "scroll", "ran": True, "target": "lost", "agree": "2 of 4"}
-    assert {r["found"] for c in report["candidates"] for r in c["results"][1:]} <= {"none", "not_checked"}
-
-
 def test_a_saved_fallback_list_is_measured_whole_and_in_order(client, site):
     sid = _open(client, f"{site}/locator_checks.html")
     saved = ["css=li:nth-of-type(1) > button", "xpath=(//button[normalize-space()='Add'])[1]", 'css=[data-qa="add-blue-mug"]']

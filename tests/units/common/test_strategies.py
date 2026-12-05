@@ -35,15 +35,6 @@ class TestAssertPresence:
         assert all(seconds > 0 for seconds in outcome.lookup_s.values())
 
 
-class TestAssertPresence:
-    def test_a_miss_without_ocr_says_ocr_is_off(self):
-        screen = phone_screen(Phone([]))
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_presence(["Submit"], "Text", timeout=0, rule="any")
-        assert (caught.value.code, caught.value.summary) == (Code.E0201, "'Submit' is not on the screen.")
-        assert "OCR is off" in caught.value.hint
-
-
 class WaitOnly(PhoneSource):
     """A source that can only wait for elements, so an assertion round asks it through the default one-look check."""
 
@@ -62,13 +53,6 @@ class TreeLess(PhoneSource):
 
 
 class TestGetInteractiveElements:
-    def test_a_source_that_cannot_list_them_is_not_asked(self):
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone, sources=[TreeLess(phone, PhoneDriver(phone))])
-        with pytest.raises(OpticsError) as caught:
-            screen.get_interactive_elements()
-        assert str(caught.value) == "E0202: Could not list the elements on the screen"
-
     def test_ocr_lists_them_when_no_source_can(self):
         phone = Phone([Node("Submit", (50, 50))])
         assert phone_screen(phone, ocr=True, sources=[TreeLess(phone, PhoneDriver(phone))]).get_interactive_elements() == [

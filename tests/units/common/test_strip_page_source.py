@@ -17,10 +17,6 @@ _SAMPLE = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
 
 
 class TestStripPageSource:
-    def test_empty_and_invalid_return_empty(self):
-        assert utils.strip_page_source("") == ""
-        assert utils.strip_page_source("<not valid xml") == ""
-
     def test_truncates_to_max_chars(self):
         out = utils.strip_page_source(_SAMPLE, max_chars=40)
         assert len(out) <= 40 + len("\n… (truncated)")

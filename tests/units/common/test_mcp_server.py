@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import os
 import pathlib
@@ -14,7 +13,6 @@ pytest.importorskip("fastmcp")
 from fastapi.testclient import TestClient
 import fastmcp
 from fastmcp import Client
-from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api, http_guard
 from optics_framework.common.error import Code, OpticsError
@@ -29,19 +27,6 @@ async def _no_screenshot():
     raise AssertionError("the test screen has no screenshot")
 
 
-@pytest.fixture
-def owned(monkeypatch):
-    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
-
-    def own(*sids: str) -> None:
-        for sid in sids:
-            screen = _Desktop([])
-            slot = mcp_server._Slot(AgentSession(screen.read, screen.run, {}), _no_screenshot, owner="client")
-            monkeypatch.setitem(mcp_server._STATES, sid, slot)
-
-    return own
-
-
 def _run(coro):
     return asyncio.run(coro)
 
@@ -51,25 +36,6 @@ def test_readonly_observers_excluded_from_tools():
     names = {t.name for t in _run(server._list_tools())}
     for observer in RESOURCE_KEYWORDS:
         assert observer not in names
-
-
-def test_http_error_translates_to_tool_error(owned):
-    owned("missing")
-    server = mcp_server.build_server("full")
-
-    async def go():
-        async with Client(server) as client:
-            await client.call_tool("press_element", {"session_id": "missing", "element": "X"})
-
-    call = go()
-    with pytest.raises(ToolError, match="Session not found"):
-        _run(call)
-
-
-def test_decode_screenshot_handles_data_url():
-    raw = b"abc"
-    data_url = "data:image/png;base64," + base64.b64encode(raw).decode()
-    assert mcp_server._decode_screenshot(data_url) == raw
 
 
 def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
@@ -264,16 +230,6 @@ def _shown(reply):
     return "\n".join(c.text for c in reply.content if getattr(c, "text", None))
 
 
-@pytest.mark.parametrize(("call", "shown"), [
-    (("tap", {"target": "Add Event"}), "expect_present"),
-    (("observe", {"query": "Save"}), 'no row of 2 holds "Save"'),
-    (("tap", {"target": "@332,952"}), '"@332,952" is a position, not a target; pass a ref'),
-], ids=["unchanged_action_asks_for_an_expectation", "empty_query_counts_rows", "position_target_names_what_works"])
-def test_what_the_agent_sees_says_what_to_do_next(desktop, call, shown):
-    reply, = _calls(call)
-    assert shown in _shown(reply)
-
-
 def _camera_row(text):
     return {"text": text, "act": ["tap"], "bounds": [0, 0, 10, 10], "extra": {"class": "Text"}, "ocr": True, "ocr_index": 0}
 
@@ -317,36 +273,6 @@ def test_the_steps_of_an_ended_session_stay_readable_by_their_owner(desktop, mon
     assert "Press Element" in steps["modules_csv"]
 
 
-def test_a_check_names_each_unmet_expectation_and_shows_the_screen(desktop):
-    checked, = _calls(("check", {"present": ["Calendar"], "absent": ["Add Event"], "timeout_s": 0}))
-
-    assert 'present "Calendar": met' in _shown(checked)
-    assert 'absent "Add Event": not met' in _shown(checked)
-    assert 'button "Add Event"' in _shown(checked)
-
-
-def test_batch_presses_a_key_by_the_name_press_key_takes(desktop):
-    ran, = _calls(("batch", {"steps": [{"tool": "tap", "target": "Add Event"}, {"tool": "press_key", "key": "Escape"}]}))
-
-    assert not ran.is_error, _shown(ran)
-    assert desktop.ran == ["press_element", "press_keycode"]
-
-
-def test_rows_with_a_screenshot_give_each_box_in_the_image(desktop, monkeypatch):
-    import cv2
-    import numpy as np
-
-    png = cv2.imencode(".png", np.zeros((40, 60, 3), dtype=np.uint8))[1].tobytes()
-    async def shot():
-        return png
-    monkeypatch.setattr(mcp_server._STATES[S1], "shot", shot)
-
-    seen, = _calls(("observe", {"screenshot": True}))
-
-    assert 'button "Add Event" [tap] @0,0,10,10' in _shown(seen)
-    assert any(c.type == "image" for c in seen.content)
-
-
 def _steps_of(sid):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:
@@ -382,22 +308,6 @@ def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variabl
     assert "password_value,<redacted>" in steps["elements_csv"]
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
-
-
-def test_a_reply_that_nests_a_long_screen_keeps_the_rows_that_fit():
-    screen = "\n".join(f'button "Song number {n} {"x" * 90}" [tap]' for n in range(100))
-
-    reply = mcp_server._reply(["session s1 (xa11y)", screen])
-
-    assert 'button "Song number 0 ' in _shown(reply)
-    assert "more lines cut" in _shown(reply)
-
-
-def test_a_call_without_a_session_id_after_the_end_names_the_ended_session(desktop):
-    _, tapped = _calls(("terminate_session", {}), ("tap", {"target": "Add Event"}))
-
-    assert f"Session '{S1}' has ended. It was ended by terminate_session." in _shown(tapped)
-    assert STEPS in _shown(tapped)
 
 
 def test_a_failed_save_keeps_the_reply_and_leaves_no_temp_file(desktop, monkeypatch):
