@@ -5,7 +5,7 @@ from __future__ import annotations
 import codecs
 from dataclasses import dataclass
 import re
-from typing import Optional
+from typing import Any, Optional
 import cv2
 import numpy as np
 from lxml import etree
@@ -43,6 +43,7 @@ _COLOR_BGR: dict[int, tuple[int, int, int]] = {
 }
 _HIGHLIGHT_NAMES: dict[int, str] = {0x00: "none", 0xF1: "blink", 0xF2: "reverse", 0xF4: "underscore"}
 _POS_RE = re.compile(r"^\s*pos\s*=\s*(\d+)\s*,\s*(\d+)\s*$", re.IGNORECASE)
+_PF_TOKEN_RE = re.compile(r"\b(P?F(?:1\d|2[0-4]|[1-9]))[=:]", re.IGNORECASE)
 _FIELD_PREFIXES = ("field=", "label=")
 
 
@@ -97,6 +98,54 @@ class Field3270:
 
     def bbox(self, cols: int, cell_w: int = CELL_W, cell_h: int = CELL_H) -> tuple[tuple[int, int], tuple[int, int]]:
         return _cell_bounds(self.row, self.col, self.length, cols, cell_w, cell_h)
+
+
+@dataclass(frozen=True)
+class PFKey:
+    """One parsed PF-key legend entry (e.g. ``F3=Exit`` -> ``PF3``)."""
+
+    key: str
+    label: str
+    row: int
+    col: int
+    end_col: int
+
+    def bbox(self, cols: int, cell_w: int = CELL_W, cell_h: int = CELL_H) -> tuple[tuple[int, int], tuple[int, int]]:
+        return _cell_bounds(self.row, self.col, max(1, self.end_col - self.col + 1), cols, cell_w, cell_h)
+
+
+Element3270 = Field3270 | PFKey
+
+
+def _parse_pf_keys(lines: tuple[str, ...]) -> tuple[PFKey, ...]:
+    keys: list[PFKey] = []
+    for row_idx, line in enumerate(lines, start=1):
+        matches = list(_PF_TOKEN_RE.finditer(line))
+        for idx, match in enumerate(matches):
+            next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(line)
+            chunk = line[match.end() : next_start]
+            label = chunk.split("  ", 1)[0].strip().rstrip(" .,:;")
+            if not label:
+                continue
+            raw_aid = match.group(1).upper()
+            aid = raw_aid if raw_aid.startswith("PF") else f"P{raw_aid}"
+            offset = chunk.find(label)
+            end_col = match.end() + (offset if offset >= 0 else 0) + len(label)
+            keys.append(PFKey(key=aid, label=label, row=row_idx, col=match.start() + 1, end_col=end_col))
+    return tuple(keys)
+
+
+def _pfkey_to_row(pf_key: PFKey, label_counts: dict[str, int], cols: int, cell_w: int, cell_h: int) -> dict:
+    (x1, y1), (x2, y2) = pf_key.bbox(cols, cell_w, cell_h)
+    loc = f"key={pf_key.label}" if label_counts.get(pf_key.label, 0) == 1 else f"//key[@aid='{pf_key.key}']"
+    return {
+        "text": pf_key.label,
+        "hint": pf_key.key,
+        "bounds": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+        "act": ["click"],
+        "loc": loc,
+        "extra": {"class": "PFKey", "aid": pf_key.key},
+    }
 
 
 def _unformatted_fields(rows: int, cols: int, curadd: int, chars: list[str]) -> list[Field3270]:
@@ -325,6 +374,7 @@ class Screen3270:
     bg_grid: bytes
     eh_grid: bytes
     masked_chars: str
+    pf_keys: tuple[PFKey, ...] = ()
 
     @classmethod
     def from_planes(
@@ -366,6 +416,7 @@ class Screen3270:
             bg_grid=bytes(plane_bg[:size]),
             eh_grid=bytes(plane_eh[:size]),
             masked_chars=masked,
+            pf_keys=_parse_pf_keys(lines),
         )
 
     def field_by_id(self, field_id: str) -> Optional[Field3270]:
@@ -438,39 +489,114 @@ class Screen3270:
         for idx, line_text in enumerate(self.lines, start=1):
             (lx1, ly1), (lx2, ly2) = _cell_bounds(idx, 1, self.cols, self.cols, cell_w, cell_h)
             etree.SubElement(lines_el, "line", id=f"line{idx}", row=str(idx), text=line_text, bounds=f"[{lx1},{ly1}][{lx2},{ly2}]")
+        keys_el = etree.SubElement(root, "keys")
+        for k in self.pf_keys:
+            (kx1, ky1), (kx2, ky2) = k.bbox(self.cols, cell_w, cell_h)
+            etree.SubElement(
+                keys_el,
+                "key",
+                id=f"key_{k.key}_{k.row}",
+                aid=k.key,
+                label=k.label,
+                row=str(k.row),
+                col=str(k.col),
+                bounds=f"[{kx1},{ky1}][{kx2},{ky2}]",
+            )
         return root
 
     def to_xml(self, cell_w: int = CELL_W, cell_h: int = CELL_H) -> str:
         return etree.tostring(self._xml_root(cell_w, cell_h), encoding="unicode", pretty_print=True)
 
     def to_interactive_elements(self, compact: bool = False, cell_w: int = CELL_W, cell_h: int = CELL_H) -> list[dict]:
-        """Return Optics-compatible rows with PascalCase ``cls`` and raw ``//`` XPath locators."""
+        """Return Optics-compatible rows with PascalCase ``cls`` and locator strings."""
         label_counts: dict[str, int] = {}
         for f in self.fields:
             if f.label:
                 label_counts[f.label] = label_counts.get(f.label, 0) + 1
-        return [
+        rows = [
             _field_to_row(f, label_counts, self.cols, cell_w, cell_h)
             for f in self.fields
             if (not f.protected or f.text.strip()) and not (compact and f.paired_id)
         ]
+        key_counts: dict[str, int] = {}
+        for k in self.pf_keys:
+            key_counts[k.label] = key_counts.get(k.label, 0) + 1
+        rows.extend(_pfkey_to_row(k, key_counts, self.cols, cell_w, cell_h) for k in self.pf_keys)
+        return rows
 
-    def locate(self, element: str, *, strict: bool = False) -> list[Field3270]:
-        """Locate all matching ``Field3270`` handles in screen order."""
+    def locate(self, element: str, *, strict: bool = False) -> list[Element3270]:
+        """Locate all matching ``Field3270`` or ``PFKey`` handles in screen order."""
         raw = element.strip()
+        lower = raw.lower()
         pos_match = _POS_RE.match(raw)
         if pos_match:
             found = self.field_at(int(pos_match.group(1)), int(pos_match.group(2)))
             return [found] if found else []
-        if raw.lower().startswith(_FIELD_PREFIXES):
-            target_label = raw.split("=", 1)[1].strip()
-            return self._locate_by_label(target_label, strict=strict)
+        if lower.startswith("region="):
+            return self._locate_region(raw.split("=", 1)[1])
+        if lower.startswith("key="):
+            return self._locate_pf_key(raw.split("=", 1)[1].strip(), strict=strict)
+        if lower.startswith("value="):
+            return self._locate_by_value(raw.split("=", 1)[1].strip(), strict=strict)
+        if lower.startswith(_FIELD_PREFIXES):
+            return self._locate_by_label(raw.split("=", 1)[1].strip(), strict=strict)
         resolved = utils.resolve_locator(raw)
-        el_type = utils.determine_element_type(resolved)
-        if el_type == "XPath":
+        if utils.determine_element_type(resolved) == "XPath":
             return self._locate_by_xpath(resolved)
         query = resolved[5:].strip() if resolved.lower().startswith("text=") else resolved
         return self._locate_by_text(query, strict=strict)
+
+    def _locate_region(self, coords: str) -> list[Field3270]:
+        parts = [p.strip() for p in coords.split(",")]
+        if len(parts) != 4 or not all(p.isdigit() for p in parts):
+            raise OpticsError(Code.E0205, message=f"Invalid region '{coords}'; expected region=r1,c1,r2,c2.")
+        r1, c1, r2, c2 = map(int, parts)
+        if not (1 <= r1 <= r2 <= self.rows and 1 <= c1 <= c2 <= self.cols):
+            raise OpticsError(Code.E0205, message=f"Region ({r1},{c1},{r2},{c2}) is outside {self.rows}x{self.cols}.")
+        slice_text = "\n".join(self.lines[r - 1][c1 - 1 : c2] for r in range(r1, r2 + 1))
+        return [
+            Field3270(
+                id=f"region_{r1}_{c1}_{r2}_{c2}",
+                index=0,
+                row=r1,
+                col=c1,
+                end_row=r2,
+                end_col=c2,
+                start_addr=(r1 - 1) * self.cols + (c1 - 1),
+                length=c2 - c1 + 1,
+                text=slice_text,
+                protected=True,
+                numeric=False,
+                intensified=False,
+                non_display=False,
+                mdt=False,
+                filled=bool(slice_text.strip()),
+                focused=False,
+                color="default",
+                highlight="none",
+            )
+        ]
+
+    @staticmethod
+    def _fuzzy_match(items: list[Any], getter: Any, target: str, *, strict: bool) -> list[Any]:
+        t_low = target.casefold()
+        exact = [item for item in items if getter(item).casefold() == t_low]
+        if exact or strict or not target:
+            return exact
+        partial = [item for item in items if t_low in getter(item).casefold()]
+        return partial or [item for item in items if utils.compare_text(getter(item), target, strict=False)]
+
+    def _locate_pf_key(self, target: str, *, strict: bool) -> list[PFKey]:
+        if not target:
+            return []
+        norm = target.upper()
+        norm = f"P{norm}" if norm.startswith("F") and norm[1:].isdigit() else norm
+        by_aid = [k for k in self.pf_keys if k.key == norm]
+        return by_aid or self._fuzzy_match(list(self.pf_keys), lambda k: k.label, target, strict=strict)
+
+    def _locate_by_value(self, target: str, *, strict: bool) -> list[Field3270]:
+        editable = [f for f in self.fields if not f.protected and not f.non_display]
+        return self._fuzzy_match(editable, lambda f: f.text.strip(), target, strict=strict)
 
     def _locate_by_label(self, label: str, *, strict: bool) -> list[Field3270]:
         exact = [f for f in self.fields if f.label and f.label.casefold() == label.casefold()]
@@ -478,12 +604,15 @@ class Screen3270:
             return exact
         return [f for f in self.fields if f.label and utils.compare_text(f.label, label, strict=False)]
 
-    def _resolve_xpath_node(self, node: object) -> Optional[Field3270]:
+    def _resolve_xpath_node(self, node: object) -> Optional[Element3270]:
         if not isinstance(node, etree._Element):
             return None
+        if node.tag == "key":
+            aid, row = node.get("aid"), node.get("row")
+            return next((k for k in self.pf_keys if k.key == aid and str(k.row) == row), None)
         return self.field_by_id(node.get("id") or "") or _line_to_field(node, self.cols)
 
-    def _locate_by_xpath(self, expr: str) -> list[Field3270]:
+    def _locate_by_xpath(self, expr: str) -> list[Element3270]:
         xp = expr[6:].strip() if expr.lower().startswith("xpath=") else expr
         try:
             nodes = self._xml_root().xpath(xp)
