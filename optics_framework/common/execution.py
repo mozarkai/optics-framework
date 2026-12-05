@@ -64,13 +64,17 @@ class BatchExecutor(Executor):
             ))
             raise OpticsError(Code.E0702, message="NO_TEST_CASES_LOADED")
 
+        finish_artifacts = []
+        failed = True
         try:
+            await session.start_run_artifacts(finish_artifacts)
             status = EventStatus.NOT_RUN
             message = "No test case to execute"
             if self.test_case:
                 await runner.run_all()
                 all_passed = all(
                     tc.status == "PASS" for tc in runner.result_printer.test_state.values())
+                failed = not all_passed
                 status = EventStatus.PASS if all_passed else EventStatus.FAIL
                 message = "All test cases completed" if all_passed else "Some test cases failed"
             await event_manager.publish_event(Event(
@@ -85,6 +89,8 @@ class BatchExecutor(Executor):
         except Exception as e:
             await event_manager.publish_event(_execution_event(session.session_id, EventStatus.FAIL, EXECUTION_FAILED, e))
             raise
+        finally:
+            await session.finish_run_artifacts(finish_artifacts, failed)
 
 
 class DryRunExecutor(Executor):

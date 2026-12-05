@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from html import escape
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import pytest
 
@@ -354,6 +355,120 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
     assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+@pytest.mark.parametrize(("enabled", "passes", "teardown"), [
+    (False, False, True),
+    (True, True, True),
+    (True, False, True),
+    (True, False, False),
+], ids=["off", "pass", "fail-with-teardown", "fail-with-open-browser"])
+def test_browser_traces_are_retained_only_on_opted_in_failure(tmp_path, enabled, passes, teardown, runner):
+    config = CONFIG.replace("        headless: true", "        headless: true\n        trace_on_failure: true") if enabled else CONFIG
+    target = "Sign in" if passes else "#not-on-the-page"
+    project = _project(tmp_path, [f"Assert Presence,{target},1"], config=config)
+    if not teardown:
+        (tmp_path / "test_cases" / "test_cases.csv").write_text(
+            TEST_CASES.replace("Suite Teardown,Close Store\n", ""), encoding="utf-8",
+        )
+
+    if runner == "pytest" and not passes:
+        from optics_framework.common.error import OpticsError
+
+        with pytest.raises(OpticsError, match="Pytest execution failed"):
+            run_project(project, runner=runner, use_printer=False)
+    else:
+        assert run_project(project, runner=runner, use_printer=False) is passes
+    traces = list((tmp_path / "execution_output").glob("playwright-traces-*/trace.zip"))
+    if enabled and not passes:
+        (trace,) = traces
+        with ZipFile(trace) as archive:
+            assert archive.testzip() is None
+            browser_events = [
+                json.loads(line) for line in archive.read("trace.trace").decode("utf-8").splitlines()
+            ]
+        assert any(event.get("method") == "goto" and event.get("params", {}).get("url") == STORE_URL
+                   for event in browser_events)
+        assert any(event["type"] == "frame-snapshot" for event in browser_events)
+    else:
+        assert not traces
+
+
+def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    browser_launch = playwright_api.BrowserType.launch
+    context_tracing = playwright_api.BrowserContext.tracing.fget
+    browsers = []
+    stalled_exports = []
+
+    async def record_browser(browser_type, **options):
+        browser = await browser_launch(browser_type, **options)
+        browsers.append(browser)
+        return browser
+
+    async def stall_export(**_options):
+        stalled_exports.append(True)
+        await asyncio.Future()
+
+    def tracing_with_stalled_export(context):
+        tracing = context_tracing(context)
+        monkeypatch.setattr(tracing, "stop", stall_export)
+        return tracing
+
+    monkeypatch.setattr(playwright_api.BrowserType, "launch", record_browser)
+    monkeypatch.setattr(playwright_api.BrowserContext, "tracing", property(tracing_with_stalled_export))
+    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 0.05, raising=False)
+    config = CONFIG.replace(
+        "        headless: true",
+        "        headless: true\n        trace_on_failure: true\n        action_timeout_ms: 1000",
+    )
+    project = _project(tmp_path, ["Assert Presence,Sign in,1"], config=config)
+
+    assert run_project(project, use_printer=False) is True
+    (browser,) = browsers
+    assert stalled_exports == [True]
+    assert not browser.is_connected()
+    assert not list((tmp_path / "execution_output").glob("playwright-traces-*"))
+
+
+def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {
+        "headless": True,
+        "trace_on_failure": True,
+        "connect_timeout_ms": 1000,
+        "navigation_timeout_ms": 1000,
+        "action_timeout_ms": 1000,
+    }})
+
+    async def slow_export(tracing, **options):
+        # Hold this export beyond the configured ordinary launch budget.
+        await asyncio.sleep(driver._launch_budget_s() + 0.5)
+        return await stop(tracing, **options)
+
+    try:
+        driver.launch_app()
+        finish = driver.start_run_artifacts(str(tmp_path))
+        browser = driver._browser
+        driver.run(driver.page.close())
+        tracing_type = type(driver._context.tracing)
+        stop = tracing_type.stop
+        with monkeypatch.context() as patch:
+            patch.setattr(tracing_type, "stop", slow_export)
+            assert driver.launch_app() == "PLAYWRIGHT_SESSION"
+        assert not browser.is_connected()
+        assert driver._browser.is_connected()
+        assert not driver.page.is_closed()
+        paths = finish(True)
+        assert {path.name for path in paths} == {"trace.zip", "trace (1).zip"}
+        for path in paths:
+            with ZipFile(path) as archive:
+                assert archive.testzip() is None
+    finally:
+        driver.terminate()
 
 
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
