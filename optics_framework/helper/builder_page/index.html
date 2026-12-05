@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optics test builder</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/builder/builder.css">
+<script type="module" src="/builder/builder.js"></script>
+</head>
+<body>
+<header>
+  <h1>Optics test builder</h1>
+  <div class="bar">
+    <button type="button" id="open-project">Open project folder</button>
+    <span id="project-name" class="muted">No project open</span>
+  </div>
+  <div class="bar">
+    <label for="session-id">Session</label>
+    <input id="session-id" size="38" placeholder="a session id, or start one">
+    <button type="button" id="attach">Use session</button>
+    <button type="button" id="start">Start session</button>
+    <button type="button" id="stop" disabled>Stop session</button>
+  </div>
+  <details id="sources-box">
+    <summary>Session sources</summary>
+    <label for="sources">driver_sources, elements_sources, text_detection, image_detection as JSON, taken from the project's config.yaml when it has one</label>
+    <textarea id="sources" rows="6" spellcheck="false"></textarea>
+  </details>
+  <p id="status" role="status" aria-live="polite"></p>
+</header>
+
+<main>
+  <section aria-labelledby="screen-title" class="screen-pane">
+    <h2 id="screen-title">Screen</h2>
+    <div id="screen" class="screen">
+      <img id="shot" alt="The session's current screen" hidden>
+      <div id="boxes" aria-hidden="true"></div>
+      <p id="no-screen" class="muted">Start or pick a session to see its screen.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="elements-title" class="list-pane">
+    <h2 id="elements-title">Elements on the screen</h2>
+    <ul id="elements" role="listbox" aria-labelledby="elements-title" tabindex="0"></ul>
+    <h2 id="candidates-title">Locators</h2>
+    <p id="candidates-note" class="muted">Select an element to measure its locators.</p>
+    <table id="candidates" aria-labelledby="candidates-title" hidden>
+      <thead><tr><th scope="col">Use</th><th scope="col">Locator</th><th scope="col">Kind</th><th scope="col">Held</th><th scope="col">On each look</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="bar">
+      <label for="element-name">Element name</label>
+      <input id="element-name" spellcheck="false">
+    </div>
+  </section>
+
+  <section aria-labelledby="steps-title" class="steps-pane">
+    <h2 id="steps-title">Steps</h2>
+    <form id="step-form">
+      <label for="keyword">Keyword</label>
+      <select id="keyword"></select>
+      <div id="params"></div>
+      <details id="more-params"><summary>More params</summary><div id="hidden-params"></div></details>
+      <div class="bar">
+        <button type="submit" name="add">Add step</button>
+        <button type="submit" name="run" value="1">Add and run</button>
+      </div>
+    </form>
+    <ol id="steps"></ol>
+
+    <h2 id="save-title">Save into the project</h2>
+    <form id="save-form" aria-labelledby="save-title">
+      <label for="module">Module</label>
+      <input id="module" list="modules" required spellcheck="false">
+      <datalist id="modules"></datalist>
+      <label for="test-case">Test case (leave empty to save only the module)</label>
+      <input id="test-case" list="test-cases" spellcheck="false">
+      <datalist id="test-cases"></datalist>
+      <div id="file-choices"></div>
+      <div class="bar">
+        <button type="button" id="preview">Preview changes</button>
+        <button type="submit" id="save" disabled>Write files</button>
+      </div>
+    </form>
+    <div id="preview-out"></div>
+  </section>
+</main>
+</body>
+</html>

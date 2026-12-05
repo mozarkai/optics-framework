@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Shop</title></head>
+<body>
+  <main id="sign-in">
+    <h1>Sign in to the shop</h1>
+    <!-- Each field writes what is typed back to its value attribute, as React does for a controlled input. -->
+    <input id="user-name" placeholder="Username" data-test="username" oninput="this.setAttribute('value', this.value)">
+    <input id="password" type="password" placeholder="Password" data-test="password" oninput="this.setAttribute('value', this.value)">
+    <button id="login" data-test="login">Log in</button>
+    <p id="error" role="alert"></p>
+  </main>
+  <main id="products" hidden>
+    <h1 id="welcome"></h1>
+    <ul>
+      <li>Blue mug <button data-test="add-blue-mug">Add to cart</button></li>
+      <li>Tea pot <button data-test="add-tea-pot">Add to cart</button></li>
+    </ul>
+    <p>Cart: <span id="cart">0</span></p>
+  </main>
+  <script>
+    document.getElementById("login").addEventListener("click", () => {
+      const user = document.getElementById("user-name").value;
+      if (!user || document.getElementById("password").value !== "open sesame") {
+        document.getElementById("error").textContent = "Wrong username or password";
+        return;
+      }
+      document.getElementById("welcome").textContent = `Welcome, ${user}`;
+      document.getElementById("sign-in").hidden = true;
+      document.getElementById("products").hidden = false;
+    });
+    for (const add of document.querySelectorAll("#products button")) {
+      add.addEventListener("click", () => {
+        const cart = document.getElementById("cart");
+        cart.textContent = String(Number(cart.textContent) + 1);
+      });
+    }
+  </script>
+</body>
+</html>
