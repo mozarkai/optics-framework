@@ -223,7 +223,7 @@ def _build_config(project_path: str, template: str | None, domain: str) -> None:
         # config almost always needs replacing; the browser sample runs as shipped.
         if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or not Confirm.ask(
             f"'{template}' ships its own working config.yaml. Overwrite it "
-            "with your own answers?", default=domain != "web"):
+            "with your own answers?", default=domain not in ("web", "mainframe")):
             _console.print(f"Keeping the template's config at {config_path}.")
             return
     answers = project_config.prompt_project_config(domain=domain)

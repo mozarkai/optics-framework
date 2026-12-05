@@ -40,6 +40,10 @@ class PopupScreen(Protocol):
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]: ...
 
+    def chained_page_id(self) -> Optional[str]:
+        """Full screen signature for paged/full-screen terminals where chained prompts overwrite the screen; None otherwise."""
+        ...
+
 
 class BlankScreen:
     """The screen of a driver that cannot read popups: nothing matches and no dialog is seen."""
@@ -70,4 +74,7 @@ class BlankScreen:
         return ""
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:  # NOSONAR a blank screen has no point to tap
+        return None
+
+    def chained_page_id(self) -> Optional[str]:  # NOSONAR a blank screen cannot identify chained pages
         return None

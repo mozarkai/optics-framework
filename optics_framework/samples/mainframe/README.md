@@ -50,8 +50,8 @@ optics generate . --framework pytest
 
 ## Connecting to a Real z/OS Host
 
-Override `MAINFRAME_HOST` and `MAINFRAME_PORT`, or edit `config.yaml` directly (use `tn3270s://host:992` for TLS):
+Override `MAINFRAME_URL` (use `tn3270s://` for TLS), or edit `config.yaml` directly:
 
 ```bash
-MAINFRAME_HOST=zos.corp.internal MAINFRAME_PORT=992 optics execute .
+MAINFRAME_URL=tn3270s://zos.corp.internal:992 optics execute .
 ```

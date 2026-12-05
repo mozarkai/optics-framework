@@ -442,7 +442,7 @@ def _value(calls: Sequence[Call], table: Mapping[str, str]) -> str:
 
 
 def _is_locator(item: str) -> bool:
-    return utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
+    return utils.is_terminal_locator(item) or utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
 
 
 def _target(refs: RefTable, target: str, act_only: bool = False) -> tuple[Row, Ladder] | None:

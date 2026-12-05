@@ -333,12 +333,7 @@ def _refuse_env_references(name: str, url: str | None, capabilities: dict[str, A
 def _refuse_tn3270_remote(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool) -> None:
     if name != "tn3270" or not enabled:
         return
-    if {"ca_cert", "client_cert", "client_key"} & capabilities.keys():
-        raise OpticsError(
-            Code.E0501,
-            "tn3270: TLS certificate paths are read only from a project's config.yaml or a local stdio MCP server",
-        )
-    refuse_tn3270_remote_target(url, capabilities)
+    refuse_tn3270_remote_target(url, capabilities, resolve_dns=False)
 
 
 def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:

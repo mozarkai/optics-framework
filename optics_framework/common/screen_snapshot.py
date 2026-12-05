@@ -721,7 +721,7 @@ def _recordable(item: str, snap: Snapshot) -> tuple[str, str]:
             return rungs[0], ""
         why = "is not on the screen" if row is None else "has no locator or text"
         return "", f"{item} {why}, so it was not recorded"
-    if utils.determine_element_type(item) != "Text":
+    if utils.is_terminal_locator(item) or utils.determine_element_type(item) != "Text":
         return item, ""
     text = fold(item.removeprefix("text="))
     row = next((r for r in snap.all_rows if r.label and fold(r.label) == text), None)

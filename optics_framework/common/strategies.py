@@ -285,9 +285,14 @@ class TextDetectionStrategy(LocatorStrategy):
     def element_source(self) -> ElementSourceInterface:
         return self._element_source
 
+    def _skip_terminal_ocr(self, element: str) -> bool:
+        return bool(
+            self.strategy_manager
+            and self.strategy_manager.has_terminal_source
+            and utils.is_terminal_locator(element)
+        )
+
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
-        if _is_structured_locator(element):
-            return None
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         hit = self.read(screen_of(self.element_source), element, index)
@@ -325,8 +330,6 @@ class TextDetectionStrategy(LocatorStrategy):
         :param aoi_height: Height percentage of AOI (0-100)
         :return: Coordinates in the driver's window space
         """
-        if _is_structured_locator(element):
-            return None
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         # Capture full screenshot
@@ -402,15 +405,15 @@ class TextDetectionStrategy(LocatorStrategy):
             return False
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for selectors or structured 3270 prefixes.
-        return utils.determine_element_type(element) != "CSS" and not _is_structured_locator(element)
+        # The Verifier groups css= with text; OCR must not search the screen for selectors or TN3270 structured prefixes.
+        return utils.determine_element_type(element) != "CSS" and not self._skip_terminal_ocr(element)
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        texts = [None if _is_structured_locator(el) else _ocr_text(el) for el in elements]
+        texts = [None if self._skip_terminal_ocr(el) else _ocr_text(el) for el in elements]
         ocr_texts = [t for t in texts if t is not None]
         if not ocr_texts:
             return [False] * len(elements), None
@@ -1071,13 +1074,20 @@ class StrategyManager:
 
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
-        _, text_only = utils.parse_text_only_prefix(element)
+        effective, text_only = utils.parse_text_only_prefix(element)
         element_type = utils.determine_element_type(element)
-        able = [s for s in self._locate_strategies(text_only) if s.supports(element_type, s.element_source)]
+        checked = effective if text_only else element
+        able = [
+            s
+            for s in self._locate_strategies(text_only, effective)
+            if s.supports(element_type, s.element_source) and s.can_assert(checked)
+        ]
         return bool(able) and all(_is_vision(s) for s in able)
 
-    def _locate_strategies(self, text_only: bool) -> list:
+    def _locate_strategies(self, text_only: bool, effective_element: str = "") -> list:
         if not text_only:
+            if self.has_terminal_source and utils.is_terminal_locator(effective_element):
+                return [s for s in self.locator_strategies if type(s).__name__ != "TextDetectionStrategy"]
             return self.locator_strategies
         return [s for s in self.locator_strategies if type(s).__name__ != "TextElementStrategy"]
 
@@ -1403,13 +1413,6 @@ class StrategyManager:
         raise OpticsError(
             Code.E0202, message="Could not list the elements on the screen", cause=last_error
         )
-
-
-_STRUCTURED_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
-
-
-def _is_structured_locator(element: str) -> bool:
-    return element.strip().lower().startswith(_STRUCTURED_LOCATOR_PREFIXES)
 
 
 def boxed_frame(
