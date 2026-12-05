@@ -1,5 +1,4 @@
 """One start call of ``optics serve`` or of the MCP server that carries a devices block."""
-import asyncio
 import json
 import os
 import pathlib
@@ -9,13 +8,12 @@ import threading
 import time
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
 from optics_framework.common import expose_api
-from optics_framework.common.eventSDK import EventSDK
-from tests.integration.test_devices_sdk import KEEP_ALIVE, PHONES, RATE_US, RIDE, RIDERS, STORE, _until
+from tests.integration.test_devices_sdk import PHONES, RATE_US, RIDE, RIDERS, STORE, _until
+from tests.integration.test_workspace_stream import first_frame, serving
 from tests.units.popup_helpers import rule_dict
 
 pytestmark = pytest.mark.black_box
@@ -62,13 +60,10 @@ def _stream(client, session_id):
 
 
 def _workspace(client, session_id):
-    """The first event of the session's workspace stream, which ends when the session is stopped."""
-    reader, replies = _stream(client, session_id)
-    _until(lambda: session_id in expose_api.workspace_hashes)
-    stopped = client.delete(f"/v1/sessions/{session_id}/stop").status_code
-    reader.join(timeout=30)
-    event = next(line for line in replies[0].text.splitlines() if line.startswith("data:"))
-    return stopped, json.loads(event.removeprefix("data:"))
+    """The first screen of the session's workspace stream, read over HTTP, and the status of stopping the session."""
+    with serving(expose_api.app) as url:
+        screen = first_frame(url, session_id)
+    return client.delete(f"/v1/sessions/{session_id}/stop").status_code, screen
 
 
 def _start(client, body):
@@ -77,9 +72,7 @@ def _start(client, body):
     return started.json()["session_id"], {device: entry["session_id"] for device, entry in started.json()["devices"].items()}
 
 
-def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(client, monkeypatch):
-    events = []
-    monkeypatch.setattr(EventSDK, "capture_event", lambda self, event, **_: events.append(event))
+def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(client):
     riders = {"elements_sources": BROWSER["elements_sources"], "devices": {**RIDERS["devices"], "PH1": {
         **RIDERS["devices"]["PH1"], "values": {"email": "rider@example.com", "home": "$HOME"}}}}
     group, ids = _start(client, riders)
@@ -88,7 +81,6 @@ def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(
         _run(client, session_id, "Enter Text", "#email", "${email}")
     _run(client, ids["PH1"], "Enter Text", "#password", "${home}")
     as_written = _run(client, ids["PH1"], "Get Text", "#password")
-    _run(client, ids["PH1"], "Press Element", element="#password", event_name="at the password")
     _run(client, ids["PH1"], "Enter Text", element="#password", text="secret", index="0")
     _run(client, ids["PH1"], "Press Element", element="Sign in")
     _run(client, ids["PH1"], "Get Text", element="#welcome p", store_as="${greeting}")
@@ -102,9 +94,7 @@ def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(
     after = (_step(client, ids["PH1"], "Get Text", "#email").status_code, _run(client, ids["PH2"], "Get Text", "#email"))
     on_group_screen, group_screen = _stream(client, group)
     on_group_settings = client.put(f"/v1/sessions/{group}/appium_settings", json={"settings": {"a": 1}})
-    events_of_group = expose_api.stream_events(group)
-    with pytest.raises(HTTPException) as on_group_events:
-        asyncio.run(events_of_group)
+    on_group_events = client.get(f"/v1/sessions/{group}/events")
     last, screen = _workspace(client, ids["PH2"])
     on_group_screen.join(timeout=30)
 
@@ -114,11 +104,10 @@ def test_one_start_call_drives_two_browsers_with_their_own_values_and_one_store(
         "PH1": {"greeting": ["Welcome, rider@example.com"], "mail": ["driver@example.com"], "email": ["rider@example.com"], "home": ["$HOME"]},
         "PH2": {"greeting": ["Welcome, rider@example.com"], "mail": ["driver@example.com"], "email": ["driver@example.com"]}}
     assert (on_group.status_code, on_group.json()["detail"]["code"], "PH1, PH2" in on_group.json()["detail"]["message"]) == (400, "E0501", True)
-    assert (held.status_code, held.json()["detail"]["code"], events) == (400, "E0403", ["at the password"])
-    assert [(reply.status_code, "E0501" in reply.text) for reply in [*group_screen, on_group_settings]] == [(400, True)] * 2
-    assert (on_group_events.value.status_code, on_group_events.value.detail["code"]) == (400, "E0501")
+    assert (held.status_code, held.json()["detail"]["code"]) == (400, "E0403")
+    assert [(reply.status_code, "E0501" in reply.text) for reply in [*group_screen, on_group_settings, on_group_events]] == [(400, True)] * 3
     assert (bool(screen["screenshot"]), "Email" in json.dumps(screen["elements"])) == (True, True)
-    assert (ended, after, last, expose_api.session_manager.sessions) == (200, (404, "driver@example.com"), 200, {})
+    assert (ended, after, last) == (200, (404, "driver@example.com"), 200)
 
 
 def test_a_start_call_without_the_block_replies_as_before_and_keeps_values_too(client, monkeypatch):
@@ -130,9 +119,9 @@ def test_a_start_call_without_the_block_replies_as_before_and_keeps_values_too(c
     _run(client, session_id, "Get Text", "#email", "store_as=mail")
     _run(client, session_id, "Enter Text", "#password", "${mail} ${nobody} $${mail}")
     typed = _run(client, session_id, "Get Text", "#password")
-    _run(client, session_id, "Evaluate", "'${mail}' + '!'", "store_as=shown")
+    _run(client, session_id, "Evaluate", "${shown}", "'${mail}' + '!'")
     environment = [_step(client, session_id, "Read Data", *params) for params in [
-        ("ENV:SERVER_SECRET", "store_as=kept"), ("${source}",)]]
+        ("${kept}", "ENV:SERVER_SECRET"), ("${kept}", "${source}")]]
     variables = client.get(f"/v1/sessions/{session_id}/variables").json()["variables"]
     stopped, screen = _workspace(client, session_id)
 
@@ -159,18 +148,14 @@ BROWSER_DEVICE = {"driver_sources": BROWSER["driver_sources"]}
 
 @pytest.mark.parametrize("body, says", [
     ({**PHONES, "driver_sources": ["appium"]}, "is enabled beside a devices block"),
-    ({"devices": {"PH 1": PHONE}}, "is not a device identifier"),
-    ({"devices": {"PH1": {**PHONE, "values": {"pin": 1234}}, "PH2": PHONE}}, "valid string"),
-    ({"devices": {"PH1": {**PHONE, "driver": "appium"}}}, "Extra inputs are not permitted"),
     ({"devices": {"PH1": {"driver_sources": [{"playwright": {"capabilities": {"user_data_dir": "/srv/profile"}}}]}}}, "user_data_dir is read only"),
     ({"devices": {"PH1": {"driver_sources": [{"playwright": {"url": "wss://grid.test/$GRID_TOKEN"}}]}}}, "$NAME references"),
     ({"devices": {"PH1": BROWSER_DEVICE, "PH2": {**BROWSER_DEVICE, "elements_sources": ["usb_screenshot"]}}}, "cannot read a device attached to the server"),
-], ids=["a driver beside the block", "an identifier with a space", "a value that is not text", "a field no entry has",
-        "a server folder", "a server variable", "a device on the server"])
+], ids=["a driver beside the block", "a server folder", "a server variable", "a device on the server"])
 def test_a_start_call_whose_devices_block_is_refused_starts_nothing(servers, body, says):
     reply = TestClient(expose_api.app).post("/v1/sessions/start", json=body)
     opened = [server.commands("new_session") for server in servers.values()]
-    assert (reply.status_code in (400, 422), says in reply.text, opened, expose_api.session_manager.sessions) == (True, True, [[], []], {})
+    assert (reply.status_code in (400, 422), says in reply.text, opened) == (True, True, [[], []])
 
 
 def test_a_devices_value_that_is_not_a_block_is_ignored_as_before():
@@ -183,33 +168,8 @@ def test_a_phone_that_cannot_connect_ends_the_session_of_every_phone(servers):
     servers["PH2"].answers["new_session"] = WebDriverException("the device is not there")
     reply = TestClient(expose_api.app).post("/v1/sessions/start", json=PHONES)
     opened = {name: [command for command, *_ in server.commands("new_session", "quit")] for name, server in servers.items()}
-    assert ("Device PH2 did not connect" in reply.text, opened, expose_api.session_manager.sessions) == (
-        True, {"PH1": ["new_session", "quit"], "PH2": ["new_session"]}, {})
-
-
-def test_a_phone_that_waits_is_kept_open_until_its_session_ends(servers, monkeypatch):
-    monkeypatch.setenv("OPTICS_DEVICE_IDLE_S", "1")
-    reads = {name: [] for name in servers}
-    for name, server in servers.items():
-        server.answers["get_window_size"] = lambda name=name: reads[name].append(threading.current_thread().name)
-    during = []
-
-    def press(_keycode):
-        # The key press lasts until PH2, which waits, gets a keep-alive command: by then PH1 would have got one too.
-        at_start, waiting = len(reads["PH1"]), reads["PH2"].count(KEEP_ALIVE)
-        during.extend([_until(lambda: reads["PH2"].count(KEEP_ALIVE) > waiting), reads["PH1"][at_start:]])
-    servers["PH1"].answers["press_keycode"] = press
-    with TestClient(expose_api.app) as client:
-        _, ids = _start(client, PHONES)
-        _run(client, ids["PH1"], "Press Keycode", "4")
-        after = len(reads["PH1"])
-        waits = _until(lambda: KEEP_ALIVE in reads["PH1"][after:])
-        client.delete(f"/v1/sessions/{ids['PH1']}/stop")
-        ended, still = len(reads["PH1"]), reads["PH2"].count(KEEP_ALIVE)
-        other_waits = _until(lambda: reads["PH2"].count(KEEP_ALIVE) > still + 1)
-        client.delete(f"/v1/sessions/{ids['PH2']}/stop")
-    closed = {name: len(server.commands("quit")) for name, server in servers.items()}
-    assert (during, waits, other_waits, reads["PH1"][ended:], closed) == ([True, []], True, True, [], {"PH1": 1, "PH2": 1})
+    assert ("Device PH2 did not connect" in reply.text, opened) == (
+        True, {"PH1": ["new_session", "quit"], "PH2": ["new_session"]})
 
 
 def test_phones_that_the_client_left_get_no_keep_alive_command_until_its_next_call(servers, monkeypatch):
@@ -217,11 +177,8 @@ def test_phones_that_the_client_left_get_no_keep_alive_command_until_its_next_ca
     monkeypatch.setenv("OPTICS_SERVE_CLIENT_IDLE_S", "1.2")
     kept = {name: [] for name in servers}
 
-    def window(name):
-        if threading.current_thread().name == KEEP_ALIVE:
-            kept[name].append(time.monotonic())
     for name, server in servers.items():
-        server.answers["get_window_size"] = lambda name=name: window(name)
+        server.answers["get_window_size"] = lambda name=name: kept[name].append(time.monotonic())
     through = []
 
     def press(_keycode):

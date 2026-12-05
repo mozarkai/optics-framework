@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Controlled form</title></head>
+<body>
+  <!-- Each field writes what is typed back to its value attribute, as React does for a controlled input. -->
+  <h1>Create account</h1>
+  <label for="email">Email</label>
+  <input id="email" type="email" oninput="this.setAttribute('value', this.value)">
+  <label for="password">Password</label>
+  <input id="password" type="password" oninput="this.setAttribute('value', this.value)">
+  <label for="confirm">Confirm password</label>
+  <input id="confirm" type="PASSWORD" oninput="this.setAttribute('value', this.value)">
+</body>
+</html>
