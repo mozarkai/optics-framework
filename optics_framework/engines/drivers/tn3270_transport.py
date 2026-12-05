@@ -120,13 +120,15 @@ def resolve_model_geometry(model: str) -> tuple[int, int, str]:
     return 24, 80, cleaned or "IBM-3278-2-E"
 
 
+def _unverified_ssl_context(cafile: Optional[str]) -> ssl.SSLContext:
+    ctx = ssl.create_default_context(cafile=cafile)  # NOSONAR verify_tls=False is explicit opt-in for lab/self-signed TN3270S hosts
+    ctx.check_hostname = False  # NOSONAR verify_tls=False is explicit opt-in for lab/self-signed TN3270S hosts
+    ctx.verify_mode = ssl.CERT_NONE  # NOSONAR verify_tls=False is explicit opt-in for lab/self-signed TN3270S hosts
+    return ctx
+
+
 def _build_ssl_context(spec: ConnectionSpec) -> ssl.SSLContext:
-    if spec.verify_tls:
-        ctx = ssl.create_default_context(cafile=spec.ca_cert)
-    else:
-        ctx = ssl.create_default_context(cafile=spec.ca_cert)  # NOSONAR verify_tls=False is explicit opt-in for lab/self-signed TN3270S hosts
-        ctx.check_hostname = False  # NOSONAR verify_tls=False is explicit opt-in for lab/self-signed TN3270S hosts
-        ctx.verify_mode = ssl.CERT_NONE
+    ctx = ssl.create_default_context(cafile=spec.ca_cert) if spec.verify_tls else _unverified_ssl_context(spec.ca_cert)
     if spec.client_cert:
         ctx.load_cert_chain(
             certfile=spec.client_cert,
@@ -201,7 +203,7 @@ class TnzTransport:
                     secure=self.spec.use_tls,
                     verifycert=self.spec.verify_tls,
                 )
-            except (OSError, ssl.SSLError) as exc:
+            except OSError as exc:
                 self.close_in_worker()
                 raise OpticsError(
                     Code.E0102,
