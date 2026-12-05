@@ -180,7 +180,8 @@ def url_origin(url: str) -> tuple[str, str, int] | None:
         return None
     if parsed.scheme not in _ALLOWED_API_SCHEMES or not parsed.host:
         return None
-    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    default_port = 443 if parsed.scheme == "https" else 80
+    port = default_port if parsed.port is None else parsed.port
     return parsed.scheme, parsed.host.strip("[]").rstrip(".").lower(), port
 
 

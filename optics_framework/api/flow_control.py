@@ -1515,6 +1515,7 @@ def _join_api_url(base_url: str, endpoint: str) -> str:
 
 _MAX_API_REDIRECTS = 10
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_REDIRECT_DROP_HEADERS = frozenset({"cookie"})
 _CROSS_ORIGIN_STRIP_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host"})
 _BODY_HEADERS = frozenset({"content-length", "content-type", "transfer-encoding"})
 
@@ -1544,7 +1545,8 @@ def _next_redirect_request(
     status_code: int, method: str, current_url: str, next_url: str, headers: dict, body: Any,
 ) -> tuple[str, dict, Any, bool]:
     next_method = method.upper()
-    next_headers = dict(headers)
+    # Match requests.Session.resolve_redirects: drop explicit Cookie so updated jar cookies are sent.
+    next_headers = _strip_headers(headers, _REDIRECT_DROP_HEADERS)
     next_body = body
     if _changes_to_get(status_code, next_method):
         next_method = "GET"
@@ -1563,6 +1565,7 @@ def _send_api_request(
     """Execute an HTTP request, checking every redirect hop against caller policy and stripping cross-origin credentials."""
     current_url, current_method, current_headers, current_body = url, method, dict(headers), body
     cookies = requests.cookies.RequestsCookieJar()
+    history: list[requests.Response] = []
     deadline = time.monotonic() + timeout
     addresses = refuse_private_target(config, current_url)
     for hop in range(_MAX_API_REDIRECTS + 1):
@@ -1581,8 +1584,11 @@ def _send_api_request(
             cookies = session.cookies
         location = _redirect_location(response)
         if location is None:
+            if history:
+                response.history = history
             return response
         response.close()
+        history.append(response)
         if hop == _MAX_API_REDIRECTS:
             raise OpticsError(Code.E0401, message=f"API request to {url} exceeded {_MAX_API_REDIRECTS} redirects")
         next_url = urljoin(current_url, location)
