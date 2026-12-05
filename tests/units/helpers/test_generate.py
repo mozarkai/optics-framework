@@ -132,6 +132,19 @@ class TestGenerateTestFile:
         assert "Verify Module" in code or "verify_module" in code
 
 
+    @pytest.mark.parametrize("files", [
+        {"test_cases.yaml": YAML_TEST_CASES.replace("Test Cases:", "test_cases:"),
+         "modules.yaml": YAML_MODULES.replace("Modules:", "modules:"),
+         "elements.yaml": YAML_ELEMENTS.replace("Elements:", "elements:")},
+        {"project.yaml": YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS},
+    ], ids=["lowercase_keys", "one_file_with_every_section"])
+    def test_pipeline_reads_the_yaml_the_runner_reads(self, tmp_path, files):
+        for name, content in {**files, "config.yaml": CONFIG_YAML}.items():
+            _write(tmp_path, name, content)
+        generate_test_file(str(tmp_path), framework="pytest")
+        code = _generated_output(tmp_path, "pytest")
+        assert ("verify_module" in code, "loginBtn" in code) == (True, True)
+
     def test_copies_input_templates(self, csv_project):
         templates = csv_project / "input_templates"
         templates.mkdir()

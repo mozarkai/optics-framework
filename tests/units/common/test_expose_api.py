@@ -178,6 +178,12 @@ def test_add_session_api_invalid_data_returns_400(client, session):
     assert expose_api.MSG_INVALID_API_DATA in resp.json()["detail"]
 
 
+@pytest.mark.parametrize("key", ["api", "apis", "API"])
+def test_add_session_api_reads_every_key_an_api_file_is_found_by(client, session, key):
+    resp = client.post(f"/v1/sessions/{session.session_id}/api", json={key: {"collections": {"c1": {"name": "C1", "base_url": "http://x"}}}})
+    assert (resp.status_code, set(session.apis.collections)) == (204, {"c1"})
+
+
 @pytest.mark.parametrize(
     "path", ["/v1/sessions/missing/events", "/v1/sessions/missing/workspace/stream"]
 )
