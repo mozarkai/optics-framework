@@ -1111,7 +1111,7 @@ class WebDomInspector:
         if not value:
             return None
         if attr == "class":
-            tokens = value.split()
+            tokens = _class_tokens(node)
             if not tokens:
                 return None
             token = tokens[0]
