@@ -261,12 +261,12 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 
 | Kind | Keywords |
 |---|---|
-| **Actions** | Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Get Text · Sleep · Execute Script |
+| **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Get Text · Sleep · Execute Script |
 | **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
-| **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version |
+| **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
-`optics list` prints every keyword, and `optics list press_element` prints the parameters of one. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
+`optics list` prints every keyword with the columns it takes, and `optics list press_element` prints the parameters of one in full. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
 
 ## CLI
 
@@ -276,7 +276,7 @@ optics init         Make a project (--template for a sample)
 optics configure    Write or edit config.yaml
 optics doctor       Check engines, tools and project config (--check for CI)
 optics setup        Install engines (--list, --install)
-optics list         Print the keywords, or the parameters of one
+optics list         Print the keywords and their columns, or one keyword's parameters
 optics dry_run      Check a project without a device
 optics execute      Run a project (--include, --exclude)
 optics live         Run keywords one at a time on a device

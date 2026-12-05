@@ -260,7 +260,7 @@ class RequestDefinition(BaseModel):
     method: str
     headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
-    timeout: Optional[int] = None
+    timeout: Optional[int] = Field(default=None, gt=0)
 
 
 class ExpectedResultDefinition(BaseModel):
@@ -276,6 +276,11 @@ class ApiDefinition(BaseModel):
     endpoint: str
     request: RequestDefinition
     expected_result: Optional[ExpectedResultDefinition] = None
+
+    @property
+    def extract_names(self) -> list[str]:
+        """The names a call stores from the response."""
+        return list(self.expected_result.extract) if self.expected_result and self.expected_result.extract else []
 
 
 class ApiCollection(BaseModel):

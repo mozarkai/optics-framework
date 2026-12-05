@@ -4,10 +4,12 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.common.session_logs import LogRecord
 
 
 @functools.cache
@@ -314,6 +316,26 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
+        """Turn the screen to ``portrait`` or ``landscape``."""
+        self._unsupported("rotate")
+
+    def background_app(self, seconds: float, event_name: Optional[str] = None) -> None:
+        """Put the app in the background for ``seconds``, then bring it back to the front."""
+        self._unsupported("background_app")
+
+    def get_clipboard_text(self) -> str:
+        """Return the plaintext text on the device clipboard."""
+        self._unsupported("get_clipboard_text")
+
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """Put plaintext ``text`` on the device clipboard."""
+        self._unsupported("set_clipboard_text")
+
+    def uses_host_clipboard(self) -> bool:
+        """Whether the session's clipboard is the one of the machine the driver runs on, as a headed browser's is."""
+        return False
+
     def device_platform(self) -> Optional[str]:
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None
@@ -321,6 +343,14 @@ class DriverInterface(ABC):
     def point_at(self, point: Optional[tuple[float, float]]) -> None:
         """Show the pointer at ``point``, as fractions of the screen's width and height, without pressing; ``None`` moves it off the screen."""
         self._unsupported("point_at")
+
+    def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
+        """Press ``target``, a located element or an ``(x, y)`` point, and hold it for ``seconds`` before releasing."""
+        self._unsupported("long_press")
+
+    def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
+        """Press ``source``, move to ``target`` while pressed and release there; each is a located element or an ``(x, y)`` point."""
+        self._unsupported("drag")
 
     def window_titles(self) -> list[str]:
         """The titles of the app's windows, or a browser's tabs, the one the session acts on first."""
@@ -354,6 +384,10 @@ class DriverInterface(ABC):
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
 
+    def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        """Claim the first completed matching response whose request began after the last action."""
+        self._unsupported("wait_for_response")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 
@@ -374,6 +408,10 @@ class DriverInterface(ABC):
             message=f"'{capability}' is not supported by the {type(self).__name__} driver.",
         )
 
+    def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[Path]] | None:
+        """Optionally start collecting artifacts and return their finalizer."""
+        return None
+
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         """Hands the driver a reader of the session's screen rows, or None when nothing reads the screen."""
 
@@ -383,3 +421,7 @@ class DriverInterface(ABC):
     def popup_screen(self, source: Optional[str]) -> PopupScreen:
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
+
+    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read."""
+        self._unsupported("read_logs")

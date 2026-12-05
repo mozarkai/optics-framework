@@ -1,4 +1,5 @@
 from datetime import datetime
+import difflib
 import hashlib
 from fuzzywuzzy import fuzz
 import re
@@ -19,7 +20,7 @@ import inspect
 from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
-    register_marked_secret,
+    mask_secret_values, register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
 
@@ -30,18 +31,19 @@ ID_PREFIX = "id:"
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
-VISIBLE_FLAGS_JS = """
+# Each is [left, top, right, bottom] of what shows (on screen, the part left after those clips), or null.
+VISIBLE_RECTS_JS = """
 (els, onScreen) => els.map((el) => {
     const rect = el.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     const style = window.getComputedStyle(el);
-    if (style.visibility === 'hidden') return false;
-    if (!onScreen) return true;
-    if (style.opacity === '0') return false;
+    if (style.visibility === 'hidden') return null;
     let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
+    if (!onScreen) return [left, top, right, bottom];
+    if (style.opacity === '0') return null;
     for (let node = el.parentElement; node; node = node.parentElement) {
         const nodeStyle = window.getComputedStyle(node);
-        if (nodeStyle.opacity === '0') return false;
+        if (nodeStyle.opacity === '0') return null;
         if (nodeStyle.overflow === 'visible') continue;
         const clip = node.getBoundingClientRect();
         [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
@@ -51,9 +53,10 @@ VISIBLE_FLAGS_JS = """
     left = Math.max(left, 0);
     bottom = Math.min(bottom, window.innerHeight);
     right = Math.min(right, window.innerWidth);
-    return bottom > top && right > left;
+    return bottom > top && right > left ? [left, top, right, bottom] : null;
 })
 """
+VISIBLE_FLAGS_JS = f"(els, onScreen) => ({VISIBLE_RECTS_JS.strip()})(els, onScreen).map((part) => part !== null)"
 @dataclass(frozen=True)
 class VarRef:
     """One ``${name}`` in a text; ``escaped`` means it was written ``$${name}``, a literal."""
@@ -932,7 +935,7 @@ def without_prefix(element: str, prefix: str) -> str:
 
 def save_interactable_elements(elements, output_dir):
     """
-    Save interactable elements to JSON file.
+    Save interactable elements to JSON file, with the session's secrets masked as in every other artefact.
 
     Args:
         elements: The elements data to save
@@ -944,7 +947,7 @@ def save_interactable_elements(elements, output_dir):
     output_path = os.path.join(output_dir, "interactable_elements.json")
 
     with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(elements, f, indent=2, ensure_ascii=False)
+        json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
 def load_config(default_config: dict) -> dict:
     """Load config from environment variable and override the default config."""
@@ -1558,3 +1561,9 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
 def appium_page_source(driver: Any) -> str:
     """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
     return driver.page_source() if hasattr(driver, "driver") else driver.page_source
+
+
+def did_you_mean(name: str, names: list[str]) -> str:
+    """`` Did you mean '<closest>'?`` for a name not among ``names``, else empty."""
+    close = difflib.get_close_matches(name, sorted(names), n=1, cutoff=0.6)
+    return f" Did you mean '{close[0]}'?" if close else ""

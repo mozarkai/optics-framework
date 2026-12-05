@@ -11,20 +11,24 @@ import inspect
 import asyncio
 import warnings
 import hashlib
+import threading
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
 )
-from optics_framework.common.logging_config import internal_logger, reconfigure_logging, redact_secret_values, use_secrets
-from optics_framework.common.http_guard import add_http_guards
+from optics_framework.common.logging_config import internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets
+from optics_framework.common.http_guard import add_http_guards, current_caller
+from optics_framework.common.server_metrics import add_metrics, observe_keyword
+from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -41,14 +45,19 @@ from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
 session_manager = SessionManager()
+_launches: set[asyncio.Future] = set()  # app launches still running, which shutdown must outlast
 
 
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
+    session_manager.limit = max_sessions()
     try:
         yield
     finally:
+        # a launch keeps running in its thread after its request is cancelled, so its driver opens late
+        await asyncio.gather(*_launches, return_exceptions=True)
         await asyncio.to_thread(session_manager.terminate_all)
 
 
@@ -120,6 +129,9 @@ DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
 add_http_guards(app)
+add_metrics(app, lambda: len(session_manager.sessions), VERSION)
+server_state = ServerState(session_manager.in_use, lambda: session_manager.limit)
+add_probes(app, server_state)
 
 
 class AppiumUpdateRequest(BaseModel):
@@ -509,6 +521,10 @@ ENV_AI_SELF_HEAL = "OPTICS_AI_SELF_HEAL"
 ENV_LLM_PROVIDER = "OPTICS_LLM_PROVIDER"
 ENV_LLM_MODEL = "OPTICS_LLM_MODEL"
 DEFAULT_LLM_PROVIDER = "gemini"
+_SELF_HEAL_ENGINE_HINT = (
+    "Check the provider and model settings, install its optional dependency, "
+    "and configure its credentials."
+)
 
 
 def _env_self_heal_defaults() -> Tuple[bool, Optional[str], Optional[str]]:
@@ -569,11 +585,122 @@ def _session_apis(config: SessionConfig) -> Optional[ApiData]:
         raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
 
 
+ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS_PER_CALLER"
+# The caller that started each session over HTTP, and the starts in flight per caller. A caller is None unless
+# OPTICS_API_TOKENS names callers, so without named callers every request owns every session, as before.
+_session_owners: Dict[str, Optional[str]] = {}
+_starting: Dict[Optional[str], int] = {}
+_owners_lock = threading.Lock()
+# Owners and the limit apply to requests to this app only. optics mcp calls the same functions in process, or behind
+# the token guard of its own HTTP app, and keeps its own sessions: one MCP client's idle sweep ends another's session.
+_REST_REQUEST: ContextVar[bool] = ContextVar("optics_rest_request", default=False)
+
+
+class _RestRequests:
+    """Marks the requests this app serves, for the owners and the limit."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        mark = _REST_REQUEST.set(True)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _REST_REQUEST.reset(mark)
+
+
+app.add_middleware(_RestRequests)
+
+
+def _max_sessions_per_caller() -> Optional[int]:
+    """How many sessions each caller may run at once, from ``OPTICS_MAX_SESSIONS_PER_CALLER``; no limit by default."""
+    raw = os.environ.get(ENV_MAX_SESSIONS, "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or int(raw) < 1:
+        raise OpticsError(Code.E0501, f"{ENV_MAX_SESSIONS} must be a whole number from 1 up, not {raw!r}")
+    return int(raw)
+
+
+def _caller_session(session_id: str) -> Optional[Session]:
+    """The session, unless another caller started it: to a caller, another caller's session does not exist."""
+    session = session_manager.get_session(session_id)
+    if session is None or (_REST_REQUEST.get() and _session_owners.get(session_id) != current_caller()):
+        return None
+    return session
+
+
+def _reserve_session(caller: Optional[str]) -> Optional[str]:
+    """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why."""
+    if not _REST_REQUEST.get():
+        return None
+    limit = _max_sessions_per_caller()
+    with _owners_lock:
+        for ended in [sid for sid in _session_owners if session_manager.get_session(sid) is None]:
+            del _session_owners[ended]
+        running = sum(1 for owner in _session_owners.values() if owner == caller) + _starting.get(caller, 0)
+        if limit is not None and running >= limit:
+            who = f"Caller '{caller}'" if caller else "This server"
+            return (f"{who} already runs {running} of the {limit} sessions {ENV_MAX_SESSIONS} allows; "
+                    "stop one with DELETE /v1/sessions/{session_id}/stop first")
+        _starting[caller] = _starting.get(caller, 0) + 1
+    return None
+
+
+def _settle_session(caller: Optional[str], session_id: Optional[str]) -> None:
+    """Turn the caller's reservation into the session it started, or drop it when the start failed."""
+    if not _REST_REQUEST.get():
+        return
+    with _owners_lock:
+        _starting[caller] -= 1
+        if session_id:
+            _session_owners[session_id] = caller
+
+
+async def _abandon_start(creating: asyncio.Future, caller: Optional[str]) -> None:
+    """End the session a start opens after its request is gone, then give the caller's place back."""
+    try:
+        late = (await asyncio.gather(creating, return_exceptions=True))[0]
+        if isinstance(late, str):
+            await asyncio.to_thread(session_manager.terminate_session, late)
+    finally:
+        _settle_session(caller, None)
+
+
 async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     """End the session when its launch is over: a launch that a cancelled request left running opens the driver late."""
     if launch:
         await asyncio.gather(launch, return_exceptions=True)
     await asyncio.to_thread(session_manager.terminate_session, session_id)
+
+
+def _prepare_self_heal_engine(session: Session) -> None:
+    try:
+        llm = session.optics.get_llm()
+    except OpticsError as e:
+        raise OpticsError(
+            Code.E0603,
+            message=mask_secrets(e.message),
+            hint=_SELF_HEAL_ENGINE_HINT,
+        ) from None
+    except Exception as e:
+        reason = mask_secrets(plain(e))
+        raise OpticsError(
+            Code.E0603,
+            message=f"AI self-heal is enabled, but its LLM engine could not start: {reason}",
+            hint=_SELF_HEAL_ENGINE_HINT,
+        ) from None
+
+    if llm is None or not llm.instances:
+        raise OpticsError(
+            Code.E0603,
+            message="AI self-heal is enabled, but no usable LLM engine is configured.",
+            hint=_SELF_HEAL_ENGINE_HINT,
+        )
 
 
 @app.post(
@@ -582,7 +709,9 @@ async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     responses={
         400: {"description": "Invalid API data in session config"},
         404: {"description": "Session ended before the app launched"},
+        429: {"description": "The caller already runs the sessions OPTICS_MAX_SESSIONS_PER_CALLER allows"},
         500: {"description": "Session creation or app launch failed"},
+        503: {"description": "The server is draining or holds its session limit; retry after Retry-After"},
     },
 )
 async def create_session(config: SessionConfig):
@@ -590,6 +719,7 @@ async def create_session(config: SessionConfig):
     Create a new Optics session with the provided configuration.
     Returns the session ID if successful.
     """
+    server_state.refuse_new_session()
     try:
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
@@ -623,7 +753,15 @@ async def create_session(config: SessionConfig):
         )
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
-        session_id = await asyncio.to_thread(
+        caller = current_caller()
+        try:
+            refused = _reserve_session(caller)
+        except OpticsError as e:
+            internal_logger.error("Refusing a session start: %s", e)
+            raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
+        if refused:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
+        creating = asyncio.ensure_future(asyncio.to_thread(
             session_manager.create_session,
             session_config,
             test_cases=None,
@@ -631,7 +769,15 @@ async def create_session(config: SessionConfig):
             elements=elements,
             apis=apis,
             templates=templates,
-        )
+        ))
+        try:
+            session_id = await asyncio.shield(creating)
+        except BaseException:
+            # A cancelled request leaves the thread opening the session, so its place stays taken until that ends.
+            await asyncio.shield(asyncio.ensure_future(_abandon_start(creating, caller)))
+            raise
+        # Owned before the launch below, which runs as this caller.
+        _settle_session(caller, session_id)
         launch: Optional[asyncio.Future] = None
         try:
             reconfigure_logging(session_config)
@@ -640,6 +786,11 @@ async def create_session(config: SessionConfig):
                 session_id,
                 _loggable(normalized)
             )
+            if session_config.ai_self_heal:
+                session = session_manager.get_session(session_id)
+                if session is None:
+                    raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+                await asyncio.to_thread(_prepare_self_heal_engine, session)
 
             launch_request = ExecuteRequest(
                 mode=MODE_KEYWORD,
@@ -647,6 +798,8 @@ async def create_session(config: SessionConfig):
                 params=[]
             )
             launch = asyncio.ensure_future(execute_keyword(session_id, launch_request))
+            _launches.add(launch)
+            launch.add_done_callback(_launches.discard)
             driver_session = await asyncio.shield(launch)
         except BaseException:
             # The caller never gets this id, so nothing else can end the session.
@@ -658,6 +811,8 @@ async def create_session(config: SessionConfig):
         )
     except HTTPException:
         raise
+    except SessionLimitReached as e:
+        raise session_limit_reached(e.limit) from e
     except OpticsError as e:
         internal_logger.error(f"Failed to create session: {e}")
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
@@ -711,7 +866,7 @@ class _NamedParamsContext(NamedTuple):
     param_is_list: Dict[str, bool]
 
 
-def _keyword_execution_params(session_id: str, keyword: str, param_list: List[str]) -> ExecutionParams:
+def _keyword_execution_params(session_id: str, keyword: str, param_list: List[str | None]) -> ExecutionParams:
     """Build ExecutionParams for a single keyword run."""
     return ExecutionParams(
         session_id=session_id,
@@ -805,16 +960,18 @@ def _build_positional_normalized(
 def _combo_to_positional_named(
     combo: tuple,
     ctx: _NamedParamsContext,
-) -> List[str]:
+) -> List[str | None]:
     """Map one named-param combo to positional args in method order."""
     combo_dict = dict(zip(ctx.provided_param_names, combo))
-    out: List[str] = []
+    out: List[str | None] = []
     for param_name in ctx.all_param_names:
         if param_name in combo_dict:
             out.append(combo_dict[param_name])
         elif param_name in ctx.param_defaults:
             default_val = ctx.param_defaults[param_name]
-            if ctx.param_is_list.get(param_name, False) and isinstance(default_val, list):
+            if default_val is None:
+                out.append(None)
+            elif ctx.param_is_list.get(param_name, False) and isinstance(default_val, list):
                 out.append(json.dumps(default_val))
             else:
                 out.append(default_val if isinstance(default_val, str) else str(default_val))
@@ -828,7 +985,11 @@ async def _try_combos_named(
     ctx: _NamedParamsContext,
 ) -> Any:
     """Try the named-param combos in order; return the first success."""
+    element_pool = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists)).get("element", ())
+
     async def attempt(combo: tuple) -> Any:
+        if len(element_pool) > 1:
+            fallback.bind_alternatives("element", element_pool)
         args = _combo_to_positional_named(combo, ctx)
         return await engine.execute(_keyword_execution_params(session_id, keyword, args))
 
@@ -840,9 +1001,20 @@ async def _try_combos_positional(
     session_id: str,
     keyword: str,
     normalized_param_lists: List[List[str]],
+    method: Callable[..., Any] | None = None,
 ) -> Any:
     """Try the positional combos in order; return the first success."""
+    first_param = (
+        next((p.name for p in inspect.signature(method).parameters.values() if p.name != "self"), None)
+        if method
+        else None
+    )
+    first_pool = next(iter(normalized_param_lists), ())
+    element_pool = first_pool if first_param == "element" and len(first_pool) > 1 else ()
+
     async def attempt(combo: tuple) -> Any:
+        if element_pool:
+            fallback.bind_alternatives("element", element_pool)
         return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
 
     return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
@@ -876,7 +1048,7 @@ async def _execute_keyword_with_fallback(
             return await _try_combos_named(engine, session_id, keyword, ctx)
         params = []
     fallback.check_arity(method, len(params), keyword)
-    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params))
+    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), method)
 
 
 async def _setup_request_template_overrides(
@@ -932,7 +1104,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
 
@@ -962,9 +1134,10 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             raise keyword_not_found(request.keyword, keywords.keyword_map)
         _reject_server_env_read(keyword_slug, request.params)
 
-        result = await _execute_keyword_with_fallback(
-            engine, session_id, request.keyword, request.params, method
-        )
+        with observe_keyword(keyword_slug):
+            result = await _execute_keyword_with_fallback(
+                engine, session_id, request.keyword, request.params, method
+            )
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
@@ -1003,7 +1176,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     Upload a template image for the session. The name can be used in execute
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
@@ -1062,7 +1235,7 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     Replace the modules the session can run, and add the elements they name. A popup rule that runs a module
     reads them on every check, so the next step already uses them. Empty text removes the modules.
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
@@ -1087,7 +1260,7 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     Replace the session's popup rules. The popup guard reads them on every check,
     so the next step already uses the new list. An empty list turns popup handling off.
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
@@ -1110,7 +1283,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     Change Appium settings of the running session, for example the iOS
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     driver = session.driver.active_instance if session.driver else None
@@ -1138,7 +1311,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     object: either { "api": { "collections": ... } } or the api content at root.
     Replaces session API data (same semantics as Add API keyword).
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     try:
@@ -1202,7 +1375,7 @@ async def get_driver_session_id(session_id: str):
 )
 async def get_session_variables(session_id: str):
     """Return the session's ``${variable}`` namespace: name -> ordered values."""
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     elements = session.elements
@@ -1287,7 +1460,7 @@ async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         internal_logger.error(f"Session not found for event streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1305,7 +1478,7 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
-    session = session_manager.get_session(session_id)
+    session = _caller_session(session_id)
     if not session:
         internal_logger.error(f"Session not found for workspace streaming: {session_id}")
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
@@ -1337,10 +1510,13 @@ def _empty_workspace_data(include_source: bool) -> Dict[str, Any]:
 
 
 async def _capture_source_safe(verifier: Verifier) -> str:
-    """Capture pagesource, returning empty string on failure."""
+    """Capture pagesource, returning a masked string or empty string on failure."""
     try:
         source = await asyncio.to_thread(verifier.capture_pagesource)
-        return source or ""
+        page_source = source.get("page_source") if isinstance(source, dict) else source
+        if not isinstance(page_source, str) or not page_source:
+            return ""
+        return mask_secrets(page_source)
     except Exception as e:
         internal_logger.warning(f"Failed to capture pagesource: {e}")
         return ""
@@ -1356,6 +1532,8 @@ async def _gather_workspace_data(
     Returns a dict with screenshot, elements, and optionally source.
     """
     try:
+        if isinstance(session.elements, ElementData):
+            use_secrets(session.elements.secrets)
         verifier = session.optics.build(Verifier)
 
         # Capture one frame and derive both the returned image and the element bounds
@@ -1524,7 +1702,7 @@ async def delete_session(session_id: str):
     Close the session's app, then terminate the session and clean up its resources,
     even when the app does not close.
     """
-    if not session_manager.get_session(session_id):
+    if not _caller_session(session_id):
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     kill_request = ExecuteRequest(
         mode=MODE_KEYWORD,
@@ -1537,5 +1715,7 @@ async def delete_session(session_id: str):
         internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
     session_manager.terminate_session(session_id)
     workspace_hashes.pop(session_id, None)
+    with _owners_lock:
+        _session_owners.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()

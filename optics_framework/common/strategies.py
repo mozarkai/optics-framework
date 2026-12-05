@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import poll_wait, utils
+from optics_framework.common import keyword_outcome, poll_wait, utils
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
@@ -34,6 +34,9 @@ NO_SCREEN_MSG = (
 )
 
 _held_frames: ContextVar[dict[int, Any] | None] = ContextVar("held_frames", default=None)
+# Held under this key, never a source's id: a token each drop replaces, so ``read_again`` sees a move with no frame held.
+_MOVED = -1
+_view_held: ContextVar[bool] = ContextVar("view_held", default=False)
 
 
 @contextmanager
@@ -50,8 +53,36 @@ def one_capture_per_source() -> Iterator[None]:
 def drop_held_frames() -> None:
     """The screen has moved on: the next capture of each source is new."""
     held = _held_frames.get()
-    if held:
+    if held is not None:
         held.clear()
+        held[_MOVED] = object()
+
+
+@contextmanager
+def holding_view() -> Iterator[None]:
+    """Inside, a source that scrolls an element into view to find it leaves the screen where it is, and misses an
+    element outside it, so what it finds is on the screen together with what was found before."""
+    token = _view_held.set(True)
+    try:
+        yield
+    finally:
+        _view_held.reset(token)
+
+
+def view_held() -> bool:
+    """Whether a lookup must leave the screen where it is (``holding_view``)."""
+    return _view_held.get()
+
+
+def held_frames() -> dict[int, Any]:
+    """The frames held now, by source, to tell later with ``read_again`` whether a lookup took new ones."""
+    return dict(_held_frames.get() or {})
+
+
+def read_again(before: dict[int, Any]) -> bool:
+    """Whether a source's frame has been taken, replaced or dropped since ``before`` was held."""
+    now = _held_frames.get() or {}
+    return now.keys() != before.keys() or any(now[source] is not frame for source, frame in before.items())
 
 
 @contextmanager
@@ -452,6 +483,13 @@ def _assert_miss(
 
 def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
     return isinstance(strategy, TextDetectionStrategy) and strategy.text_detection is None
+
+
+def _timed(strategy: LocatorStrategy, started: float) -> None:
+    """Count the time ``strategy`` spent looking, unless it has no engine and so did not look at all."""
+    if _is_unconfigured_ocr(strategy) or (isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None):
+        return
+    keyword_outcome.timed(strategy, time.monotonic() - started)
 
 
 class ImageDetectionStrategy(LocatorStrategy):
@@ -923,6 +961,7 @@ class StrategyManager:
         """Run one strategy; return LocateResult on success, None on skip; raise on failure."""
         if not strategy.supports(element_type, strategy.element_source) or not strategy.can_assert(element):
             return None
+        started = time.monotonic()
         try:
             locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
             aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
@@ -944,6 +983,8 @@ class StrategyManager:
             execution_tracer.log_attempt(strategy, element, "fail", error=str(e))
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
             raise
+        finally:
+            _timed(strategy, started)
 
     @property
     def sees_screen(self) -> bool:
@@ -1153,6 +1194,7 @@ class StrategyManager:
     def _check_with(
         self, strategy: LocatorStrategy, pending: list[str], frame: np.ndarray | None, state: _AssertState
     ) -> tuple[bool, str, np.ndarray | None] | None:
+        started = time.monotonic()
         try:
             hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
@@ -1161,6 +1203,8 @@ class StrategyManager:
             state.last_exception = e
             state.strategies.remove(strategy)
             return None
+        finally:
+            _timed(strategy, started)
         timestamp = state.frame_ts if frame is not None else utils.get_timestamp()
         hit_elements = [element for element, hit in zip(pending, hits) if hit]
         for element in hit_elements:
