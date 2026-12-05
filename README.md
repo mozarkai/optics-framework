@@ -266,6 +266,8 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
+Electron main-process stdout and stderr appear in **Get Logs** as source `main` at level `info`. The combined stream does not distinguish stdout from stderr, so use `level=info` or `level=all` to include it.
+
 `optics list` prints every keyword with the columns it takes, and `optics list press_element` prints the parameters of one in full. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
 
 ## CLI
