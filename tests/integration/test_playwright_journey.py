@@ -353,6 +353,7 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     "Assert Visibility,text= ,2",
     "Is Element,text=,visible,2",
     "Is Element,text=,invisible,2",
+    "Validate Screen,text=,2",
     "Press Element,text=",
     "Enter Text,text=,abc",
 ])
@@ -362,10 +363,11 @@ def test_a_text_locator_that_names_no_text_fails_the_run(tmp_path, step):
     assert run_project(project, use_printer=False) is False
 
 
+@pytest.mark.parametrize("step", ["Assert Presence,${pair},2", "Is Element,${pair},enabled,2"])
 @pytest.mark.parametrize("first", ["text=", "id:"])
-def test_a_blank_value_in_a_fallback_list_is_not_skipped(tmp_path, first):
+def test_a_blank_value_in_a_fallback_list_is_not_skipped(tmp_path, first, step):
     """A later value must not hide a blank one: the suite has a mistake the author should see."""
-    project = _project(tmp_path, ["Assert Presence,${pair},2"])
+    project = _project(tmp_path, [step])
     (tmp_path / "test_data" / "elements.csv").write_text(
         f"Element_Name,Element_ID,Element_ID_2\npair,{first},Sign in\n", encoding="utf-8")
     assert run_project(project, use_printer=False) is False
