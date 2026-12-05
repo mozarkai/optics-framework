@@ -1,42 +1,19 @@
 """Set Network on an Android emulator: the device goes offline and back online, and the session's end restores it."""
-import os
-import shutil
-import subprocess  # nosec
 import time
-import urllib.request
 
 import pytest
 
 from optics_framework.optics import Optics
+from tests.integration.android_emulator import APPIUM_URL, adb
 
 pytestmark = pytest.mark.black_box
-
-APPIUM_URL = os.environ.get("OPTICS_E2E_APPIUM_URL", "http://127.0.0.1:4723")
-
-
-def _adb(serial, *args):
-    return subprocess.run(["adb", "-s", serial, *args], capture_output=True, text=True, check=True).stdout  # nosec
-
-
-@pytest.fixture(scope="module")
-def emulator():
-    serial = os.environ.get("OPTICS_E2E_EMULATOR")
-    if not serial:
-        pytest.skip("Set OPTICS_E2E_EMULATOR to a booted emulator's serial, such as emulator-5554")
-    try:
-        urllib.request.urlopen(f"{APPIUM_URL}/status", timeout=3)  # nosec
-    except OSError as e:
-        pytest.skip(f"No Appium server at {APPIUM_URL}: {e}")
-    if shutil.which("adb") is None:
-        pytest.skip("adb is not on PATH")
-    return serial
 
 
 def _network(serial):
     """The device's radios as its settings hold them, and whether Android has a network to send through."""
-    radios = {name: _adb(serial, "shell", "settings", "get", "global", key).strip()
+    radios = {name: adb(serial, "shell", "settings", "get", "global", key).strip()
               for name, key in (("airplane", "airplane_mode_on"), ("wifi", "wifi_on"), ("data", "mobile_data"))}
-    default = next((line for line in _adb(serial, "shell", "dumpsys", "connectivity").splitlines()
+    default = next((line for line in adb(serial, "shell", "dumpsys", "connectivity").splitlines()
                     if "Active default network" in line), "")
     return {**radios, "connected": bool(default) and not default.rstrip().endswith("none")}
 
