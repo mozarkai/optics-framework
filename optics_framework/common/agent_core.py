@@ -1091,9 +1091,10 @@ class AgentSession:
         if bad:
             raise _invalid(f'absent "{bad}" is a locator; use visible text or a ref')
         texts = [p.removeprefix("text=") for p in present if not _is_locator(p)]
+        gone = [a.removeprefix("text=") for a in absent]
         deadline = time.monotonic() + timeout_s
         last = self.refs.latest
-        snap, checks = await self._poll(lambda s: verify(True, last, s, texts, absent).checks, deadline)
+        snap, checks = await self._poll(lambda s: verify(True, last, s, texts, gone).checks, deadline)
         if snap is None:
             raise Fail("other", UNREADABLE)
         checks += await self._look(list(filter(_is_locator, present)), deadline)

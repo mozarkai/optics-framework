@@ -69,6 +69,16 @@ def test_a_locator_in_present_gets_a_presence_look(locator):
     assert looks == [locator]
 
 
+def test_a_text_prefixed_absent_is_matched_against_the_label_it_names():
+    """present strips text=; absent did not, so absent=["text=Foo"] passed with Foo on screen."""
+    ran: list[tuple[str, dict]] = []
+    session = _session(ran)
+
+    step = asyncio.run(session.check(present=[], absent=["text=Continue"], timeout_s=0.1))
+
+    assert step.ok is False
+
+
 def test_plain_screen_text_in_present_is_still_matched_as_text():
     """The fix must not turn ordinary words into locators; "Continue" is on the fake screen."""
     ran: list[tuple[str, dict]] = []
