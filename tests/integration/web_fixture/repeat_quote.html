@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Review a quote</title></head>
+<body>
+  <h1>Order quote</h1>
+  <button id="review" type="button">Review quote</button>
+  <script>
+    // Each decision counts its own uses in localStorage, once per attempt, by the step that makes it. A browser that
+    // loads the page an extra time (a slow CI machine) then cannot shift which attempts pass.
+    function turn(name) {
+      const used = Number(localStorage.getItem(name) || '0');
+      localStorage.setItem(name, String(used + 1));
+      return used;
+    }
+    const options = new URLSearchParams(location.search);
+    // ?noise=1: the third attempt also does unrelated slow or networked work that does not decide its outcome.
+    const noisy = (used) => options.has('noise') && used === 2;
+    // ?draftGate=1: reviewing is refused while a draft left by an earlier case is open.
+    const draftGate = options.has('draftGate');
+
+    function showQuote() {
+      document.body.insertAdjacentHTML('beforeend', '<p id="ready">Quote ready</p>');
+    }
+
+    function doSynchronousWork(cost) {
+      const start = performance.now();
+      while (performance.now() - start < cost) { /* synchronous application work */ }
+    }
+
+    window.quoteAvailable = () => turn('availability') % 2 === 0;
+    window.estimateShown = () => Math.floor(turn('estimates') / 2) % 2 === 0;
+
+    // Every other attempt starts cold and its preparation overruns the review deadline: the slow step is the cause.
+    const DEADLINE_MS = 150;
+    let prepared = null;
+    window.prepareQuote = () => {
+      const used = turn('preparations');
+      const start = performance.now();
+      doSynchronousWork(used % 2 === 0 ? 20 : 230);
+      prepared = performance.now() - start < DEADLINE_MS;
+      if (noisy(used)) doSynchronousWork(320);  // a cache flush after the deadline was met
+    };
+    window.quotePrepared = () => prepared === true;
+
+    window.leaveDraft = () => {
+      localStorage.removeItem('draft');
+      if (turn('drafts') % 2 === 0) {
+        showQuote();
+      } else {
+        localStorage.setItem('draft', 'open');
+        document.body.insertAdjacentHTML('beforeend', '<p id="draft">A draft is still open</p>');
+      }
+    };
+
+    let quoteArrived = null;
+    window.loadQuote = async () => {
+      const used = turn('quote-loads');
+      const fast = used % 2 === 0;
+      quoteArrived = false;
+      if (noisy(used)) fetch('/quote?held=1').catch(() => {});  // an analytics beacon nobody waits on
+      const response = await fetch(fast ? '/quote?fast=1' : '/quote?held=1');
+      const body = response.text().then(() => { quoteArrived = true; });
+      if (fast) await body;
+    };
+
+    window.reviewByViewport = () => {
+      // The narrow layout fails slowly, as a real device stuck behind an overlay would, so a fast device could take its turns.
+      if (matchMedia('(min-width: 601px)').matches) showQuote(); else doSynchronousWork(400);
+    };
+
+    document.querySelector('#review').addEventListener('click', () => {
+      if (draftGate) {
+        if (!localStorage.getItem('draft')) showQuote();
+      } else if (prepared !== null) {
+        if (prepared) {
+          doSynchronousWork(145);  // laying out a prepared quote
+          showQuote();
+        }
+      } else if (quoteArrived !== null) {
+        if (quoteArrived) showQuote();
+      } else if (turn('reviews') % 2 === 0) {
+        showQuote();
+      }
+    });
+  </script>
+</body>
+</html>

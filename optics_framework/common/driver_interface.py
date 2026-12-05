@@ -13,6 +13,12 @@ from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_logs import LogRecord
 
 
+class StepObservation(NamedTuple):
+    source_kind: str
+    source: str | None
+    pending_requests: dict[str, int] | None = None
+
+
 @functools.cache
 def _only_refuses(method: Callable[..., Any]) -> bool:
     """Whether the whole body of ``method`` raises NotImplementedError or calls ``_unsupported``."""

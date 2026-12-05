@@ -215,6 +215,11 @@ class SeleniumDriver(DriverInterface):
         if self.driver is not None:
             self.driver.get_window_size()
 
+    def observe_repeat_step(self) -> StepObservation | None:
+        if self.driver is None:
+            return None
+        return StepObservation("selenium_html", self.driver.page_source)
+
     def terminate(self, event_name: str | None = None) -> None:
         """End the current Selenium session."""
         if self.driver is not None:
