@@ -809,7 +809,7 @@ class Appium(DriverInterface):
             capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
             if not isinstance(capabilities, dict):
                 return
-            live = {name.removeprefix("appium:") for name in capabilities}
+            live = {name.removeprefix("appium:") for name in capabilities} | {self.CAP_SESSION_DEVICE_UDID}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
             capabilities = {**configured, **capabilities}
             if hasattr(driver, "caps"):
