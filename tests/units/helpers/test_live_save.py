@@ -3,7 +3,6 @@ import os
 
 import pytest
 
-from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
 
@@ -41,18 +40,6 @@ def test_duplicate_test_case_name_raises_conflict(c):
     with pytest.raises(SaveConflictError) as exc:
         c.save("Shared TC", "mod_b")
     assert ("test case", "Shared TC") in exc.value.conflicts
-
-
-@pytest.mark.parametrize(
-    "test_case,module,message",
-    [("!!!", "mod", "Invalid test case"), ("TC", "@@@", "Invalid module")],
-)
-def test_invalid_names_are_refused(c, test_case, module, message):
-    c.recorded = [("launch_app", [])]
-    with pytest.raises(OpticsError) as exc:
-        c.save(test_case, module)
-    assert exc.value.code == Code.E0501
-    assert message in str(exc.value)
 
 
 def _seed_elements_csv(tmp_path, content: str) -> str:

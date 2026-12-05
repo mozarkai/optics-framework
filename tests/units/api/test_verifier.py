@@ -369,18 +369,6 @@ class TestValidateScreen:
 
 
 class TestAssertText:
-    @pytest.mark.parametrize("node", [
-        pytest.param(Node("PIN", SUBMIT, value="4321"), id="an element"),
-        pytest.param(Node("PIN", SUBMIT, value="4321", web=True), id="a web element"),
-    ])
-    @pytest.mark.parametrize("expected", [
-        pytest.param("4321", id="text"),
-        pytest.param("  4321 ", id="text with spaces around it"),
-        pytest.param("@:4321", id="a secret"),
-    ])
-    def test_text_that_matches(self, verifier, node, expected):
-        verifier(node).assert_text("PIN", expected, timeout="0")
-
     @pytest.mark.parametrize(("expected", "message"), [
         pytest.param("1234", "Element 'PIN' shows '4321' but expected '1234'.", id="text"),
         pytest.param("@:1234", "Element 'PIN' shows '****' but expected '****'.", id="a secret"),

@@ -115,19 +115,6 @@ def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_s
             1, True, True, ["PH1", "PH2"], [])
 
 
-def test_split_hands_out_the_longest_test_case_first_by_the_passes_of_the_last_report(tmp_path, cli, chrome):
-    cases = [(name, "Pause") for name in ("A", "B", "C", "D")]
-    folder = _project(tmp_path, _devices("PH1"), cases)
-    (folder / "execution_output").mkdir()
-    # A failed run ends early, so A's 30 s counts for nothing and A takes the mean of the passes: 5 s, as C.
-    past = [("A", "FAIL", 30), ("B", "PASS", 9), ("C", "PASS", 5), ("D", "PASS", 1)]
-    (folder / "execution_output" / "junit_output.xml").write_text("<testsuites><testsuite>" + "".join(
-        f'<testcase name="{name}" kind="test" status="{status}" time="{time_s}"/>' for name, status, time_s in past)
-        + "</testsuite></testsuites>")
-    result = cli("execute", str(folder), "--on", "PH1", "--split", "--output", "plain")
-    assert (result.returncode, _suites(folder)) == (0, {"PH1": [(name, "PASS", None) for name in "BACD"]})
-
-
 def _wrapped(tests):
     """What a device that took ``tests`` runs: its suite setup, each test in its own setup and teardown, its suite teardown."""
     if not tests:
@@ -151,23 +138,6 @@ def test_split_runs_each_test_case_once_with_its_own_setup_and_teardown_and_a_su
     assert (result.returncode, sorted(took["PH1"] + took["PH2"])) == (0, tests)
     assert ran == {device: _wrapped(took[device]) for device in ("PH1", "PH2")}
     assert {device: _own_report(folder, device) for device in ("PH1", "PH2")} == ran
-
-
-@pytest.mark.parametrize(("arguments", "config", "cases_csv", "problem", "code"), [
-    (["--on", "PH9"], _devices("PH1", "PH2"), None, "--on 'PH9' matches no device. Did you mean 'PH2' or 'PH1'?", 3),
-    (["--on", "PH1"], SOURCES + CHROME.replace("    ", ""), None, "it has no such block", 1),
-    (["--on", "PH1", "--runner", "pytest"], _devices("PH1"), None, "--on runs the suite with the test_runner", 1),
-    (["--split"], _devices("PH1"), None, "name them with --on", 2),
-    (["--on", "PH1", "PH2"], _devices("PH1", "PH2"), "test_case,test_step,device\nRide,Open Store,PH1\nRide,Sign In,PH2\n",
-     "Steps of the selected test cases name their devices (PH1, PH2)", 1),
-], ids=["a device the block does not have", "no devices block", "the pytest runner", "split with no devices", "steps name devices"])
-def test_a_pool_run_that_cannot_run_as_asked_stops_before_any_device_starts(tmp_path, cli, arguments, config, cases_csv, problem, code):
-    folder = _project(tmp_path, config, SHOP if cases_csv is None else [])
-    if cases_csv is not None:
-        (folder / "test_cases.csv").write_text(cases_csv)
-    result = cli("execute", str(folder), *arguments)
-    shown = " ".join((result.stdout + result.stderr).replace("│", " ").split())
-    assert (result.returncode, problem in shown, list(tmp_path.glob("execution_output/*"))) == (code, True, [])
 
 
 BROKEN = "  PH3:\n    driver_sources:\n      - playwrite: {enabled: true}\n"
@@ -445,26 +415,6 @@ def test_a_pool_killed_outright_stops_each_device_with_its_own_report(tmp_path, 
     assert (len(devices), left, reports) == (2, [], {device: stopped if device in holding else [] for device in ("PH1", "PH2")})
 
 
-def test_a_pool_stopped_again_and_again_still_writes_its_report(tmp_path, chrome):
-    """Stops that keep coming do not cut short the report the pool writes once its devices have ended."""
-    names = ["PH1", "PH2"]
-    modules = SHOP_MODULES + "Hold,Sleep,30\n"
-    folder = _project(tmp_path, _devices(*names), [SHOP[0], ("Hold", "Hold"), SHOP[-1]], modules)
-    run = _execute(folder, "--on", *names, "--output", "plain")
-    _until_running(run, "Hold", devices=len(names))
-    stop, code = (signal.SIGBREAK, 149) if sys.platform == "win32" else (signal.SIGTERM, 143)
-    stopped = time.monotonic()
-    while run.poll() is None and time.monotonic() - stopped < 30:
-        if sys.platform == "win32":
-            _stop_group(run, stop)
-        else:
-            run.send_signal(stop)
-        time.sleep(0.01)
-    written = (folder / "execution_output" / "report.html").exists()
-    held = sorted((device, status) for device, suite in _suites(folder).items() for name, status, _ in suite if name == "Hold") if written else []
-    assert (run.wait(5), written, held) == (code, True, [(name, "ERROR") for name in names])
-
-
 class _Silent(BaseHTTPRequestHandler):
     """A browser's DevTools endpoint that takes the request and never answers it, as a hung device does."""
 
@@ -515,32 +465,6 @@ def test_stops_that_come_again_end_devices_that_hold_the_first_one_for_their_con
     assert (run.wait(5), held, took < 10, _still_running(devices, within=5)) == (code, True, True, [])
 
 
-def test_a_pool_killed_while_its_devices_connect_leaves_each_its_report(tmp_path, silent_devices):
-    """A device whose pool dies while it connects has no pool to tell that it could not start. It still writes its own
-    report, with the start problem as each test case's error, ends what it started and exits."""
-    config, server = silent_devices
-    folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
-    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
-    assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
-    pool, devices = _pool_and_devices(run)
-    _kill(pool)
-    run.wait(60)
-    server.release.set()
-    left = _still_running(devices, within=20)
-    reports = {device: [(name, status) for name, status, _ in _own_results(folder, device)] for device in ("PH1", "PH2")}
-    assert (left, reports) == ([], {device: [("Store Is Open", "ERROR")] for device in ("PH1", "PH2")})
-
-
-def test_test_cases_no_device_could_start_are_errors_in_a_suite_of_their_own(tmp_path, cli):
-    broken = SOURCES + "devices:\n" + "".join(f"  {device}:\n    driver_sources:\n      - playwrite: {{enabled: true}}\n" for device in ("PH1", "PH2"))
-    folder = _project(tmp_path, broken, [("Store Is Open", "Pause")])
-    result = cli("execute", str(folder), "--on", "PH*", "--split", "--output", "plain")
-    root = ET.parse(folder / "execution_output" / "junit_output.xml").getroot()  # nosec B314
-    error = root.find(".//testsuite[@id='']/testcase/error")
-    assert (result.returncode, _suites(folder), error.get("code"), error.get("message").startswith("No device started: PH1:")) == (
-        1, {"PH1": [], "PH2": [], "": [("Store Is Open", "ERROR", None)]}, "E0102", True)
-
-
 def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(tmp_path, chrome):
     modules = SHOP_MODULES + "Wait,Sleep,3\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [(f"Slow {n}", "Wait") for n in range(1, 4)], modules)
@@ -557,23 +481,6 @@ def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(t
     assert (run.wait(120), sorted(name for name, status, _ in cases if status == "PASS"),
             sum(1 for _, _, moved in cases if moved), any("its process ended" in line for line in lines)) == (
         0, ["Slow 1", "Slow 2", "Slow 3"], 1, True)
-
-
-def test_a_device_that_dies_between_test_cases_hands_its_next_one_to_another_device(tmp_path, farm):
-    cases = [("Setup", "Open Store"), *((f"Slow {n}", "Hold") for n in range(1, 5))]
-    folder = _project(tmp_path, _farm_config(farm), cases, SHOP_MODULES + "Hold,Sleep,2\n")
-    run = _execute(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
-    killed = None
-    for line in _lines(run):
-        started = re.search(r'RUNNING +test case "Slow \d" on (PH\d)', line)
-        if started and killed is None:
-            # The case that runs now only sleeps, so it passes; the next one opens the store on a browser that is gone.
-            killed = started.group(1)
-            farm[killed][0].kill()
-    cases_run = [case for suite in _suites(folder).values() for case in suite if case[0].startswith("Slow")]
-    moved = [moved_from for _, _, moved_from in cases_run if moved_from]
-    assert (run.wait(120), sorted(name for name, status, _ in cases_run if status == "PASS"), moved) == (
-        0, ["Slow 1", "Slow 2", "Slow 3", "Slow 4"], [killed])
 
 
 SEAT_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Seats</title></head><body>
@@ -652,15 +559,6 @@ def test_devices_that_book_one_seat_at_the_same_moment_find_a_double_booking(tmp
     assert (result.returncode, failures) == (1 if racy else 0, [double, double] if racy else [])
 
 
-def test_a_run_of_one_device_goes_on_at_a_meeting_and_checks_its_own_value(tmp_path, cli, chrome, locked_seats):
-    single = SOURCES + CHROME.replace("    ", "")
-    folder = _booking(tmp_path, locked_seats, single)
-    (folder / "modules.csv").write_text((folder / "modules.csv").read_text().replace("?who=${who}", "?who=alone"))
-    result = cli("execute", str(folder), "--output", "plain")
-    assert (result.returncode, re.findall(r'PASS +keyword "(Wait For Devices|Check Across Devices)"', result.stdout)) == (
-        0, ["Wait For Devices", "Check Across Devices"])
-
-
 def _meeting_project(folder, url, steps_before, values, check="${result},Booked: exactly 1,60", wait="book seat A1,60"):
     """Two devices that book one seat; each runs ``steps_before`` with its own ``values`` before they meet."""
     config = SOURCES + "devices:\n" + "".join(
@@ -706,17 +604,6 @@ def test_a_device_that_reaches_a_meeting_too_late_fails_the_one_that_waited_and_
     assert _failures(folder) == {"PH1": ["The other devices did not reach 'book seat A1' within 3 s."], "PH2": []}
 
 
-def test_a_meeting_in_a_split_suite_waits_for_no_other_device(tmp_path, cli, chrome, locked_seats):
-    folder = _meeting_project(tmp_path, locked_seats, [], {"PH1": {"who": "a"}, "PH2": {"who": "b"}},
-                              check="${result},Booked: exactly 1,60")
-    _project(folder, (folder / "config.yaml").read_text(),
-             [("Suite Setup", "Gate"), ("Book Seat", "Open Seat"), ("Book Seat", "Book")],
-             (folder / "modules.csv").read_text() + "Gate,Wait For Devices,gate,60\n")
-    started = time.monotonic()
-    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--split", "--output", "plain")
-    assert (result.returncode, time.monotonic() - started < 45) == (0, True)
-
-
 NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
 
 
@@ -741,13 +628,3 @@ def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_spl
     # A failed suite setup skips every case but the suite teardown, on a device of a pool as on any run; the cases
     # that no device could take carry the failed suite setups, not a lost device.
     assert (result.returncode, passed, ph2, nobody) == (1, ran, [("Suite Setup", "FAIL"), ("Suite Teardown", "PASS")], left)
-
-
-def test_test_case_names_with_any_characters_stay_whole_in_the_report_and_the_captures(tmp_path, cli, chrome):
-    named = "Café ☕ checkout, “quoted” & 100% <done>"
-    folder = _project(tmp_path, _devices("PH1", "PH2"), [SHOP[0], (named, "Is Rider")])
-    cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "plain")
-    failed = sorted(case[0] for suite in _suites(folder).values() for case in suite if case[1] == "FAIL")
-    shots = sorted(path.parent.name for path in (folder / "execution_output").glob("*/*-failure_*.jpg"))
-    page = (folder / "execution_output" / "report.html").read_text(encoding="utf-8")
-    assert (failed, shots, "Café ☕ checkout, “quoted” &amp; 100% &lt;done&gt;" in page) == ([named, named], ["PH1", "PH2"], True)

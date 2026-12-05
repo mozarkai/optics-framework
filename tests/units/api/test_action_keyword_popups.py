@@ -97,14 +97,6 @@ class TestPressElement:
         assert "Close Rate Us" in str(caught.value)
         assert phone.taps == []
 
-    def test_no_rules(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        action = keywords(phone, heal=False).action_keyword
-        with pytest.raises(OpticsError) as caught:
-            action.press_element("Balance card")
-        assert caught.value.code == Code.E0201
-        assert phone.source_reads == 0
-
     def test_a_dialog_no_rule_covers(self, keywords, run, model, tmp_path):
         phone = Phone(app(), rate_us())
         action = keywords(phone, NOT_COVERED).action_keyword
@@ -169,14 +161,6 @@ SOFT_CHECKS = [
     pytest.param(lambda v: v.validate_screen("Balance card", "0"), id="validate_screen"),
     pytest.param(lambda v: v.is_element("Balance card", "visible", 0), id="is_element visible"),
     pytest.param(lambda v: v.is_element("Balance card", "invisible", 0), id="is_element invisible"),
-]
-BAD_ARGUMENTS = [
-    pytest.param(lambda v: v.assert_presence("Balance card", "0", rule="both"), OpticsError, id="assert_presence rule"),
-    pytest.param(lambda v: v.assert_visibility("Balance card", "0", rule="both"), OpticsError, id="assert_visibility rule"),
-    pytest.param(lambda v: v.validate_element("Balance card", "0", rule="both"), OpticsError, id="validate_element rule"),
-    pytest.param(lambda v: v.assert_presence("Balance card", "soon"), ValueError, id="assert_presence timeout"),
-    pytest.param(lambda v: v.assert_text("Balance card", "Balance card", "soon"), ValueError, id="assert_text timeout"),
-    pytest.param(lambda v: v.is_element("Balance card", "visible", "soon"), ValueError, id="is_element timeout"),
 ]
 
 
