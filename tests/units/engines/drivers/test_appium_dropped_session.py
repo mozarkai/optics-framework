@@ -61,6 +61,8 @@ SESSION_KEPT = {
     # A JSON Wire code that names an error, here "no such element", says the command ran, so the session is there even
     # when the hub leaves sessionId out; a lookup that misses must stay a miss for the fallback ladder.
     "JSON Wire 7, no session named": (404, _json_wire(7, None, "An element could not be located on the page")),
+    "JSON Wire 9 unknown command, no session named": (404, _json_wire(9, None, "Method is not implemented")),
+    "1-key JSON gateway error": (429, {"error": "rate_limit_exceeded"}),
 }
 
 
@@ -91,7 +93,7 @@ def _hub(reply, live_for=0):
                 Hub.sessions += 1
                 status, body = 200, {"value": {"sessionId": f"s{Hub.sessions}", "capabilities": {"platformName": "Android"}}}
             elif self.command == "DELETE":
-                status, body = 200, {"value": None}
+                status, body = (200, {"value": None}) if not (self.path == "/session/s1" and len(Hub.commands) >= live_for) else reply
             elif self.path.startswith("/session/s1/"):
                 Hub.commands.append(f"{self.command} {self.path.removeprefix('/session/s1')}")
                 status, body = (200, {"value": _live(self.path)}) if len(Hub.commands) <= live_for else reply
@@ -120,22 +122,22 @@ def step_on_hub(tmp_path, monkeypatch):
     # A screenshot that failed is tried again after a pause, for hubs that send a cut payload; no pause is needed here.
     monkeypatch.setattr(utils, "BASE64_SCREENSHOT_RETRY_BACKOFF_S", 0)
 
-    def run(step, reply, live_for=0, captures=True):
+    def run(step, reply, live_for=0, captures=True, extra_caps=""):
         hub = _hub(reply, live_for)
-        server = ThreadingHTTPServer(("127.0.0.1", 0), hub)
-        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-        (tmp_path / "config.yaml").write_text(
-            f"save_captures: {str(captures).lower()}\n"
-            "elements_sources:\n  - appium_find_element: {enabled: true}\n  - appium_page_source: {enabled: true}\n"
-            "  - appium_screenshot: {enabled: true}\ndevices:\n  PH1:\n    driver_sources:\n"
-            f"      - appium: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
-            "capabilities: {platformName: Android, appPackage: in.app}}\n")
-        (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nCase,Step,PH1\n")
-        (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1,param_2,param_3,param_4\nStep,{step}\n")
-        try:
-            passed = run_project(str(tmp_path), use_printer=False)
-        finally:
-            server.shutdown()
+        with ThreadingHTTPServer(("127.0.0.1", 0), hub) as server:
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+            (tmp_path / "config.yaml").write_text(
+                f"save_captures: {str(captures).lower()}\n"
+                "elements_sources:\n  - appium_find_element: {enabled: true}\n  - appium_page_source: {enabled: true}\n"
+                "  - appium_screenshot: {enabled: true}\ndevices:\n  PH1:\n    driver_sources:\n"
+                f"      - appium: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
+                f"capabilities: {{platformName: Android, appPackage: in.app{extra_caps}}}}}\n")
+            (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nCase,Step,PH1\n")
+            (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1,param_2,param_3,param_4\nStep,{step}\n")
+            try:
+                passed = run_project(str(tmp_path), use_printer=False)
+            finally:
+                server.shutdown()
         case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase")
         return passed, case.get("status"), hub.sessions, hub.commands
     return run
@@ -180,3 +182,34 @@ def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hu
 @pytest.mark.parametrize(("step", "reply"), _rows(SESSION_KEPT, {k: v for k, v in STEPS.items() if "swipe" not in k}))
 def test_a_step_the_hub_fails_for_a_session_it_still_has_fails(step_on_hub, step, reply):
     assert step_on_hub(step, reply)[:3] == (False, "FAIL", 1)
+
+
+def test_attached_session_errors_as_lost_device_when_dropped(step_on_hub):
+    reply = SESSION_GONE["BrowserStack (JSON Wire 13, no session named)"]
+    assert step_on_hub(STEPS["tap"], reply, extra_caps=", existingSessionId: s1")[:3] == (False, "ERROR", 0)
+
+
+def test_terminate_clears_driver_and_flushes_events_when_delete_returns_404():
+    from unittest.mock import MagicMock
+    from optics_framework.engines.drivers.appium import Appium
+
+    reply = SESSION_GONE["BrowserStack (JSON Wire 13, no session named)"]
+    hub = _hub(reply, live_for=0)
+    with ThreadingHTTPServer(("127.0.0.1", 0), hub) as server:
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        try:
+            event_sdk = MagicMock()
+            driver = Appium(
+                config={
+                    "url": f"http://127.0.0.1:{server.server_port}",
+                    "capabilities": {"platformName": "Android", "appPackage": "in.app"},
+                },
+                event_sdk=event_sdk,
+            )
+            driver.launch_app()
+            assert driver.driver is not None
+            driver.terminate()
+            assert driver.driver is None
+            event_sdk.send_all_events.assert_called_once()
+        finally:
+            server.shutdown()
