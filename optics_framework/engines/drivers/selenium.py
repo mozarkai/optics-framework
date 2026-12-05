@@ -1,26 +1,85 @@
+import contextlib
+from contextlib import suppress
+import json
+import re
+
 from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, WebDriverException
+from selenium.common.exceptions import (
+    InvalidSessionIdException,
+    NoSuchElementException,
+    NoSuchWindowException,
+    TimeoutException,
+    WebDriverException,
+)
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
+from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface
-from optics_framework.common.session_liveness import is_webdriver_server_unreachable
+from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, plain
+
+# The pause at the end of a drag lets the target take the hover before the drop.
+_DROP_PAUSE_S = 0.3
+
+_BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
+_BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
+# chromedriver puts "<url> <line>:<column> " before a console message, then writes each argument as JSON, or as its
+# description when it has no JSON value, joined by spaces. Only a message that is one whole string is unquoted: the
+# arguments of another cannot be told apart, so it is kept as sent, and Get Logs masks a secret in it as JSON writes it.
+_BROWSER_PREFIX = re.compile(r"^\S+ \d+:\d+ ")
+
+
+def _console_text(message: str) -> str:
+    try:
+        unquoted = json.loads(message)
+    except ValueError:
+        return message
+    return unquoted if isinstance(unquoted, str) else message
+
+
+def _browser_record(entry: dict[str, Any]) -> LogRecord:
+    message = _BROWSER_PREFIX.sub("", str(entry.get("message", "")), count=1)
+    source = str(entry.get("source") or "browser")
+    if source == "console-api":
+        # An uncaught error's text is as the page wrote it, quotes and all.
+        message = _console_text(message)
+    at = entry.get("timestamp")
+    return log_record(
+        _BROWSER_SOURCES.get(source, source), _BROWSER_LEVELS.get(str(entry.get("level")), "debug"), message,
+        at / 1000 if isinstance(at, (int, float)) else None,
+    )
 
 
 class SeleniumDriver(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "selenium"
-    ACTION_NOT_SUPPORTED = "Action not supported in Selenium."
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
+    # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
+    _CLIPBOARD_BROWSERS = frozenset({"chrome"})
+    _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
+    # Chrome's real headless switches only; --headless-fake / --headless=false must not pass as headless.
+    _HEADLESS_ARGS = frozenset({"--headless", "--headless=new", "--headless=old"})
+    _CLIPBOARD_CLEAR_LOAD_S = 10
+    _CLIPBOARD_JS = """const [write, text, done] = arguments;
+    (async () => {
+        if (!window.isSecureContext) return {error: "insecure"};
+        try {
+            if (write) { await navigator.clipboard.writeText(text); return {}; }
+            return {text: await navigator.clipboard.readText()};
+        } catch (e) { return {error: `${e.name}: ${e.message}`}; }
+    })().then(done);"""
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
@@ -46,7 +105,11 @@ class SeleniumDriver(DriverInterface):
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
+        self._clipboard_origins: set[str] = set()
+        self._clipboard_used = False
+        self._clipboard_site: Optional[str] = None
         self.initialized = True
+        self._logs = SessionLog()
 
     def start_session(
         self,
@@ -60,6 +123,8 @@ class SeleniumDriver(DriverInterface):
         """
         if self.driver is not None:
             return self.driver
+        # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
+        self._logs = SessionLog()
 
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
@@ -123,6 +188,24 @@ class SeleniumDriver(DriverInterface):
             if name != "args":
                 options.add_experimental_option(name, value)
 
+    def supports(self, capability: str) -> bool:
+        if capability == "read_logs":
+            # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
+            capabilities = self.capabilities if self.driver is None else self.driver.capabilities
+            return str(capabilities.get("browserName", "")).lower() == "chrome"
+        if capability in self._CLIPBOARD_METHODS and self._browser_name() not in self._CLIPBOARD_BROWSERS:
+            return False
+        return super().supports(capability)
+
+    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        driver = self.require_webdriver()
+        try:
+            self._logs.drain(lambda: [_browser_record(e) for e in driver.execute(Command.GET_LOG, {"type": "browser"})["value"]])
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0105, "Browser logs need Chrome through chromedriver; this WebDriver server has no log endpoint", cause=e) from e
+        return self._logs.read(since_last_call)
+
     def require_webdriver(self) -> webdriver.Remote:
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
@@ -132,6 +215,8 @@ class SeleniumDriver(DriverInterface):
         """End the current Selenium session."""
         if self.driver is not None:
             try:
+                if not self._clear_clipboard():
+                    internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
                 self.driver.quit()
                 internal_logger.debug("Selenium session ended")
                 if event_name:
@@ -142,7 +227,9 @@ class SeleniumDriver(DriverInterface):
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
                 self.driver = None
-                self.event_sdk.send_all_events()
+                self._clipboard_origins = set()
+                self._clipboard_used = False
+                self._clipboard_site = None
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """
@@ -300,14 +387,20 @@ class SeleniumDriver(DriverInterface):
 
     # Placeholder implementations for remaining abstract methods
     def get_app_version(self) -> str:
-        raise NotImplementedError
+        self._unsupported("get_app_version")
 
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
         try:
             script = f"""
             var element = document.elementFromPoint({coor_x}, {coor_y});
-            if (element) element.click();
+            if (!element) return;
+            // An SVG node has no click(), so it gets the event that click() would send.
+            if (element.click) element.click();
+            else element.dispatchEvent(new MouseEvent('click', {{
+                bubbles: true, cancelable: true, composed: true, view: window,
+                clientX: {coor_x}, clientY: {coor_y}
+            }}));
             """
             timestamp = self.event_sdk.get_current_time_for_events()
             self.driver.execute_script(script)
@@ -328,6 +421,43 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to click using percentage coordinates: {e}")
             raise
+
+    def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
+        actions = ActionBuilder(self.require_webdriver())
+        self._move_to(actions, target)
+        actions.pointer_action.pointer_down().pause(seconds).pointer_up()
+        self._perform(actions, "long press", event_name)
+
+    def drag(self, source: Any, target: Any, event_name: str | None = None) -> None:
+        actions = ActionBuilder(self.require_webdriver())
+        self._move_to(actions, source)
+        actions.pointer_action.pointer_down()
+        self._move_to(actions, target)
+        actions.pointer_action.pause(_DROP_PAUSE_S).pointer_up()
+        self._perform(actions, "drag", event_name)
+
+    @staticmethod
+    def _move_to(actions: ActionBuilder, located: Any) -> None:
+        """A point is in the viewport's CSS pixels, as press_coordinates reads it, rounded because W3C pointer moves take
+        integers; an element is pressed at its middle."""
+        if isinstance(located, tuple):
+            x, y = located
+            actions.pointer_action.move_to_location(round(x), round(y))
+        else:
+            actions.pointer_action.move_to(located)
+
+    def _perform(self, actions: ActionBuilder, gesture: str, event_name: str | None) -> None:
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions.perform()
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            # The actions may have stopped after the press: let go of what the server still holds down.
+            with suppress(WebDriverException):
+                actions.clear_actions()
+            raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
 
     def enter_text(self, text: str, event_name: str | None = None) -> None:
@@ -369,8 +499,8 @@ class SeleniumDriver(DriverInterface):
             raise
 
     def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
-        """Selenium does not support raw keycodes. Log a warning."""
-        self._raise_action_not_supported()
+        """Selenium does not support raw keycodes."""
+        self._unsupported("press_keycode")
 
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
         key_map = {
@@ -419,13 +549,13 @@ class SeleniumDriver(DriverInterface):
 
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._raise_action_not_supported()
+        self._unsupported("swipe")
 
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: str | None = None) -> None:
-        self._raise_action_not_supported()
+        self._unsupported("swipe_percentage")
 
     def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._raise_action_not_supported()
+        self._unsupported("swipe_element")
 
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:
@@ -451,6 +581,104 @@ class SeleniumDriver(DriverInterface):
         aria = element.get_attribute("aria-checked")
         return aria == "true" if aria in ("true", "false") else element.is_selected()
 
+    def _browser_name(self) -> str:
+        """The session's browser, else the one the capabilities ask for."""
+        named = self.driver.capabilities.get("browserName") if self.driver is not None else None
+        return str(named or self.capabilities.get("browserName", "")).lower()
+
+    def uses_host_clipboard(self) -> bool:
+        # A headless browser keeps a clipboard of its own; a headed one uses its machine's.
+        # debuggerAddress attaches to an existing (often headed) browser and ignores --headless.
+        # Malformed goog:chromeOptions / args fail closed as host clipboard.
+        options = self.capabilities.get(ChromeOptions.KEY)
+        if not isinstance(options, dict):
+            return True
+        if options.get("debuggerAddress"):
+            return True
+        args = options.get("args", [])
+        if not isinstance(args, list):
+            return True
+        return not any(str(arg) in self._HEADLESS_ARGS for arg in args)
+
+    def get_clipboard_text(self) -> str:
+        """The text on the clipboard of the browser, as the page would paste it."""
+        return self._clipboard(write=False)
+
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """Put ``text`` on the clipboard of the browser, for the page to paste."""
+        self._clipboard(write=True, text=text)
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def _clipboard(self, write: bool, text: str = "") -> str:
+        browser = self._browser_name()
+        if browser not in self._CLIPBOARD_BROWSERS:
+            raise OpticsError(Code.E0105, f"The clipboard is not supported in {browser or 'this browser'}; use chrome.")
+        driver = self.require_webdriver()
+        action = "set" if write else "read"
+        try:
+            self._grant_clipboard(driver)
+            reply = driver.execute_async_script(self._CLIPBOARD_JS, write, text) or {}
+        except Exception as e:
+            raise_if_session_dead(e)
+            if not isinstance(e, WebDriverException):
+                raise
+            raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {e.msg or e}", cause=e) from e
+        error = reply.get("error")
+        if error == "insecure":
+            raise OpticsError(
+                Code.E0401, f"The clipboard needs a secure page (https or localhost); {driver.current_url} is not one."
+            )
+        if error:
+            raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {error}")
+        self._clipboard_used = True
+        url = urlsplit(driver.current_url)
+        if url.scheme in ("http", "https"):
+            self._clipboard_site = f"{url.scheme}://{url.netloc}/"
+        return reply.get("text", "")
+
+    def _grant_clipboard(self, driver: webdriver.Remote) -> None:
+        """Grant the clipboard to the current page's site, through the W3C Set Permission command.
+
+        ``about:`` and ``data:`` pages are skipped (not secure); ``file:`` is granted without an HTTP origin key.
+        """
+        url = urlsplit(driver.current_url)
+        if url.scheme in ("http", "https"):
+            origin = f"{url.scheme}://{url.netloc}"
+        elif url.scheme == "file":
+            origin = "file:"
+        else:
+            return
+        if origin in self._clipboard_origins:
+            return
+        for name in ("clipboard-read", "clipboard-write"):
+            driver.execute("setPermissions", {"descriptor": {"name": name}, "state": "granted"})
+        self._clipboard_origins.add(origin)
+
+    def _clear_clipboard(self) -> bool:
+        """Empty the clipboard when a clipboard keyword used it, and say whether it is empty.
+
+        A headed browser shares its machine's clipboard, so what a keyword set or read, a secret too, must not outlive
+        the session. Selenium has no page of its own to clear from, so when the current page is not secure, a headed
+        browser opens the site where a keyword last used the clipboard in a new tab and clears from there. A headless
+        browser's clipboard ends with it, so it fetches nothing."""
+        driver = self.driver
+        if not (self._clipboard_used and driver is not None):
+            return True
+        try:
+            error = (driver.execute_async_script(self._CLIPBOARD_JS, True, "") or {}).get("error")
+            if error == "insecure" and self._clipboard_site and self.uses_host_clipboard():
+                driver.switch_to.new_window("tab")
+                driver.set_page_load_timeout(self._CLIPBOARD_CLEAR_LOAD_S)
+                with contextlib.suppress(TimeoutException):
+                    driver.get(self._clipboard_site)
+                error = (driver.execute_async_script(self._CLIPBOARD_JS, True, "") or {}).get("error")
+        except Exception as e:  # a lost connection raises urllib3's errors too, and the session must still quit
+            error = getattr(e, "msg", None) or str(e) or type(e).__name__
+        if error:
+            internal_logger.warning("Could not empty the clipboard: %s", error)
+        return not error
+
     def go_back(self, event_name: Optional[str] = None) -> None:
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
@@ -461,13 +689,9 @@ class SeleniumDriver(DriverInterface):
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
 
-    def _raise_action_not_supported(self) -> None:
-        internal_logger.warning(self.ACTION_NOT_SUPPORTED)
-        raise NotImplementedError(self.ACTION_NOT_SUPPORTED)
-
     def get_driver_session_id(self) -> Optional[str]:
-        """Not applicable for Selenium; raise NotImplementedError."""
-        raise NotImplementedError("Driver session id is not yet implemented for Selenium driver")
+        """Not applicable for Selenium; report unsupported."""
+        self._unsupported("get_driver_session_id")
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """

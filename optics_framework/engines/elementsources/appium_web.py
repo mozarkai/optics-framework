@@ -8,9 +8,16 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.strategies import drop_held_frames, view_held
 from optics_framework.engines.elementsources.playwright_page_source import BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector
 
 _SCROLL_INTO_VIEW_JS = "arguments[0].scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
+# Whether the scroll moved the element, and so everything a screen held before it shows.
+_CENTER_JS = (
+    "const e = arguments[0], was = e.getBoundingClientRect();"
+    "e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
+    "const now = e.getBoundingClientRect(); return now.left !== was.left || now.top !== was.top;"
+)
 _IN_VIEWPORT_JS = (
     "const r = arguments[0].getBoundingClientRect(); const v = window.visualViewport;"
     "const left = v ? v.offsetLeft : 0; const top = v ? v.offsetTop : 0;"
@@ -115,8 +122,13 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
                 raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
             if self.driver.native_ui_platform() == "ios":
                 self._await_keyboard(driver, target)
-            driver.execute_script(_SCROLL_INTO_VIEW_JS, target)
-            self._uncover(driver, target)
+            if view_held():
+                if not driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
+                    raise ElementNotFound(element)  # in the page, but the screen must stay where it is
+            else:
+                moved = driver.execute_script(_CENTER_JS, target)
+                if self._uncover(driver, target) or moved:
+                    drop_held_frames()
             rect = self._settled_rect(target)
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)
         return ScreenPoint(
@@ -131,15 +143,17 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             time.sleep(_SETTLE_INTERVAL_S)
 
     @staticmethod
-    def _uncover(driver: Any, target: Any) -> None:
-        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot."""
+    def _uncover(driver: Any, target: Any) -> bool:
+        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot;
+        whether it did."""
         if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
-            return
+            return False
         driver.execute_script(_CLOSE_KEYBOARD_JS)
         deadline = time.monotonic() + _SETTLE_TIMEOUT_S
         while time.monotonic() < deadline and not driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
             time.sleep(_SETTLE_INTERVAL_S)
             driver.execute_script(_SCROLL_INTO_VIEW_JS, target)
+        return True
 
     def _settled_rect(self, target: Any) -> dict:
         """Screen rect once it holds still: Chrome slides its toolbar away after a scroll ends."""

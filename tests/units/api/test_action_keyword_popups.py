@@ -9,7 +9,7 @@ from optics_framework.common.popup_guard import PopupRun
 from tests.units.fakes import ScriptedModel, Layer, Node, Phone, phone_keywords
 from tests.units.popup_helpers import rule
 
-CARD, MAYBE_LATER, MINIMISE = (1, 2), (10, 20), (30, 40)
+CARD, MAYBE_LATER, MINIMISE, SAVINGS = (1, 2), (10, 20), (30, 40), (70, 80)
 CHAT_RULE = rule("Chat", detect={"text_contains": ["chat with us"]}, action={"type": "tap", "target": "Minimise"},
                  check="before_every_step")
 NOT_COVERED = rule("Other", detect={"text_contains": ["something else"]})
@@ -288,3 +288,12 @@ class TestAssertions:
             verifier.assert_presence("Balance card", "0")
         assert caught.value.code == Code.E0201
         assert phone.source_reads == 0
+
+
+class TestDragElement:
+    def test_a_popup_that_hides_the_target(self, keywords, run, model):
+        phone = Phone([*app(), Node("Savings", SAVINGS)], rate_us())
+        keywords(phone, rule()).action_keyword.drag_element("Balance card", "Savings")
+        assert (phone.taps, phone.drags, model.prompts) == ([MAYBE_LATER], [(CARD, SAVINGS)], [])
+        assert seen(run.drain(), "check", "verdict", "keyword", "element") == [
+            ("on_failure", "handled", "drag_element", "Balance card")]
