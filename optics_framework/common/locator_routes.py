@@ -5,24 +5,28 @@ The MCP server reads the same report through ``check`` for an ``observe`` ref.
 import asyncio
 import hashlib
 import os
+import time
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from optics_framework.api import Verifier
 from optics_framework.common import locator_checks
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import use_secrets
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_manager import Session
 
 DEFAULT_LOOKS: list[str | dict[str, Any]] = [locator_checks.REREAD, "scroll"]
+_Dim = Annotated[int, Field(ge=1, le=7680)]
 
 
 class LookSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
-    size: tuple[PositiveInt, PositiveInt] | None = Field(None, description="Width and height in CSS pixels, for a viewport look.")
+    size: tuple[_Dim, _Dim] | None = Field(None, description="Width and height in CSS pixels, for a viewport look.")
 
 
 class LocatorCheck(BaseModel):
@@ -34,6 +38,7 @@ class LocatorCheck(BaseModel):
     element: str | None = Field(None, description="A session element name; its saved locators are measured in order.")
     looks: list[str | LookSpec] = Field(
         default_factory=lambda: list(DEFAULT_LOOKS),
+        max_length=16,
         description="reread, scroll, viewport ({name, size}), color_scheme or reload (reload loses what the page held).",
     )
     # 4 looks of a 5,000-node page took 10.9-11.3 s in Chrome; 30 s leaves that page room on a slower machine.
@@ -67,9 +72,9 @@ def _target(manager: Any, rows: list[dict], body: LocatorCheck, saved: list[str]
     point = body.at
     for locator in saved or ([body.locator] if body.locator else []):
         try:
-            # Counted first: a lookup of what no source finds would wait out the element timeout.
-            hit = None if locator_checks.count_of(manager, locator) == 0 else locator_checks.hit_box(manager, locator)
-        except OpticsError:
+            _, hit = locator_checks.read_locator(manager, locator)
+        except OpticsError as e:
+            raise_if_session_dead(e)
             continue
         if hit is not None:
             point = ((hit[0] + hit[2]) / 2, (hit[1] + hit[3]) / 2)
@@ -99,13 +104,17 @@ def _image_name(manager: Any, target: locator_checks.Target, sharing: list[Sessi
 
 def check(session: Session, body: LocatorCheck, sharing: list[Session]) -> dict[str, Any]:
     """The report for ``body`` on ``session``'s screen; run it on the session's device, under its keyword lock."""
+    deadline = time.perf_counter() + body.timeout_s
+    use_secrets(session.elements.secrets)
     looks = body.planned()
     manager = session.optics.build(Verifier).strategy_manager
     saved = _saved(session, body.element) if body.element else []
     target = _target(manager, manager.get_interactive_elements(), body, saved)
     image = _image_name(manager, target, sharing)
     candidates = locator_checks.candidates_for(target, saved, ocr=locator_checks.reads_text(manager), image=image)
-    report = locator_checks.measure(locator_checks.screen_of(manager, session.driver), target, candidates, looks, body.timeout_s)
+    report = locator_checks.measure(
+        locator_checks.screen_of(manager, session.driver), target, candidates, looks, body.timeout_s, deadline=deadline,
+    )
     return report.as_dict()
 
 

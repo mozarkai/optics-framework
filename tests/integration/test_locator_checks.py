@@ -214,6 +214,25 @@ def test_screen_changes_are_measured_and_undone(client, site):
     assert after == at
 
 
+def test_a_scroll_look_at_the_bottom_restores_the_saved_position(client, site):
+    sid = _open(client, f"{site}/locator_checks.html")
+    session = expose_api.session_manager.get_session(sid)
+
+    def position(bottom=False):
+        driver = session.driver.active_instance
+        script = "bottom => { if (bottom) scrollTo(0, document.body.scrollHeight); return scrollY; }"
+        return driver.run(driver.page.evaluate(script, bottom))
+
+    try:
+        before = session.on_device(position, True)
+        _check(client, sid, locator="Pay now", looks=["scroll"])
+        after = session.on_device(position)
+        assert before > 0
+        assert after == before
+    finally:
+        client.delete(f"/v1/sessions/{sid}/stop")
+
+
 @pytest.mark.parametrize(("body", "status"), [
     ({"at": [1, 1], "locator": "Pay now"}, 422),
     ({"locator": "Pay now", "looks": ["zoom"]}, 422),

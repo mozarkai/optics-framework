@@ -16,8 +16,10 @@ from typing import Any
 from optics_framework.common import utils
 from optics_framework.common.driver_interface import ScreenChange
 from optics_framework.common.error import Code, OpticsError, is_element_not_found
+from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.screen_snapshot import (
-    REDACTED, _POSITIONAL_RE, _locator_key, _names_by_text, _text_rung, _unquoted, normalize,
+    REDACTED, _POSITIONAL_RE, _locator_key, _names_by_text, _names_secret, _text_rung, _unquoted, normalize,
 )
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.strategies import ImageDetectionStrategy, StrategyManager, TextDetectionStrategy
@@ -26,8 +28,13 @@ Box = tuple[float, float, float, float]
 
 REREAD = "reread"
 NOW = "now"
-# An attribute that holds what is typed or what runs, never what names the element.
-_NOT_A_NAME = re.compile(r"^(value|style|on\w+)$", re.IGNORECASE)
+# An attribute that holds what is typed, what runs, or native layout/state rather than a stable name.
+_NOT_A_NAME = re.compile(
+    r"^(value|style|on\w+|bounds|x|y|width|height|index|package|"
+    r"enabled|clickable|checkable|checked|focusable|focused|scrollable|"
+    r"long-clickable|selected|displayed|visible|drawing-order|password|accessible)$",
+    re.IGNORECASE,
+)
 # The attribute a CSS ``[name=...]`` or XPath ``[@name=...]`` test reads, and CSS ``#id`` / ``.class`` steps.
 _NAMED_BY = re.compile(r"\[@?([A-Za-z_][\w.:\-]*)\s*[~|^$*]?=")
 _CSS_ID = re.compile(r"(?:^|[\s>+~(=])[\w-]*#[A-Za-z_\\]")
@@ -108,6 +115,7 @@ class Screen:
     count: Callable[[str], int | None]
     hit: Callable[[str], Box | None]
     vary: Callable[[ScreenChange, tuple[int, int] | None], Callable[[], None]]
+    read: Callable[[str], tuple[int | None, Box | None]] | None = None
 
 
 @dataclass
@@ -118,13 +126,13 @@ class Report:
     results: list[list[Result]] = field(default_factory=list)
 
     def order(self) -> list[int]:
-        """Candidate indexes, best first: looks survived, then one match on every look, then fewest matches, then the kind."""
+        """Candidate indexes, best first: looks survived, then one match on every checked look, then fewest matches, then the kind."""
         def key(i: int) -> tuple[int, bool, float, int]:
-            results = self.results[i]
-            survived = sum(r.found is Found.SAME for r in results)
-            unique = all(r.count == 1 for r in results)
+            checked = [r for r in self.results[i] if r.found is not Found.NOT_CHECKED]
+            survived = sum(r.found is Found.SAME for r in checked)
+            unique = bool(checked) and all(r.count == 1 for r in checked)
             # An unknown count is never fewer matches than a known one.
-            most = max((float("inf") if r.count is None else r.count for r in results), default=float("inf"))
+            most = max((float("inf") if r.count is None else r.count for r in checked), default=float("inf"))
             return -survived, not unique, most, _TIE_BREAK.index(self.candidates[i].kind)
         return sorted(range(len(self.candidates)), key=key)
 
@@ -206,9 +214,23 @@ def target_at(rows: Sequence[dict[str, Any]], point: tuple[float, float]) -> Tar
     return Target(row, box, REDACTED if secret else label, _tag(row), secret)
 
 
+def _row_cls(row: dict[str, Any], extra: dict[str, Any]) -> str:
+    for mapping, key in ((row, "cls"), (row, "class"), (extra, "class"), (extra, "type")):
+        if value := mapping.get(key):
+            return str(value).lower()
+    return ""
+
+
 def _types_secret(row: dict[str, Any]) -> bool:
-    extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
-    return str(extra.get("type") or "").lower() == "password"
+    extra = row.get("extra")
+    extra_map = extra if isinstance(extra, dict) else {}
+    if utils.to_bool(extra_map.get("password")) or "securetextfield" in _row_cls(row, extra_map):
+        return True
+    if str(extra_map.get("type", "")).lower() == "password":
+        return True
+    values = [extra_map.get(k) for k in ("id", "name", "resource-id", "placeholder", "aria-label")]
+    values.extend(row.get(k) for k in ("rid", "loc", "xpath"))
+    return any(_names_secret(v) for v in values if isinstance(v, str) and v)
 
 
 def _tag(row: dict[str, Any]) -> str:
@@ -234,10 +256,19 @@ def _kind_of(locator: str, label: str) -> Kind:
         return Kind.IMAGE
     if utils.parse_text_only_prefix(locator)[1]:
         return Kind.OCR
-    if label and (_names_by_text(locator, label) or utils.determine_element_type(locator) == "Text"):
+    if locator.lower().startswith(("id:", "id=")):
+        return Kind.ID
+    return _selector_kind(locator, bare, label)
+
+
+def _selector_kind(locator: str, bare: str, label: str) -> Kind:
+    if utils.determine_element_type(locator) == "Text":
         return Kind.TEXT
     if named := _NAMED_BY.search(bare):
-        return _attribute_kind(named.group(1))
+        attr = named.group(1)
+        return Kind.TEXT if attr.lower() == "text" else _attribute_kind(attr)
+    if label and _names_by_text(locator, label):
+        return Kind.TEXT
     if _CSS_ID.search(bare):
         return Kind.ID
     return Kind.CLASS if _CSS_CLASS.search(bare) else Kind.SOURCE
@@ -246,7 +277,7 @@ def _kind_of(locator: str, label: str) -> Kind:
 def _attribute_kind(name: str) -> Kind:
     if name.startswith("data-"):
         return Kind.DATA
-    return Kind.ID if name == "id" else Kind.ATTRIBUTE
+    return Kind.ID if name in ("id", "resource-id") else Kind.ATTRIBUTE
 
 
 def _names(extra: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -275,7 +306,8 @@ def _text_candidates(target: Target, tag: str) -> Iterator[Candidate]:
     if not target.label or target.secret:
         return
     yield Candidate(_text_rung(target.label), Kind.TEXT)
-    if tag != "*":
+    extra = target.row.get("extra") if isinstance(target.row.get("extra"), dict) else {}
+    if tag != "*" and extra.get("tag"):
         yield Candidate(f"xpath=//{tag}[normalize-space()={utils.xpath_literal(' '.join(target.label.split()))}]", Kind.TEXT)
 
 
@@ -313,6 +345,9 @@ class _Read:
 
 def _read(screen: Screen, locator: str) -> _Read:
     try:
+        if screen.read is not None:
+            count, hit = screen.read(locator)
+            return _Read(count, hit)
         count = screen.count(locator)
         # A locator its source counts no match for is not looked up: a lookup would wait for it to appear.
         return _Read(0, None) if count == 0 else _Read(count, screen.hit(locator))
@@ -361,25 +396,62 @@ def _vary(screen: Screen, look: Look) -> Callable[[], None] | None:
         return None
 
 
-def _read_all(screen: Screen, candidates: list[Candidate], deadline: float) -> list[_Read]:
-    return [_read(screen, c.locator) if time.monotonic() <= deadline else _Read(skipped="out of time") for c in candidates]
+def _read_all(
+    screen: Screen, candidates: list[Candidate], deadline: float, clock: Callable[[], float],
+) -> list[_Read]:
+    return [_read(screen, c.locator) if clock() < deadline else _Read(skipped="out of time") for c in candidates]
 
 
-def measure(screen: Screen, target: Target, candidates: list[Candidate], looks: list[Look], timeout_s: float) -> Report:
+def _not_checked_results(report: Report, look_name: str, why: str) -> None:
+    for results in report.results:
+        results.append(Result(look_name, None, Found.NOT_CHECKED, why))
+
+
+def _run_look(
+    screen: Screen, look: Look, candidates: list[Candidate], deadline: float, clock: Callable[[], float],
+) -> list[_Read] | None:
+    undo = _vary(screen, look)
+    if undo is None:
+        return None
+    raised: BaseException | None = None
+    try:
+        return _read_all(screen, candidates, deadline, clock)
+    except BaseException as exc:
+        raised = exc
+        raise
+    finally:
+        try:
+            undo()
+        except Exception as undo_err:
+            if raised is None:
+                raise_if_session_dead(undo_err)
+                raise
+            internal_logger.debug("Ignoring %s undo failure while unwinding %s: %s", look.name, raised, undo_err)
+
+
+def measure(
+    screen: Screen,
+    target: Target,
+    candidates: list[Candidate],
+    looks: list[Look],
+    timeout_s: float,
+    *,
+    clock: Callable[[], float] = time.perf_counter,
+    deadline: float | None = None,
+) -> Report:
     """Check every candidate on every look; what the deadline leaves is ``not_checked``, never a pass."""
-    deadline = time.monotonic() + timeout_s
+    limit = clock() + timeout_s if deadline is None else deadline
     report = Report(target, looks, candidates, [[] for _ in candidates])
     voters: list[int] = []
     for look in looks:
-        undo = _vary(screen, look)
-        if undo is None:
-            for results in report.results:
-                results.append(Result(look.name, None, Found.NOT_CHECKED, "the look did not run"))
+        if clock() >= limit:
+            look.why = "out of time"
+            _not_checked_results(report, look.name, "out of time")
             continue
-        try:
-            reads = _read_all(screen, candidates, deadline)
-        finally:
-            undo()
+        reads = _run_look(screen, look, candidates, limit, clock)
+        if reads is None:
+            _not_checked_results(report, look.name, "the look did not run")
+            continue
         look.ran = True
         look.target, look.agree = (target.box, (0, 0)) if look.name == NOW else _follow(voters, reads)
         for results, read in zip(report.results, reads):
@@ -400,26 +472,55 @@ def _voters(report: Report) -> list[int]:
     ]
 
 
-def count_of(manager: StrategyManager, locator: str) -> int | None:
-    """What the first element source that can look ``locator`` up counts, or None when none can tell."""
-    bare, text_only = utils.parse_text_only_prefix(locator)
-    if text_only or utils.determine_element_type(locator) == "Image":
+def _applicable_sources(manager: StrategyManager, element_type: str, resolved: str) -> list[Any]:
+    seen: set[int] = set()
+    sources: list[Any] = []
+    for strategy in manager.locator_strategies:
+        if isinstance(strategy, (TextDetectionStrategy, ImageDetectionStrategy)):
+            continue
+        src = getattr(strategy, "element_source", None)
+        if src is not None and id(src) not in seen and strategy.supports(element_type, src) and strategy.can_assert(resolved):
+            seen.add(id(src))
+            sources.append(src)
+    return sources
+
+
+def _count_one(source: Any, resolved: str) -> int | None:
+    try:
+        return source.count(resolved)
+    except Exception as e:
+        raise_if_session_dead(e)
+        if isinstance(e, OpticsError) and is_element_not_found(e.code):
+            return 0
         return None
+
+
+def _source_counts(manager: StrategyManager, locator: str) -> tuple[dict[int, int | None], bool]:
+    bare, text_only = utils.parse_text_only_prefix(locator)
+    element_type = utils.determine_element_type(locator)
+    if text_only or element_type == "Image":
+        return {}, False
     resolved = utils.resolve_locator(bare)
-    for source in manager.element_source.instances:
-        if source.can_locate(resolved):
-            count = source.count(resolved)
-            if count is not None:
-                return count
-    return None
+    counts = {id(src): _count_one(src, resolved) for src in _applicable_sources(manager, element_type, resolved)}
+    ocr_can_find = element_type == "Text" and reads_text(manager)
+    all_zero = bool(counts) and not ocr_can_find and all(c == 0 for c in counts.values())
+    return counts, all_zero
 
 
-def hit_box(manager: StrategyManager, locator: str) -> Box | None:
-    """The box of what a replay of ``locator`` acts on: the first result of ``StrategyManager.locate``."""
+def count_of(manager: StrategyManager, locator: str) -> int | None:
+    """What the first element source that can look ``locator`` up counts, or 0 if every source reports 0."""
+    counts, all_zero = _source_counts(manager, locator)
+    if all_zero:
+        return 0
+    return next(iter(counts.values()), None)
+
+
+def _hit_with_owner(manager: StrategyManager, locator: str) -> tuple[Box | None, Any]:
+    """The box and owning source of what a replay of ``locator`` acts on: the first result of ``StrategyManager.locate``."""
     for result in manager.locate(locator):
         if isinstance(result.value, tuple):
             x, y = result.value[:2]
-            return x, y, x, y
+            return (x, y, x, y), None
         # A page-source reader can find a node it cannot measure; another source of the session may measure it.
         owner = result.strategy.element_source
         sources = [owner, *(s for s in manager.element_source.instances if s is not owner)]
@@ -427,8 +528,31 @@ def hit_box(manager: StrategyManager, locator: str) -> Box | None:
         if bbox is None:
             raise OpticsError(Code.W0203, message="The source found it but cannot say where it is on the screen.")
         (x1, y1), (x2, y2) = bbox
-        return x1, y1, x2, y2
-    return None
+        return (x1, y1, x2, y2), owner
+    return None, None
+
+
+def hit_box(manager: StrategyManager, locator: str) -> Box | None:
+    """The box of what a replay of ``locator`` acts on: the first result of ``StrategyManager.locate``."""
+    return _hit_with_owner(manager, locator)[0]
+
+
+def read_locator(manager: StrategyManager, locator: str) -> tuple[int | None, Box | None]:
+    """Count on the source that finds ``locator``, and its hit box; skips lookup only when every source counts 0."""
+    counts, all_zero = _source_counts(manager, locator)
+    if all_zero:
+        return 0, None
+    hit, owner = _hit_with_owner(manager, locator)
+    if hit is None:
+        return 0, None
+    return (counts.get(id(owner)) if owner is not None else None), hit
+
+
+def _vary_driver(driver: Any, change: ScreenChange, size: tuple[int, int] | None) -> Callable[[], None]:
+    active = driver.active_instance if isinstance(driver, InstanceFallback) else driver
+    if active is None:
+        raise OpticsError(Code.E0101, message="No driver is configured for this session.")
+    return active.vary_screen(change, size)
 
 
 def screen_of(manager: StrategyManager, driver: Any) -> Screen:
@@ -436,7 +560,8 @@ def screen_of(manager: StrategyManager, driver: Any) -> Screen:
     return Screen(
         count=lambda locator: count_of(manager, locator),
         hit=lambda locator: hit_box(manager, locator),
-        vary=lambda change, size: driver.vary_screen(change, size),
+        vary=lambda change, size: _vary_driver(driver, change, size),
+        read=lambda locator: read_locator(manager, locator),
     )
 
 
