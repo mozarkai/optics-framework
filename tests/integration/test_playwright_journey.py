@@ -2039,3 +2039,22 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_marked_prompt_answer_reaches_the_page_without_its_marker(tmp_path, engine):
+    page = tmp_path / "prompt.html"
+    page.write_text(
+        """<button onclick="this.textContent = prompt('Code?') === 'TestPromptValue97'
+            ? 'Accepted' : 'Rejected'">Enter code</button>""",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [
+        "Handle Dialogs,accept,@:TestPromptValue97",
+        "Press Element,text=Enter code",
+        "Assert Text,css=button,Accepted,2",
+    ], config=_browser_config(engine), launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is True
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert "TestPromptValue97" not in report
