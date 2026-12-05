@@ -1,4 +1,5 @@
 from datetime import datetime
+import difflib
 import hashlib
 from fuzzywuzzy import fuzz
 import re
@@ -1560,3 +1561,9 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
 def appium_page_source(driver: Any) -> str:
     """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
     return driver.page_source() if hasattr(driver, "driver") else driver.page_source
+
+
+def did_you_mean(name: str, names: list[str]) -> str:
+    """`` Did you mean '<closest>'?`` for a name not among ``names``, else empty."""
+    close = difflib.get_close_matches(name, sorted(names), n=1, cutoff=0.6)
+    return f" Did you mean '{close[0]}'?" if close else ""

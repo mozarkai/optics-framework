@@ -220,7 +220,8 @@ elements_sources:
             assert f"playwright install {browser}" in output
         assert "Chromium download found" not in output
 
-    def test_doctor_recognizes_a_top_level_electron_app(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("installed", [True, False])
+    def test_doctor_recognizes_a_top_level_electron_app(self, tmp_path, monkeypatch, installed):
         folder = _write_config(tmp_path, raw="""\
 driver_sources:
   - playwright:
@@ -231,9 +232,14 @@ elements_sources:
       enabled: true
 """)
 
-        _, output = _render(monkeypatch, doctor.run_doctor, folder, check=True)
+        if installed:
+            (Path(folder) / "sample-electron").touch()
+        code, output = _render(monkeypatch, doctor.run_doctor, folder, check=True)
 
         assert "Electron app configured; no local download needed" in output
+        assert ("is not an Electron app" in output) is not installed
+        if not installed:
+            assert code == 1
 
     @pytest.mark.parametrize(("check", "code"), [(False, 0), (True, 1)])
     def test_a_project_that_fails_its_checks(self, tmp_path, monkeypatch, check, code):

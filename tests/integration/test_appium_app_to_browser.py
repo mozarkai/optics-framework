@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 import pathlib
+import secrets
 import shutil
 import subprocess  # nosec
 import threading
@@ -89,8 +90,10 @@ def order_link(emulator, site):
         _adb(emulator, "shell", "pm", "clear", package)
     # Chrome asks for notifications at a varying delay after a wipe, sometimes over the page.
     _adb(emulator, "shell", "pm", "grant", CHROME, "android.permission.POST_NOTIFICATIONS")
-    link = f"{site}/"
-    _adb(emulator, "emu", "sms", "send", "5551234", link)
+    # Each test opens its own conversation; Android keeps SMS history across app-data clears.
+    sender = f"555{secrets.randbelow(10**7):07d}"
+    link = f"{site}/?order={sender}"
+    _adb(emulator, "emu", "sms", "send", sender, link)
     return link
 
 
@@ -100,10 +103,13 @@ def _project(tmp_path, emulator, link, steps):
         f"Open Messages,Launch App,{MESSAGES}",
         # Messages and Chrome take up to half a minute to show first-run screens after a wipe.
         "Open Messages,Detect And Press,Use Messages without an account,40",
+        f"Journey,Assert Presence,{link},40",
         f"Journey,Press Element,{link}",
-        "Journey,Sleep,2",
-        f"Journey,Press Element,{link}",
-        "Journey,Detect And Press,Stay signed out,40",
+        f"Journey,Assert Presence,//*[@text='{link}' and @resource-id='message_text'],40",
+        # Messages lays out a link preview after the message first appears.
+        "Journey,Sleep,5",
+        f"Journey,Press Element,//*[@text='{link}' and @resource-id='message_text']",
+        "Journey,Detect And Press,//*[@resource-id='com.android.chrome:id/signin_fre_dismiss_button' or @text='Stay signed out'],40",
         *(f"Journey,{step}" for step in steps),
     ]
     files = {
@@ -120,7 +126,7 @@ def _project(tmp_path, emulator, link, steps):
 
 def test_app_script_continues_into_chrome_and_back(tmp_path, emulator, order_link):
     project = _project(tmp_path, emulator, order_link, [
-        "Assert Presence,Optics Shop|css=#email,20,all",
+        "Assert Presence,//h1[normalize-space()='Optics Shop']|css=#email,20,all",
         "Enter Text,css=#email,ava@example.com",
         "Press Element,//button[@type='submit']",
         "Assert Visibility,css=#welcome,10",

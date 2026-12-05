@@ -37,6 +37,26 @@ driver_sources:
         }
 ```
 
+### Playwright failure traces
+
+Set `capabilities.trace_on_failure` to `true` on a Playwright driver to keep traces
+from failing local `optics execute` runs. Tracing is off by default.
+
+```yaml
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        headless: true
+        trace_on_failure: true
+```
+
+A failed run writes `playwright-traces-*/trace.zip` under its execution output
+directory. A run that opens multiple browser contexts can leave several ZIPs.
+Open one locally with `playwright show-trace path/to/trace.zip`. Successful
+runs discard traces. Archives can contain screenshots, page contents, and
+network data, so review them before sharing or uploading them as CI artifacts.
+
 ### ble
 - What it does: Drives a phone through a USB HID dongle that pairs with it over Bluetooth as a keyboard and pointer.
 ```yaml

@@ -10,8 +10,21 @@ def optics_list(cli):
 
 
 def test_lists_keywords_as_a_suite_writes_them(optics_list):
-    names = optics_list().stdout.splitlines()
+    names = [line.split("(")[0] for line in optics_list().stdout.splitlines()]
     assert {"Press Element", "Assert Presence", "Run Loop"} <= set(names)
+    assert names == sorted(names)
+
+
+def test_each_listed_keyword_carries_its_columns(optics_list):
+    lines = optics_list().stdout.splitlines()
+    assert "Assert Text(element, expected, timeout=10, event_name=None)" in lines
+    assert "Run Loop(target, args...)" in lines
+
+
+def test_a_keyword_with_more_columns_than_fit_says_there_are_more(optics_list):
+    line = next(li for li in optics_list().stdout.splitlines() if li.startswith("Press Element("))
+    assert line.endswith(", ...)")
+    assert "element, repeat=1" in line
 
 
 @pytest.mark.parametrize("name", [

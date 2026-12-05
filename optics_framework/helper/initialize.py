@@ -171,13 +171,39 @@ file_log: true
 """
 
 
+def _contains_cwd(project_path: str) -> bool:
+    """Return True if ``project_path`` is the current directory or an ancestor of it, or if that cannot be checked.
+
+    Checks both lexical containment and inode identity (``os.path.samestat``) so
+    case-insensitive filesystems (macOS APFS, Windows NTFS) cannot bypass the guard
+    with a differently cased path. When the current directory or a path cannot be read,
+    it counts as containing the current directory, so ``--force`` never deletes a folder
+    it could not check.
+    """
+    try:
+        cwd = pathlib.Path.cwd().resolve()
+        target = pathlib.Path(project_path).resolve()
+        if cwd.is_relative_to(target):
+            return True
+        target_stat = target.stat()
+        return any(os.path.samestat(target_stat, ancestor.stat()) for ancestor in (cwd, *cwd.parents))
+    except OSError:
+        return True
+
+
 def _check_and_prepare_directory(project_path: str, force: bool) -> None:
     """Check if project directory exists and prepare it based on force flag.
 
-    Raises ``ValueError`` when the path exists and ``force`` is False, so the
-    CLI maps it to a non-zero exit instead of silently skipping creation."""
+    Raises ``ValueError`` when the path exists and ``force`` is False, or when
+    ``force`` would delete the current folder, so the CLI maps it to a non-zero
+    exit instead of silently skipping creation."""
     if os.path.exists(project_path):
         if force:
+            if _contains_cwd(project_path):
+                raise ValueError(
+                    f"--force cannot delete '{project_path}': it is the current folder or contains it,"
+                    " or Optics could not check that, so the files there could be lost. Run `optics init` from the folder that should"
+                    " hold the project, and pass a new project name.")
             shutil.rmtree(project_path)
             print(
                 f"Existing project folder removed due to --force: {project_path}")

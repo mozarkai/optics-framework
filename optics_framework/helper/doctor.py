@@ -499,10 +499,11 @@ def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
     if driver in ("appium", "selenium") and not cfg.get("url"):
         problems, fatal = ["url is missing", *problems], True
-    if driver == "playwright" and caps.get("app"):
-        problems = _electron_problems(caps["app"], folder)
+    app = caps.get("app", cfg.get("app"))
+    if driver == "playwright" and app:
+        problems = _electron_problems(app, folder)
         fatal = bool(problems)
-    elif driver == "playwright" and not caps.get("browser"):
+    elif driver == "playwright" and not caps.get("browser", cfg.get("browser")):
         problems.append("capabilities.browser missing (chromium is the default)")
     if driver == "ble":
         problems.extend(_ble_problems(caps))
