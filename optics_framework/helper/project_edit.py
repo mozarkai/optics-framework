@@ -97,8 +97,8 @@ class Project:
         return [name for name, kinds in self.kinds.items() if kind in kinds]
 
 
-def refuse(message: str, hint: str | None = None) -> OpticsError:
-    return OpticsError(Code.E0501, message=message, hint=hint)
+def refuse(message: str, hint: str | None = None, cause: BaseException | None = None) -> OpticsError:
+    return OpticsError(Code.E0501, message=message, hint=hint, cause=cause)
 
 
 def _invalid_relpath(name: str, path: PurePosixPath) -> bool:
@@ -146,8 +146,8 @@ def _on_disk(files: Mapping[str, str]) -> Iterator[dict[str, str]]:
                 with open(path, "w", encoding="utf-8", newline="") as stream:
                     stream.write(files[name])
                 paths[name] = path
-        except OSError as exc:
-            raise refuse("Could not stage project files for reading", hint=exc.strerror or type(exc).__name__) from exc
+        except (OSError, UnicodeError) as exc:
+            raise refuse("Could not stage project files for reading", cause=exc) from exc
         yield paths
 
 
@@ -167,12 +167,13 @@ def _collect_defined_in(paths: Mapping[str, str], kinds: Mapping[str, set[str]])
     return defined_in
 
 
-def read_project(files: Mapping[str, str]) -> Project:
+def read_project(files: Mapping[str, str], *, required: set[str] | None = None) -> Project:
     """The project the files hold, read by the runner's readers and merged as ``optics execute`` merges it."""
     for name in files:
         checked_name(name)
+    must_parse = required or set()
     with _on_disk(files) as paths:
-        kinds = {name: _kinds(name, files[name], path) for name, path in paths.items()}
+        kinds = {name: _kinds(name, files[name], path, strict=name in must_parse) for name, path in paths.items()}
         listed = {kind: [paths[name] for name in sorted(paths) if kind in kinds[name]] for kind in YAML_SECTIONS}
         return Project(
             test_cases=load_test_cases(listed[TEST_CASES]),
@@ -183,13 +184,15 @@ def read_project(files: Mapping[str, str]) -> Project:
         )
 
 
-def _kinds(name: str, text: str, path: str) -> set[str]:
-    """What a file holds, as the runner tells it; a YAML file the runner could not read is refused, not skipped."""
+def _kinds(name: str, text: str, path: str, *, strict: bool = False) -> set[str]:
+    """What a file holds, as the runner tells it; unrelated invalid YAML is skipped unless a change targets it."""
     if not name.lower().endswith(".csv"):
         try:
             parse_yaml(text, name)
         except yaml.YAMLError as e:
-            raise refuse(f"{name} is not valid YAML, so the runner would read nothing from it", hint=str(e)) from e
+            if strict:
+                raise refuse(f"{name} is not valid YAML, so the runner would read nothing from it", cause=e) from e
+            return set()
     return identify_file_content(path) & set(YAML_SECTIONS)
 
 
@@ -244,7 +247,8 @@ def _apply_change(
 
 def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[dict[str, str], Project]:
     """The files the changes alter, with their new text, and the project they then hold."""
-    old = read_project(files)
+    targets = {change.file for change in changes if change.file}
+    old = read_project(files, required=targets)
     current = _copy_project(old)
     texts = dict(files)
     expected = _Expected(old)
@@ -252,9 +256,10 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
     for change in changes:
         _refuse_secret_marks(change)
         _apply_change(change, current, texts, expected, newline, changes)
-    new = read_project(texts)
+    changed_names = {name for name, text in texts.items() if files.get(name) != text}
+    new = read_project(texts, required=targets | changed_names)
     expected.check(new)
-    return {name: text for name, text in texts.items() if files.get(name) != text}, new
+    return {name: texts[name] for name in changed_names}, new
 
 
 def _refuse_secret_marks(change: Change) -> None:
@@ -282,7 +287,7 @@ def _written_steps(step: Step, project: Project) -> list[Step]:
         stored = f"{MASKED_STORE_PREFIX}{variable.lower()}"
         if stored in project.elements:
             raise refuse(f"The project already has an element named {stored!r}, which the secret would overwrite")
-        reads.append(Step(READ_DATA, {"input_element": "${" + stored + "}", "file_path": f"ENV:{variable}"}))
+        reads.append(Step(READ_DATA, {"input_element": "${" + stored + "}", "file_path": f"ENV:{variable}", "query": "raw"}))
         params[param] = "${" + stored + "}"
     return [*reads, Step(step.keyword, params)]
 
