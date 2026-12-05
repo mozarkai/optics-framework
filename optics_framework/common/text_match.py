@@ -5,6 +5,8 @@ from itertools import accumulate
 from operator import itemgetter
 from typing import NamedTuple
 
+from optics_framework.common.utils import PLAIN_PUNCTUATION
+
 # Scripts written without spaces between words: each character is a token there.
 _UNSPACED = (
     (0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x3040, 0x30FF), (0x31F0, 0x31FF),
@@ -29,9 +31,6 @@ class _Token(NamedTuple):
     order: int
 
 
-# NFKC keeps typographic quotes and dashes, so a locator typed as ``Don't`` or ``Mon - Fri`` would never
-# find ``Don’t`` or ``Mon – Fri`` on the screen, and OCR engines read these characters as drawn.
-_PLAIN_PUNCTUATION = str.maketrans("‘’‚‛“”„‟‐‑‒–—―−", "''''\"\"\"\"-------")
 # Words split before the fold, so an opening quote never joins two words as an apostrophe would: ``sagte‚Hallo‘``.
 _APOSTROPHES = "'’"
 
@@ -41,7 +40,7 @@ def _unfolded(text: str) -> str:
 
 
 def _normalized(text: str) -> str:
-    return _unfolded(text).translate(_PLAIN_PUNCTUATION)
+    return _unfolded(text).translate(PLAIN_PUNCTUATION)
 
 
 def _in_word(char: str) -> bool:
@@ -144,7 +143,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].translate(_PLAIN_PUNCTUATION).casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
+        tokens.append(_Token(text[start:end].translate(PLAIN_PUNCTUATION).casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
     return tokens
 
 

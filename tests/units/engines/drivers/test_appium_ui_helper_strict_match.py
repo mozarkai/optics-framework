@@ -52,3 +52,49 @@ class TestSeveralMatches:
 
         assert result["count"] == 2
         assert result["occurrence"] == 1
+
+
+CURLY_TREE = (
+    '<hierarchy rotation="0">'
+    '<android.widget.Button text="Don’t Allow" bounds="[0,0][200,50]"/>'
+    "</hierarchy>"
+)
+STRAIGHT_TREE = CURLY_TREE.replace("’", "'")
+
+
+@pytest.mark.parametrize(("tree", "locator"), [
+    pytest.param(CURLY_TREE, "Don't Allow", id="curly on the screen"),
+    pytest.param(STRAIGHT_TREE, "Don’t Allow", id="curly in the locator"),
+])
+class TestQuoteStyle:
+    def test_strict_lookup_finds_the_screen_text(self, tree, locator):
+        result = _helper(tree).get_locator_and_strategy(locator, strict=True)
+
+        assert result["locator"] == _helper(tree).root[0].get("text")
+
+    def test_strict_lookup_by_index_finds_the_screen_text(self, tree, locator):
+        result = _helper(tree).get_locator_and_strategy_using_index(locator, 0, strict=True)
+
+        assert result["count"] == 1
+
+
+def _button_tree(text):
+    return f'<hierarchy rotation="0"><android.widget.Button text="{text}" bounds="[0,0][200,50]"/></hierarchy>'
+
+
+@pytest.mark.parametrize(("screen", "locator"), [
+    pytest.param("Mon – Fri", "Mon - Fri", id="en dash on the screen"),
+    pytest.param("Step 1 — Verify", "Step 1 - Verify", id="em dash on the screen"),
+    pytest.param("Wi-Fi", "Wi‑Fi", id="non-breaking hyphen in the locator"),
+    pytest.param("−5", "-5", id="minus sign on the screen"),
+])
+class TestDashStyle:
+    def test_strict_lookup_finds_the_screen_text(self, screen, locator):
+        result = _helper(_button_tree(screen)).get_locator_and_strategy(locator, strict=True)
+
+        assert result["locator"] == screen
+
+    def test_strict_lookup_by_index_finds_the_screen_text(self, screen, locator):
+        result = _helper(_button_tree(screen)).get_locator_and_strategy_using_index(locator, 0, strict=True)
+
+        assert result["count"] == 1

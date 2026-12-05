@@ -149,11 +149,11 @@ class AppiumScreen:
             yield from (n for n in found if hasattr(n, "get"))
         elif kind == "Text":
             text = utils.parse_text_only_prefix(target)[0]
-            wanted = " ".join(text.removeprefix("text=").split()).casefold()
+            wanted = utils.plain_punctuation(" ".join(text.removeprefix("text=").split()).casefold())
             yield from (
                 node for node in self.nodes
                 if node.get("resource-id") == target
-                or any(" ".join((node.get(a) or "").split()).casefold() == wanted for a in MOBILE_TEXT_ATTRS)
+                or any(utils.plain_punctuation(" ".join((node.get(a) or "").split()).casefold()) == wanted for a in MOBILE_TEXT_ATTRS)
             )
 
     def matches(self, detect: PopupDetect) -> Optional[List[str]]:
