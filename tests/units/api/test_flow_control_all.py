@@ -323,9 +323,23 @@ class TestDateEvaluate:
             ("2025-08-14", "-2 days", "%d %B", "12 August"),
             ("2025-08-14", "today", "%Y-%m-%d", "2025-08-14"),
             ("08/14/2025", "+1 day", "%Y-%m-%d", "2025-08-15"),
+            ("05/05/2026", "today", "%Y-%m-%d", "2026-05-05"),
+            ("13/04/2026", "+1 day", "%Y-%m-%d", "2026-04-14"),
         ],
     )
     def test_valid_expressions(self, flow_control, input_date, expression, out_fmt, expected):
         result = flow_control.date_evaluate("${d}", input_date, expression, out_fmt)
         assert result == expected
         assert flow_control.session.elements.get_first("d") == expected
+
+    def test_a_date_month_first_and_day_first_read_differently_is_refused(self, flow_control):
+        with pytest.raises(OpticsError, match="04 May 2026.*05 April 2026"):
+            flow_control.date_evaluate("${d}", "05/04/2026", "+1 day", "%Y-%m-%d")
+
+    @pytest.mark.parametrize("input_format, expected", [("%d/%m/%Y", "2026-04-06"), ("%m/%d/%Y", "2026-05-05")])
+    def test_input_format_decides_the_reading(self, flow_control, input_format, expected):
+        assert flow_control.date_evaluate("${d}", "05/04/2026", "+1 day", "%Y-%m-%d", input_format) == expected
+
+    def test_a_date_not_in_input_format_is_refused(self, flow_control):
+        with pytest.raises(OpticsError, match="does not match input_format"):
+            flow_control.date_evaluate("${d}", "2026-04-05", "+1 day", "%Y-%m-%d", "%d/%m/%Y")
