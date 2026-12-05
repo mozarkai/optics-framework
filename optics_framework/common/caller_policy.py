@@ -419,14 +419,15 @@ def _url_endpoint_overrides(url: str, host: str, port: Any, use_tls: bool) -> tu
     return parts.hostname or host, url_port or port, (scheme == "tn3270s" or use_tls)
 
 
-def _tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[str, int, bool]:
+def parse_tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[str, int, bool]:
+    """Parse ``(host, port, use_tls)`` from a ``tn3270://`` URL or capabilities."""
     use_tls = _parse_bool(capabilities.get("use_tls"), False, "use_tls")
     host = str(capabilities.get("host") or "").strip()
     port = capabilities.get("port")
     if url:
         host, port, use_tls = _url_endpoint_overrides(url, host, port, use_tls)
     if not host:
-        raise OpticsError(Code.E0501, "tn3270: remote session requires a target host")
+        raise OpticsError(Code.E0501, "tn3270 requires either url (tn3270://host:port) or capabilities.host.")
     default_port = 992 if use_tls else 23
     resolved_port = default_port if port is None else int(port)
     return host, resolved_port, use_tls
@@ -448,7 +449,7 @@ def refuse_tn3270_remote_target(
     patterns = [tok.strip() for tok in raw_allowed.split(",") if tok.strip()]
     if not patterns:
         raise OpticsError(Code.E0501, f"tn3270: remote sessions require {ENV_TN3270_ALLOWED_HOSTS} to allow target hosts")
-    host, port, use_tls = _tn3270_target(url, capabilities)
+    host, port, use_tls = parse_tn3270_target(url, capabilities)
     verify_tls = _parse_bool(capabilities.get("verify_tls"), True, "verify_tls")
     require_tls = os.environ.get(ENV_TN3270_REQUIRE_TLS, "").strip().lower() in _TRUE_TOKENS
     if require_tls and (not use_tls or not verify_tls):
