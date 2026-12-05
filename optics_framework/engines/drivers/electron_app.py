@@ -120,7 +120,12 @@ class ElectronApp:
 
     async def evaluate(self, script: str) -> Any:
         """Run JavaScript in the main process: an expression, or a function body that uses return."""
+        if gone := self._exit_error():
+            raise gone
         url = await asyncio.to_thread(self._find_inspector)
+        # The app can exit while its inspector is being looked for, and then no inspector is found.
+        if gone := self._exit_error():
+            raise gone
         if url is None:
             raise OpticsError(
                 Code.E0105, message="This Electron app has no main-process inspector",
@@ -128,22 +133,39 @@ class ElectronApp:
             )
         try:
             from websockets.asyncio.client import connect
+            from websockets.exceptions import ConnectionClosed, InvalidMessage
         except ImportError as e:
             raise OpticsError(Code.E0501, "Execute Main Script needs websockets", hint="Install optics-framework[playwright] again.") from e
-        async with connect(url, max_size=None, ping_interval=None) as inspector:
-            await _call(inspector, "Runtime.enable", {})
-            expression = _EXPRESSION_JS.format(script)
-            compiled = await _call(inspector, "Runtime.compileScript", {"expression": expression, "sourceURL": "", "persistScript": False})
-            if "exceptionDetails" in compiled:
-                expression = _BODY_JS.format(script)
-            result = await _call(inspector, "Runtime.evaluate", {
-                "expression": expression, "includeCommandLineAPI": True, "awaitPromise": True, "returnByValue": True,
-            })
+        try:
+            async with connect(url, max_size=None, ping_interval=None) as inspector:
+                await _call(inspector, "Runtime.enable", {})
+                expression = _EXPRESSION_JS.format(script)
+                compiled = await _call(inspector, "Runtime.compileScript", {"expression": expression, "sourceURL": "", "persistScript": False})
+                if "exceptionDetails" in compiled:
+                    expression = _BODY_JS.format(script)
+                result = await _call(inspector, "Runtime.evaluate", {
+                    "expression": expression, "includeCommandLineAPI": True, "awaitPromise": True, "returnByValue": True,
+                })
+        except (OSError, ConnectionClosed, InvalidMessage) as e:
+            # An app that exits as the connection opens, or while the script runs, still needs a moment to report it.
+            if self._process is not None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    await asyncio.to_thread(self._process.wait, _STOP_S)
+            if gone := self._exit_error():
+                raise gone from e
+            raise
         details = result.get("exceptionDetails")
         if details:
             thrown = details.get("exception", {})
             raise OpticsError(Code.E0401, message=f"The main-process script threw: {thrown.get('description') or details.get('text')}")
         return result["result"].get("value")
+
+    def _exit_error(self) -> OpticsError | None:
+        """The error for an app that has exited, or None while it runs."""
+        code = self._process.poll() if self._process is not None else None
+        if code is None:
+            return None
+        return OpticsError(Code.E0106, f"The Electron app has exited with code {code}: {self._log_tail()}")
 
     def stop(self) -> None:
         try:
