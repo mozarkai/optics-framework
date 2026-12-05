@@ -64,6 +64,7 @@ class Code(StrEnum):
     E0407 = "E0407"
     E0408 = "E0408"
     E0409 = "E0409"
+    E0410 = "E0410"
 
     # Config/File issues
     E0501 = "E0501"
@@ -157,6 +158,8 @@ _SPECS = (
     (Code.E0407, Category.KEYWORD, 409, "Popup keeps coming back", None),
     (Code.E0408, Category.KEYWORD, 409, "Popup stopped the step", None),
     (Code.E0409, Category.KEYWORD, 409, "Popup dismissed, the step looks for its element again", None),
+    (Code.E0410, Category.KEYWORD, 422, "The API response does not match its definition",
+     "Read the response in api_details.log in the execution output, then correct the API definition or the backend."),
     (Code.E0501, Category.CONFIG, 400, "A required setting or file is missing",
      "Correct config.yaml, or add the missing file."),
     (Code.X0502, Category.CONFIG, 500, "Could not read a file", None),
