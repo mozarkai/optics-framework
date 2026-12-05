@@ -1,6 +1,10 @@
 """Fixtures that several integration modules share."""
+import functools
+import http.server
+import pathlib
 import socket
 import subprocess
+import threading
 import time
 
 import pytest
@@ -37,3 +41,18 @@ def server_url():
     finally:
         server.kill()
         server.wait()
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def fixture_site():
+    """The web fixture pages over http://localhost, an origin a browser trusts with the clipboard as it trusts https."""
+    folder = pathlib.Path(__file__).parent / "web_fixture"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(folder)))
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield f"http://localhost:{server.server_address[1]}"
+    server.shutdown()
