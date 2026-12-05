@@ -44,6 +44,8 @@ class LocatorCheck(BaseModel):
     # 4 looks of a 5,000-node page took 10.9-11.3 s in Chrome; 30 s leaves that page room on a slower machine.
     timeout_s: float = Field(30, gt=0, le=600, description=(
         "Checked before each read, so one read may end after it; what is left is not_checked."))
+    secret: bool = Field(False, description=(
+        "Treat the target as a secret field: withhold its label and drop text, OCR and image candidates."))
 
     @model_validator(mode="after")
     def _one_pick(self) -> "LocatorCheck":
@@ -82,6 +84,8 @@ def _target(manager: Any, rows: list[dict], body: LocatorCheck, saved: list[str]
     target = locator_checks.target_at(rows, point) if point is not None else None
     if target is None:
         raise _refused(Code.E0201, "No element on the screen is where that points.")
+    if body.secret and not target.secret:
+        target = locator_checks.Target(target.row, target.box, locator_checks.REDACTED, target.cls, True)
     return target
 
 

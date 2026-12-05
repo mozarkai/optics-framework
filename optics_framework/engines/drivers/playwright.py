@@ -1406,7 +1406,7 @@ class Playwright(DriverInterface):
             undo = changes[change]()
         except PlaywrightError as e:
             raise_if_session_dead(e)
-            raise OpticsError(Code.E0105, message=f"Could not apply {change.value} screen change: {e}", cause=e) from e
+            raise OpticsError(Code.E0105, message=f"Could not apply the {change.value} screen change.", cause=e) from e
         try:
             self.wait_for_page_settled()
         except Exception as e:
@@ -1420,14 +1420,71 @@ class Playwright(DriverInterface):
         return undo
 
     def _scroll_one_screen(self) -> Callable[[], None]:
-        x, y, height, max_y = self.run(self.page.evaluate(
-            "() => [scrollX, scrollY, innerHeight, Math.max(0, document.documentElement.scrollHeight - innerHeight)]"
+        snap = self.run(self.page.evaluate_handle(
+            """() => {
+                const saved = [];
+                const visit = (root) => {
+                    if (!root) return;
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+                            saved.push([el, el.scrollLeft, el.scrollTop]);
+                        }
+                        if (el.shadowRoot) visit(el.shadowRoot);
+                        if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+                            try {
+                                const doc = el.contentDocument;
+                                if (doc) {
+                                    const win = doc.defaultView;
+                                    if (win) saved.push([win, win.scrollX, win.scrollY]);
+                                    visit(doc);
+                                }
+                            } catch {}
+                        }
+                    }
+                };
+                visit(document);
+                return {
+                    x: scrollX,
+                    y: scrollY,
+                    height: innerHeight,
+                    maxY: Math.max(0, document.documentElement.scrollHeight - innerHeight),
+                    saved,
+                };
+            }"""
         ))
+        x, y, height, max_y = self.run(snap.evaluate("s => [s.x, s.y, s.height, s.maxY]"))
         delta = -height if y > 0 and y >= max_y else height
         self.run(self._scroll_by(delta))
-        return lambda: self.run(self.page.evaluate(
-            "([left, top]) => scrollTo({left, top, behavior: 'instant'})", [x, y],
-        ))
+
+        def undo() -> None:
+            try:
+                self.run(snap.evaluate(
+                    """(s) => {
+                        scrollTo({left: s.x, top: s.y, behavior: 'instant'});
+                        for (const [target, targetLeft, targetTop] of s.saved) {
+                            try {
+                                if (typeof target.scrollTo === 'function') {
+                                    target.scrollTo({left: targetLeft, top: targetTop, behavior: 'instant'});
+                                } else {
+                                    target.scrollLeft = targetLeft;
+                                    target.scrollTop = targetTop;
+                                }
+                            } catch {}
+                        }
+                    }"""
+                ))
+            except PlaywrightError:
+                self.run(self.page.evaluate(
+                    "([left, top]) => scrollTo({left, top, behavior: 'instant'})",
+                    [x, y],
+                ))
+            finally:
+                try:
+                    self.run(snap.dispose())
+                except Exception as dispose_err:
+                    internal_logger.debug("[Playwright] Failed to dispose scroll snapshot: %s", dispose_err)
+
+        return undo
 
     def _resize_viewport(self, size: Optional[tuple[int, int]]) -> Callable[[], None]:
         if size is None:
