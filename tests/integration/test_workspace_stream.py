@@ -38,7 +38,7 @@ def serving(app):
         thread.join(timeout=10)
 
 
-def screens(url, session_id, seconds, opened=None):
+def screens(url, session_id, seconds, opened=None, first_frame=None):
     """The screens the session's workspace stream sends one new subscriber in its first ``seconds``."""
     sent = []
     deadline = time.monotonic() + seconds
@@ -51,6 +51,8 @@ def screens(url, session_id, seconds, opened=None):
                 event = json.loads(line.removeprefix("data:")) if line.startswith("data:") else {}
                 if "elements" in event:
                     sent.append(event)
+                    if first_frame is not None and len(sent) == 1:
+                        first_frame.set()
                 if time.monotonic() >= deadline:
                     break
     except httpx.ReadTimeout:
@@ -64,12 +66,12 @@ def first_frame(url, session_id):
     return sent[0] if sent else None
 
 
-def test_every_subscriber_gets_the_screen_when_it_joins(monkeypatch):
+def test_every_subscriber_gets_the_screen_when_it_joins(monkeypatch, chromium):
     """A second tab and a reconnect each get the current screen at once, though the screen has not changed."""
     monkeypatch.setattr(expose_api, "server_reads_allowed", True)
     with TestClient(expose_api.app) as client, serving(expose_api.app) as url:
         started = client.post("/v1/sessions/start", json={
-            "driver_sources": [{"playwright": {"capabilities": {"headless": True, "channel": "chrome"}}}],
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
             "elements_sources": ["playwright_page_source", "playwright_find_element", "playwright_screenshot"],
         })
         assert started.status_code == 200, started.text
@@ -88,6 +90,18 @@ def test_every_subscriber_gets_the_screen_when_it_joins(monkeypatch):
             holder.join(timeout=2 * QUIET_S + 10)
             # And once it has left, it subscribes again, as EventSource does after a dropped connection.
             again = screens(url, session_id, QUIET_S)
+            # An open subscriber also receives one update when the screen actually changes.
+            updated, got_first = [], threading.Event()
+            updater = threading.Thread(
+                target=lambda: updated.extend(screens(url, session_id, 2 * QUIET_S, first_frame=got_first)),
+                daemon=True,
+            )
+            updater.start()
+            assert got_first.wait(10), "open subscriber never received its first frame"
+            typed = client.post(f"/v1/sessions/{session_id}/action",
+                                json={"mode": "keyword", "keyword": "Enter Text", "params": ["css=#city", "Austin"]})
+            assert typed.status_code == 200, typed.text
+            updater.join(timeout=2 * QUIET_S + 10)
         finally:
             client.delete(f"/v1/sessions/{session_id}/stop")
 
@@ -96,3 +110,5 @@ def test_every_subscriber_gets_the_screen_when_it_joins(monkeypatch):
     assert {name: len(frames) for name, frames in sent.items()} == dict.fromkeys(sent, 1)
     assert len({frames[0]["screenshot"] for frames in sent.values()}) == 1
     assert all("City" in json.dumps(frames[0]["elements"]) for frames in sent.values())
+    assert len(updated) == 2
+    assert updated[0]["screenshot"] != updated[1]["screenshot"]
