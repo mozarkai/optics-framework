@@ -44,6 +44,9 @@ class Element:
     def send_keys(self, text):
         self.server.received("send_keys", self.node.get("bounds"), text)
 
+    def click(self):
+        self.server.received("click", self.node.get("bounds"))
+
 
 class AppiumServer:
     """Each command the client sends is logged, then answered from ``answers`` by its name, or by its script's name:
@@ -141,7 +144,7 @@ class AppiumServer:
 
             @property
             def page_source(self):
-                return server.page
+                return server.received("page_source") or server.page
 
             def find_element(self, by, value):
                 found = server.nodes(by, value)
