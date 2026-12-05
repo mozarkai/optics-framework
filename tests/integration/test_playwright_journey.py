@@ -2039,3 +2039,20 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_close_window_by_title_keeps_the_active_page_open(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Press Element,Open help",
+        "Switch Window,Help center",
+        "Switch Window,Tools",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Tools"", ""Help center""]"',
+        "Close Window,Help",
+        "Assert Presence,text=Open help,2",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Tools""]"',
+    ], config=_browser_config(engine), launch_url=(FIXTURE / "tools.html").as_uri())
+
+    assert run_project(project, use_printer=False) is True
