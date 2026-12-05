@@ -29,7 +29,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import SessionManager
-from optics_framework.api.keywords import build_keywords
+from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -74,6 +74,11 @@ except ImportError:
 
 
 INVALID_SETUP = "Setup not complete. Call setup() first."
+
+
+def _is_runner_keyword(method_name: str) -> bool:
+    """Whether a CSV/YAML step can name this method: a public method of a keyword class, never an SDK-only one."""
+    return not method_name.startswith("_") and any(callable(getattr(source, method_name, None)) for source in KEYWORD_SOURCES)
 
 
 def _extract_fallback_keys(func: Callable[..., Any]) -> List[str]:
@@ -409,6 +414,22 @@ class Optics:
             return session.elements.get_element(name)
         else:
             raise ValueError(f"Session does not have an element '{name}' stored.")
+
+    @keyword("Run And Store")
+    def run_and_store(self, keyword_name: str, /, *args: Any, store_as: str, **kwargs: Any) -> None:
+        """Run a keyword and keep its result under ``store_as``, as a runner step with ``store_as`` does.
+
+        Log lines the keyword writes are held back until the result is registered as a secret, so a secret it
+        returns is masked even in its own lines. Returns nothing, so Robot never logs the stored value.
+        """
+        method_name = "_".join(keyword_name.lower().split())
+        method = getattr(self, method_name, None) if _is_runner_keyword(method_name) else None
+        if method is None:
+            raise OpticsError(Code.E0402, message=f"'{keyword_name}' is not a keyword this SDK runs.")
+        if not self.session_id or self.session_id not in self.session_manager.sessions:
+            raise ValueError(INVALID_SETUP)
+        session = self.session_manager.sessions[self.session_id]
+        utils.call_and_store(session.elements, method, list(args), kwargs, store_as)
 
     @keyword("Add API")
     def add_api(self, api_data: str | dict) -> None:
