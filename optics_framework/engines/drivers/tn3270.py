@@ -6,7 +6,6 @@ import codecs
 import os
 import re
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import urlsplit
 import weakref
 
 import cv2
@@ -31,7 +30,6 @@ from optics_framework.engines.drivers.tn3270_transport import (
 )
 
 _TOKEN_KEY_RE = re.compile(r"^<([^>]+)>$")
-_NUMERIC_CHARS = frozenset("0123456789+-., ")
 _SPECIAL_ALIASES: dict[str, str] = {
     "PAGEUP": "PF7",
     "PAGEDOWN": "PF8",
@@ -101,27 +99,8 @@ def resolve_tn3270_cert_path(raw_path: Optional[str], project_path: Optional[str
     return expanded
 
 
-def _split_url_endpoint(url: str, caps: Tn3270Capabilities) -> tuple[Optional[str], Optional[int], bool]:
-    parts = urlsplit(url.strip())
-    scheme = parts.scheme.lower()
-    if scheme not in ("tn3270", "tn3270s"):
-        raise OpticsError(Code.E0501, message=f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.")
-    try:
-        url_port = parts.port
-    except ValueError as exc:
-        raise OpticsError(Code.E0501, message=f"tn3270 URL has an invalid port: '{url}'.", cause=exc) from exc
-    return parts.hostname or caps.host, url_port or caps.port, (scheme == "tn3270s" or caps.use_tls)
-
-
 def _parse_endpoint(url: Optional[str], caps: Tn3270Capabilities) -> tuple[str, int, bool]:
-    if url:
-        host, port, use_tls = _split_url_endpoint(url, caps)
-    else:
-        host, port, use_tls = caps.host, caps.port, caps.use_tls
-    if not host:
-        raise OpticsError(Code.E0501, message="tn3270 requires either url (tn3270://host:port) or capabilities.host.")
-    default_port = 992 if use_tls else 23
-    return host, port or default_port, use_tls
+    return caller_policy.parse_tn3270_target(url, caps.model_dump())
 
 
 def _normalize_key(raw: str | utils.SpecialKey) -> str:
@@ -274,7 +253,7 @@ class Tn3270(DriverInterface):
 
     def _resolve_launch_target(
         self, app_identifier: str | None
-    ) -> tuple[str, int, bool, Optional[str], Optional[str], Optional[str], Optional[str]]:
+    ) -> tuple[str, int, bool, Optional[str], Optional[str], Optional[str]]:
         config = self.event_sdk.config_handler.config
         remote = getattr(config, "remote_caller", False) is True
         target_url = app_identifier if (app_identifier and "://" in app_identifier) else self.url
@@ -290,7 +269,7 @@ class Tn3270(DriverInterface):
             else None
         )
         host, port, use_tls = _parse_endpoint(target_url, self.capabilities)
-        return host, port, use_tls, pinned_ip, getattr(config, "project_path", None), key_password, target_url
+        return host, port, use_tls, pinned_ip, getattr(config, "project_path", None), key_password
 
     def launch_app(
         self,
@@ -298,7 +277,7 @@ class Tn3270(DriverInterface):
         app_activity: str | None = None,  # noqa: ARG002 - DriverInterface contract
         event_name: str | None = None,
     ) -> Optional[str]:
-        host, port, use_tls, pinned_ip, project_path, key_password, _ = self._resolve_launch_target(app_identifier)
+        host, port, use_tls, pinned_ip, project_path, key_password = self._resolve_launch_target(app_identifier)
         label = f"{'tn3270s' if use_tls else 'tn3270'}://{host}:{port}"
         if self._is_connected_to(label):
             return self._endpoint_label
@@ -315,6 +294,7 @@ class Tn3270(DriverInterface):
             raise
         self._transport = transport
         self._transport_finalizer = weakref.finalize(self, transport.close)
+        self._transport_finalizer.atexit = False
         self._endpoint_key = label
         self._endpoint_label = self.capabilities.lu_name or f"{host}:{port}"
         self._bump()
@@ -364,7 +344,7 @@ class Tn3270(DriverInterface):
             self.press_keycode(text.value, event_name=event_name)
             return
         plain = utils.strip_sensitive_prefix(str(text))
-        self._require_transport().write_text(plain)
+        self._require_transport().write_text(plain, strict_overflow=self.capabilities.strict_overflow)
         self._bump()
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -390,13 +370,6 @@ class Tn3270(DriverInterface):
         if target.non_display:
             register_marked_secret(f"@:{plain}")
             internal_logger.info("Entering %d chars into non-display field %s", len(plain), target.id)
-        if target.numeric and plain and not all(ch in _NUMERIC_CHARS for ch in plain):
-            raise OpticsError(Code.E0403, message=f"Field '{target.id}' accepts numeric characters only.")
-        if self.capabilities.strict_overflow and len(plain) > target.length:
-            raise OpticsError(
-                Code.E0403,
-                message=f"Text length {len(plain)} exceeds field '{target.id}' capacity ({target.length}).",
-            )
         self._require_transport().write_at(
             target.row,
             target.col,
