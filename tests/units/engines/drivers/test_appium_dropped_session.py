@@ -186,3 +186,89 @@ def test_a_step_the_hub_fails_for_a_session_it_still_has_fails(step_on_hub, repl
 
 def test_attached_session_errors_as_lost_device_when_dropped(step_on_hub):
     assert step_on_hub(STEPS["tap"], BROWSERSTACK_DROP, extra_caps=", existingSessionId: s1")[:3] == (False, "ERROR", 0)
+
+
+def test_json_wire_no_such_element_advances_the_fallback_ladder_to_the_second_locator(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    miss = _json_wire(7, None, "An element could not be located on the page")
+
+    class _FallbackHub(_HubHandler):
+        lookups = 0
+
+        def _route(self):
+            if self.command == "POST" and self.path == "/session/s1/element":
+                type(self).lookups += 1
+                return (404, miss) if type(self).lookups == 1 else (200, {"value": _ELEMENT})
+            return super()._route()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), _FallbackHub) as server:
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        (tmp_path / "config.yaml").write_text(
+            "save_captures: false\n"
+            "elements_sources:\n  - appium_find_element: {enabled: true}\n"
+            "devices:\n  PH1:\n    driver_sources:\n"
+            f"      - appium: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
+            "capabilities: {platformName: Android, appPackage: in.app}}\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nCase,Step,PH1\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nStep,Press Element,${search}\n")
+        (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nsearch,//missing,id:search\n")
+        try:
+            passed = run_project(str(tmp_path), use_printer=False)
+        finally:
+            server.shutdown()
+    assert (passed, _FallbackHub.lookups) == (True, 2)
+
+
+@pytest.mark.parametrize(
+    ("activity", "expected_intent", "dont_stop", "expected_terminates"),
+    [
+        (".Main$Inner", r"in.app/.Main\$Inner", False, [("terminate_app", "in.app")]),
+        (".Main$Inner", r"in.app/.Main\$Inner", True, []),
+        ("in.app/.Main", "in.app/.Main", True, []),
+    ],
+    ids=["default_stops_app_and_escapes_inner_class", "dont_stop_skips_terminate", "whole_component"],
+)
+def test_first_launch_and_held_activity_intent_handling(tmp_path, monkeypatch, activity, expected_intent, dont_stop, expected_terminates):
+    from optics_framework.engines.drivers import appium as appium_driver
+    from tests.units.fake_appium import AppiumServer
+
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    fake = AppiumServer()
+    monkeypatch.setattr(appium_driver.webdriver, "Remote", fake.remote)
+    yaml_activity = activity.replace("$", "$$")
+    dont_stop_cap = ", dontStopAppOnReset: true" if dont_stop else ""
+    (tmp_path / "config.yaml").write_text(
+        "save_captures: false\n"
+        "elements_sources:\n  - appium_find_element: {enabled: true}\n"
+        "devices:\n  PH1:\n    driver_sources:\n"
+        f"      - appium: {{enabled: true, url: 'http://127.0.0.1:4723', "
+        f"capabilities: {{platformName: Android, appPackage: in.app, appActivity: '{yaml_activity}'{dont_stop_cap}}}}}\n"
+    )
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nCase,Step,PH1\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step\nStep,Launch App\n")
+    passed = run_project(str(tmp_path), use_printer=False)
+    starts = [args[0]["intent"] for _cmd, *args in fake.commands("mobile: startActivity")]
+    assert (passed, starts, fake.commands("terminate_app")) == (True, [expected_intent], expected_terminates)
+
+
+def test_launch_app_after_another_step_on_connected_phone_does_not_restart_app(tmp_path, monkeypatch):
+    from optics_framework.engines.drivers import appium as appium_driver
+    from tests.units.fake_appium import AppiumServer
+
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    fake = AppiumServer()
+    monkeypatch.setattr(appium_driver.webdriver, "Remote", fake.remote)
+    (tmp_path / "config.yaml").write_text(
+        "save_captures: false\n"
+        "elements_sources:\n  - appium_find_element: {enabled: true}\n"
+        "devices:\n  PH1:\n    driver_sources:\n"
+        "      - appium: {enabled: true, url: 'http://127.0.0.1:4723', "
+        "capabilities: {platformName: Android, appPackage: in.app, appActivity: .Main}}\n"
+    )
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nCase,Step,PH1\n")
+    (tmp_path / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\nStep,Press By Coordinates,5,5\nStep,Launch App,,\n"
+    )
+    passed = run_project(str(tmp_path), use_printer=False)
+    assert (passed, fake.commands("terminate_app", "mobile: startActivity")) == (True, [])

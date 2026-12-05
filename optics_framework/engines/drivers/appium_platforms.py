@@ -17,8 +17,6 @@ from appium.options.ios import XCUITestOptions  # type: ignore
 from appium.options.common.base import AppiumOptions
 
 from optics_framework.common.error import OpticsError, Code
-from optics_framework.common.utils import SESSION_ID_CAPS as SESSION_ID_CAPS
-from optics_framework.common.utils import session_to_attach as session_to_attach
 
 # --- canonical platform keys (normalized `platformName`) --------------------
 ANDROID = "android"

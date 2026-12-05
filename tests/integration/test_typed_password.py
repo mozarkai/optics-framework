@@ -68,14 +68,12 @@ def test_serve_never_returns_a_typed_password(request, site, session_config, pas
 
     config = session_config(request)
     lists_elements = any(source.endswith("page_source") for source in config["elements_sources"])
-    playwright = "playwright" in config["driver_sources"][0]
-    # A running Selenium session's Launch App opens its configured browserURL; Launch Other App opens the one given.
-    launch = "Launch App" if playwright else "Launch Other App"
     form = [
-        (launch, [f"{site}/controlled_form.html"]),
+        ("Launch App", [f"{site}/controlled_form.html"]),
         ("Enter Text", ["css=#email", "ann@example.com"]),
         ("Enter Text", ["css=#password", password]),
         ("Enter Text", ["css=#confirm", password]),
+        ("Enter Text", ["css=#shown_pw", password]),
     ]
     # Its only password field is nested deeper than lxml keeps, so the parse never holds the field it must mask.
     deep = [("Launch Other App", [f"{site}/controlled_deep.html"]), ("Enter Text", ["css=#pin", password])]

@@ -119,8 +119,9 @@ BOUNDS_JS = r"""
             const option = el.selectedOptions[0];
             return option ? {value: option.text.trim().slice(0, 80)} : {};
         }
-        if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' || !el.value) return {};
-        return type === 'password' ? {filled: true} : {value: String(el.value).slice(0, 2000)};
+        if ((el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') || !el.value) return {};
+        const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
+        return type === 'password' || auto.includes('password') ? {filled: true} : {value: String(el.value).slice(0, 2000)};
     };
     return xpaths.map((xp) => {
         if (!xp) return null;
@@ -352,8 +353,14 @@ SUGGEST_LOCATORS_JS = r"""
 """
 
 # A framework that writes the typed value back to the attribute (React does for a controlled input) puts the
-# password in the HTML, so every web source reads a page through masked_page.
-_FILLED_PASSWORDS = "//input[translate(@type, 'PASWORD', 'pasword') = 'password'][@value != '']"
+# password in the HTML, so every web source reads a page through masked_page. Match autocomplete="*-password"
+# too so a "show password" toggle that switches type="text" still keeps the value masked.
+_FILLED_PASSWORDS = (
+    "//input["
+    "translate(@type, 'PASWORD', 'pasword') = 'password' or "
+    "contains(translate(@autocomplete, 'PASWORD', 'pasword'), 'password')"
+    "][@value != '']"
+)
 MASKED_VALUE = "****"
 
 
@@ -366,12 +373,9 @@ def mask_passwords(tree: Any) -> bool:
 
 
 def masked_page(html: str) -> Tuple[Any, str]:
-    """``html`` parsed and as text, with the value of each filled password field replaced by ``****``.
-
-    A page that holds the word "password" anywhere is returned as the masked tree's HTML, never as it came: lxml
-    drops what is nested 255 levels deep, so a field it did not keep would otherwise come back with its value.
-    """
-    tree = etree.HTML(html.encode("utf-8"), parser=etree.HTMLParser(encoding="utf-8"))
+    """``html`` parsed and as text, with the value of each filled password field replaced by ``****``."""
+    parser = etree.HTMLParser(encoding="utf-8", huge_tree=True)
+    tree = etree.HTML(html.encode("utf-8"), parser=parser)
     if tree is None:
         return tree, html
     masked = mask_passwords(tree)
@@ -795,7 +799,11 @@ class WebDomInspector:
             return text
         attrs = node.attrib or {}
         for key in ("aria-label", "title", "alt", "placeholder", "value"):
-            if key == "value" and (self._is_web_toggle(node) or (attrs.get("type") or "").lower() == "password"):
+            if key == "value" and (
+                self._is_web_toggle(node)
+                or (attrs.get("type") or "").lower() == "password"
+                or "password" in (attrs.get("autocomplete") or "").lower()
+            ):
                 continue  # a checkbox/radio value is a form payload and a password value a secret, not a label
             val = (attrs.get(key) or "").strip()
             if val:
