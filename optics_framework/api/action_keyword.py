@@ -548,7 +548,7 @@ class ActionKeyword:
         lookup_index = int(index)
 
         def attempt() -> Any:
-            with one_capture_per_source(), _one_wait(self._config, element):
+            with one_capture_per_source(), _one_wait(self._config, element, is_aoi_used):
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
@@ -1448,13 +1448,14 @@ class ActionKeyword:
 
         def attempt() -> None:
             with one_capture_per_source(), _one_wait(self._config, element):
-                drop, owner = self._located(target, "drag_element_target", target_at)
+                with poll_wait.for_step():  # the target's own lookup, even when it is written as the element
+                    drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
                 results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
                 if read_again(frames):
                     # The element was found on a newer screen than the target, or finding it moved the page: look for
                     # the target on the screen as it is now, without waiting and without moving it.
-                    with holding_view():
+                    with holding_view(), poll_wait.for_step():
                         drop, owner = self._located(target, "drag_element_target", target_at, wait_s=0)
 
                 def act(located: Any) -> None:
@@ -1805,12 +1806,15 @@ class ActionKeyword:
 
 
 @contextmanager
-def _one_wait(config: Any, element: Any) -> Iterator[None]:
+def _one_wait(config: Any, element: Any, aoi_used: bool = False) -> Iterator[None]:
     """Around one try of a locate step: a web lookup for ``element`` also looks for the locators after it in the step's
     fallback list, so a stale first locator costs one look, not a whole timeout. A later try whose element that wait
     already waited for looks once; a dismissed popup makes every locator wait again. A lookup for another element
-    inside the try (a popup's tap target, a self-heal action) is a plain lookup."""
-    own = _as_sources_see(element) if config.fallbacks_while_waiting and isinstance(element, str) else None
+    inside the try (a popup's tap target, a self-heal action) is a plain lookup. A web source cannot keep its lookup to
+    an AOI (the match is checked after it returns), so a try with one waits for ``element`` alone: a later locator
+    outside the area must not end the wait."""
+    shared = config.fallbacks_while_waiting and isinstance(element, str) and not aoi_used
+    own = _as_sources_see(element) if shared else None
     later: poll_wait.Fallbacks | None = None
     once = False
     if own is not None:

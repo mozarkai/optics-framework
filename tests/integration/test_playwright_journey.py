@@ -505,6 +505,21 @@ def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tm
     assert (press.get("status"), press.get("code")) == ("FAIL", "E0403")
 
 
+def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):
+    # The heading is on the page from the start, above the area; the welcome link shows inside it a second after
+    # Sign in. A web lookup cannot keep to the area, so the heading must not end the link's wait.
+    project = _project(tmp_path, [
+        "Enter Text,${password_field},secret",
+        "Press Element,Sign in",
+        "Press Element,${welcome_link},aoi_y=25,aoi_height=75",
+        "Assert Presence,${orders_heading}",
+    ])
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("welcome_link,css=#welcome a,css=h1\n")
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
