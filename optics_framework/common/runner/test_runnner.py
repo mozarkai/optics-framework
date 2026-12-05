@@ -10,6 +10,7 @@ import tempfile
 import shutil
 import sys
 import logging
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, NoReturn, Optional, Any
 import pytest
@@ -52,7 +53,10 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, split_params_by_signature, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import (
+    bind_params, defined_variables, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
+    step_arguments, step_candidates,
+)
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
@@ -273,6 +277,7 @@ class TestRunner(Runner):
         self.event_manager = event_manager
         self._clear_failure()
         self.popup_run = PopupRun()
+        self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -1040,14 +1045,12 @@ class TestRunner(Runner):
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+        value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
-            self.elements.store(store_as, f"<{store_as}>")
-        if getattr(method, "_defines_variable", False) and params:
-            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
-            self.elements.remove_element(defined)
-            self.elements.add_element(defined, f"<{defined}>")
+        for name in defined_variables(method, keyword_node.params):
+            self.elements.store(name, dry_run_placeholder(name))
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
@@ -1055,6 +1058,23 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
+        for name in dry_run_names(method, value):
+            self.elements.store(name, dry_run_placeholder(name))
+
+    def _names_the_project_may_define(self) -> Counter[str]:
+        """How many steps may define each name, counted once per dry run over every module.
+
+        Every module counts: dry run walks only those a test case lists, not the ones Execute Module, Run Loop or Condition run.
+        """
+        if self._project_names is None:
+            steps = self.modules.modules.values() if isinstance(self.modules, ModuleData) else ()
+            self._project_names = Counter(
+                name
+                for module in steps
+                for keyword, params in module
+                for name in names_a_step_may_define(self.keyword_map.get("_".join(keyword.split()).lower()), params)
+            )
+        return self._project_names
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
         """Bind the params as a run would, so a step that cannot run fails in dry_run too."""

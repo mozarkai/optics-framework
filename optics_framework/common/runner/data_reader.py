@@ -349,6 +349,33 @@ def named_entries(section: object) -> list[tuple[str, object]]:
     return [entry for item in items if isinstance(item, dict) for entry in item.items()]
 
 
+# The project sections a YAML file can hold, by the key's words in lower case.
+_YAML_SECTIONS = {"test cases": "test_cases", "testcases": "test_cases", "modules": "modules", "elements": "elements"}
+
+
+def yaml_section_name(key: object) -> Optional[str]:
+    """The section a YAML key names (``test_cases``, ``modules`` or ``elements``), or None.
+
+    Case is ignored and ``_`` or ``-`` reads as a space, so ``Test Cases``, ``test_cases``
+    and ``TEST-CASES`` all name the test cases. ``find_files`` sorts files with this and the
+    reader reads with it, so a file is never sorted by one key and read by another.
+    """
+    words = str(key).replace("_", " ").replace("-", " ").split()
+    return _YAML_SECTIONS.get(" ".join(words).casefold())
+
+
+def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
+    """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
+    if not isinstance(data, dict):
+        return []
+    return [
+        entry
+        for key, value in data.items()
+        if yaml_section_name(key) == section
+        for entry in named_entries(value)
+    ]
+
+
 def yaml_steps(written: object) -> list[str]:
     """A YAML test case's or module's steps, written as a list or as one string; empty items are dropped."""
     items = [written] if isinstance(written, str) else written
@@ -503,7 +530,7 @@ class YAMLDataReader(DataReader):
         :rtype: dict
         """
         test_cases = {}
-        for name, written in named_entries(self.read_file(file_path).get("Test Cases")):
+        for name, written in yaml_section(self.read_file(file_path), "test_cases"):
             name, steps = str(name).strip(), yaml_steps(written)
             if name and steps:
                 test_cases[name] = steps
@@ -541,7 +568,7 @@ class YAMLDataReader(DataReader):
         :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
         :rtype: dict
         """
-        entries = named_entries(self.read_file(file_path).get("Modules"))
+        entries = yaml_section(self.read_file(file_path), "modules")
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
         known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
@@ -557,7 +584,7 @@ class YAMLDataReader(DataReader):
     def read_module_names(self, file_path: str) -> Set[str]:
         """Read only the module keys, so the project-wide names pass does not parse, and
         warn about, every step that the parse pass reads again."""
-        entries = named_entries(self.read_file(file_path).get("Modules"))
+        entries = yaml_section(self.read_file(file_path), "modules")
         return {str(name).strip() for name, _ in entries if str(name).strip()}
 
     def read_elements(self, file_path: Optional[str]) -> dict:
@@ -572,11 +599,9 @@ class YAMLDataReader(DataReader):
         """
         if not file_path:
             return {}
-        data = self.read_file(file_path)
         elements = {}
-        elements_data = data.get("Elements", {})
-        for name, value in elements_data.items():
-            name = name.strip()
+        for name, value in yaml_section(self.read_file(file_path), "elements"):
+            name = str(name).strip()
             # Support both single value and list of values for fallback
             if isinstance(value, list):
                 values = [str(v).strip() for v in value if str(v).strip()]

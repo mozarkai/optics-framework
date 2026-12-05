@@ -24,10 +24,9 @@ class Page:
         self.html, self.answer, self.scripts = html, answer, []
         self.main_frame = MainFrame()
 
-    async def content(self):
-        return self.html
-
-    async def evaluate(self, script, xpaths):
+    async def evaluate(self, script, xpaths=None):
+        if script == pw.PAGE_HTML_JS:
+            return self.html
         self.scripts.append(script)
         return self.answer(script, xpaths)
 
