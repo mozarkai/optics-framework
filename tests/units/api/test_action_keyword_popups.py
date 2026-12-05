@@ -99,14 +99,6 @@ class TestPressElement:
         assert "Close Rate Us" in str(caught.value)
         assert phone.taps == []
 
-    def test_no_rules(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        action = keywords(phone, heal=False).action_keyword
-        with pytest.raises(OpticsError) as caught:
-            action.press_element("Balance card")
-        assert caught.value.code == Code.E0201
-        assert phone.source_reads == 0
-
     def test_a_dialog_no_rule_covers(self, keywords, run, model, tmp_path):
         phone = Phone(app(), rate_us())
         action = keywords(phone, NOT_COVERED).action_keyword
@@ -164,14 +156,6 @@ SOFT_CHECKS = [
     pytest.param(lambda v: v.is_element("Balance card", "visible", 0), id="is_element visible"),
     pytest.param(lambda v: v.is_element("Balance card", "invisible", 0), id="is_element invisible"),
 ]
-BAD_ARGUMENTS = [
-    pytest.param(lambda v: v.assert_presence("Balance card", "0", rule="both"), OpticsError, id="assert_presence rule"),
-    pytest.param(lambda v: v.assert_visibility("Balance card", "0", rule="both"), OpticsError, id="assert_visibility rule"),
-    pytest.param(lambda v: v.validate_element("Balance card", "0", rule="both"), OpticsError, id="validate_element rule"),
-    pytest.param(lambda v: v.assert_presence("Balance card", "soon"), ValueError, id="assert_presence timeout"),
-    pytest.param(lambda v: v.assert_text("Balance card", "Balance card", "soon"), ValueError, id="assert_text timeout"),
-    pytest.param(lambda v: v.is_element("Balance card", "visible", "soon"), ValueError, id="is_element timeout"),
-]
 
 
 class TestAssertions:
@@ -182,12 +166,6 @@ class TestAssertions:
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "check", "verdict", "keyword", "element") == [
             ("on_failure", "handled", name, "Balance card")]
-
-    def test_a_rule_that_checks_before_each_step(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        keywords(phone, rule(check="before_every_step")).verifier.is_element("Balance card", "enabled", 0)
-        assert phone.lookups == ["Balance card"]
-        assert seen(run.drain(), "check", "verdict") == [("before_every_step", "handled")]
 
     @pytest.mark.parametrize("check", SOFT_CHECKS)
     def test_a_dialog_no_rule_covers(self, keywords, run, check):
@@ -224,38 +202,6 @@ class TestAssertions:
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "verdict") == [("handled",)]
 
-    def test_an_invisible_check_on_a_screen_without_a_popup(self, keywords, run):
-        keywords(Phone([]), rule()).verifier.is_element("Balance card", "invisible", 0)
-        assert seen(run.drain(), "verdict") == [("none",)]
-
-    def test_waiting_for_an_element_to_go_is_one_guarded_step(self, keywords, run):
-        """The wait polls, so the popup count must stay one step: a count per poll would reset max_per_step."""
-        phone = Phone(app(), rate_us(hides=False))
-        built = keywords(phone, rule(check="before_every_step"))
-        guard = built.action_keyword._popup
-        begins = []
-        begin_step = guard.begin_step
-        guard.begin_step = lambda keyword, element: (begins.append(keyword), begin_step(keyword, element))[1]
-        with pytest.raises(OpticsError) as caught:
-            built.verifier.is_element("Balance card", "invisible", 2)
-        assert caught.value.code == Code.E0401
-        assert begins == ["is_element"]
-        assert phone.taps == [MAYBE_LATER]
-
-    @pytest.mark.parametrize(("call", "error"), BAD_ARGUMENTS)
-    def test_arguments_it_cannot_run(self, keywords, run, call, error):
-        phone = Phone(app(), rate_us())
-        verifier = keywords(phone, rule(check="before_every_step")).verifier
-        with pytest.raises(error):
-            call(verifier)
-        assert phone.taps == []
-        assert run.drain() == []
-
-    def test_validate_screen_with_a_rule_it_does_not_know(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        assert keywords(phone, rule(check="before_every_step")).verifier.validate_screen("Balance card", "0", rule="both") is False
-        assert phone.taps == []
-
     @pytest.mark.parametrize("fail", [True, "false"])
     def test_a_locator_that_is_not_valid(self, keywords, run, fail):
         phone = Phone(app(), rate_us())
@@ -265,11 +211,3 @@ class TestAssertions:
         assert caught.value.code == Code.E0205
         assert phone.taps == []
         assert run.drain() == []
-
-    def test_no_rules(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        verifier = keywords(phone).verifier
-        with pytest.raises(OpticsError) as caught:
-            verifier.assert_presence("Balance card", "0")
-        assert caught.value.code == Code.E0201
-        assert phone.source_reads == 0

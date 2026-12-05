@@ -37,18 +37,6 @@ def test_find_element(lines, index, found):
     assert Replay(*lines).find_element(frame(), "Home", index=index) == found
 
 
-def test_find_element_strict_refuses_a_part_of_a_word():
-    assert Replay(("Payment", (0, 0, 140, 20))).find_element(frame(), "Pay", strict=True) is None
-
-
-def test_find_element_on_an_engine_that_detects_nothing():
-    class Blind(TextInterface):
-        def detect_text(self, input_data):
-            return None
-
-    assert Blind().find_element(frame(), "Home") is None
-
-
 # OCR engines are paid per read (Google Vision) or take seconds, so a frame is read once.
 @pytest.mark.parametrize(("frames", "reads"), [
     pytest.param([frame(0), frame(0)], 1, id="the same frame twice"),

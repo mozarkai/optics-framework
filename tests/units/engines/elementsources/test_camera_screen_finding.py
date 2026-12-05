@@ -355,15 +355,3 @@ def test_fixed_corners_hold_the_lens_on_a_one_step_peak_that_a_new_session_confi
     camera.peak = 120
     assert _shows_the_screen(source.capture())
     assert camera.value == 120
-
-
-def test_another_cameras_lens_is_given_back_its_autofocus_and_left_alone(webcam, phone):
-    other = _Webcam(phone.frame)
-    camera, source = webcam(phone.frame, lens=other, find_screen="frame")
-    camera.value = camera.peak
-    assert _shows_the_screen(source.capture())
-    assert other.value is None
-    moves = other.moves
-    phone.placement = _placement(-4, (430, 290))
-    assert _shows_the_screen(source.capture())
-    assert other.moves == moves

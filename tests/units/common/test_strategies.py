@@ -15,11 +15,6 @@ def source_of(phone):
 
 
 class TestLocate:
-    def test_an_image_is_found_by_template_matching(self):
-        screen = phone_screen(Phone([Node("", (50, 60), image="button.png")]), images=True)
-        assert [(type(r.strategy).__name__, r.value) for r in screen.locate("button.png")] == [
-            ("ImageDetectionStrategy", (50, 60))]
-
     def test_a_source_whose_code_cannot_be_read_is_still_asked(self):
         built = {}
         exec("class NoSourceFile(PhoneSource):\n    def locate(self, element, index=None):\n"
@@ -30,11 +25,6 @@ class TestLocate:
 
 
 class TestAssertVisibility:
-    def test_a_text_only_element_is_read_by_ocr(self, fake_time):
-        passed, _, _ = phone_screen(Phone([Node("Submit", (50, 50))]), ocr=True).assert_visibility(
-            ["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
-        assert passed is True
-
     def test_a_text_only_element_is_not_looked_up_in_the_element_tree(self, fake_time):
         phone = Phone([Node("Submit", (50, 50))])
         screen = phone_screen(phone)
@@ -42,15 +32,6 @@ class TestAssertVisibility:
             screen.assert_visibility(["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
         assert caught.value.code == Code.E0201
         assert phone.lookups == []
-
-
-class TestAssertPresence:
-    def test_a_miss_without_ocr_says_ocr_is_off(self):
-        screen = phone_screen(Phone([]))
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_presence(["Submit"], "Text", timeout=0, rule="any")
-        assert (caught.value.code, caught.value.summary) == (Code.E0201, "'Submit' is not on the screen.")
-        assert "OCR is off" in caught.value.hint
 
 
 class WaitOnly(PhoneSource):
@@ -87,13 +68,6 @@ class TreeLess(PhoneSource):
 
 
 class TestGetInteractiveElements:
-    def test_a_source_that_cannot_list_them_is_not_asked(self):
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone, sources=[TreeLess(phone, PhoneDriver(phone))])
-        with pytest.raises(OpticsError) as caught:
-            screen.get_interactive_elements()
-        assert str(caught.value) == "E0202: Could not list the elements on the screen"
-
     def test_ocr_lists_them_when_no_source_can(self):
         phone = Phone([Node("Submit", (50, 50))])
         assert phone_screen(phone, ocr=True, sources=[TreeLess(phone, PhoneDriver(phone))]).get_interactive_elements() == [

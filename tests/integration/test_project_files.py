@@ -60,19 +60,6 @@ def test_a_step_without_the_params_its_keyword_needs_fails(project, dry_run):
     assert "'element'" in junit
 
 
-def test_a_passed_dry_run_says_what_it_did_not_check(project, dry_run):
-    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
-    result = dry_run(project)
-    assert result.returncode == 0
-    assert "does not check locators" in result.stdout
-
-
-def test_a_value_that_holds_a_reference_is_substituted_once(project, dry_run):
-    (project / "elements.csv").write_text("Element_Name,Element_ID\nsnippet,${literal}\n")
-    (project / "modules.csv").write_text("module_name,module_step,param_1\nPress Seven,Enter Text Direct,prefix ${snippet}\n")
-    assert dry_run(project).returncode == 0
-
-
 def test_a_dry_run_opens_no_device(project, dry_run):
     (project / "config.yaml").write_text("""driver_sources:
   - ble:

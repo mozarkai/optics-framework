@@ -1,12 +1,7 @@
 """An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives."""
-from appium import webdriver as appium_webdriver
 from appium.webdriver.common.appiumby import AppiumBy
 from lxml import etree
 from selenium.common.exceptions import NoSuchElementException
-
-from optics_framework.common.config_handler import Config, ConfigHandler
-from optics_framework.common.eventSDK import EventSDK
-from optics_framework.engines.drivers.appium import Appium
 
 
 class Element:
@@ -163,17 +158,3 @@ class AppiumServer:
                 server.received("quit")
 
         return Remote
-
-
-def appium_driver(monkeypatch, server, capabilities, **config):
-    """An Appium driver built from its config entry and the project ``config``, whose sessions open on ``server``."""
-    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
-    sdk = EventSDK(ConfigHandler(Config(**config)))
-    return Appium({"url": "http://appium.test:4723", "capabilities": capabilities}, event_sdk=sdk)
-
-
-def started_driver(monkeypatch, server, capabilities, **config):
-    """``appium_driver`` with its session already started on ``server``."""
-    driver = appium_driver(monkeypatch, server, capabilities, **config)
-    driver.start_session()
-    return driver
