@@ -3,12 +3,12 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.flow_control import raw_params
-from optics_framework.common import test_context
+from optics_framework.common import keyword_outcome, test_context
 from optics_framework.common.agent_core import Focus
-from optics_framework.common.error import Code
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper import live_tui
-from optics_framework.helper.live import ActionStatus, LiveController
+from optics_framework.helper.live import ActionResult, ActionStatus, LiveController
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
 
@@ -156,3 +156,42 @@ def test_short_popup_renders_without_a_scroll_indicator(monkeypatch):
     tui.open_popup("Elements", " No named elements found in this project. ")
 
     assert _popup_text(tui) == " No named elements found in this project. "
+
+
+class TextElementStrategy:
+    """Named like the real strategy so keyword_outcome labels it ``Text``."""
+
+
+def test_a_live_step_reports_the_seconds_its_strategies_spent_looking():
+    def press(element):
+        keyword_outcome.timed(TextElementStrategy(), 0.25)
+        keyword_outcome.timed(TextElementStrategy(), 0.5)
+
+    result = _controller({"press_element": press}).run_keyword("press_element btn")
+
+    assert result.status is ActionStatus.PASS
+    assert result.lookup_s == {"Text": 0.75}
+
+
+def test_a_live_step_counts_the_lookups_of_a_fallback_that_failed():
+    def press(element):
+        keyword_outcome.timed(TextElementStrategy(), 3.0)
+        if element == "stale":
+            raise OpticsError(Code.E0201, message="not found")
+
+    ctrl = _controller({"press_element": press})
+    ctrl.session = SimpleNamespace(elements=ElementData(elements={"btn": ["stale", "fresh"]}))
+    result = ctrl.run_keyword("press_element ${btn}")
+
+    assert result.status is ActionStatus.PASS
+    assert result.lookup_s == {"Text": 6.0}
+
+
+def test_a_live_step_that_looked_for_nothing_has_no_lookup():
+    assert _controller({"wait": lambda: None}).run_keyword("wait").lookup_s == {}
+
+
+def test_the_history_line_shows_the_lookup_after_the_strategy():
+    result = ActionResult(raw="press_element btn", strategy="Text", lookup_s={"Text": 0.4123, "OCR": 1.02})
+    text = "".join(t for _style, t in live_tui.LiveTUI._render_entry(result))
+    assert "[Text]  lookup Text 0.412s, OCR 1.020s" in text

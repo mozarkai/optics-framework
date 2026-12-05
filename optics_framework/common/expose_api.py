@@ -30,7 +30,7 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback
+from optics_framework.common import fallback, keyword_outcome
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import Config, DependencyConfig, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
@@ -210,6 +210,9 @@ class ExecutionResponse(BaseModel):
     execution_id: str
     status: str = STATUS_STARTED
     data: Optional[Dict[str, Any]] = None
+    # Seconds each locate strategy spent looking for the keyword, by strategy name (as in junit_output.xml).
+    # Omitted when the keyword looked for nothing.
+    lookup_s: Optional[Dict[str, float]] = None
 
 
 class TerminationResponse(BaseModel):
@@ -1134,7 +1137,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             raise keyword_not_found(request.keyword, keywords.keyword_map)
         _reject_server_env_read(keyword_slug, request.params)
 
-        with observe_keyword(keyword_slug):
+        with keyword_outcome.capture() as outcome, observe_keyword(keyword_slug):  # observe_keyword reads the run through this capture
             result = await _execute_keyword_with_fallback(
                 engine, session_id, request.keyword, request.params, method
             )
@@ -1148,7 +1151,8 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         return ExecutionResponse(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
+            data={KEY_RESULT: result} if not isinstance(result, dict) else result,
+            lookup_s={name: float(f"{seconds:.3f}") for name, seconds in outcome.lookup_s.items()} or None,
         )
 
     except Exception as e:

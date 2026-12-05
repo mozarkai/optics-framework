@@ -10,6 +10,7 @@ from rich.panel import Panel
 from rich.progress import Progress, TaskID
 from rich.console import Group
 from rich import get_console
+from optics_framework.common.keyword_outcome import lookup_text
 from optics_framework.common.logging_config import mask_secret_values, mask_secrets, quiet_console_logs, restore_console_logs
 
 
@@ -32,6 +33,8 @@ class KeywordResult(BaseModel):
     hint: str = ""
     # What store_as kept, masked, so reports show the value per step.
     stored: dict[str, str] = Field(default_factory=dict)
+    # Seconds each locate strategy spent looking, shown beside the step in the tree.
+    lookup_s: dict[str, float] = Field(default_factory=dict)
 
 
 class ModuleResult(BaseModel):
@@ -177,7 +180,7 @@ class TreeResultPrinter(IResultPrinter):
         self.task_id = self.progress.add_task(
             "Running tests", total=max(1, total_test_cases))
 
-    def create_label(self, display_name: str, elapsed: str, status: str, level: int) -> Text:
+    def create_label(self, display_name: str, elapsed: str, status: str, level: int, suffix: str = "") -> Text:
         terminal_width = self.terminal_width_provider.get_terminal_width()
         ELAPSED_WIDTH, STATUS_WIDTH = 10, 10
         SEPARATOR = " | "
@@ -185,8 +188,14 @@ class TreeResultPrinter(IResultPrinter):
         indentation_width = level * 4
         name_width = terminal_width - indentation_width - FIXED_FIELDS_WIDTH - 2
 
-        name_part = display_name[:max(name_width - 3, 0)] + "..." if len(
-            display_name) > name_width else display_name.ljust(name_width)
+        # The suffix (lookup times) is kept whole while it fits; the name gives up room for it.
+        text = display_name + suffix
+        if len(text) <= name_width:
+            name_part = text.ljust(name_width)
+        elif len(suffix) + 3 <= name_width:
+            name_part = display_name[:name_width - 3 - len(suffix)] + "..." + suffix
+        else:
+            name_part = text[:max(name_width - 3, 0)] + "..."
         elapsed_part = "..." + \
             elapsed[-7:] if len(elapsed) > ELAPSED_WIDTH else elapsed.rjust(ELAPSED_WIDTH)
         status_part = status.center(STATUS_WIDTH)
@@ -236,8 +245,9 @@ class TreeResultPrinter(IResultPrinter):
                 module_node = test_case_node.add(self.create_label(
                     module.name, module.elapsed, module.status, 1))
                 for keyword in module.keywords:
+                    lookups = f"  [{lookup_text(keyword.lookup_s)}]" if keyword.lookup_s else ""
                     module_node.add(self.create_label(
-                        keyword.resolved_name, keyword.elapsed, keyword.status, 2))
+                        keyword.resolved_name, keyword.elapsed, keyword.status, 2, lookups))
 
         completed = sum(1 for tc in self.test_state.values()
                         if tc.status in ["PASS", "FAIL", "SKIPPED"])
