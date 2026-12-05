@@ -466,6 +466,23 @@ def test_stops_that_come_again_end_devices_that_hold_the_first_one_for_their_con
     assert (run.wait(5), held, took < 10, _still_running(devices, within=5)) == (code, True, True, [])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows console stops its whole group, never the pool alone")
+def test_a_second_stop_sent_to_the_pool_alone_ends_devices_that_still_connect(tmp_path, silent_devices):
+    """A supervisor that signals only the pool's pid: each connecting device holds the first stop, the second ends it."""
+    config, server = silent_devices
+    folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
+    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
+    try:
+        assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
+        devices = _pool_and_devices(run)[1]
+        for _ in range(2):
+            os.kill(run.pid, signal.SIGINT)
+            time.sleep(0.5)
+        assert (run.wait(10), _still_running(devices, within=5)) == (130, [])
+    finally:
+        if run.poll() is None:
+            _stop_group(run, signal.SIGKILL)
+
 def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(tmp_path, chrome):
     modules = SHOP_MODULES + "Wait,Sleep,3\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [(f"Slow {n}", "Wait") for n in range(1, 4)], modules)

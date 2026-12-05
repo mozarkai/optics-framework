@@ -61,7 +61,7 @@ A keyword declares that check with `checked_in_dry_run` (`common/runner/step_par
 
 ## Repeat runs (`--repeat`)
 
-`optics execute <folder> --repeat N` repeats each selected test case `N` times (`build_linked_list(..., repeat=N)`), sharing attempts across `--on` pool devices (`--repeat` refuses suites that reach `Wait For Devices` or `Check Across Devices` under `--on`). Single runs go through `_trace_project` (`helper/execute.py:1291`) with `RepeatRecorder` (`common/runner/repeat_trace.py`) observing step timing, browser/device state (`DriverInterface.observe_repeat_step`), and pending requests into `runs.jsonl`; `flaky_causes.compare` (`common/runner/flaky_causes.py:142`) runs Holm-adjusted Mann-Whitney and Fisher exact tests to name likely causes in `flaky.json` and `report.html` (`write_report` with `PoolRun.solo=True`).
+`optics execute <folder> --repeat N` repeats each selected test case `N` times (`build_linked_list(..., repeat=N)`), sharing attempts across `--on` pool devices (`--repeat` refuses suites that reach `Wait For Devices` or `Check Across Devices` under `--on`). Single runs go through `_trace_project` (`helper/execute.py:1295`) with `RepeatRecorder` (`common/runner/repeat_trace.py`) observing step timing, browser/device state (`DriverInterface.observe_repeat_step`), and pending requests into `runs.jsonl`; `flaky_causes.compare` (`common/runner/flaky_causes.py:142`) runs Holm-adjusted Mann-Whitney and Fisher exact tests to name likely causes in `flaky.json` and `report.html` (`write_report` with `PoolRun.solo=True`).
 
 ## Test case selection (`include` / `exclude`)
 
