@@ -118,8 +118,12 @@ def test_before_the_apps_process_is_seen_a_remote_session_gets_only_lines_naming
     logs.arrive("logcat",
                 "12-04 10:52:17.000  1859  1900 W GoogleApp: another app's line",
                 "12-04 10:52:17.100   580   612 I ActivityManager: Displayed in.app/.Main",
-                "12-04 10:52:17.300  4321  4321 I Home: home shown")
-    assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all")] == ["Displayed in.app/.Main"]
+                "12-04 10:52:17.300  4321  4321 I Home: home shown",
+                "W/GoogleApp: a line logcatFormat tag writes with no process id",
+                "I/ActivityManager: Displayed in.app/.Settings")
+    assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all")] == [
+        "Displayed in.app/.Main", "Displayed in.app/.Settings",
+    ]
 
 
 @pytest.mark.parametrize(("capabilities", "kind", "says"), [
