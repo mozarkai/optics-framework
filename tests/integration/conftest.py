@@ -5,6 +5,8 @@ import time
 
 import pytest
 
+from tests.integration.network_shop import serve_shop
+
 
 @pytest.fixture(scope="module")
 def server_url():
@@ -37,3 +39,10 @@ def server_url():
     finally:
         server.kill()
         server.wait()
+
+
+@pytest.fixture
+def shop():
+    """The local HTTP shop for the network journeys, fresh for each test."""
+    with serve_shop() as url:
+        yield url
