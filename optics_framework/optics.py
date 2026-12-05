@@ -214,6 +214,8 @@ class Optics:
         self.session_id = None
         self._targets: Dict[Optional[str], _Target] = {}
         self._device: Optional[str] = None
+        self._artifact_finalizers: list[Callable[[bool], list[Path]]] = []
+        self.run_artifact_paths: list[Path] = []
         if config is not None:
             self.setup(config)
 
@@ -394,6 +396,7 @@ class Optics:
                 "Optics config is not set. Call setup() with a valid config before creating a session."
             )
         self.quit()
+        self.run_artifact_paths = []
         devices = list(self.config.devices)
         try:
             self.session_id = self.session_manager.create_session(
@@ -420,6 +423,11 @@ class Optics:
                 identifier: _Target(identifier, own, build_keywords(own), session.idle)
                 for identifier, own in owners
             }
+            for _, owner in owners:
+                try:
+                    owner.start_run_artifacts_sync(self._artifact_finalizers)
+                except Exception as exc:
+                    internal_logger.warning("Could not start run artifacts: %s", exc)
         except BaseException:
             self.quit()
             raise
@@ -1500,11 +1508,17 @@ class Optics:
     ) -> str:
         """Evaluate a date expression and store the result in session elements."""
 
+    def _finish_run_artifacts(self, failed: bool) -> None:
+        if self._artifact_finalizers:
+            finalizers, self._artifact_finalizers = self._artifact_finalizers, []
+            self.run_artifact_paths = Session.finish_run_artifacts_sync(finalizers, failed)
+
     @keyword("Quit")
     def quit(self) -> None:
         """Clean up session resources and terminate the session."""
         if self.session_id:
             try:
+                self._finish_run_artifacts(failed=False)
                 self.session_manager.terminate_session(self.session_id)
                 self.session_id = None
                 self._targets = {}
@@ -1524,8 +1538,11 @@ class Optics:
         exc_value: Optional[Exception],
         traceback: Optional[object],
     ) -> None:
-        """Clean up on context exit."""
-        self.quit()
+        """Retain opted-in artifacts on failure and clean up the session."""
+        try:
+            self._finish_run_artifacts(failed=exc_type is not None)
+        finally:
+            self.quit()
 
 
 class OpticsDevice(Optics):

@@ -43,7 +43,8 @@ driver_sources:
 ### Playwright failure traces
 
 Set `capabilities.trace_on_failure` to `true` on a Playwright driver to keep traces
-from failing local `optics execute` runs. Tracing is off by default.
+from failing local `optics execute` runs or local Python SDK sessions. Tracing is
+off by default.
 
 ```yaml
 driver_sources:
@@ -59,6 +60,11 @@ directory. A run that opens multiple browser contexts can leave several ZIPs.
 Open one locally with `playwright show-trace path/to/trace.zip`. Successful
 runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
+
+With the Python SDK, set `execution_output_path` and use `with Optics(config) as optics:`.
+An exception leaving the block retains the traces, and `optics.run_artifact_paths`
+lists the saved files after cleanup. A normal exit or an explicit `optics.quit()`
+discards the traces.
 
 ### chrome
 - What it does: Drives your own Chromium browser (Chrome, Chrome Beta, Chrome for Testing, Chromium, Brave, Edge) with your signed-in profiles and tabs through the bundled Optics Chrome Bridge MV3 extension and local Python native messaging host. No Playwright or Node.js install is required. Run `optics chrome setup` once per browser.
