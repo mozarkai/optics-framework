@@ -256,12 +256,26 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
     """Mask all matches from the original text so substitutions cannot hide an overlapping match."""
     if not spans:
         return text
-    masked, at = [], 0
-    for start, stop in sorted(spans):
-        if start > at or not masked:
-            masked.extend((text[at:start], "****"))
-        at = max(at, stop)
-    return "".join((*masked, text[at:]))
+    pending = iter(sorted(spans))
+    match = next(pending, None)
+    stop = 0
+    visible_start: int | None = 0
+    parts = []
+    for offset, _ in enumerate(text):
+        while match is not None and match[0] == offset:
+            stop = max(stop, match[1])
+            match = next(pending, None)
+        if offset < stop:
+            if visible_start is not None:
+                parts.extend((text[visible_start:offset], "****"))
+                visible_start = None
+        elif visible_start is None:
+            visible_start = offset
+        if match is None and visible_start is not None:
+            break
+    if visible_start is not None:
+        parts.append(text[visible_start:])
+    return "".join(parts)
 
 
 def _written_forms(secret: str) -> set[str]:
