@@ -88,7 +88,7 @@ def describe_detected_error(error: Dict) -> str:
 
 def detect_errors_in_text(
     searchable: str,
-    error_definitions: Dict[str, Dict[str, str]],
+    error_definitions: Dict[str, List[Dict[str, str]]],
     context_label: Optional[str] = None,
     test_case: Optional[str] = None,
 ) -> List[Dict]:
@@ -107,22 +107,24 @@ def detect_errors_in_text(
 
     ``matched_on`` is ``"match_string"`` when the ``match_string`` column
     triggered the match, or ``"code"`` when only the ``error_code`` substring
-    was present.
+    was present. A code with several definitions gives one entry per match
+    string found, or one entry, with its first definition, for the code alone.
     """
     searchable_lower = searchable.lower()
+    found: List[tuple[str, str, Dict[str, str]]] = []
+    for code, definitions in error_definitions.items():
+        by_text = [meta for meta in definitions
+                   if meta.get("match_string") and meta["match_string"].lower() in searchable_lower]
+        if by_text:
+            found.extend((code, "match_string", meta) for meta in by_text)
+        elif code and definitions and code.lower() in searchable_lower:
+            found.append((code, "code", definitions[0]))
     matched: List[Dict] = []
-    for code, meta in error_definitions.items():
-        match_string = meta.get("match_string", "")
-        matched_on: Optional[str] = None
-        if match_string and match_string.lower() in searchable_lower:
-            matched_on = "match_string"
-        elif code and code.lower() in searchable_lower:
-            matched_on = "code"
-        if matched_on:
-            entry: Dict = {"error_code": code, "matched_on": matched_on, **meta}
-            if context_label:
-                entry["detected_at"] = context_label
-            if test_case:
-                entry["test_case"] = test_case
-            matched.append(entry)
+    for code, matched_on, meta in found:
+        entry: Dict = {"error_code": code, "matched_on": matched_on, **meta}
+        if context_label:
+            entry["detected_at"] = context_label
+        if test_case:
+            entry["test_case"] = test_case
+        matched.append(entry)
     return matched

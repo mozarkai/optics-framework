@@ -48,7 +48,7 @@ class TestCSVDataReader:
         )
         result = self.reader.read_error_definitions(path)
         assert result == {
-            "E1": {"match_string": "Session expired", "description": "Auth error", "severity": "high"}
+            "E1": [{"match_string": "Session expired", "description": "Auth error", "severity": "high"}]
         }
 
 
