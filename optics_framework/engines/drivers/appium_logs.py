@@ -76,12 +76,13 @@ class AppLogcat:
                 self._pids.add(found.group(1) or found.group(2))
         if not self._pids and not own_only:
             return records
-        return [record for record in records if self._is_the_apps(record["message"])]
+        return [record for record in records if self._is_the_apps(record["message"], own_only)]
 
-    def _is_the_apps(self, line: str) -> bool:
+    def _is_the_apps(self, line: str, own_only: bool) -> bool:
         found = _LOGCAT_PID.search(line)
-        if found is None:
+        if found is not None and (found.group(1) or found.group(2)) in self._pids:
             return True
-        if (found.group(1) or found.group(2)) in self._pids:
+        # A line with no process id (logcatFormat raw, tag, time, ...) cannot be told apart; own_only keeps it only when it names the app.
+        if found is None and not own_only:
             return True
         return self._named.search(line) is not None and _APPIUM_SERVER.search(line) is None
