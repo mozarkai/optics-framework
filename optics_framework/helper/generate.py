@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import BASE_KEY, env_names, is_devic
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.common.utils import STORE_AS, split_store_as, store_name
+from optics_framework.common.utils import split_store_as
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
@@ -259,8 +259,8 @@ class TestFrameworkGenerator(ABC):
 
 def _stored_names(modules: Modules) -> frozenset[str]:
     """The names the project's steps keep a value under; the SDK fills their ``${name}`` when the step runs."""
-    found = (_KWARG.match(param) for steps in modules.values() for _, params in steps for param in params)
-    return frozenset(store_name(match.group(2)) for match in found if match and match.group(1) == STORE_AS)
+    names = (split_store_as(params)[1] for steps in modules.values() for _, params in steps)
+    return frozenset(name for name in names if name)
 
 
 def _devices(config: Config) -> Dict[str, Any]:
@@ -271,7 +271,12 @@ def _devices(config: Config) -> Dict[str, Any]:
 
 def _device_values(config: Config) -> frozenset[str]:
     """The names a device of the config holds as its own value."""
-    return frozenset(name for entry in _devices(config).values() for name in entry.get("values") or {})
+    return frozenset(
+        name
+        for entry in _devices(config).values()
+        if isinstance(entry, dict)
+        for name in entry.get("values") or {}
+    )
 
 
 def _read_by_name(modules: Modules, config: Config) -> frozenset[str]:
@@ -293,7 +298,10 @@ def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
 
     The generated file expands environment references, so an element's ``$`` is written as ``$$``."""
     devices = _devices(config)
-    lacked = {name for name in _device_values(config) if any(name not in (entry.get("values") or {}) for entry in devices.values())}
+    lacked = {
+        name for name in _device_values(config)
+        if any(name not in ((entry.get("values") or {}) if isinstance(entry, dict) else {}) for entry in devices.values())
+    }
     defaults = {name: values for name, values in _element_values(elements).items() if name in lacked}
     many = sorted(name for name, values in defaults.items() if len(values) > 1)
     if many:
@@ -302,7 +310,7 @@ def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
             "A device value is one text, so give the element one value or another name.")
     written = {name: values[0].replace("$", "$$") for name, values in defaults.items()}
     return {
-        identifier: {**entry, "values": {**written, **(entry.get("values") or {})}} if written else entry
+        identifier: {**entry, "values": {**written, **(entry.get("values") or {})}} if written and isinstance(entry, dict) else entry
         for identifier, entry in devices.items()
     }
 
@@ -579,7 +587,7 @@ class PytestGenerator(TestFrameworkGenerator):
             param_str = ", ".join(self._resolve_params(clean_params, elements, method_name, runtime_names))
             call = f"optics.{method_name}({param_str})"
             lines.append(
-                f"    optics.store_element({_python_literal(store_as)}, {call})" if store_as else f"    {call}"
+                f"    optics.store_element({_python_literal(store_as)}, lambda: {call})" if store_as else f"    {call}"
             )
         return "\n".join(lines) + "\n"
 
@@ -972,6 +980,9 @@ def _device_problems(test_cases: TestCases, config: Config) -> List[str]:
     if BASE_KEY in devices:
         # The generated file holds each device's values, and $from gives the devices only when a run starts.
         return [f"config.yaml takes its devices from {BASE_KEY}. Write the devices out in config.yaml to generate code."]
+    invalid = [name for name, entry in devices.items() if not isinstance(entry, dict) or not entry.get("driver_sources")]
+    if invalid:
+        return [f"devices.{name} in config.yaml must be a mapping with driver_sources." for name in invalid]
     return device_problems(test_cases, devices)
 
 
