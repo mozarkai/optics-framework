@@ -39,7 +39,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
-from optics_framework.common.utils import promote_appium_options
+from optics_framework.common.utils import promote_appium_options, session_to_attach
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
@@ -491,7 +491,7 @@ def _desktop_problem(caps: dict) -> tuple[list[str], bool] | None:
     try:
         platforms.require_app_at_start(caps)
     except OpticsError as e:
-        session = platforms.session_to_attach(caps)
+        session = session_to_attach(caps)
         if session:
             return [f"no app: the start attaches to session {session}, and fails once that session has ended"], False
         return [e.message], True

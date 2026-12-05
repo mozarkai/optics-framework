@@ -314,9 +314,15 @@ devices:
 - Device name: Starts with a letter or a digit. Two names cannot differ only by case or by a `-`.
 - driver_sources: Each device needs its own enabled driver. Do not enable a driver at the top level when the file has a `devices` block.
 - elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
+- lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled `appium` driver with the provider's hub `url`.
 - values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
 - Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
-- $from: `devices: {$from: $RUN_DEVICES}` takes the devices from an environment variable that holds a JSON object of device entries. An entry in the file replaces the one of the same name. The JSON gives each entry as it is: write full paths in it, not `./` paths.
+- $from: `devices: {$from: $RUN_DEVICES}` takes the devices from an environment variable that holds a JSON object of device entries. An entry in the file replaces the one of the same name (ignoring case and `-`). The JSON gives each entry as it is: write full paths in it, not `./` paths. `$from` is resolved only when reading `config.yaml` (`optics execute`, `optics dry_run`, `optics live`, `optics doctor`); `optics generate`, the Python/Robot `Optics` SDK, and `optics serve`/MCP refuse `$from`.
+
+### Pool runs, repeats, and builder
+- `optics execute <folder> --on <devices...>`: Runs the suite on each selected device in parallel (one process per device) with a combined `junit_output.xml` and `report.html`. Add `--split` to distribute test cases across the devices, or `--repeat N` to repeat each selected test case `N` times and write `flaky.json` with likely causes.
+- `Wait For Devices` and `Check Across Devices`: Synchronize and assert across parallel `--on` pool devices (`--repeat` cannot be combined with these keywords, and multi-device runs outside `--on` refuse them).
+- `optics serve` exposes `GET /builder` (an interactive page for picking elements, running steps, and saving edits via `POST /v1/project/edits`) and `POST /v1/sessions/{id}/locators` (measures candidate locators across screen changes).
 
 ### Device of each step
 The `device` column of `test_cases.csv` sets the device that runs each step. Each step must name a device of the block.
