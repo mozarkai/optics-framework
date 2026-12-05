@@ -4,12 +4,13 @@ The page keeps the project on the machine of the person using it: their browser 
 files. The server only turns the text it is sent into new text, so a caller never makes it read or write a path.
 """
 import asyncio
+import json
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from optics_framework.common.agent_core import ELEMENT_SLOTS, HIDDEN_PARAMS, VALUE_PARAMS
 from optics_framework.common.error import OpticsError
@@ -62,11 +63,33 @@ class AddTestStepBody(BaseModel):
 ChangeBody = Annotated[AddStepsBody | AddElementBody | AddTestStepBody, Field(discriminator="add")]
 
 
+MAX_PROJECT_FILES = 500
+MAX_PROJECT_CHANGES = 200
+MAX_PROJECT_BYTES = 5 * 1024 * 1024
+
+
 class ProjectEdits(BaseModel):
     """A project's CSV and YAML files by their path in the project folder, and what to add to them."""
     model_config = ConfigDict(extra="forbid")
-    files: dict[str, str]
-    changes: list[ChangeBody] = []
+    files: dict[str, str] = Field(max_length=MAX_PROJECT_FILES)
+    changes: list[ChangeBody] = Field(default_factory=list, max_length=MAX_PROJECT_CHANGES)
+
+
+async def _read_bounded_body(request: Request, limit: int) -> bytes:
+    """Read the raw request body up to ``limit`` bytes, refusing oversized payloads before JSON parsing."""
+    header = request.headers.get("content-length")
+    if header is not None:
+        try:
+            if int(header) > limit:
+                raise HTTPException(status_code=413, detail=f"Request body exceeds the {limit // (1024 * 1024)} MB limit.")
+        except ValueError:
+            pass
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > limit:
+            raise HTTPException(status_code=413, detail=f"Request body exceeds the {limit // (1024 * 1024)} MB limit.")
+    return bytes(buf)
 
 
 def _change(body: AddStepsBody | AddElementBody | AddTestStepBody) -> Change:
@@ -94,15 +117,32 @@ def _project_reply(project: Project) -> dict:
 
 @router.post(
     "/v1/project/edits",
-    responses={400: {"description": "A change the files cannot take without losing or altering what they hold (E0501)"}},
+    responses={
+        400: {"description": "A change the files cannot take without losing or altering what they hold (E0501)"},
+        413: {"description": "Request body exceeds the 5 MB limit"},
+        422: {"description": "Invalid JSON or schema validation error"},
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": ProjectEdits.model_json_schema()}},
+        }
+    },
 )
-async def project_edits(body: ProjectEdits):
+async def project_edits(request: Request):
     """
     Add steps, elements and test case steps to the project files sent, and return only the files that change.
     Nothing already in a file is moved, rewritten or removed; the result is read back as ``optics execute`` reads a
     project and refused unless it holds exactly the old project plus the additions. With no changes, it returns the
     project as the runner reads it, and its modules and elements as ``PUT /v1/sessions/{id}/modules`` takes them.
     """
+    raw = await _read_bounded_body(request, MAX_PROJECT_BYTES)
+    try:
+        body = ProjectEdits.model_validate(json.loads(raw))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=422, detail=f"Invalid JSON body: {e}") from e
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=e.errors()) from e
     try:
         changed, project = await asyncio.to_thread(edit_project, body.files, [_change(change) for change in body.changes])
     except OpticsError as e:
