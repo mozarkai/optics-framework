@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
 from optics_framework.api.verifier import Verifier
-from optics_framework.common import expose_api, http_guard
+from optics_framework.common import expose_api, http_guard, session_manager
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.appium import Appium
@@ -240,7 +240,10 @@ def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(sess
     ("s3cret", "Basic s3cret", "variables", 401),
     ("s3cret", "Bearer s3cret", "variables", 200),
     ("s3cret", None, "/health", 200),
-], ids=["no token set", "no credential", "wrong token", "wrong scheme", "right token", "health check"])
+    ("s3cret", None, "/livez", 200),
+    ("s3cret", None, "/readyz", 200),
+], ids=["no token set", "no credential", "wrong token", "wrong scheme", "right token", "health check", "liveness probe",
+        "readiness probe"])
 def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, client, session, token, authorization, path, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
     headers = {"Authorization": authorization} if authorization else {}
@@ -333,3 +336,109 @@ def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps
     assert calls == 3
     assert first[expose_api.KEY_SOURCE] == "<screen token='****'>home</screen>"
     assert second[expose_api.KEY_SOURCE] == "<screen token='****'>next</screen>"
+
+
+def test_a_full_server_refuses_new_sessions_until_one_ends(monkeypatch, client, session):
+    monkeypatch.setattr(expose_api.session_manager, "limit", 1)
+
+    assert (client.get("/readyz").status_code, client.get("/readyz").json()) == (503, {"status": "full"})
+    resp = client.post("/v1/sessions/start", json={})
+    assert (resp.status_code, resp.headers["Retry-After"]) == (503, "5")
+    assert "OPTICS_MAX_SESSIONS" in resp.json()["detail"]
+    assert set(expose_api.session_manager.sessions) == {session.session_id}
+
+    client.delete(f"/v1/sessions/{session.session_id}/stop")
+    assert (client.get("/readyz").status_code, client.get("/readyz").json()) == (200, {"status": "ready"})
+
+
+def test_a_session_still_opening_holds_its_place_and_gives_it_back_when_it_fails(monkeypatch, client):
+    monkeypatch.setattr(expose_api.session_manager, "limit", 1)
+    seen_while_opening = []
+
+    def opening(*_args):
+        seen_while_opening.append((client.get("/readyz").json(),
+                                   client.post("/v1/sessions/start", json={}).status_code))
+        raise RuntimeError("the driver did not start")
+
+    monkeypatch.setattr(session_manager, "Session", opening)
+
+    resp = client.post("/v1/sessions/start", json={})
+
+    assert resp.status_code != 503
+    assert seen_while_opening == [({"status": "full"}, 503)]
+    assert client.get("/readyz").json() == {"status": "ready"}
+
+
+def test_a_shutdown_during_an_app_launch_quits_the_driver_that_opens_late(monkeypatch):
+    server = AppiumServer({"current_package": "in.app"})
+    opening, release = threading.Event(), threading.Event()
+
+    def slow_remote(*args, **kwargs):
+        opening.set()
+        release.wait(10)
+        return server.remote(*args, **kwargs)
+
+    monkeypatch.setattr(appium_webdriver, "Remote", slow_remote)
+    terminating = threading.Event()
+    terminate_all = expose_api.session_manager.terminate_all
+
+    def noted_terminate_all():
+        terminating.set()
+        terminate_all()
+
+    monkeypatch.setattr(expose_api.session_manager, "terminate_all", noted_terminate_all)
+    client = TestClient(expose_api.app)
+    client.__enter__()
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}
+    start = threading.Thread(target=client.post, args=("/v1/sessions/start",),
+                             kwargs={"json": {"driver_sources": [{"appium": appium}], "elements_sources": []}})
+    start.start()
+    assert opening.wait(10)
+    shutdown = threading.Thread(target=client.__exit__, args=(None, None, None))
+    shutdown.start()
+    terminating.wait(1)  # a shutdown that does not wait for the launch ends the sessions before it opens
+
+    release.set()
+    for thread in (start, shutdown):
+        thread.join(10)
+
+    assert server.commands("quit")
+    assert expose_api.session_manager.sessions == {}
+
+
+def test_a_session_that_finishes_opening_after_shutdown_is_ended_too(monkeypatch, client):
+    build = session_manager.Session
+
+    def opening_across_shutdown(*args):
+        session = build(*args)
+        expose_api.session_manager.terminate_all()
+        return session
+
+    monkeypatch.setattr(session_manager, "Session", opening_across_shutdown)
+
+    resp = client.post("/v1/sessions/start", json={})
+
+    assert resp.status_code != 200
+    assert expose_api.session_manager.sessions == {}
+
+
+def test_a_draining_server_refuses_new_sessions_and_keeps_open_ones(monkeypatch, client, session):
+    monkeypatch.setattr(expose_api.server_state, "draining", True)
+
+    assert (client.get("/readyz").status_code, client.get("/readyz").json()) == (503, {"status": "draining"})
+    resp = client.post("/v1/sessions/start", json={})
+    assert (resp.status_code, resp.headers["Retry-After"]) == (503, "5")
+    assert client.get(f"/v1/sessions/{session.session_id}/variables").status_code == 200
+    assert client.get("/livez").json() == {"status": "alive"}
+
+
+def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatch):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS", "1")
+    monkeypatch.setattr(expose_api.session_manager, "limit", 0)
+    with TestClient(expose_api.app) as live_client:
+        session_id = expose_api.session_manager.create_session(Config(), None, None, None, None)
+        try:
+            assert (live_client.get("/readyz").status_code, live_client.get("/readyz").json()) == (503, {"status": "full"})
+            assert live_client.post("/v1/sessions/start", json={}).status_code == 503
+        finally:
+            expose_api.session_manager.terminate_session(session_id)

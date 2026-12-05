@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
 from pydantic import BaseModel, ValidationError
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
@@ -28,6 +28,7 @@ from optics_framework.common.execution import (
 from optics_framework.common.logging_config import internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets
 from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
+from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
@@ -44,15 +45,19 @@ from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
 session_manager = SessionManager()
+_launches: set[asyncio.Future] = set()  # app launches still running, which shutdown must outlast
 
 
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
     _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
+    session_manager.limit = max_sessions()
     try:
         yield
     finally:
+        # a launch keeps running in its thread after its request is cancelled, so its driver opens late
+        await asyncio.gather(*_launches, return_exceptions=True)
         await asyncio.to_thread(session_manager.terminate_all)
 
 
@@ -125,6 +130,8 @@ BASE64_SEPARATOR = ";base64,"
 
 add_http_guards(app)
 add_metrics(app, lambda: len(session_manager.sessions), VERSION)
+server_state = ServerState(session_manager.in_use, lambda: session_manager.limit)
+add_probes(app, server_state)
 
 
 class AppiumUpdateRequest(BaseModel):
@@ -704,6 +711,7 @@ def _prepare_self_heal_engine(session: Session) -> None:
         404: {"description": "Session ended before the app launched"},
         429: {"description": "The caller already runs the sessions OPTICS_MAX_SESSIONS_PER_CALLER allows"},
         500: {"description": "Session creation or app launch failed"},
+        503: {"description": "The server is draining or holds its session limit; retry after Retry-After"},
     },
 )
 async def create_session(config: SessionConfig):
@@ -711,6 +719,7 @@ async def create_session(config: SessionConfig):
     Create a new Optics session with the provided configuration.
     Returns the session ID if successful.
     """
+    server_state.refuse_new_session()
     try:
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
@@ -789,6 +798,8 @@ async def create_session(config: SessionConfig):
                 params=[]
             )
             launch = asyncio.ensure_future(execute_keyword(session_id, launch_request))
+            _launches.add(launch)
+            launch.add_done_callback(_launches.discard)
             driver_session = await asyncio.shield(launch)
         except BaseException:
             # The caller never gets this id, so nothing else can end the session.
@@ -800,6 +811,8 @@ async def create_session(config: SessionConfig):
         )
     except HTTPException:
         raise
+    except SessionLimitReached as e:
+        raise session_limit_reached(e.limit) from e
     except OpticsError as e:
         internal_logger.error(f"Failed to create session: {e}")
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
