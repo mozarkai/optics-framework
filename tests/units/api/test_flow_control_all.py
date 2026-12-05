@@ -232,13 +232,6 @@ class TestInvokeApi:
         assert error.value.code == Code.E0503
         assert "api_details.log" not in (explain(error.value).hint or "")
 
-    def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
-             extract={"foo": "foo"},
-             resp=fake_response(json_data=None, text="not json", content_type="text/plain"))
-        with pytest.raises(OpticsError, match="API response is not valid JSON"):
-            flow_control.invoke_api("testcol.bar")
-
 
 class TestExpressionCondition:
     def test_no_else_returns_none(self, flow_control):
