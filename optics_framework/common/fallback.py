@@ -56,8 +56,9 @@ def stop_advancing() -> None:
 
 
 def advances(exc: BaseException) -> bool:
-    """True when another value may succeed: the element was not found (E02xx / X0201), and no popup stopped the step."""
-    return isinstance(exc, OpticsError) and is_element_not_found(exc.code)
+    """True when another value may succeed: the element was not found (E02xx / X0201), and no popup stopped the step.
+    E0205 means the value itself is not valid (a blank locator, a bad rule), which a later value does not make right."""
+    return isinstance(exc, OpticsError) and is_element_not_found(exc.code) and exc.code != Code.E0205
 
 
 def check_arity(method: Callable[..., Any], count: int, keyword: str) -> None:
