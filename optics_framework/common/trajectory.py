@@ -85,6 +85,7 @@ class HealTurn:
     ok: bool | None = None
     note: str = ""
     screen: str = ""
+    left: str = ""
 
 
 @dataclass
@@ -244,12 +245,13 @@ def session_document(
 def heal_document(intent: str, ok: bool, message: str, turns: Sequence[HealTurn], at: float) -> dict[str, Any]:
     """One self-heal as a trajectory: the keyword it was asked to recover, then each turn of the model.
 
-    A turn holds the screen the model decided on, so a turn's observation is the next turn's screen.
+    A turn holds the screen the model decided on, so a turn's observation is the next turn's screen, and the last
+    turn's is the screen its keyword ``left``.
     """
     builder = Builder()
     first = turns[0].screen if turns else ""
     builder.user("\n".join(part for part in (f"Recover the keyword that failed: {intent}", first) if part), at)
-    for turn, after in zip(turns, [*(t.screen for t in turns[1:]), ""]):
+    for turn, after in zip(turns, [*(t.screen for t in turns[1:]), turns[-1].left if turns else ""]):
         _add_turn(builder, turn, after)
     builder.agent("healed" if ok else "not healed", [], message or ("Healed." if ok else "Not healed."), turn_at(turns, at))
     return {

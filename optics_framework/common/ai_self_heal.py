@@ -452,7 +452,7 @@ class AISelfHealHandler:
             if result is not None:
                 result.steps_taken = list(attempted)
                 result.suggested_steps = self._finalize_suggested(ctx, result, succeeded)
-                result.turns = turns
+                result.turns = self._with_screen_left(turns, refs, snapshot_provider)
                 return result
 
         tried = "; ".join(attempted) if attempted else "no actions attempted"
@@ -461,8 +461,21 @@ class AISelfHealHandler:
             message=f"Self-heal step budget exhausted. Tried: {tried}",
             steps_taken=list(attempted),
             suggested_steps=list(succeeded),
-            turns=turns,
+            turns=self._with_screen_left(turns, refs, snapshot_provider),
         )
+
+    def _with_screen_left(
+        self, turns: List[trajectory.HealTurn], refs: screen_snapshot.RefTable, snapshot_provider: SnapshotProvider | None,
+    ) -> List[trajectory.HealTurn]:
+        """The turns, the last one holding the screen its keyword left, read only when a surface keeps this heal.
+
+        Each earlier keyword's screen is the one the next turn decided on, so only the last keyword needs a read.
+        """
+        if not turns or not turns[-1].keyword or snapshot_provider is None or not trajectory.collecting():
+            return turns
+        rows = self._safe_call(snapshot_provider)
+        left = screen_snapshot.render_rows(refs.snapshot(rows)) if rows is not None else "screen: unreadable"
+        return [*turns[:-1], replace(turns[-1], left=left)]
 
     def _finalize_suggested(
         self, ctx: HealContext, result: HealResult, succeeded: List[Tuple[str, List[str]]],

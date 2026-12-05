@@ -104,6 +104,35 @@ class TestHandlerActions:
         assert llm.calls == 1
 
 
+class TestTurnScreens:
+    @pytest.mark.parametrize("kept", [True, False])
+    def test_each_turn_shows_the_screen_its_keyword_left_and_reads_one_more_only_when_kept(self, kept):
+        def screen(*labels):
+            return [{"label": label, "cls": "Button", "act": ["tap"], "bounds": [0, 30 * i, 100, 30 * i + 20]}
+                    for i, label in enumerate(labels)]
+        screens = [screen("Welcome", "More"), screen("Welcome", "Login"), screen("Signed in")]
+        reads = []
+
+        def read():
+            reads.append(len(reads))
+            return screens[min(len(reads) - 1, 2)]
+        llm = FakeLLM([
+            {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": False, "reason": "reveal it"},
+            {"action": "keyword", "keyword": "press_element", "target": "e3", "completed": True, "reason": "there"},
+        ])
+        if kept:
+            with trajectory.collecting_heals():
+                res = AISelfHealHandler(llm, FakeExecutor(), _catalog).heal(_ctx(), _shots, _no_ps, read)
+        else:
+            res = AISelfHealHandler(llm, FakeExecutor(), _catalog).heal(_ctx(), _shots, _no_ps, read)
+        intent, scroll, press, _end = trajectory.heal_document("press_element Login", res.ok, res.message, res.turns, 0.0)["steps"]
+
+        assert (res.ok, len(reads)) == (True, 3 if kept else 2)
+        assert '"More"' in intent["message"]
+        assert '"Login"' in scroll["observation"]["results"][0]["content"]
+        assert ('"Signed in"' in press["observation"]["results"][0]["content"]) is kept
+
+
 class TestSuggestedSteps:
     def test_budget_exhausted_reports_passed_steps_uncurated(self):
         llm = FakeLLM([
