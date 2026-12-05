@@ -57,8 +57,8 @@ class SeleniumFindElement(ElementSourceInterface):
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)
         return selenium_locator.find(
-            self.driver, element, index or 0, timeout_s=poll_wait.timeout(self.driver.element_timeout_s),
-            fallbacks=poll_wait.fallbacks(),
+            self.driver, element, index or 0, timeout_s=poll_wait.timeout(element, self.driver.element_timeout_s),
+            fallbacks=poll_wait.fallbacks(element),
         )
 
     def count(self, element: str) -> Optional[int]:

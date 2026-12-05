@@ -1445,7 +1445,7 @@ class ActionKeyword:
         element_at, target_at = int(index), int(target_index)
 
         def attempt() -> None:
-            with one_capture_per_source():
+            with one_capture_per_source(), _one_wait(self._config, element):
                 drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
                 results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
@@ -1806,17 +1806,18 @@ class ActionKeyword:
 def _one_wait(config: Any, element: Any) -> Iterator[None]:
     """Around one try of a locate step: a web lookup for ``element`` also looks for the locators after it in the step's
     fallback list, so a stale first locator costs one look, not a whole timeout. A later try whose element that wait
-    already waited for looks once; a dismissed popup makes every locator wait again. A step that does neither (a
-    self-heal action inside this one, too) gets a plain lookup."""
+    already waited for looks once; a dismissed popup makes every locator wait again. A lookup for another element
+    inside the try (a popup's tap target, a self-heal action) is a plain lookup."""
+    own = _as_sources_see(element) if config.fallbacks_while_waiting and isinstance(element, str) else None
     later: poll_wait.Fallbacks | None = None
     once = False
-    if config.fallbacks_while_waiting and isinstance(element, str):
+    if own is not None:
         once = fallback.waited_for(element)
         locators = () if once else _later_locators(element)
         later = poll_wait.Fallbacks(locators) if locators else None
     dismissed = False
     try:
-        with poll_wait.for_step(later, once=once):
+        with poll_wait.for_step(own, later, once=once):
             yield
     except OpticsError as e:
         dismissed = e.code is Code.E0409
@@ -1828,17 +1829,25 @@ def _one_wait(config: Any, element: Any) -> Iterator[None]:
             fallback.note_waited([element, *_later_values(element)])
 
 
+def _as_sources_see(value: str) -> str | None:
+    """``value`` as ``StrategyManager.locate`` hands it to a web source (an ``id:`` locator as its XPath), or None for a
+    value no web lookup waits for: an image, a ``text_only:`` value, or an ``id:`` that names nothing (its own try
+    reports that)."""
+    if utils.parse_text_only_prefix(value)[1] or utils.determine_element_type(value) == "Image":
+        return None
+    try:
+        return utils.resolve_locator(value)
+    except OpticsError:
+        return None
+
+
 def _later_values(element: str) -> list[str]:
     """The values after ``element`` in its step's fallback list that a web source can wait for."""
     values = list(fallback.alternatives(element))
     later = values[values.index(element) + 1:] if element in values else []
-    return [
-        value for value in later
-        if isinstance(value, str) and value != element and not utils.parse_text_only_prefix(value)[1]
-        and utils.determine_element_type(value) != "Image"
-    ]
+    return [value for value in later if isinstance(value, str) and value != element and _as_sources_see(value) is not None]
 
 
 def _later_locators(element: str) -> tuple[str, ...]:
-    """``_later_values`` as the sources see them (an ``id:`` locator is resolved to its XPath, as ``StrategyManager.locate`` does)."""
-    return tuple(dict.fromkeys(utils.resolve_locator(value) for value in _later_values(element)))
+    """``_later_values`` as the web sources see them."""
+    return tuple(dict.fromkeys(_as_sources_see(value) or value for value in _later_values(element)))

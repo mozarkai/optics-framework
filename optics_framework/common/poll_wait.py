@@ -26,30 +26,43 @@ class Fallbacks:
     ran_out: bool = False  # the lookup waited out its whole timeout and found none of them
 
 
-_fallbacks: ContextVar[Fallbacks | None] = ContextVar("poll_fallbacks", default=None)
-_once: ContextVar[bool] = ContextVar("poll_once", default=False)
+@dataclass(frozen=True)
+class _Step:
+    element: str  # the step's element as the sources get it
+    fallbacks: Fallbacks | None
+    once: bool
+
+
+_step: ContextVar[_Step | None] = ContextVar("poll_step", default=None)
 
 
 @contextmanager
-def for_step(fallbacks: Fallbacks | None = None, once: bool = False) -> Iterator[None]:
-    """Inside, a web lookup for the step's element also looks for ``fallbacks``; with ``once`` it looks once and does
-    not wait, because an earlier try of the step already waited for that element."""
-    fallbacks_token, once_token = _fallbacks.set(fallbacks), _once.set(once)
+def for_step(element: str | None = None, fallbacks: Fallbacks | None = None, once: bool = False) -> Iterator[None]:
+    """Inside, a web lookup for ``element`` also looks for ``fallbacks``; with ``once`` it looks once and does not
+    wait, because an earlier try of the step already waited for it. A lookup for any other element (a popup's tap
+    target) is a plain lookup."""
+    token = _step.set(None if element is None else _Step(element, fallbacks, once))
     try:
         yield
     finally:
-        _once.reset(once_token)
-        _fallbacks.reset(fallbacks_token)
+        _step.reset(token)
 
 
-def fallbacks() -> Fallbacks | None:
-    """The later locators the step's web lookup looks for too, or None."""
-    return _fallbacks.get()
+def _own(element: str) -> _Step | None:
+    step = _step.get()
+    return step if step is not None and step.element == element else None
 
 
-def timeout(seconds: float) -> float:
-    """The wait of a step's web lookup: none once an earlier try of the step waited for its element."""
-    return 0.0 if _once.get() else seconds
+def fallbacks(element: str) -> Fallbacks | None:
+    """The later locators a web lookup for ``element`` looks for too, when ``element`` is the step's own."""
+    step = _own(element)
+    return step.fallbacks if step else None
+
+
+def timeout(element: str, seconds: float) -> float:
+    """The wait of a web lookup for ``element``: none once an earlier try of the step waited for it."""
+    step = _own(element)
+    return 0.0 if step and step.once else seconds
 
 
 def in_order(element: str, fallbacks: Fallbacks | None) -> tuple[str, ...]:
