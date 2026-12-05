@@ -501,6 +501,9 @@ def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     if driver == "ble":
         problems.extend(_ble_problems(caps))
         fatal = bool(problems)
+    if driver == "tn3270":
+        problems.extend(_tn3270_problems(cfg, folder))
+        fatal = bool(problems)
     if not problems:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
@@ -515,6 +518,55 @@ def _electron_problems(app: Any, folder: str) -> list[str]:
     except OpticsError as exc:
         return [exc.message]
     return [] if Path(command[0]).is_file() else [f"no Electron at {command[0]}"]
+
+
+def _tn3270_problems(cfg: dict, folder: str) -> list[str]:
+    from optics_framework.engines.drivers.tn3270 import Tn3270Capabilities, _parse_endpoint
+
+    raw_caps = cfg.get("capabilities") or {}
+    if not isinstance(raw_caps, dict):
+        return ["capabilities: must be a mapping"]
+    problems: list[str] = []
+    try:
+        caps = Tn3270Capabilities.model_validate(raw_caps)
+        _parse_endpoint(cfg.get("url"), caps)
+    except ValidationError as exc:
+        return [f"{'.'.join(map(str, err['loc'])) or 'capabilities'}: {err['msg']}" for err in exc.errors()]
+    except OpticsError as exc:
+        return [exc.message]
+    for cert_field in ("ca_cert", "client_cert", "client_key"):
+        raw_path = getattr(caps, cert_field)
+        if raw_path:
+            resolved = Path(raw_path) if os.path.isabs(raw_path) else Path(folder) / raw_path
+            if not resolved.is_file():
+                problems.append(f"capabilities.{cert_field} not found at {resolved}")
+    return problems
+
+
+def _tn3270_cfg(folder: str | None) -> dict | None:
+    data, _ = _load_project_yaml(folder) if folder else (None, None)
+    cfg = _enabled_entries((data or {}).get("driver_sources")).get("tn3270")
+    return cfg if isinstance(cfg, dict) else None
+
+
+_TN3270_HOST = "tn3270 host"
+
+
+def check_mainframe(cfg: dict) -> list[Check]:
+    """Check whether the configured TN3270/TN3270E host responds over TCP."""
+    from optics_framework.engines.drivers.tn3270 import Tn3270Capabilities, _parse_endpoint
+
+    try:
+        caps = Tn3270Capabilities.model_validate(cfg.get("capabilities") or {})
+        host, port, _ = _parse_endpoint(cfg.get("url"), caps)
+    except (ValidationError, OpticsError) as exc:
+        return [Check(_TN3270_HOST, "fail", str(exc), "Edit url/capabilities for tn3270 in config.yaml.")]
+    try:
+        with socket.create_connection((host, port), timeout=1.5):
+            return [Check(_TN3270_HOST, "ok", f"reachable at {host}:{port}")]
+    except OSError as exc:
+        return [Check(_TN3270_HOST, "warn", f"cannot reach {host}:{port} ({exc})",
+                      "Start the TN3270E host or verify url/firewall in config.yaml.")]
 
 
 def _ble_problems(caps: Any) -> list[str]:
@@ -899,6 +951,8 @@ def diagnose(folder: str | None = None) -> Diagnosis:
         sections.append(("Bluetooth", check_ble(ble_caps) + usb_rows))
     elif usb_rows:
         sections.append(("Screen over USB", usb_rows))
+    if (tn3270_cfg := _tn3270_cfg(folder)) is not None:
+        sections.append(("Mainframe", check_mainframe(tn3270_cfg)))
     if folder:
         sections.append(("Project", validate_project(folder)))
     elif not os.path.isfile(os.path.join(os.getcwd(), "config.yaml")):
