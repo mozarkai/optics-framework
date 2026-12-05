@@ -49,3 +49,15 @@ def test_a_capture_label_two_cases_share_goes_to_the_case_that_was_running(tmp_p
 
     report = (tmp_path / 'report.html').read_text()
     assert {case: (images, len(links)) for case in expected for images, links in [_shown(report, case)]} == expected
+
+
+def test_a_capture_an_earlier_run_left_in_the_output_folder_is_not_shown(tmp_path):
+    for name, after in (('earlier', -60.0), ('this run', 0.2)):
+        stem = f'{_stamp(START + timedelta(seconds=after))}-failure_Checkout'
+        (tmp_path / f'{stem}.jpg').write_bytes(name.encode())
+        (tmp_path / f'{stem}.html').write_text(name)
+
+    write_report(_run(tmp_path, [('Checkout', 0.0)]))
+
+    images, links = _shown((tmp_path / 'report.html').read_text(), 'Checkout')
+    assert (images, links) == (1, [f"{_stamp(START + timedelta(seconds=0.2))}-failure_Checkout.html"])
