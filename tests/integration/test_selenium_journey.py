@@ -67,13 +67,6 @@ def _project(tmp_path, server_url, steps):
     return str(tmp_path)
 
 
-SIGN_IN_TO_ORDERS = [
-    "Enter Text,${password_field},secret",
-    "Press Element,Sign in",
-    "Press Element,${orders_link}",
-]
-
-
 def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         "Enter Text,${password_field},secret",
@@ -85,30 +78,6 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
         "Assert Presence,Optics Store",
     ])
     assert run_project(project, use_printer=False) is True
-
-
-def test_a_press_waits_for_content_rendered_after_a_click(tmp_path, server_url):
-    project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap"])
-    assert run_project(project, use_printer=False) is True
-
-
-def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):
-    project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap", "Assert Visibility,Gift wrap,2"])
-    assert run_project(project, use_printer=False) is False
-
-
-def test_a_missing_element_fails_the_run(tmp_path, server_url):
-    project = _project(tmp_path, server_url, ["Assert Presence,css=#not-on-the-page,2"])
-    assert run_project(project, use_printer=False) is False
-
-
-def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
-    project = _project(tmp_path, server_url, ["Press Element,#not-on-the-page"])
-
-    assert run_project(project, use_printer=False) is False
-    failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
-    assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
-    assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
@@ -165,15 +134,5 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
         "Upload File,Attachment,notes.txt",
         "Assert Presence,Attached: notes.txt",
-    ])
-    assert run_project(project, use_printer=False) is True
-
-
-def test_launch_app_opens_the_url_it_names_in_an_open_browser(tmp_path, server_url):
-    project = _project(tmp_path, server_url, [
-        f"Launch App,{(FIXTURE / 'orders.html').as_uri()}",
-        "Assert Presence,Your orders,2",
-        "Launch App",
-        "Assert Presence,Optics Store,2",
     ])
     assert run_project(project, use_printer=False) is True

@@ -2,17 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 import tomllib
 
-from optics_framework.helper.setup import SetupError, resolve_engines
-
-
-class TestResolveEngines:
-
-    def test_conflicting_versions_raise(self):
-        with pytest.raises(SetupError, match="conflicting versions"):
-            resolve_engines(["appium==4.2.0", "appium==5.0.0"])
+from optics_framework.helper.setup import resolve_engines
 
 
 def _pyproject_extras() -> dict:

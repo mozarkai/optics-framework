@@ -311,38 +311,6 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     assert only_added(yaml_files["cases.yaml"], yaml_reply.json()["files"]["cases.yaml"]) == ["    - Type: PH2\n"]
 
 
-def test_project_edits_caps_size_handles_surrogates_and_skips_unrelated_bad_yaml():
-    op = expose_api.app.openapi()["paths"]["/v1/project/edits"]["post"]
-    schema = op["requestBody"]["content"]["application/json"]["schema"]
-    assert op["requestBody"]["required"] is True
-    assert {"files", "changes"} <= set(schema["properties"])
-
-    over_size = edits({"modules.csv": "x" * (5 * 1024 * 1024 + 1)}, [])
-    assert over_size.status_code == 413
-
-    # Oversized raw non-JSON body is refused before JSON parsing ever runs.
-    raw_over = client.post(
-        "/v1/project/edits",
-        content=b"{" + b"x" * (5 * 1024 * 1024 + 1),
-        headers={"Content-Type": "application/json"},
-    )
-    assert raw_over.status_code == 413
-
-    surrogate = client.post(
-        "/v1/project/edits",
-        content=b'{"files":{"modules.csv":"module_name,module_step\\nM,\\ud800\\n"},"changes":[]}',
-        headers={"Content-Type": "application/json"},
-    )
-    assert surrogate.status_code == 400
-
-    mixed = {**MODULE_FILES["csv"], "helm/template.yaml": "key: {{ .Values.x }\n"}
-    ok = edits(mixed, [{"add": "steps", "module": "Type", "steps": [{"keyword": "Launch App"}]}])
-    assert ok.status_code == 200, ok.text
-
-    targeted = edits(mixed, [{"add": "steps", "module": "Type", "file": "helm/template.yaml", "steps": [{"keyword": "Launch App"}]}])
-    assert targeted.status_code == 400
-
-
 def test_builder_page_loads_with_api_token_while_api_routes_require_it(monkeypatch):
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api

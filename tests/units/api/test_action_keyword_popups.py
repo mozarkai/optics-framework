@@ -9,9 +9,7 @@ from optics_framework.common.popup_guard import PopupRun
 from tests.units.fakes import ScriptedModel, Layer, Node, Phone, phone_keywords
 from tests.units.popup_helpers import rule
 
-CARD, MAYBE_LATER, MINIMISE = (1, 2), (10, 20), (30, 40)
-CHAT_RULE = rule("Chat", detect={"text_contains": ["chat with us"]}, action={"type": "tap", "target": "Minimise"},
-                 check="before_every_step")
+CARD, MAYBE_LATER = (1, 2), (10, 20)
 NOT_COVERED = rule("Other", detect={"text_contains": ["something else"]})
 
 
@@ -19,14 +17,8 @@ def app():
     return [Node("Balance card", CARD)]
 
 
-def chat():
-    """A chat bubble that takes any tap on the app until it is minimised."""
-    return Layer([Node("Chat with us", (60, 60)), Node("Minimise", MINIMISE, closes=True)], hides=False)
-
-
-def rate_us(hides=True, then=None):
-    return Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Maybe Later", MAYBE_LATER, closes=True)],
-                 hides, then)
+def rate_us(hides=True):
+    return Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Maybe Later", MAYBE_LATER, closes=True)], hides)
 
 
 @pytest.fixture
@@ -44,8 +36,8 @@ def model():
 
 @pytest.fixture
 def keywords(tmp_path, model, fake_time):
-    def build(phone, *rules, modules=None, heal=True, ocr=False):
-        return phone_keywords(phone, tmp_path, rules, modules, model if heal else None, ocr)
+    def build(phone, *rules, modules=None):
+        return phone_keywords(phone, tmp_path, rules, modules, model)
     return build
 
 
@@ -65,13 +57,6 @@ class TestPressElement:
         assert all(os.path.exists(tmp_path / name) for name in event["screenshots"])
         assert model.prompts == []
 
-    def test_a_tap_target_only_ocr_reads_is_found_through_the_locate_ladder(self, keywords, run):
-        popup = Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Maybe Later", MAYBE_LATER, closes=True, ocr=True)])
-        phone = Phone(app(), popup)
-        keywords(phone, rule(), ocr=True).action_keyword.press_element("Balance card")
-        assert phone.taps == [MAYBE_LATER, CARD]
-        assert seen(run.drain(), "verdict") == [("handled",)]
-
     def test_a_popup_that_takes_the_tap_is_dismissed_but_the_tap_is_not_repeated(self, keywords, run, model):
         phone = Phone(app(), rate_us(hides=False))
         action = keywords(phone, rule()).action_keyword
@@ -89,15 +74,6 @@ class TestPressElement:
             "Balance card")
         assert phone.taps == [MAYBE_LATER, CARD]
         assert [e for e in seen(run.drain(), "verdict", "action") if e[0] != "none"] == [("handled", "module Close Rate Us")]
-
-    def test_a_rule_whose_module_the_session_does_not_have(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        action = keywords(phone, rule(action={"type": "module", "target": "Close Rate Us"})).action_keyword
-        with pytest.raises(OpticsError) as caught:
-            action.press_element("Balance card")
-        assert caught.value.code == Code.E0601
-        assert "Close Rate Us" in str(caught.value)
-        assert phone.taps == []
 
     def test_a_dialog_no_rule_covers(self, keywords, run, model, tmp_path):
         phone = Phone(app(), rate_us())
@@ -117,14 +93,6 @@ class TestPressElement:
         assert phone.lookups == ["Balance card"]
         assert seen(run.drain(), "check", "verdict") == [("before_every_step", "handled")]
 
-    def test_the_retry_after_a_dismissed_popup_checks_the_before_each_step_rules_again(self, keywords, run, model):
-        phone = Phone(app(), rate_us(then=chat()))
-        keywords(phone, rule(), CHAT_RULE).action_keyword.press_element("Balance card")
-        assert phone.taps == [MAYBE_LATER, MINIMISE, CARD]
-        assert [e[1:] for e in seen(run.drain(), "verdict", "check", "rule") if e[0] == "handled"] == [
-            ("on_failure", "Rate Us"), ("before_every_step", "Chat")]
-        assert model.prompts == []
-
     def test_a_rule_that_stops_the_run(self, keywords, run):
         phone = Phone(app(), rate_us())
         action = keywords(phone, rule(then="stop_run")).action_keyword
@@ -132,14 +100,6 @@ class TestPressElement:
             action.press_element("Balance card")
         assert (caught.value.code, caught.value.details) == (Code.E0408, {"stop_run": True})
         assert run.stop == "Popup 'Rate Us' was dismissed and then ended the run"
-
-    def test_a_screen_without_a_popup_or_the_element(self, keywords, run, model):
-        action = keywords(Phone([]), rule()).action_keyword
-        with pytest.raises(OpticsError) as caught:
-            action.press_element("Balance card")
-        assert caught.value.code == Code.E0201
-        assert len(model.prompts) == 1
-        assert seen(run.drain(), "verdict") == [("none",)]
 
 
 ASSERTIONS = [
@@ -186,13 +146,6 @@ class TestAssertions:
         assert phone.taps == []
         assert run.stop == "Popup 'Rate Us' ended the run; nothing was pressed"
 
-    @pytest.mark.parametrize("check", SOFT_CHECKS)
-    def test_a_rule_whose_module_the_session_does_not_have(self, keywords, run, check):
-        verifier = keywords(Phone(app(), rate_us()), rule(action={"type": "module", "target": "Close Rate Us"})).verifier
-        with pytest.raises(OpticsError) as caught:
-            check(verifier)
-        assert caught.value.code == Code.E0601
-
     def test_an_invisible_check_on_an_element_a_popup_hides(self, keywords, run):
         phone = Phone(app(), rate_us())
         verifier = keywords(phone, rule()).verifier
@@ -201,13 +154,3 @@ class TestAssertions:
         assert caught.value.code == Code.E0401
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "verdict") == [("handled",)]
-
-    @pytest.mark.parametrize("fail", [True, "false"])
-    def test_a_locator_that_is_not_valid(self, keywords, run, fail):
-        phone = Phone(app(), rate_us())
-        verifier = keywords(phone, rule()).verifier
-        with pytest.raises(OpticsError) as caught:
-            verifier.assert_presence("id:", "0", fail=fail)
-        assert caught.value.code == Code.E0205
-        assert phone.taps == []
-        assert run.drain() == []

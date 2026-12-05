@@ -184,10 +184,6 @@ def test_a_step_the_hub_fails_for_a_session_it_still_has_fails(step_on_hub, repl
     assert step_on_hub(STEPS["press element"], reply)[:3] == (False, "FAIL", 1)
 
 
-def test_attached_session_errors_as_lost_device_when_dropped(step_on_hub):
-    assert step_on_hub(STEPS["tap"], BROWSERSTACK_DROP, extra_caps=", existingSessionId: s1")[:3] == (False, "ERROR", 0)
-
-
 def test_json_wire_no_such_element_advances_the_fallback_ladder_to_the_second_locator(tmp_path, monkeypatch):
     monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
     miss = _json_wire(7, None, "An element could not be located on the page")

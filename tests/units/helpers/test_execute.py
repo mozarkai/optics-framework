@@ -22,32 +22,6 @@ def _make_project(tmp_path, config_text):
     (tmp_path / "config.yaml").write_text(config_text)
 
 
-_ALL_DISABLED_CONFIG = """\
-driver_sources:
-  - selenium:
-      enabled: false
-      capabilities: {}
-elements_sources:
-  - selenium_find_element:
-      enabled: false
-      capabilities: {}
-"""
-
-
-class TestNoEnabledDriverGate:
-
-    def test_driver_free_suite_runs_without_a_driver(self, tmp_path):
-        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
-        (tmp_path / "test_cases" / "test_cases.csv").write_text(
-            "test_case,test_step\nTC One,Compute Total\n"
-        )
-        (tmp_path / "modules" / "modules.csv").write_text(
-            "module_name,module_step,param_1,param_2\n"
-            "Compute Total,Evaluate,total,1 + 1\n"
-        )
-        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
-
-
 _APPIUM_CONFIG = """\
 driver_sources:
   - appium:

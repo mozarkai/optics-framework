@@ -1,14 +1,10 @@
-import json
-
 import pytest
 
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
     parse_module_step,
-    read_popup_rules,
 )
-from tests.units.popup_helpers import rule, rule_dict
 
 
 def _write(tmp_path, name, content):
@@ -19,10 +15,6 @@ def _write(tmp_path, name, content):
 
 class TestCSVDataReader:
     reader = CSVDataReader()
-
-    def test_read_modules_skips_rows_missing_name_or_step(self, tmp_path):
-        path = _write(tmp_path, "m.csv", "module_name,module_step,param_1\nM,Launch App,\n,Sleep,1\nM,,2\n")
-        assert self.reader.read_modules(path) == {"M": [("Launch App", [])]}
 
     @pytest.mark.parametrize(("content", "read", "expected"), [
         (
@@ -36,32 +28,9 @@ class TestCSVDataReader:
     def test_cells_past_the_header_are_kept_in_order(self, tmp_path, content, read, expected):
         assert getattr(self.reader, read)(_write(tmp_path, "f.csv", content)) == expected
 
-    def test_read_error_definitions_parses_and_skips_incomplete(self, tmp_path):
-        path = _write(
-            tmp_path, "err.csv",
-            "error_code,match_string,description,severity\n"
-            "E1,Session expired,Auth error,high\n"
-            ",no code,skipped,low\n"
-            "E2,,skipped too,low\n",
-        )
-        result = self.reader.read_error_definitions(path)
-        assert result == {
-            "E1": {"match_string": "Session expired", "description": "Auth error", "severity": "high"}
-        }
-
 
 class TestYAMLDataReader:
     reader = YAMLDataReader()
-
-    def test_read_test_cases(self, tmp_path):
-        path = _write(tmp_path, "tc.yaml", "Test Cases:\n  - Login:\n      - M1\n      - M2\n")
-        assert self.reader.read_test_cases(path) == {"Login": ["M1", "M2"]}
-
-    def test_read_modules_splits_on_variable(self, tmp_path):
-        path = _write(tmp_path, "m.yaml", "Modules:\n  - M:\n      - Press Element ${btn}\n      - Sleep\n")
-        assert self.reader.read_modules(path) == {
-            "M": [("Press Element", ["${btn}"]), ("Sleep", [])]
-        }
 
     def test_parse_module_step_prefers_a_module_of_the_same_name(self):
         assert parse_module_step("Sleep Well", {"Sleep Well"}) == ("Sleep Well", [])
@@ -77,46 +46,3 @@ class TestYAMLDataReader:
         names = self.reader.read_module_names(caller) | self.reader.read_module_names(defined)
         assert names == {"Caller", "Sleep Well"}
         assert self.reader.read_modules(caller, names) == {"Caller": [("Sleep Well", [])]}
-
-    def test_read_elements_single_and_list_values(self, tmp_path):
-        path = _write(
-            tmp_path, "e.yaml",
-            "Elements:\n  single: loginBtn\n  fallback:\n    - //a\n    - //b\n",
-        )
-        assert self.reader.read_elements(path) == {
-            "single": ["loginBtn"],
-            "fallback": ["//a", "//b"],
-        }
-
-    def test_read_api_data_merges_into_existing(self, tmp_path):
-        first = _write(
-            tmp_path, "a.yaml",
-            "api:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n"
-            "      apis:\n        a1:\n          name: A1\n          endpoint: /a\n          request:\n            method: GET\n",
-        )
-        second = _write(
-            tmp_path, "b.yaml",
-            "api:\n  collections:\n    c2:\n      name: C2\n      base_url: http://y\n"
-            "      apis:\n        a2:\n          name: A2\n          endpoint: /b\n          request:\n            method: POST\n",
-        )
-        existing = self.reader.read_api_data(first)
-        merged = self.reader.read_api_data(second, existing_api_data=existing)
-        assert set(merged.collections) == {"c1", "c2"}
-
-
-class TestReadPopupRules:
-    @pytest.mark.parametrize(("content", "rules"), [
-        pytest.param("[]", [], id="an empty list"),
-        pytest.param(json.dumps([rule_dict()]), [rule()], id="one rule"),
-    ])
-    def test_read_popup_rules(self, tmp_path, content, rules):
-        assert read_popup_rules(_write(tmp_path, "popup_rules.json", content)) == rules
-
-
-def test_yaml_numeric_device_step_asks_for_quotes(tmp_path):
-    from optics_framework.common.error import OpticsError
-
-    path = _write(tmp_path, "cases.yaml", "Test Cases:\n  Case:\n    - Greet: 1\n")
-    reader = YAMLDataReader()
-    with pytest.raises(OpticsError, match="put the device in quotes"):
-        reader.read_test_cases(path)

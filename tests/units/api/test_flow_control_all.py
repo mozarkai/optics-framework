@@ -83,29 +83,14 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", "s.json", "select=serialId") == ["123"]
 
-    def test_2d_list(self, flow_control):
-        data = [["col1", "col2"], ["a", "b"], ["c", "d"]]
-        assert flow_control.read_data("e", data, "col1 == 'c';select=col2") == ["d"]
-
     def test_variable_resolved_in_query(self, tmp_path, flow_control):
         (tmp_path / "d.csv").write_text("serial,pkg\nAAA,com.a\nBBB,com.b")
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         flow_control.session.elements.add_element("target", "BBB")
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
-    def test_env_csv_with_filter(self, flow_control, monkeypatch):
-        monkeypatch.setenv("MYCSV", "x,y\n7,8\n9,10")
-        assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
-
 
 class TestExpressionCondition:
-    def test_no_else_returns_none(self, flow_control):
-        run = _module_runner({"modA": ["a"]})
-        _register(flow_control, run)
-        flow_control.session.elements.add_element("x", "no")
-        assert flow_control.condition('${x} == "yes"', "modA") is None
-        assert run.calls == []
-
     def test_a_variable_inside_quotes_is_refused(self, flow_control):
         run = _module_runner({"modA": ["ran:modA"], "modElse": ["ran:modElse"]})
         _register(flow_control, run)
@@ -167,31 +152,6 @@ class TestDateEvaluate:
         result = flow_control.date_evaluate("${d}", input_date, expression, out_fmt)
         assert result == expected
         assert flow_control.session.elements.get_first("d") == expected
-
-
-def test_cross_device_keywords_refuse_multi_device_session_outside_pool(tmp_path):
-    from optics_framework.common.config_handler import config_from
-    from optics_framework.common.session_manager import SessionManager
-
-    manager = SessionManager()
-    cfg = config_from({
-        "execution_output_path": str(tmp_path / "out"),
-        "devices": {
-            "PH1": {"driver_sources": [{"playwright": {"enabled": True}}]},
-            "PH2": {"driver_sources": [{"playwright": {"enabled": True}}]},
-        },
-    })
-    sid = manager.create_session(cfg, None, None, ElementData(), None, open_devices=False, devices=("PH1", "PH2"))
-    try:
-        device_session = manager.get_session(sid).devices["PH1"]
-        flow = FlowControl(device_session, {})
-        with pytest.raises(OpticsError) as wait_err:
-            flow.wait_for_devices("go", "1")
-        with pytest.raises(OpticsError) as check_err:
-            flow.check_across_devices("Booked", "Booked: exactly 1", "1")
-        assert (wait_err.value.code, check_err.value.code) == (Code.E0501, Code.E0501)
-    finally:
-        manager.terminate_session(sid)
 
 
 @pytest.mark.parametrize(

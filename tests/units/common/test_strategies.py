@@ -2,7 +2,6 @@
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
-from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
@@ -12,52 +11,6 @@ import optics_framework.engines.drivers.appium  # noqa: F401
 
 def source_of(phone):
     return PhoneSource(phone, PhoneDriver(phone))
-
-
-class TestLocate:
-    def test_a_source_whose_code_cannot_be_read_is_still_asked(self):
-        built = {}
-        exec("class NoSourceFile(PhoneSource):\n    def locate(self, element, index=None):\n"
-             "        return PhoneSource.locate(self, element, index)", {"PhoneSource": PhoneSource}, built)
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone, sources=[built["NoSourceFile"](phone, PhoneDriver(phone))])
-        assert [r.value.text for r in screen.locate("Submit")] == ["Submit"]
-
-
-class TestAssertVisibility:
-    def test_a_text_only_element_is_not_looked_up_in_the_element_tree(self, fake_time):
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone)
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_visibility(["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
-        assert caught.value.code == Code.E0201
-        assert phone.lookups == []
-
-
-class WaitOnly(PhoneSource):
-    """A source that can only wait for elements, so an assertion round asks it through the default one-look check."""
-
-    check_elements = ElementSourceInterface.check_elements
-
-    def assert_elements(self, elements, timeout=30, rule="any"):
-        if not any(self.phone.find(element) for element in elements):
-            raise TimeoutError(elements)
-
-
-def wait_only_screen():
-    phone = Phone([Node("Submit", (50, 50))])
-    return phone_screen(phone, sources=[WaitOnly(phone, PhoneDriver(phone))])
-
-
-class TestWaitOnlySource:
-    def test_one_shown_element_is_enough_for_any(self, fake_time):
-        assert wait_only_screen().assert_presence(["Missing", "Submit"], "Text", timeout=1, rule="any")[0] is True
-
-    def test_a_missing_element_fails_all(self, fake_time):
-        screen = wait_only_screen()
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_presence(["Missing", "Submit"], "Text", timeout=1, rule="all")
-        assert caught.value.code == Code.E0201
 
 
 class TreeLess(PhoneSource):

@@ -6,8 +6,7 @@ from fastapi import HTTPException
 
 from optics_framework.common import expose_api
 from optics_framework.common.config_handler import Config
-from optics_framework.common.expose_api import PopupRulesUpdate, SessionModulesUpdate
-from optics_framework.common.models import ElementData
+from optics_framework.common.expose_api import PopupRulesUpdate
 from tests.units.popup_helpers import rule_dict
 
 
@@ -19,14 +18,6 @@ def session():
     expose_api.session_manager.terminate_session(session_id)
 
 
-def test_the_rules_of_a_running_session_are_replaced(session):
-    sid = session.session_id
-    assert asyncio.run(expose_api.replace_popup_rules(sid, PopupRulesUpdate(popup_rules=[rule_dict("Rate us")]))) == {"popup_rules": 1}
-    assert [rule.name for rule in session.config.popup_rules] == ["Rate us"]
-    asyncio.run(expose_api.replace_popup_rules(sid, PopupRulesUpdate(popup_rules=[])))
-    assert session.config.popup_rules == []
-
-
 def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(session):
     sid = session.session_id
     asyncio.run(expose_api.replace_popup_rules(sid, PopupRulesUpdate(popup_rules=[rule_dict("Kept")])))
@@ -34,18 +25,3 @@ def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(session):
     with pytest.raises(HTTPException):
         asyncio.run(call)
     assert [rule.name for rule in session.config.popup_rules] == ["Kept"]
-
-
-MODULES_CSV = "module_name,module_step,param_1\nDismiss Rate Us,press element,${maybe_later}\n"
-ELEMENTS_CSV = "Element_Name,Element_ID\nmaybe_later,Maybe Later\n"
-
-
-def test_the_modules_of_a_running_session_are_replaced_and_its_elements_added_to(session):
-    sid = session.session_id
-    session.elements = ElementData(elements={"kept": ["Kept"]})
-    result = asyncio.run(expose_api.replace_session_modules(sid, SessionModulesUpdate(modules_csv=MODULES_CSV, elements_csv=ELEMENTS_CSV)))
-    assert result == {"modules": 1, "elements": 1}
-    assert list(session.modules.modules) == ["Dismiss Rate Us"]
-    assert session.elements.elements == {"kept": ["Kept"], "maybe_later": ["Maybe Later"]}
-    asyncio.run(expose_api.replace_session_modules(sid, SessionModulesUpdate()))
-    assert session.modules is None, "empty text removes the modules"

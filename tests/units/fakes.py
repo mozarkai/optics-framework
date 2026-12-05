@@ -71,9 +71,9 @@ def elements(**values):
 
 @dataclass(eq=False)
 class Node:
-    """One element on the phone. A tap on it ``closes`` its layer or ``opens`` another. Only OCR reads an ``ocr`` node,
-    template matching finds an ``image`` node by that template's name, and a ``web`` node is found as a web page's
-    point, which carries its text and state, not as an element handle."""
+    """One element on the phone. A tap on it ``closes`` its layer or ``opens`` another. Template matching finds an
+    ``image`` node by that template's name, and a ``web`` node is found as a web page's point, which carries its text
+    and state, not as an element handle."""
 
     text: str
     at: tuple[int, int]
@@ -81,7 +81,6 @@ class Node:
     kind: str = "android.widget.TextView"
     closes: bool = False
     opens: "Layer | None" = None
-    ocr: bool = False
     image: str = ""
     web: bool = False
     value: str = ""
@@ -91,11 +90,10 @@ class Node:
 
 @dataclass
 class Layer:
-    """A popup over the app. A tap on one of its closing nodes removes it and brings up ``then``."""
+    """A popup over the app. A tap on one of its closing nodes removes it."""
 
     nodes: list[Node]
     hides: bool = True
-    then: "Layer | None" = None
 
 
 class SessionGone(Exception):
@@ -130,7 +128,7 @@ class Phone:
         self.lookups.append(text)
         if self.gone:
             raise SessionGone("the session was ended by the server")
-        matches = [node for node in self.shown() if node.text == text and not node.ocr]
+        matches = [node for node in self.shown() if node.text == text]
         return matches[index] if index < len(matches) else None
 
     def tap(self, x, y):
@@ -138,7 +136,6 @@ class Phone:
         for layer in self.layers:
             if any(node.at == (x, y) and node.closes for node in layer.nodes):
                 self.layers.remove(layer)
-                self.layers.extend([layer.then] if layer.then else [])
                 return
         if self.layers:
             raise RuntimeError("the popup took the tap")
@@ -147,7 +144,7 @@ class Phone:
 
     def page_source(self):
         self.source_reads += 1
-        nodes = [node for node in [*self.app, *(n for layer in self.layers for n in layer.nodes)] if not node.ocr]
+        nodes = [node for node in [*self.app, *(n for layer in self.layers for n in layer.nodes)]]
         return "<hierarchy>" + "".join(
             f'<n text={_attr(n.text)} resource-id={_attr(n.resource_id)} package="in.app" '
             f'bounds="[{n.at[0] - 5},{n.at[1] - 5}][{n.at[0] + 5},{n.at[1] + 5}]"/>' for n in nodes
@@ -254,7 +251,7 @@ class PhoneSource(ElementSourceInterface):
     def get_interactive_elements(self, filter_config=None, compact=False):
         return [{"text": node.text, "xpath": f"//*[@text='{node.text}']", "extra": {"class": node.kind},
                  "bounds": dict(zip(("x1", "y1", "x2", "y2"), (*_box(node)[0], *_box(node)[1])))}
-                for node in self.phone.shown() if not node.ocr]
+                for node in self.phone.shown()]
 
 
 class PhoneCamera(PhoneSource):

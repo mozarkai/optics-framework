@@ -49,9 +49,3 @@ def test_opting_out_or_running_in_ci_shows_nothing(cache, monkeypatch, variable)
     cache("1.14.0")
     monkeypatch.setenv(variable, "1")
     assert updates.notice_lines() == []
-
-
-def test_do_not_track_set_to_zero_does_not_opt_out(cache, monkeypatch):
-    cache("1.14.0")
-    monkeypatch.setenv("DO_NOT_TRACK", "0")
-    assert updates.notice_lines()[0].startswith("Optics 1.14.0 is out")

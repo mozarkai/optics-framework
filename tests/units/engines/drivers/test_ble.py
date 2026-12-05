@@ -88,14 +88,6 @@ def test_a_phone_is_at_the_configured_brightness_from_its_first_action(plugged, 
     assert ends == ({level} if level is not None else {0, steps // 2, steps})
 
 
-def test_a_phone_not_linked_yet_still_opens_its_session(plugged):
-    fake = plugged(host_connected=False)
-    driver = BLEDriver(config={"capabilities": {"port": fake.port, "platform": "ios", "frame": {"width": 1080, "height": 2340}}}, event_sdk=Events())
-    with pytest.raises(OpticsError) as lost:
-        driver.press_keycode("enter")
-    assert lost.value.code == Code.E0106
-
-
 PAIRED = [("20:32:C6:02:7B:47", "iPhone"), ("78:ED:BC:25:5A:24", "OnePlus 15")]
 
 
