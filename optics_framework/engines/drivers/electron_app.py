@@ -12,19 +12,30 @@ import subprocess  # nosec
 import sys
 import tempfile
 import time
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, BinaryIO
 from xml.parsers.expat import ExpatError
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_logs import LogRecord, log_record
 
 _SCRIPTS = (".js", ".cjs", ".mjs")
 _INSPECTOR_RE = re.compile(r"Debugger listening on (ws://\S+)")
 _DEVTOOLS_RE = re.compile(r"DevTools listening on ws://([^/\s]+)/")
+_INTERNAL_ENDPOINT_RE = re.compile(r"(?:Debugger (?:listening|ending)|DevTools listening) on ws://")
+_INTERNAL_LOG_LINES = frozenset({
+    "For help, see: https://nodejs.org/learn/getting-started/debugging",
+    "For help, see: https://nodejs.org/en/docs/inspector",
+    "Debugger attached.",
+    "Waiting for the debugger to disconnect...",
+})
 _POLL_S = 0.1
 _STOP_S = 5
 _INSPECTOR_WAIT_S = 2
 _LOG_TAIL = 2000
+_MAX_LOG_LINE_BYTES = 64 * 1024
+_LOG_READ_BYTES = 1024 * 1024
 # An async function with electron in scope; the first form takes an expression, the second a body that uses return.
 _EXPRESSION_JS = "(async () => {{ const electron = require('electron'); return (\n{}\n); }})()"
 _BODY_JS = "(async () => {{ const electron = require('electron');\n{}\n}})()"
@@ -74,6 +85,8 @@ class ElectronApp:
         self._home = pathlib.Path(tempfile.mkdtemp(prefix="optics-electron-"))
         self.user_data = user_data_dir or self._home / "user-data"
         self._log = self._home / "electron.log"
+        self._log_offset = 0
+        self._discard_log_line = False
         self._process: subprocess.Popen | None = None
         self._inspector: str | None = None
 
@@ -87,6 +100,8 @@ class ElectronApp:
             flags.append("--no-sandbox")
         command = [self._command[0], *flags, *self._command[1:], *self._args]
         internal_logger.info("[Playwright] Starting Electron app %s", self._command[-1])
+        self._log_offset = 0
+        self._discard_log_line = False
         with self._log.open("wb") as log:
             self._process = subprocess.Popen(  # nosec B603: the command is the project's own app
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=self._env, **_own_group(),
@@ -145,7 +160,46 @@ class ElectronApp:
             raise OpticsError(Code.E0401, message=f"The main-process script threw: {thrown.get('description') or details.get('text')}")
         return result["result"].get("value")
 
-    def stop(self) -> None:
+    def read_main_logs(self) -> Iterator[LogRecord]:
+        """Read a bounded batch, keeping an unfinished line until it completes or the app exits."""
+        try:
+            with self._log.open("rb") as log:
+                exited = self._process is not None and self._process.poll() is not None
+                remaining = _LOG_READ_BYTES
+                if exited and (tail := log.seek(0, os.SEEK_END) - remaining) > self._log_offset:
+                    # After exit, retain the newest output if the unread backlog exceeds the limit.
+                    log.seek(tail - 1)
+                    self._discard_log_line = log.read(1) != b"\n"
+                    self._log_offset = tail
+                log.seek(self._log_offset)
+                for line in self._iter_log_lines(log, remaining, exited):
+                    message = line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if endpoint := _INTERNAL_ENDPOINT_RE.search(message):
+                        # An inspector banner can start on the app's unfinished line.
+                        message = message[:endpoint.start()]
+                    if message and message not in _INTERNAL_LOG_LINES:
+                        yield log_record("main", "info", message)
+        except FileNotFoundError:
+            return
+        except OSError:
+            internal_logger.warning("[Playwright] Could not read Electron main-process output")
+
+    def _iter_log_lines(self, log: BinaryIO, remaining: int, exited: bool) -> Iterator[bytes]:
+        while remaining and (exited or remaining > _MAX_LOG_LINE_BYTES):
+            if not (line := log.readline(min(remaining, _MAX_LOG_LINE_BYTES + 1))):
+                return
+            remaining -= len(line)
+            complete = line.endswith(b"\n")
+            oversized = len(line) > _MAX_LOG_LINE_BYTES
+            if not complete and not oversized and not exited and not self._discard_log_line:
+                return
+            self._log_offset = log.tell()
+            if self._discard_log_line or oversized:
+                self._discard_log_line = not complete
+                continue
+            yield line
+
+    def stop(self, collect_logs: Callable[[], None] | None = None) -> None:
         try:
             if self._process is not None:
                 _signal_group(self._process, kill=False)
@@ -155,7 +209,11 @@ class ElectronApp:
                 _signal_group(self._process, kill=True)
                 self._process.wait(_STOP_S)
         finally:
-            shutil.rmtree(self._home, ignore_errors=True)
+            try:
+                if collect_logs is not None:
+                    collect_logs()
+            finally:
+                shutil.rmtree(self._home, ignore_errors=True)
 
     def _log_tail(self) -> str:
         return self._log.read_text(encoding="utf-8", errors="replace")[-_LOG_TAIL:].strip() or "it wrote nothing"

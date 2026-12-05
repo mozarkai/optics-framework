@@ -139,3 +139,54 @@ def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_ser
         assert sdk.wait_for_response("/openapi.json")["url"].endswith("?new")
     finally:
         sdk.quit()
+
+
+def test_get_logs_reads_electron_main_output_alongside_renderer_logs(tmp_path):
+    sdk = Optics()
+    sdk.setup(config=CONFIG.format(app=FIXTURE), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app()
+        sdk.execute_main_script("console.log('main stdout message'); console.error('main stderr message');")
+        sdk.execute_script("console.log('renderer message')")
+        logs = sdk.get_logs(since_last_call=True)
+        observed = {(row["source"], row["message"]) for row in logs}
+        assert {
+            ("main", "main stdout message"),
+            ("main", "main stderr message"),
+            ("console", "renderer message"),
+        } <= observed
+        assert not any("ws://127.0.0.1" in line for _, line in observed)
+        assert not any(
+            line.startswith(("For help, see:", "Debugger attached.", "Waiting for the debugger to disconnect..."))
+            for _, line in observed
+        )
+        assert sdk.get_logs(since_last_call=True, contains="message") == []
+
+        sdk.execute_main_script("console.log('next main message')")
+        new_logs = sdk.get_logs(since_last_call=True, contains="next main")
+        assert [(row["source"], row["message"]) for row in new_logs] == [("main", "next main message")]
+
+        sdk.execute_main_script("process.stdout.write('final main message')")
+        sdk.close_and_terminate_app()
+        final_logs = sdk.get_logs(since_last_call=True, contains="final main")
+        assert [(row["source"], row["message"]) for row in final_logs] == [("main", "final main message")]
+    finally:
+        sdk.quit()
+
+
+def test_electron_main_log_reads_resume_after_budget_and_oversized_line(tmp_path, monkeypatch):
+    from optics_framework.engines.drivers import electron_app
+
+    monkeypatch.setattr(electron_app, "_MAX_LOG_LINE_BYTES", 16)
+    monkeypatch.setattr(electron_app, "_LOG_READ_BYTES", 64)
+    app = electron_app.ElectronApp(FIXTURE, [], {}, tmp_path / "user-data")
+    try:
+        app._log.write_bytes(b"first\n" + b"x" * 100 + b"\nlast")
+        assert [row["message"] for row in app.read_main_logs()] == ["first"]
+        assert list(app.read_main_logs()) == []
+        with app._log.open("ab") as log:
+            log.write(b" line\n")
+        assert [row["message"] for row in app.read_main_logs()] == ["last line"]
+        assert list(app.read_main_logs()) == []
+    finally:
+        app.stop()

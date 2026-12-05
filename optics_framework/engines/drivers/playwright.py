@@ -731,6 +731,8 @@ class Playwright(DriverInterface):
         return self._dialog_message
 
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        if electron := self._electron:
+            self._logs.drain(electron.read_main_logs)
         return self._logs.read(since_last_call)
 
     @network_action
@@ -1548,7 +1550,7 @@ class Playwright(DriverInterface):
             if electron is not None:
                 # Closing the CDP connection leaves the app running.
                 try:
-                    await asyncio.to_thread(electron.stop)
+                    await asyncio.to_thread(electron.stop, lambda: self._logs.drain(electron.read_main_logs))
                 except Exception as e:
                     internal_logger.warning("[Playwright] Error stopping the Electron app: %s", e)
             # Also on cancellation: stopping Playwright ends its driver and any connection a stuck close left open.
