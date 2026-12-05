@@ -1873,6 +1873,20 @@ class Appium(DriverInterface):
             self.event_sdk.capture_event(event_name)
         driver.back()
 
+    @supported_on(*MOBILE)
+    def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        driver.orientation = orientation
+
+    @supported_on(*MOBILE)
+    def background_app(self, seconds: float, event_name: Optional[str] = None) -> None:
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        driver.background_app(seconds)
+
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:

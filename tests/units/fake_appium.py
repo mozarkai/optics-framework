@@ -164,6 +164,12 @@ class AppiumServer:
             def terminate_app(self, app_id):
                 server.received("terminate_app", app_id)
 
+            def background_app(self, seconds):
+                server.received("background_app", seconds)
+
+            orientation = property(lambda self: server.received("orientation"),
+                                   lambda self, value: server.received("set_orientation", value))
+
             def quit(self):
                 server.received("quit")
 
