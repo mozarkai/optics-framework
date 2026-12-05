@@ -2513,3 +2513,22 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_multi_file_upload_reports_the_missing_file(tmp_path, engine):
+    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+    project = _project(tmp_path, [
+        "Assert Presence,css=#attachment,2",
+        "Upload File,Attachment,notes.txt|missing.txt",
+    ], config=_browser_config(engine), launch_url=(FIXTURE / "tools.html").as_uri())
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    failure = report.find(".//kw[@name='Upload File'][@status='FAIL']")
+    assert failure is not None
+    assert failure.get("code") == "E0501"
+    message = failure.get("message", "")
+    assert "No file at" in message
+    assert "missing.txt" in message
+    assert "notes.txt" not in message
