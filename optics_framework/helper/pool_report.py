@@ -110,14 +110,15 @@ _STAMP = len("2000-01-01T00-00-00-000000")
 
 
 def _owner(path: Path, failed: list[Outcome], rivals: dict[str, list[str]]) -> Optional[Outcome]:
-    """The failed case a capture file belongs to; None when its name fits several and its time cannot tell them apart."""
+    """The failed case a capture file belongs to; None when its name fits several and its time cannot tell them apart,
+    or when it was taken before the case started: an earlier run's, left in the same output folder."""
     named = [other for other in failed if any(fnmatchcase(path.name, pattern) for pattern in rivals[other.name])]
-    if len(named) == 1:
-        return named[0]
     try:
         taken = datetime.strptime(path.name[:_STAMP], "%Y-%m-%dT%H-%M-%S-%f").timestamp()
     except ValueError:
-        return None
+        return named[0] if len(named) == 1 else None
+    if len(named) == 1 and named[0].start is None:
+        return named[0]
     started = [other for other in named if other.start is not None and other.start <= taken]
     return max(started, key=lambda other: other.start) if started else None
 
