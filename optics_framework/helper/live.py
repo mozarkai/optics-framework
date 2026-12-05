@@ -760,7 +760,8 @@ class LiveController:
         """Run one agent call as ``name=value`` params, each list a fallback; returns its value and strategy."""
         method = self.keyword_map[keyword]
         store_raw = params.get(utils.STORE_AS)
-        store_as = utils.store_name(store_raw if isinstance(store_raw, str) else "") if utils.STORE_AS in params else None
+        store_text = store_raw if isinstance(store_raw, str) else ""
+        store_as = utils.store_name(store_text) if utils.STORE_AS in params else None
         call_params = {name: value for name, value in params.items() if name != utils.STORE_AS}
         values = [v for v in call_params.values() if not isinstance(v, list)]
         expanded = iter(step_candidates(method, values, self._session_elements(), _undefined_element))
