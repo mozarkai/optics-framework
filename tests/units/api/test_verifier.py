@@ -74,6 +74,11 @@ class TestAssertPresence:
     def test_a_pipe_inside_a_locator_stays_in_it(self, verifier, locator):
         assert verifier(Node(locator, SUBMIT)).assert_presence(locator, "0") is True
 
+    def test_a_space_a_backslash_escapes_is_not_padding(self, verifier):
+        """css=#foo\\  names the id "foo "; trimming that space would leave a dangling escape."""
+        escaped = "css=#foo\\ "
+        assert verifier(Node(escaped, SUBMIT)).assert_presence(f"{escaped}|Missing", "0") is True
+
     @pytest.mark.parametrize("first", [
         pytest.param("Missing", id="after text"),
         pytest.param("Don't stop", id="after text with an apostrophe"),
