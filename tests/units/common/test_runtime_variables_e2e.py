@@ -190,3 +190,11 @@ def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, de
     assert healed.find("heal").get("summary") == "AI self-heal recovered 'press_element' after 2 steps"
     assert [(s.get("keyword"), [a.text for a in s.iter("arg")]) for s in healed.iter("step")] == [
         ("scroll", ["down"]), ("press_element", ["${title_label}"])]
+
+
+def test_with_known_values_unescapes_even_when_variable_is_not_stored():
+    from optics_framework.common import utils
+    from optics_framework.common.models import ElementData
+
+    store = ElementData(elements={"pw": ["secret"]})
+    assert utils.with_known_values(store, ["$${pw}", "$${unknown}"]) == ["${pw}", "${unknown}"]

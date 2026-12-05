@@ -1237,7 +1237,7 @@ class PytestRunner(Runner):
         func_name = "_".join(keyword.split()).lower()
 
         if dry_run:
-            return self._execute_keyword_dry_run(keyword, func_name, keyword_id, module_id)
+            return self._execute_keyword_dry_run(keyword, func_name, params, keyword_id, module_id)
 
         self._queue_event_running(keyword, keyword_id, module_id)
         method = self.keyword_map.get(func_name)
@@ -1258,9 +1258,16 @@ class PytestRunner(Runner):
                     self.event_manager,
                 )
 
-    def _execute_keyword_dry_run(self, keyword, func_name, keyword_id, module_id):
+    def _execute_keyword_dry_run(self, keyword, func_name, params, keyword_id, module_id):
         if not self.keyword_map.get(func_name):
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
+        _, store_as = utils.split_store_as(params)
+        if store_as is not None:
+            try:
+                utils.require_store_name(store_as)
+                self.elements.store(store_as, f"<{store_as}>")
+            except OpticsError as e:
+                self._handle_keyword_fail(keyword, keyword_id, module_id, e)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,

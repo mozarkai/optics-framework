@@ -139,40 +139,6 @@ class TestCaseNode(Node):
         return None
 
 
-class TestSuite(BaseModel):
-    test_cases_head: Optional[TestCaseNode] = None
-
-    def add_test_case(self, test_case: TestCaseNode):
-        if not self.test_cases_head:
-            self.test_cases_head = test_case
-        else:
-            current = self.test_cases_head
-            while current.next:
-                current = current.next
-            current.next = test_case
-
-    def remove_test_case(self, test_case_name: str):
-        current = self.test_cases_head
-        previous = None
-        while current:
-            if current.name == test_case_name:
-                if previous:
-                    previous.next = current.next
-                else:
-                    self.test_cases_head = current.next
-                return
-            previous = current
-            current = current.next
-
-    def get_test_case(self, test_case_name: str) -> Optional[TestCaseNode]:
-        current = self.test_cases_head
-        while current:
-            if current.name == test_case_name:
-                return current
-            current = current.next
-        return None
-
-
 # Data Models
 class ModuleData(BaseModel):
     """Structure for module definitions."""
@@ -225,7 +191,7 @@ class DeviceValues(MutableMapping[str, List[str]]):
         if name in self.held:
             raise OpticsError(
                 Code.E0403,
-                message=f"'{name}' is a value of device {self.held[name]} in config.yaml, so a step cannot store it.")
+                message=f"'{name}' is a value of device {self.held[name]}, so a step cannot store it.")
 
 
 class ElementData(BaseModel):

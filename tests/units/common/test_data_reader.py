@@ -111,3 +111,12 @@ class TestReadPopupRules:
     ])
     def test_read_popup_rules(self, tmp_path, content, rules):
         assert read_popup_rules(_write(tmp_path, "popup_rules.json", content)) == rules
+
+
+def test_yaml_numeric_device_step_asks_for_quotes(tmp_path):
+    from optics_framework.common.error import OpticsError
+
+    path = _write(tmp_path, "cases.yaml", "Test Cases:\n  Case:\n    - Greet: 1\n")
+    reader = YAMLDataReader()
+    with pytest.raises(OpticsError, match="put the device in quotes"):
+        reader.read_test_cases(path)

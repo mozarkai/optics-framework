@@ -115,3 +115,38 @@ def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
         for each, earlier in before.items():
             signal.signal(each, earlier)
     assert after == [caller] * len(stops)
+
+
+def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "config.yaml").write_text(
+        "driver_sources:\n  - playwright: {enabled: true}\n"
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+        "devices:\n"
+        "  PH1:\n    driver_source:\n      - playwright: {enabled: true}\n"
+    )
+    (bad / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
+    (bad / "modules.csv").write_text("module_name,module_step\nM,Close And Terminate App\n")
+    bad_dir = str(bad)
+    with pytest.raises(SystemExit) as exited:
+        execute_module.run_project(bad_dir, use_printer=False)
+    assert exited.value.code != 0
+
+    # A valid single-device project with a backup config or unrelated YAML file holding a devices map still runs.
+    good = tmp_path / "good"
+    (good / "execution_output").mkdir(parents=True)
+    (good / "data").mkdir(parents=True)
+    (good / "config.yaml").write_text(
+        "save_captures: false\n"
+        "driver_sources:\n  - playwright: {enabled: true}\n"
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+    )
+    (good / "execution_output" / "backup.yaml").write_text(
+        "devices:\n  PH1:\n    driver_sources:\n      - playwright: {enabled: true}\n"
+    )
+    (good / "data" / "inventory.yaml").write_text("devices:\n  PH1:\n    owner: qa\n")
+    (good / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
+    (good / "modules.csv").write_text("module_name,module_step,param_1\nM,Sleep,0\n")
+    assert execute_module.run_project(str(good), use_printer=False) is True

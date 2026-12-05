@@ -14,7 +14,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
-from optics_framework.common.utils import promote_appium_options, server_address
+from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
@@ -159,7 +159,9 @@ def _resolve_devices(resolver: "_Resolver", block: dict) -> dict:
     written = {identifier: _resolve_device(resolver, entry) for identifier, entry in block.items() if identifier != BASE_KEY}
     if BASE_KEY not in block:
         return written
-    devices = {**_base_map(block[BASE_KEY]), **written}
+    overridden = {_comparable(identifier) for identifier in written}
+    base = {key: value for key, value in _base_map(block[BASE_KEY]).items() if _comparable(str(key)) not in overridden}
+    devices = {**base, **written}
     if not is_devices_block(devices):
         raise OpticsError(
             Code.E0501,
@@ -388,7 +390,7 @@ def _phone_platform(caps: Dict[str, Any]) -> bool:
 
 def _server_of(kind: str, details: DependencyConfig) -> Optional[str]:
     """Only a phone is at its server's url; a camera or a dongle is on this machine."""
-    return server_address(details.url) if kind == "appium" and details.url else None
+    return server_address(details.url or DEFAULT_APPIUM_URL) if kind == "appium" else None
 
 
 def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, List[DependencyConfig]]) -> None:

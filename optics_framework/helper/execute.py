@@ -69,17 +69,20 @@ def _read_module_names(reader, file_path) -> Set[str]:
     return set(reader.read_modules(file_path))
 
 
+def _reader_for(file_path: str) -> CSVDataReader | YAMLDataReader:
+    return CSVDataReader() if file_path.lower().endswith(".csv") else YAMLDataReader()
+
+
 def load_modules(module_files: List[str]) -> ModuleData:
     """Every module the files define; a later file's module of the same name wins."""
-    readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
     modules_data = ModuleData()
     # Every module name first, across every file: a YAML step referencing a module is told
     # from a keyword call by name, and the module it names may be defined in another file.
     module_names: Set[str] = set()
     for file_path in module_files:
-        module_names |= _read_module_names(readers[file_path.lower().endswith(".csv")], file_path)
+        module_names |= _read_module_names(_reader_for(file_path), file_path)
     for file_path in module_files:
-        reader = readers[file_path.lower().endswith(".csv")]
+        reader = _reader_for(file_path)
         modules = (
             reader.read_modules(file_path, module_names)
             if _reader_accepts_module_names(reader)
@@ -94,19 +97,17 @@ def load_modules(module_files: List[str]) -> ModuleData:
 
 def load_test_cases(test_case_files: List[str]) -> Dict[str, Any]:
     """Every test case the files define; a later file's test case of the same name wins."""
-    readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
     test_cases: Dict[str, Any] = {}
     for file_path in test_case_files:
-        test_cases = merge_dicts(test_cases, readers[file_path.lower().endswith(".csv")].read_test_cases(file_path), "test_cases")
+        test_cases = merge_dicts(test_cases, _reader_for(file_path).read_test_cases(file_path), "test_cases")
     return test_cases
 
 
 def load_elements(element_files: List[str]) -> ElementData:
     """Every element the files define, the locators of one name in several files merged in file order without repeats."""
-    readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
     elements_data = ElementData()
     for file_path in element_files:
-        for name, values in readers[file_path.lower().endswith(".csv")].read_elements(file_path).items():
+        for name, values in _reader_for(file_path).read_elements(file_path).items():
             merged = elements_data.get_element(name)
             if merged:
                 merged.extend(value for value in values if value not in merged)
@@ -145,8 +146,16 @@ def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[
     Returns lists of discovered test case, module, element, api and error_definitions files
     and an optional Config object (if a suitable YAML config is found).
     """
+    *collections, config_obj, _config_path = _find_files_with_config_path(folder_path)
+    return (*collections, config_obj)
+
+
+def _find_files_with_config_path(
+    folder_path: str,
+) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None, str | None]:
     file_collections = _initialize_file_collections()
     config_obj: Config | None = None
+    config_path: str | None = None
 
     # Walk the directory tree so files in subfolders are discovered
     for root, _dirs, files in os.walk(folder_path):
@@ -156,7 +165,9 @@ def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[
 
             # Only consider common file extensions
             if lname.endswith((".yml", ".yaml")):
-                config_obj = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
+                loaded = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
+                if loaded is not config_obj:
+                    config_obj, config_path = loaded, file_path
             elif lname.endswith(".csv"):
                 _process_csv_file(file_path, file_collections)
 
@@ -167,6 +178,7 @@ def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[
         file_collections["api"],
         file_collections["error_definitions"],
         config_obj,
+        config_path,
     )
 
 
@@ -233,6 +245,34 @@ def _is_config_file(yaml_data: dict) -> bool:
     if is_devices_block(yaml_data.get("devices")):
         return True
     return "driver_sources" in yaml_data and ("element_sources" in yaml_data or "elements_sources" in yaml_data)
+
+
+def _malformed_devices_in(path: str) -> str | None:
+    try:
+        data = load_project_yaml(path) or {}
+    except (OSError, OpticsError, yaml.YAMLError):
+        return None
+    devices = data.get("devices") if isinstance(data, dict) else None
+    if (
+        isinstance(devices, dict)
+        and devices
+        and not is_devices_block(devices)
+        and all(isinstance(entry, dict) for entry in devices.values())
+    ):
+        missing = ", ".join(str(name) for name in devices)
+        return f"devices in {path} ({missing}) has no driver_sources; fix the entry key, then re-run."
+    return None
+
+
+def _malformed_devices_block(folder_path: str, config_path: str | None = None) -> str | None:
+    """When steps name devices but no devices block loaded, check only the project config for a malformed ``devices`` map."""
+    if config_path:
+        return _malformed_devices_in(config_path)
+    candidates = [
+        path for name in ("config.yaml", "config.yml")
+        if os.path.isfile(path := os.path.join(folder_path, name))
+    ]
+    return next((problem for path in candidates if (problem := _malformed_devices_in(path))), None)
 
 
 def _process_csv_file(file_path: str, file_collections: dict):
@@ -892,7 +932,8 @@ class BaseRunner:
             api_files,
             error_definition_files,
             config_obj,
-        ) = find_files(self.folder_path)
+            self._config_path,
+        ) = _find_files_with_config_path(self.folder_path)
         validate_required_files(test_case_files, module_files, self.folder_path)
 
         self._init_data_readers()
@@ -998,6 +1039,8 @@ class BaseRunner:
         named = {step.device for steps in self.test_cases_data.values() for step in steps if isinstance(step, DeviceStep)}
         if self.config.devices or not named:
             return
+        if problem := _malformed_devices_block(self.folder_path, self._config_path):
+            abort_with_panel([problem], Code.E0501.value)
         internal_logger.warning(
             "config.yaml has no devices block, so the device of a step (%s) is ignored and every step runs on the one device.",
             ", ".join(sorted(named)))
@@ -1012,6 +1055,12 @@ class BaseRunner:
         self.config.execution_output_path = os.path.join(output, device)
         # A failure's screenshot is saved into it before any report creates it.
         os.makedirs(self.config.execution_output_path, exist_ok=True)
+        for field in ("json_path", "log_path"):
+            # Each device's process writes this file whole: a path that config.yaml sets would keep only the last device's.
+            if path := getattr(self.config, field):
+                own = Path(path).parent / device / Path(path).name
+                own.parent.mkdir(parents=True, exist_ok=True)
+                setattr(self.config, field, str(own))
         self.test_cases_data = {case: [DeviceStep(step, device) for step in steps] for case, steps in self.test_cases_data.items()}
 
     def _exit_wrong_devices(self) -> None:
