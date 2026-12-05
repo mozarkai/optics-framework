@@ -137,7 +137,7 @@ def test_a_typed_password_is_in_no_reply(client, site):
     # With an image engine set up, a crop of the field would be offered for any other field.
     sid = _open(client, f"{site}/locator_checks.html", image_detection=["templatematch"])
     try:
-        for field in ("#pw", "#code"):
+        for field in ("#pw", "#code", "#entry"):
             client.post(f"/v1/sessions/{sid}/action", json={"mode": "keyword", "keyword": "Enter Text", "params": [f"css={field}", typed]})
             reply = client.post(f"/v1/sessions/{sid}/locators", json={"locator": f"css={field}", "looks": ["reread"]})
             assert reply.status_code == 200, reply.text
