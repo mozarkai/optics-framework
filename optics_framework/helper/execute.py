@@ -846,7 +846,7 @@ class BaseRunner:
             self.config.include = args.include
             self.config.exclude = args.exclude
         if args.leased_from is not None and args.device is not None:
-            self.config.lease_device(args.device, args.leased_from, args.leased_capabilities or {})
+            self.config.lease_device(args.device, args.leased_from, args.leased_capabilities)
         if args.device is not None:
             self._run_on(args.device)
         self._load_popup_rules()

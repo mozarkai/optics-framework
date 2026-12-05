@@ -9,11 +9,11 @@ matches nothing, or credentials the provider turned down.
 """
 import base64
 import importlib
-import json
 import math
-import urllib.error
-import urllib.request
 from typing import Any, Optional
+from urllib.parse import urlsplit
+
+import requests
 
 from optics_framework.common.config_handler import DependencyConfig, DeviceEntry, LeaseConfig
 from optics_framework.common.error import Code, OpticsError
@@ -108,23 +108,21 @@ class WebDriverProvider(Provider):
     def http(self, method: str, url: str, body: Optional[dict] = None) -> tuple[int, Any]:
         """``method`` on ``url``: the status and the parsed JSON body, or the text when it is not JSON. A provider
         that cannot be reached is status 0."""
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise OpticsError(Code.E0501, message=f"Provider URL must be http:// or https://, got '{url}'.")
         headers = {"Content-Type": "application/json; charset=utf-8"}
         if (auth := self.auth()) is not None:
             headers["Authorization"] = auth
-        data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_S) as reply:  # nosec B310 - the configured provider
-                status, text = reply.status, reply.read().decode(errors="replace")
-        except urllib.error.HTTPError as error:
-            status, text = error.code, error.read().decode(errors="replace")
-        except OSError as error:
+            reply = requests.request(method, url, json=body, headers=headers, timeout=_HTTP_TIMEOUT_S)
+        except requests.RequestException as error:
             internal_logger.warning("%s %s did not answer: %s", method, url, error)
             return 0, None
         try:
-            return status, json.loads(text)
-        except json.JSONDecodeError:
-            return status, text
+            return reply.status_code, reply.json()
+        except ValueError:
+            return reply.status_code, reply.text
 
 
 def basic_auth(user: str, key: str) -> str:

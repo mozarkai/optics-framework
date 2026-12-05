@@ -12,9 +12,9 @@ import re
 from typing import Any, Optional
 
 from optics_framework.common.config_handler import DeviceEntry, LeaseConfig
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.utils import promote_appium_options
-from optics_framework.engines.drivers.appium_platforms import session_to_attach
+from optics_framework.common.utils import promote_appium_options, session_to_attach
 from optics_framework.helper.leases import Denied, NoMatch, WebDriverProvider, basic_auth
 
 API = "https://api-cloud.browserstack.com/app-automate"
@@ -29,7 +29,10 @@ class BrowserStack(WebDriverProvider):
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         super().__init__(entry, lease)
         self.caps = promote_appium_options(self.driver.capabilities)
-        self.options: dict[str, Any] = dict(self.caps.get(_OPTIONS) or {})
+        raw_options = self.caps.get(_OPTIONS)
+        if raw_options is not None and not isinstance(raw_options, dict):
+            raise OpticsError(Code.E0501, message=f"{_OPTIONS} must be a mapping, not {type(raw_options).__name__}.")
+        self.options: dict[str, Any] = dict(raw_options or {})
         self.api = ((lease.api if lease else None) or API).rstrip("/")
 
     def auth(self) -> Optional[str]:
@@ -38,6 +41,12 @@ class BrowserStack(WebDriverProvider):
 
     def account(self) -> object:
         return (self.name, self.api, self.options.get("userName"))
+
+    def _selector(self) -> tuple[str, Any, Any]:
+        platform = str(self.caps.get("platformName") or self.caps.get("appium:platformName") or "").lower()
+        name = self.options.get("deviceName") or self.caps.get("appium:deviceName") or self.caps.get("deviceName")
+        version = self.options.get("osVersion") or self.caps.get("appium:platformVersion") or self.caps.get("platformVersion")
+        return platform, name, version
 
     def check(self) -> None:
         if session_to_attach(self.caps):
@@ -51,8 +60,7 @@ class BrowserStack(WebDriverProvider):
             # The list is only a check: without it, the hub says whether the selector matches when a device starts.
             internal_logger.warning("BrowserStack's device list did not come (HTTP %s); the selector is not checked.", status)
             return
-        platform = str(self.caps.get("platformName", "")).lower()
-        name, version = (self.options.get(key) or self.caps.get(f"appium:{key}") for key in ("deviceName", "osVersion"))
+        platform, name, version = self._selector()
         try:
             matches = any(_matches(device, platform, name, version) for device in devices)
         except re.error:
@@ -102,7 +110,7 @@ class BrowserStack(WebDriverProvider):
 def _matches(device: Any, platform: str, name: Any, version: Any) -> bool:
     return (isinstance(device, dict)
             and (not platform or str(device.get("os", "")).lower() == platform)
-            and (not name or re.search(str(name), str(device.get("device", ""))) is not None)
+            and (not name or re.search(str(name), str(device.get("device", "")), re.IGNORECASE) is not None)
             and (not version or re.search(str(version), str(device.get("os_version", ""))) is not None))
 
 

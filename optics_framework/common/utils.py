@@ -1623,6 +1623,14 @@ def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
     return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
 
 
+SESSION_ID_CAPS = ("existingSessionId", "sessionId", "appium:existingSessionId", "appium:sessionId")
+
+
+def session_to_attach(caps: dict[str, Any]) -> str | None:
+    """The session id the capabilities name: the driver attaches to it before it checks for an app."""
+    return next((str(caps[k]) for k in SESSION_ID_CAPS if caps.get(k) and isinstance(caps[k], (str, int, float))), None)
+
+
 def server_address(server_url: str) -> str:
     """The server's address in one form: this machine under one name, the port always given, no credentials."""
     parts = urlsplit(server_url)

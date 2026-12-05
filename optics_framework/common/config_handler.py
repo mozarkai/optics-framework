@@ -3,6 +3,7 @@ import os
 import re
 from collections.abc import Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -298,6 +299,13 @@ LEASE_PROVIDER = re.compile(r"[a-z][a-z0-9_]*")
 LEASED_SEPARATOR = "-"
 
 
+def _validate_http_url(url: str, label: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"{label} must be an http:// or https:// URL, got '{url}'")
+    return url
+
+
 class LeaseConfig(BaseModel):
     """Lease the devices of an entry from a provider, such as a device cloud, instead of naming one device.
 
@@ -317,6 +325,11 @@ class LeaseConfig(BaseModel):
         if not LEASE_PROVIDER.fullmatch(provider):
             raise ValueError(f"'{provider}' is not a provider name; use lower-case letters, digits and '_'")
         return provider
+
+    @field_validator("api")
+    @classmethod
+    def _api_url(cls, api: Optional[str]) -> Optional[str]:
+        return _validate_http_url(api, "lease.api") if api is not None else None
 
 
 class DeviceEntry(BaseModel):
@@ -339,8 +352,10 @@ class DeviceEntry(BaseModel):
             raise ValueError("needs an enabled driver in its driver_sources")
         if self.lease is not None:
             enabled = [name for source in self.driver_sources for name, details in source.items() if details.enabled]
-            if enabled != ["appium"] or self.leased_driver() is None:
+            driver = self.leased_driver()
+            if enabled != ["appium"] or driver is None or driver.url is None:
                 raise ValueError("leases its devices, so it needs one enabled appium driver with the provider's hub URL")
+            _validate_http_url(driver.url, "appium.url")
         return self
 
     def leased_driver(self) -> Optional[DependencyConfig]:
@@ -532,17 +547,25 @@ class Config(BaseModel):
 
     def for_device(self, identifier: str) -> "Config":
         """The config of one device of the ``devices`` block: its entry laid over the top-level settings."""
-        own = {field: value for field, value in self.devices[identifier] if field != "values" and value is not None}
+        own = {field: value for field, value in self.devices[identifier]
+               if field not in ("values", "lease") and value is not None}
         own.setdefault("elements_sources", self._shared_element_sources(identifier))
         # A session changes its config, so the deep copy leaves no list or mapping shared between two devices.
         return self.model_copy(update={**own, "devices": {}}).model_copy(deep=True)
 
-    def lease_device(self, device: str, entry: str, capabilities: Dict[str, Any]) -> None:
+    def lease_device(self, device: str, entry: str, capabilities: Optional[Dict[str, Any]] = None) -> None:
         """Add ``device``, leased from the entry ``entry``: that entry with the capabilities its provider granted."""
         own = self.devices[entry]
         driver = own.leased_driver()
-        sources = [{name: details.model_copy(update={"capabilities": capabilities}) if details is driver else details
-                    for name, details in source.items()} for source in own.driver_sources]
+        sources = [
+            {
+                name: details.model_copy(update={"capabilities": capabilities})
+                if capabilities is not None and details is driver
+                else details
+                for name, details in source.items()
+            }
+            for source in own.driver_sources
+        ]
         self.devices = {**self.devices, device: own.model_copy(update={"driver_sources": sources, "lease": None})}
 
     def _shared_element_sources(self, identifier: str) -> Sources:

@@ -122,6 +122,7 @@ class _Pool:
             abort_with_panel(error.message.splitlines(), error.code.value)
         self._idle = threading.Event()
         self.leased: dict[str, str] = {}
+        self.aborted_meetings: set[tuple[Optional[str], str]] = set()
 
     def run(self) -> bool:
         started = time.monotonic()
@@ -133,11 +134,13 @@ class _Pool:
         with stops(self._stop):
             try:
                 with self.view:
-                    for name, error in self.broker.check().items():
-                        self._problem(name, [error.summary], error.code.value)
-                    self._start_due()
-                    self._serve()
-                    self.leased = self.broker.finish()
+                    try:
+                        for name, error in self.broker.check().items():
+                            self._problem(name, [error.summary], error.code.value)
+                        self._start_due()
+                        self._serve()
+                    finally:
+                        self.leased = self.broker.finish()
                     for name, phone in self.leased.items():
                         self.notes[name].append(phone)
                 self._leftovers()
@@ -178,19 +181,22 @@ class _Pool:
         """Start each device whose provider has a device for it now; start none once the run stops, or, when the
         devices split the suite, once every test case has a device."""
         if self.stopping or (self.split and not self.queue and not self._busy()):
-            for name in self.broker.cancel():
-                if not self.stopping:
-                    self._note(name, "not started: every test case had a device", status=EventStatus.NOT_RUN)
+            self._cancel_waiting()
             return
         if self.split and not self.queue:
+            self.broker.pause()
             return
         starting, refused = self.broker.due()
         for name, error in refused.items():
             self._problem(name, [error.summary], error.code.value)
         for name, capabilities in starting:
-            if self.stopping:
-                break
-            self._start(name, capabilities)
+            if not self.stopping:
+                self._start(name, capabilities)
+
+    def _cancel_waiting(self) -> None:
+        for name in self.broker.cancel():
+            if not self.stopping:
+                self._note(name, "not started: every test case had a device", status=EventStatus.NOT_RUN)
 
     def _busy(self) -> bool:
         return any(device.assigned or device.case for device in self.devices.values())
@@ -202,8 +208,10 @@ class _Pool:
         ours, theirs = context.Pipe()
         meet_ours, meet_theirs = context.Pipe()
         stop_read, stop_write = context.Pipe(duplex=False)
+        entry = project.entries[name]
+        leased = project.config.devices[entry].lease is not None
         assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split,
-                                project.entries[name], capabilities)
+                                entry, capabilities, leased=leased)
         process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
         process.start()
         theirs.close()
@@ -288,6 +296,11 @@ class _Pool:
             return
         self.points.setdefault((case, point), {})[device.name] = (number, value)
 
+    def _coming_for_meeting(self, here: dict[str, _Device], case: Optional[str]) -> set[str]:
+        if self.split:
+            return {name for name, device in here.items() if case is not None and device.assigned == case}
+        return {name for name, device in here.items() if case not in device.finished} | self.broker.waiting_names()
+
     def _release(self) -> None:
         """Let a meeting go once every device that will come is there: all at once, each with every value.
 
@@ -295,20 +308,19 @@ class _Pool:
         holds that test case now; a device that ended the test case without coming is not waited for. With a split
         suite, a meeting in a suite setup or teardown waits for no other device: an idle one runs neither."""
         here = {device.name: device for device in self.devices.values() if not device.lost and device.meeting}
-
-        def coming(case: Optional[str]) -> set[str]:
-            if self.split:
-                return {name for name, device in here.items() if case is not None and device.assigned == case}
-            return {name for name, device in here.items() if case not in device.finished}
-
-        pending = not self.split and self.broker.waiting()
-        ready = [meeting for meeting, arrived in self.points.items()
-                 if pending or coming(meeting[0]) <= arrived.keys()]
+        blocked = not self.split and self.broker.blocked()
+        ready = [
+            meeting for meeting, arrived in self.points.items()
+            if meeting in self.aborted_meetings or blocked or self._coming_for_meeting(here, meeting[0]) <= arrived.keys()
+        ]
         for meeting in ready:
             arrived = self.points.pop(meeting)
+            aborted = blocked or meeting in self.aborted_meetings
+            if aborted:
+                self.aborted_meetings.add(meeting)
             values = {name: arrived[name][1] for name in self.project.devices if name in arrived and name in here}
             for name in values:
-                _tell(here[name].meeting, (arrived[name][0], None if pending else values))
+                _tell(here[name].meeting, (arrived[name][0], None if aborted else values))
 
     def _hand_out(self) -> None:
         """Answer the devices that wait for a test case, in the order they asked.
