@@ -1713,9 +1713,11 @@ async def delete_session(session_id: str):
         await execute_keyword(session_id, kill_request)
     except Exception as e:
         internal_logger.warning(f"Could not close the app of session {session_id}; terminating it anyway: {e}")
-    session_manager.terminate_session(session_id)
-    workspace_hashes.pop(session_id, None)
-    with _owners_lock:
-        _session_owners.pop(session_id, None)
+    try:
+        await asyncio.shield(asyncio.to_thread(session_manager.terminate_session, session_id))
+    finally:
+        workspace_hashes.pop(session_id, None)
+        with _owners_lock:
+            _session_owners.pop(session_id, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
