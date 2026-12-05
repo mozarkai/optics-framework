@@ -919,12 +919,12 @@ class ActionKeyword:
         Answer the alert, confirm and prompt dialogs that come next. Until this keyword runs, dialogs are dismissed.
 
         :param answer: ``accept`` or ``dismiss``.
-        :param text: The text a prompt dialog gets when it is accepted.
+        :param text: Prompt text to send when accepted. Prefix it with ``@:`` to mark it as sensitive.
         """
         choice = answer.strip().lower()
         if choice not in ("accept", "dismiss"):
             raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
-        self.driver.handle_dialogs(choice == "accept", text)
+        self.driver.handle_dialogs(choice == "accept", utils.strip_sensitive_prefix(text) if text is not None else None)
 
     def get_dialog_message(self) -> Optional[str]:
         """The message of the last dialog that came, or None."""
