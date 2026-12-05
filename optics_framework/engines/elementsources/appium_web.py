@@ -6,6 +6,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.page_reads import page_read
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.strategies import drop_held_frames, view_held
 from optics_framework.common.page_masking import masked_page
@@ -74,7 +75,8 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         if not self._reads_native_screen():
             return []
         with self.driver.web_context() as driver:
-            self.tree, _ = masked_page(driver.page_source)
+            # This source is the reader, so a held native tree (the UIHelper's) never answers for the web page.
+            self.tree = page_read(self, lambda: masked_page(driver.page_source)[0])
             return self._web_interactive_elements(filter_config, compact)
 
     def _inspect_nodes(

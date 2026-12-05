@@ -1645,7 +1645,7 @@ class Appium(DriverInterface):
             if self._takes_text(element):
                 return element
             driver = self._require_driver()
-            root = etree.fromstring(driver.page_source.encode("utf-8"))
+            root = self._screen_root(driver)
             caption = appium_fields.node_at(root, element.rect, element.text or "")
             field = appium_fields.field_for(root, caption) if caption is not None else None
             if field is None:
@@ -1657,6 +1657,12 @@ class Appium(DriverInterface):
                 raise
             internal_logger.debug(f"Looking for the field next to {element} failed: {e}")
             return element
+
+    def _screen_root(self, driver: WebDriver) -> Any:
+        """The native tree's root, read through the UIHelper so that a held page read (``page_reads``) serves it."""
+        if self.ui_helper is not None:
+            return self.ui_helper.read()[2].getroot()
+        return etree.fromstring(driver.page_source.encode("utf-8"))
 
     def _is_ios(self) -> bool:
         return self._active_platform() == self.PLATFORM_IOS

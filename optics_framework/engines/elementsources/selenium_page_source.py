@@ -1,8 +1,9 @@
-from typing import Optional, Any, Tuple, List, Dict
+from typing import Optional, Any, Tuple, List, Dict, NamedTuple
 from lxml import etree  # type: ignore
 from selenium.common.exceptions import WebDriverException
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.page_reads import page_read
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import utils
 from optics_framework.common.page_masking import masked_page
@@ -17,6 +18,27 @@ _INNER_TEXT_JS = (
     "const el = document.evaluate(arguments[0], document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null)"
     ".singleNodeValue; return el ? el.innerText : null;"
 )
+
+
+class PageRead(NamedTuple):
+    """One read of the WebDriver's page: its source, when it was read, and what it was parsed into."""
+    source: str
+    timestamp: str
+    tree: Any
+
+
+def read_page(driver: Any) -> PageRead:
+    """The page of ``driver`` (the ``SeleniumDriver``), read once per screen for both Selenium sources
+    (``page_reads.page_read``). The WebDriver session is the reader, so a session started again is read on its own."""
+    webdriver = driver.require_webdriver()
+
+    def read() -> PageRead:
+        timestamp = utils.get_timestamp()
+        tree, source = masked_page(webdriver.page_source)
+        internal_logger.debug('Page source fetched at: %s', timestamp)
+        return PageRead(str(source), str(timestamp), tree)
+
+    return page_read(webdriver, read)
 
 
 class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
@@ -63,13 +85,10 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         Returns:
             Tuple[str, str]: The raw page source and timestamp.
         """
-        time_stamp = utils.get_timestamp()
-        driver = self._require_webdriver()
-        page_source = driver.page_source
-        self.tree, page_source = masked_page(page_source)
-        self.root = self.tree
-        internal_logger.debug('Page source fetched at: %s', time_stamp)
-        return str(page_source), str(time_stamp)
+        self._require_webdriver()
+        read = read_page(self.driver)
+        self.tree = self.root = read.tree
+        return read.source, read.timestamp
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """The page's elements as Optics screen elements; see ``PlaywrightPageSource.get_interactive_elements``."""

@@ -3,7 +3,7 @@ import re
 import time
 from collections.abc import Callable
 from itertools import combinations
-from typing import Optional, Any, Tuple, List, Dict
+from typing import Optional, Any, Tuple, List, Dict, NamedTuple
 from lxml import etree  # type: ignore
 
 from optics_framework.common.logging_config import internal_logger
@@ -12,6 +12,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
+from optics_framework.common.page_reads import page_read
 
 
 PLAYWRIGHT_NOT_INITIALISED_MSG = (
@@ -417,6 +418,39 @@ def html_with_frames(page: Any, tree: Any, frames: List[Tuple[Any, Any]]) -> str
             holder.tail, node.tail = node.tail, None
             node.addnext(holder)
     return etree.tostring(documents[page.main_frame], method="html", encoding="unicode")
+
+
+class PageRead(NamedTuple):
+    """One read of a tab: its HTML with each shown frame inside, when it was read, and what it was parsed into."""
+    html: str
+    timestamp: str
+    tree: Any
+    frames: List[Tuple[Any, Any]]
+    settled: bool
+
+
+def _read_page(driver: Any, page: Any, settle: bool) -> PageRead:
+    if settle:
+        driver.wait_for_page_settled()
+    timestamp = utils.get_timestamp()
+    raw = str(driver.run(page.evaluate(PAGE_HTML_JS)))
+    internal_logger.debug("[PlaywrightPageSource] Page source fetched, length=%d", len(raw))
+    tree, html = masked_page(raw)
+    frames = read_frames(driver, page) if tree is not None else []
+    for _, document in frames:
+        mask_passwords(document)
+    return PageRead(html_with_frames(page, tree, frames) if frames else html, str(timestamp), tree, frames, settle)
+
+
+def read_page(driver: Any, page: Any, settle: bool) -> PageRead:
+    """``page``'s HTML and frames, read once per screen for both Playwright sources (``page_reads.page_read``).
+
+    The tab is the reader, so a tab that opens while a read is held (``Playwright._follow_pages`` makes it
+    ``driver.page``) is read on its own. ``settle`` first waits for the page to stop changing; a held read that did not
+    wait (the find-element source's) does not serve a caller that asks for it, which reads the settled page itself.
+    """
+    held = page_read(page, lambda: _read_page(driver, page, settle))
+    return _read_page(driver, page, settle) if settle and not held.settled else held
 
 
 _WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "name")
@@ -1263,23 +1297,10 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         Returns:
             Tuple[str, str]: (page_source, timestamp)
         """
-        page = self._require_page()
-        self.driver.wait_for_page_settled()
-        timestamp = utils.get_timestamp()
-
-        html: str = self.driver.run(page.evaluate(PAGE_HTML_JS))
-        internal_logger.debug(
-            "[PlaywrightPageSource] Page source fetched, length=%d",
-            len(html)
-        )
-        self.tree, html = masked_page(html)
-        self.root = self.tree
-        self._frames = read_frames(self.driver, page) if self.tree is not None else []
-        for _, document in self._frames:
-            mask_passwords(document)
-        if self._frames:
-            html = html_with_frames(page, self.tree, self._frames)
-        return html, str(timestamp)
+        read = read_page(self.driver, self._require_page(), settle=True)
+        self.tree = self.root = read.tree
+        self._frames = read.frames
+        return read.html, read.timestamp
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """

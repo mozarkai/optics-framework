@@ -3,7 +3,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common import utils
 from optics_framework.engines.drivers import selenium_locator
-from optics_framework.common.page_masking import masked_page
+from optics_framework.engines.elementsources.selenium_page_source import read_page
 
 NOT_INITIALISED_MSG = "Selenium driver is not initialized for SeleniumFindElement."
 
@@ -43,9 +43,8 @@ class SeleniumFindElement(ElementSourceInterface):
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)
-        _, page_source = masked_page(self.driver.require_webdriver().page_source)
-        timestamp = utils.get_timestamp()
-        return str(page_source), str(timestamp)
+        read = read_page(self.driver)
+        return read.source, read.timestamp
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None):
         msg = "Getting interactive elements is not yet supported using Selenium Find Element."
