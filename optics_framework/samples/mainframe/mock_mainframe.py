@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 IAC = 0xFF
 DONT, DO, WONT, WILL = 0xFE, 0xFD, 0xFC, 0xFB
@@ -366,31 +366,39 @@ class MockTn3270Server:
         port: int = 0,
         tn3270e: bool = True,
         broadcast_on_logon: bool = False,
+        ssl_context: Any = None,
     ) -> None:
         self.tn3270e = tn3270e
         self.broadcast_on_logon = broadcast_on_logon
         self.host = host
         self.port = port
+        self.ssl_context = ssl_context
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._server: Optional[asyncio.AbstractServer] = None
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
+        self._start_error: Optional[BaseException] = None
 
     @property
     def url(self) -> str:
-        return f"tn3270://{self.host}:{self.port}"
+        scheme = "tn3270s" if self.ssl_context is not None else "tn3270"
+        return f"{scheme}://{self.host}:{self.port}"
 
     def __enter__(self) -> "MockTn3270Server":
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
-        self._ready.wait(timeout=5.0)
+        if not self._ready.wait(timeout=5.0):
+            raise TimeoutError(f"MockTn3270Server failed to start on {self.host}:{self.port} within 5s")
+        if self._start_error is not None:
+            raise self._start_error
         return self
 
     def __exit__(self, *_exc: object) -> None:
         loop, server = self._loop, self._server
-        if loop and server:
+        if loop and not loop.is_closed():
             def _shutdown() -> None:
-                server.close()
+                if server:
+                    server.close()
                 for task in asyncio.all_tasks(loop):
                     task.cancel()
                 loop.call_soon(loop.stop)
@@ -410,11 +418,18 @@ class MockTn3270Server:
             ).run()
 
         async def _start() -> None:
-            self._server = await asyncio.start_server(_client, self.host, self.port)
+            self._server = await asyncio.start_server(_client, self.host, self.port, ssl=self.ssl_context)
             self.port = self._server.sockets[0].getsockname()[1]
             self._ready.set()
 
-        loop.run_until_complete(_start())
+        try:
+            loop.run_until_complete(_start())
+        except BaseException as exc:
+            self._start_error = exc
+            self._ready.set()
+            loop.close()
+            self._loop = None
+            return
         try:
             loop.run_forever()
         finally:

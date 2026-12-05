@@ -7,7 +7,8 @@ the explanatory comments of the ``_STARTER_CONFIG`` template in
 serialised from a model with ``yaml.dump``.
 
 Answers schema (normalised):
-  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-selenium"
+  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-selenium" | "bluetooth" | "mainframe"
+  mainframe:      tn3270_url, tn3270_model, tn3270_codepage, tn3270_lu_name
   android:        device_name, platform_name, app_package, app_activity,
                   appium_url
   ios:            device_name, platform_name, bundle_id, appium_url
@@ -144,7 +145,7 @@ def prompt_project_config(domain: str | None = None) -> dict:
     When ``domain`` is given (quickstart already knows whether the user picked
     mobile or web), the platform question only offers that domain's platforms —
     so a mobile user can never pick an engine they didn't install.
-    ``domain=None`` (standalone ``optics configure``) offers all four.
+    ``domain=None`` (standalone ``optics configure``) offers all platforms.
 
     Question order (stable — callers' tests rely on it): platform, then only
     that platform's fields, then the shared OCR / log-level questions."""

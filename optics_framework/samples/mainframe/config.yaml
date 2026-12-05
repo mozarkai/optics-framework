@@ -1,7 +1,7 @@
 driver_sources:
   - tn3270:
       enabled: true
-      url: "tn3270://${MAINFRAME_HOST:-127.0.0.1}:${MAINFRAME_PORT:-3270}"
+      url: "${MAINFRAME_URL:-tn3270://127.0.0.1:3270}"
       capabilities:
         model: IBM-3278-2-E
         codepage: cp037
