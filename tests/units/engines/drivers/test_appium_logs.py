@@ -120,13 +120,23 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
                        "W/GoogleApp: data for in.app: card 4111", "I/appium: page source of in.app"]
     logs.arrive("logcat", *named_by_others, "12-04 10:52:17.100   580   612 I ActivityManager: Displayed in.app/.Main")
     before = optics.get_logs(level="all", since_last_call="true")
-    logs.arrive("logcat", "12-04 10:52:18.082   580   612 I ActivityManager: Start proc 4321:in.app/u0a190 for activity in.app/.Main",
+    logs.arrive("logcat", "12-04 10:52:18.000  4321  4321 W OldApp: written while another app held the id",
+                "12-04 10:52:18.082   580   612 I ActivityManager: Start proc 4321:in.app/u0a190 for activity in.app/.Main",
                 "12-04 10:52:18.300  4321  4321 I Home: home shown", *named_by_others,
                 "12-04 10:52:19.000   580   600 I ActivityManager: Process in.app (pid 4321) has died",
                 "12-04 10:52:20.000  4321  4321 W GoogleApp: another app given the app's old process id")
 
+    after = optics.get_logs(level="all", since_last_call="true")
+    logs.arrive("logcat", "12-04 10:52:23.639  4500  4500 E AndroidRuntime: FATAL EXCEPTION: main",
+                "12-04 10:52:23.639  4500  4500 E AndroidRuntime: Process: in.app, PID: 4500",
+                "12-04 10:52:23.700  1859  1900 W GoogleApp: Process: in.app, PID: 2200",
+                "12-04 10:52:23.800  2200  2200 I Contacts: another app's line")
+
     assert before == []
-    assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all", since_last_call="true")] == ["home shown"]
+    assert [r["message"].split(": ", 1)[1] for r in after] == ["home shown"]
+    assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all", since_last_call="true")] == [
+        "FATAL EXCEPTION: main", "Process: in.app, PID: 4500",
+    ]
 
 
 @pytest.mark.parametrize(("capabilities", "kind", "says"), [

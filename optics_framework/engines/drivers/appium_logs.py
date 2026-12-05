@@ -49,6 +49,12 @@ def device_log_level(kind: str, line: str) -> Optional[str]:
     return levels[found.group(1) or found.group(2)] if found else None
 
 
+def _self_reported(found: re.Match[str], line: str) -> bool:
+    """Whether a "Process: package, PID: N" line was written by process N itself, as a crash report is."""
+    writer = _LOGCAT_PID.search(line)
+    return found.group(2) is not None and writer is not None and (writer.group(1) or writer.group(2)) == found.group(2)
+
+
 class AppLogcat:
     """Keeps the logcat lines of one app: those its processes write, and those another process writes naming it,
     such as ActivityManager's, but not the Appium server's, whose replies name it in every page source.
@@ -76,9 +82,12 @@ class AppLogcat:
     def lines(self, records: list[LogRecord], own_only: bool = False) -> list[LogRecord]:
         """The app's lines of one read, in order; a process id learned anywhere in it counts from the start of the
         read, so the "FATAL EXCEPTION" line of a crash is kept although the line naming its process comes after it,
-        and stops counting after the line that says the process ended."""
-        started = [self._started.search(record["message"]) for record in records]
-        pids = self._pids | {found.group(1) or found.group(2) for found in started if found}
+        and stops counting after the line that says the process ended. For ``own_only``, an id from "Start proc"
+        counts only from that line on."""
+        started = self._ids_named(records, own_only)
+        # A remote read counts a "Start proc" id only from its line: before it, the id may still have been another app's.
+        ahead = {found.group(2) if own_only else found.group(1) or found.group(2) for found in started if found}
+        pids = self._pids | (ahead - {None})
         self._seen = self._seen or bool(pids)
         if not self._seen and not own_only:
             return records
@@ -92,6 +101,15 @@ class AppLogcat:
                 pids.discard(ended.group(1) or ended.group(2))
         self._pids = pids
         return kept
+
+    def _ids_named(self, records: list[LogRecord], own_only: bool) -> list[re.Match[str] | None]:
+        """Each line's "Start proc" or crash report naming the app's process id, but for ``own_only`` not a crash
+        report another process wrote, which may claim any id."""
+        started = [self._started.search(record["message"]) for record in records]
+        if not own_only:
+            return started
+        return [found if found and (found.group(1) or _self_reported(found, record["message"])) else None
+                for found, record in zip(started, records)]
 
     def _is_the_apps(self, line: str, own_only: bool, pids: set[str]) -> bool:
         found = _LOGCAT_PID.search(line)
