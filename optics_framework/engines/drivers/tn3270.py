@@ -10,13 +10,12 @@ from urllib.parse import urlsplit
 import cv2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from optics_framework.common import utils
+from optics_framework.common import caller_policy, utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.models import invalid_fields
-from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, Field3270, PFKey, Screen3270
 from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
 from optics_framework.engines.drivers.tn3270_transport import (
@@ -222,6 +221,9 @@ class Tn3270(DriverInterface):
             rows, cols, _ = resolve_model_geometry(self.capabilities.model)
         return {"width": cols * CELL_W, "height": rows * CELL_H}
 
+    def _is_connected_to(self, label: str) -> bool:
+        return bool(self._transport and self._transport.is_connected() and self._endpoint_key == label)
+
     def launch_app(
         self,
         app_identifier: str | None = None,
@@ -229,9 +231,11 @@ class Tn3270(DriverInterface):
         event_name: str | None = None,
     ) -> Optional[str]:
         target_url = app_identifier if (app_identifier and "://" in app_identifier) else self.url
+        if getattr(self.event_sdk.config_handler.config, "remote_caller", False) is True:
+            caller_policy.refuse_tn3270_remote_target(target_url, self.capabilities.model_dump())
         host, port, use_tls = _parse_endpoint(target_url, self.capabilities)
         label = f"{host}:{port}"
-        if self._transport is not None and self._transport.is_connected() and self._endpoint_key == label:
+        if self._is_connected_to(label):
             return self._endpoint_label
         if self._transport is not None:
             self.terminate()
@@ -401,7 +405,7 @@ class Tn3270(DriverInterface):
             return not element.protected
         return super().is_element_enabled(element)
 
-    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+    def popup_screen(self, source: Optional[str]) -> Tn3270PopupScreen:
         return Tn3270PopupScreen(source)
 
     @staticmethod
