@@ -349,31 +349,42 @@ def named_entries(section: object) -> list[tuple[str, object]]:
     return [entry for item in items if isinstance(item, dict) for entry in item.items()]
 
 
-# The project sections a YAML file can hold, by the key's words in lower case.
-_YAML_SECTIONS = {"test cases": "test_cases", "testcases": "test_cases", "modules": "modules", "elements": "elements"}
+# The keys a project YAML names each section by, as words in lower case. The file classifier and every
+# reader take them from here, so a file is never sorted under a section whose reader skips it.
+SECTION_KEYS: dict[str, frozenset[str]] = {
+    "test_cases": frozenset({"test cases", "testcases"}),
+    "modules": frozenset({"modules"}),
+    "elements": frozenset({"elements"}),
+    "api": frozenset({"api", "apis"}),
+}
 
 
 def yaml_section_name(key: object) -> Optional[str]:
-    """The section a YAML key names (``test_cases``, ``modules`` or ``elements``), or None.
+    """The section a YAML key names (``test_cases``, ``modules``, ``elements`` or ``api``), or None.
 
     Case is ignored and ``_`` or ``-`` reads as a space, so ``Test Cases``, ``test_cases``
     and ``TEST-CASES`` all name the test cases. ``find_files`` sorts files with this and the
     reader reads with it, so a file is never sorted by one key and read by another.
     """
-    words = str(key).replace("_", " ").replace("-", " ").split()
-    return _YAML_SECTIONS.get(" ".join(words).casefold())
+    words = " ".join(str(key).replace("_", " ").replace("-", " ").split()).casefold()
+    return next((section for section, spellings in SECTION_KEYS.items() if words in spellings), None)
+
+
+def yaml_sections(data: object) -> set[str]:
+    """The sections a project YAML holds, by ``SECTION_KEYS``."""
+    return {section for key in data if (section := yaml_section_name(key))} if isinstance(data, dict) else set()
+
+
+def yaml_section_values(data: object, section: str) -> list[object]:
+    """What a YAML file holds under every key that names ``section``, in file order."""
+    if not isinstance(data, dict):
+        return []
+    return [value for key, value in data.items() if yaml_section_name(key) == section]
 
 
 def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
     """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
-    if not isinstance(data, dict):
-        return []
-    return [
-        entry
-        for key, value in data.items()
-        if yaml_section_name(key) == section
-        for entry in named_entries(value)
-    ]
+    return [entry for value in yaml_section_values(data, section) for entry in named_entries(value)]
 
 
 def yaml_steps(written: object) -> list[str]:
@@ -625,7 +636,8 @@ class YAMLDataReader(DataReader):
         :rtype: ApiData
         """
         data = self.read_file(file_path)
-        api_data_content = data.get("api", data)
+        api_values = yaml_section_values(data, "api")
+        api_data_content = api_values[0] if api_values else data
         try:
             new_api_data = ApiData(**api_data_content)
             internal_logger.debug(

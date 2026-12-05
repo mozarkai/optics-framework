@@ -99,6 +99,11 @@ class TestYAMLDataReader:
         with pytest.raises(ValueError, match="Invalid API data structure"):
             self.reader.read_api_data(path)
 
+    @pytest.mark.parametrize("key", ["api", "apis", "API"])
+    def test_read_api_data_reads_every_key_an_api_file_is_found_by(self, tmp_path, key):
+        path = _write(tmp_path, "api.yaml", f"{key}:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n")
+        assert set(self.reader.read_api_data(path).collections) == {"c1"}
+
     def test_read_api_data_merges_into_existing(self, tmp_path):
         first = _write(
             tmp_path, "a.yaml",
