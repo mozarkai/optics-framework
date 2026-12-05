@@ -803,8 +803,7 @@ class TestRunner(Runner):
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
-        """Note the failed step: its test case's capture lists the screen's compact element list for
-        failed_steps_elements.json, to fix the step's locators, from the read that saves the screen's page source."""
+        """Queue the failed step for an element read before a halt or retry, or during case capture."""
         get_elements = self.keyword_map.get("get_interactive_elements")
         if get_elements is None or self._capture_dir(self.screen) is None:
             return
@@ -824,8 +823,7 @@ class TestRunner(Runner):
                 internal_logger.warning("Element list for the failed step skipped: %s", e)
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
-        """Save the screenshot, the element list and the page source a failed test case ended on, from one page read;
-        nothing acts on the screen between the failed step and here."""
+        """Save each device's screenshot and page source, sharing one page read with any pending element lists."""
         with one_page_read():
             self._list_failed_steps_elements()
             super()._capture_failure_artifacts(test_case)
