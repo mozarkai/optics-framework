@@ -475,9 +475,11 @@ class NaturalLanguageAgent:
     def _lost(step: AgentStep, state: _RunState, action: Action, lost: Fail, start: float) -> None:
         """Keep the turn whose action lost the session, with the step ``act`` recorded before it raised."""
         recorded = state.session.steps[-1] if state.session.steps else None
-        if recorded is None or recorded.action is not action:
+        if recorded is None or recorded.action is not action or recorded.prepared is None:
             return
         step.ran = recorded
+        tried = recorded.prepared.calls[-1].params.values()
+        step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in tried]
         step.exec_result = ExecResult(False, recorded.strategy, lost.message, time.time() - start)
         step.observation = f"FAIL: {lost.message}"
         step.outcome, step.verdict = f"FAIL[{lost.kind}]: {clean_label(lost.message, 40)}", "fail"

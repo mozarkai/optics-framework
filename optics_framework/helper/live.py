@@ -599,6 +599,7 @@ class LiveController:
         secret = self._typed_secret(func_name, typing)
         if secret:
             mask_typed_secret(secret)
+            self.trace.typed_secrets.add(secret)
         with trajectory.collecting_heals() as heals:
             result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
         self._trace_typed(raw, func_name, params, result, heals, start, secret=secret)

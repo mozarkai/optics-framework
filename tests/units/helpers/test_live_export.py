@@ -125,6 +125,18 @@ def test_a_marked_value_a_secret_element_and_a_typed_secret_never_reach_the_expo
     assert "zq9" not in written
 
 
+def test_a_secret_a_failed_keyword_typed_is_masked_on_the_screen_it_left(tmp_path, monkeypatch):
+    pin = {"text": "PIN zq9", "act": [], "bounds": [0, 0, 40, 10], "loc": "//span", "extra": {"class": "label"}}
+    monkeypatch.setattr(live, "read_screen", lambda _keywords, png=None: [pin])
+    ctrl = _controller(tmp_path, {"enter_text": _types_unless_password})
+    ctrl.run_keyword("enter_text //input[@type='password'] zq9")
+
+    document = json.dumps(_exported(ctrl))
+
+    assert "PIN" in document
+    assert "zq9" not in document
+
+
 def test_an_export_goes_to_the_folder_a_person_names(tmp_path):
     ctrl = _controller(tmp_path, {"press_element": lambda element: None})
     ctrl.run_keyword("press_element //button")
@@ -210,11 +222,14 @@ def test_an_instruction_whose_keyword_loses_the_session_exports_that_keyword(tmp
     ctrl._action_keyword = MagicMock()
     monkeypatch.setattr(ctrl, "_get_nl_agent", lambda: agent)
 
-    ctrl.run_natural_language("add an event", on_step=lambda _step: None)
+    shown = []
+    ctrl.run_natural_language("add an event", on_step=shown.append)
     asked, tapped, ended = _exported(ctrl)["steps"]
     result = tapped["observation"]["results"][0]["content"]
+    (tried,) = [step.result for step in shown if step.kind is live.NLStepKind.KEYWORD]
 
     assert [call["function_name"] for call in tapped["tool_calls"]] == ["press_element"]
     assert result.startswith("FAIL")
     assert "E0106" in result
     assert "Driver session lost" in ended["message"]
+    assert (tried.keyword, tried.params) == ("press_element", ['//button[@name="Add"]'])
