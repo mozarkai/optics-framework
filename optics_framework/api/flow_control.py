@@ -898,15 +898,24 @@ class FlowControl:
             pass
         raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
 
+    def _require_pool_meeting(self, keyword_name: str):
+        meet = test_context.devices_meeting.get()
+        if meet is None and self.session is not None and len(self.session.group.devices) > 1:
+            raise OpticsError(
+                Code.E0501,
+                message=f"{keyword_name} runs only in `optics execute --on` when a setup has several devices.",
+            )
+        return meet
+
     def wait_for_devices(self, point: str, timeout: str = "60") -> None:
         """Waits until every device of a pool run reaches ``point``, then all of them go on at the same moment.
 
-        Outside a pool run there is one device, and it goes on at once.
+        Outside a pool run with one device, it goes on at once.
 
         :param point: The name of the meeting point. Every device waits at the same name.
         :param timeout: Seconds to wait for the other devices.
         """
-        meet = test_context.devices_meeting.get()
+        meet = self._require_pool_meeting("Wait For Devices")
         if meet is not None:
             meet(point, None, float(timeout))
 
@@ -915,14 +924,14 @@ class FlowControl:
 
         ``rule`` counts the devices whose value is a text, ``Booked: exactly 1`` for a seat that only one device
         may get, with ``at most`` and ``at least`` too; ``same`` wants every device's value to be the same. Outside
-        a pool run the one device's value is checked.
+        a pool run with one device, that device's value is checked.
 
         :param value: This device's value, such as what the screen said after a step.
         :param rule: ``<value>: exactly <n>``, ``<value>: at most <n>``, ``<value>: at least <n>`` or ``same``.
         :param timeout: Seconds to wait for the other devices.
         :return: Each value with the devices that had it.
         """
-        meet = test_context.devices_meeting.get()
+        meet = self._require_pool_meeting("Check Across Devices")
         values = meet(f"check: {rule}", value, float(timeout)) if meet is not None else {"this device": value}
         kept, said = judge(rule, values)
         if not kept:

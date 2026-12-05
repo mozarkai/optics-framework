@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
@@ -37,7 +37,6 @@ class State(StrEnum):
 class _Lease:
     device: str
     entry: str
-    asked: float
     # When the provider first said no device was free while this lease waited: its lease.wait_s counts from here,
     # so its turn in the start ramp does not use the wait up.
     refused_at: Optional[float] = None
@@ -52,6 +51,8 @@ class _Account:
     tries: int = 0
     # Why the last count of free devices could not be read, as a plan API that failed; None once one is read.
     unavailable: Optional[str] = None
+    polling: bool = False
+    poll_result: Optional[tuple[str, float | OpticsError, Optional[str]]] = None
 
 
 @dataclass
@@ -62,10 +63,9 @@ class _Entry:
 
 
 class Broker:
-    def __init__(self, config: Config, entries: dict[str, str], run: str,
-                 clock: Callable[[], float] = time.monotonic, jitter: Callable[[], float] = random.random):
+    def __init__(self, config: Config, entries: dict[str, str], run: str):
         """``entries`` maps each device of the run, in its order, to the entry of the devices block it comes from."""
-        self.run, self.clock, self.jitter = run, clock, jitter
+        self.run = run
         self.entries: dict[str, _Entry] = {}
         accounts: dict[object, _Account] = {}
         for entry in dict.fromkeys(entries.values()):
@@ -73,9 +73,8 @@ class Broker:
             provider = provider_for(own)
             account = accounts.setdefault(provider.account(), _Account())
             self.entries[entry] = _Entry(provider, own.lease.wait_s if own.lease else 0.0, account)
-        now = clock()
-        self.leases = {device: _Lease(device, entry, now) for device, entry in entries.items()}
-        self._releases: list[threading.Thread] = []
+        self.leases = {device: _Lease(device, entry) for device, entry in entries.items()}
+        self._releases: list[tuple[threading.Thread, list[str]]] = []
         self._notes: dict[str, str] = {}
         self._lock = threading.Lock()
 
@@ -91,32 +90,94 @@ class Broker:
 
     def due(self) -> tuple[list[tuple[str, Optional[dict[str, Any]]]], dict[str, OpticsError]]:
         """The devices that start now, each with the capabilities its provider granted (None: the entry's own), and
-        the devices refused while they waited."""
+        the devices refused while they waited. Remote provider polls run off the pool loop so slow HTTP never stalls
+        events or meetings."""
         starting: list[tuple[str, Optional[dict[str, Any]]]] = []
         refused: dict[str, OpticsError] = {}
-        now = self.clock()
+        now = time.monotonic()
         for name, entry in self.entries.items():
             waiting = self._of(name, State.WAITING)
             if not waiting:
+                self._drop_stale_poll(entry.account, name)
                 continue
             account = entry.account
             self._expire(name, entry, waiting, now, refused)
             waiting = [lease for lease in waiting if lease.state is State.WAITING]
-            if not waiting or now < account.next_ask:
+            if not waiting:
+                self._drop_stale_poll(account, name)
                 continue
-            try:
-                active = self._active(account)
-                free = entry.provider.free(len(active), sum(not lease.sessions for lease in active))
-            except OpticsError as error:
-                refused.update(self._refuse(name, error))
+            if entry.provider.name == "static":
+                self._apply_free(name, entry, waiting, entry.provider.free(0, 0), None, now, starting, refused)
                 continue
-            account.unavailable = entry.provider.unavailable
-            if free >= 1:
-                starting.extend(self._grant(entry, waiting, free))
-                account.tries, account.next_ask = 0, now + entry.provider.ramp_s
-            else:
-                self._none_free(account, now)
+            outcome = self._take_poll(account, name)
+            if outcome is not None:
+                result, unavailable = outcome
+                self._apply_free(name, entry, waiting, result, unavailable, now, starting, refused)
+            elif now >= account.next_ask:
+                self._start_poll(name, entry)
         return starting, refused
+
+    def _drop_stale_poll(self, account: _Account, name: str) -> None:
+        with self._lock:
+            if account.poll_result is not None and account.poll_result[0] == name:
+                account.poll_result = None
+
+    def _take_poll(self, account: _Account, name: str) -> Optional[tuple[float | OpticsError, Optional[str]]]:
+        with self._lock:
+            if account.poll_result is not None and account.poll_result[0] == name:
+                _, result, unavailable = account.poll_result
+                account.poll_result = None
+                return result, unavailable
+        return None
+
+    def _start_poll(self, name: str, entry: _Entry) -> None:
+        account = entry.account
+        with self._lock:
+            if account.polling or account.poll_result is not None:
+                return
+            account.polling = True
+        active = self._active(account)
+        active_count, pending_count = len(active), sum(not lease.sessions for lease in active)
+
+        def poll() -> None:
+            result: float | OpticsError = 0.0
+            unavailable: Optional[str] = None
+            try:
+                result = entry.provider.free(active_count, pending_count)
+                unavailable = entry.provider.unavailable
+            except OpticsError as error:
+                result = error
+            except Exception as error:  # NOSONAR - provider HTTP/SDK errors must not stall future polls
+                internal_logger.warning("Lease poll for %s failed: %s", name, error)
+                unavailable = str(error) or type(error).__name__
+            finally:
+                with self._lock:
+                    account.poll_result = (name, result, unavailable)
+                    account.polling = False
+
+        threading.Thread(target=poll, name=f"optics lease poll {name}", daemon=True).start()
+
+    def _apply_free(
+        self,
+        name: str,
+        entry: _Entry,
+        waiting: list[_Lease],
+        result: float | OpticsError,
+        unavailable: Optional[str],
+        now: float,
+        starting: list[tuple[str, Optional[dict[str, Any]]]],
+        refused: dict[str, OpticsError],
+    ) -> None:
+        if isinstance(result, OpticsError):
+            refused.update(self._refuse(name, result))
+            return
+        account = entry.account
+        account.unavailable = unavailable
+        if result >= 1:
+            starting.extend(self._grant(entry, waiting, result))
+            account.tries, account.next_ask = 0, now + entry.provider.ramp_s
+        else:
+            self._none_free(account, now)
 
     def _none_free(self, account: _Account, now: float) -> None:
         """No device is free: each waiting lease on this account starts waiting now if it had not, and the account
@@ -125,7 +186,7 @@ class Broker:
             if lease.state is State.WAITING and self.entries[lease.entry].account is account and lease.refused_at is None:
                 lease.refused_at = now
         account.tries += 1
-        account.next_ask = now + self.jitter() * min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** min(account.tries, 4))
+        account.next_ask = now + random.random() * min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** min(account.tries, 4))  # nosec B311 - backoff jitter, not crypto
 
     def _grant(self, entry: _Entry, waiting: list[_Lease], free: float) -> list[tuple[str, Optional[dict[str, Any]]]]:
         count = int(min(free, 1 if entry.provider.ramp_s else len(waiting)))
@@ -183,16 +244,22 @@ class Broker:
         lease.state = State.ENDED
         if not lease.sessions:
             return
-        thread = threading.Thread(target=self._release, args=(lease, list(lease.sessions)), name=f"optics release {device}",
+        sessions = list(lease.sessions)
+        thread = threading.Thread(target=self._release, args=(lease, sessions), name=f"optics release {device}",
                                   daemon=True)
-        self._releases.append(thread)
+        self._releases.append((thread, sessions))
         thread.start()
 
     def finish(self) -> dict[str, str]:
         """Wait for the ends of the sessions, a bounded time, and give what each device's provider said it gave it."""
-        deadline = self.clock() + _FINISH_WAIT_S
-        for thread in self._releases:
-            thread.join(timeout=max(0.0, deadline - self.clock()))
+        deadline = time.monotonic() + _FINISH_WAIT_S
+        for thread, sessions in self._releases:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                internal_logger.warning(
+                    "%s did not finish within %.0fs; sessions still closing: %s",
+                    thread.name, _FINISH_WAIT_S, ", ".join(sessions),
+                )
         with self._lock:
             return dict(self._notes)
 
