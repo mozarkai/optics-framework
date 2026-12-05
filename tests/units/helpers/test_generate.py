@@ -86,15 +86,6 @@ def csv_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.fixture
-def yaml_project(tmp_path: Path) -> Path:
-    _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
-    _write(tmp_path, "modules.yaml", YAML_MODULES)
-    _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
-    _write(tmp_path, "config.yaml", CONFIG_YAML)
-    return tmp_path
-
-
 class TestYAMLDataReader:
 
     def test_read_modules_dict_form(self, tmp_path):
@@ -126,24 +117,31 @@ def _generated_output(folder: Path, framework: str) -> str:
 
 class TestGenerateTestFile:
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
-    def test_pipeline_from_yaml(self, yaml_project, framework):
-        generate_test_file(str(yaml_project), framework=framework)
-        code = _generated_output(yaml_project, framework)
-        assert "Verify Module" in code or "verify_module" in code
-
-
     @pytest.mark.parametrize("files", [
+        {"test_cases.yaml": YAML_TEST_CASES, "modules.yaml": YAML_MODULES, "elements.yaml": YAML_ELEMENTS},
         {"test_cases.yaml": YAML_TEST_CASES.replace("Test Cases:", "test_cases:"),
          "modules.yaml": YAML_MODULES.replace("Modules:", "modules:"),
          "elements.yaml": YAML_ELEMENTS.replace("Elements:", "elements:")},
         {"project.yaml": YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS},
-    ], ids=["lowercase_keys", "one_file_with_every_section"])
-    def test_pipeline_reads_the_yaml_the_runner_reads(self, tmp_path, files):
+        {"test_cases.yaml": YAML_TEST_CASES + "  - a note, not a test case\n", "modules.yaml": YAML_MODULES,
+         "elements.yaml": YAML_ELEMENTS},
+    ], ids=["as_documented", "lowercase_keys", "one_file_with_every_section", "a_stray_item_in_the_test_cases_list"])
+    def test_pipeline_from_yaml(self, tmp_path, framework, files):
         for name, content in {**files, "config.yaml": CONFIG_YAML}.items():
             _write(tmp_path, name, content)
-        generate_test_file(str(tmp_path), framework="pytest")
-        code = _generated_output(tmp_path, "pytest")
-        assert ("verify_module" in code, "loginBtn" in code) == (True, True)
+        generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework)
+        assert "Verify Module" in code or "verify_module" in code
+        assert "loginBtn" in code
+
+    def test_a_yaml_list_of_names_is_not_an_elements_file(self, tmp_path):
+        files = {"test_cases.yaml": YAML_TEST_CASES, "modules.yaml": YAML_MODULES, "config.yaml": CONFIG_YAML,
+                 "elements.yaml": "elements:\n  - username_field\n  - login_button\n"}
+        for name, content in files.items():
+            _write(tmp_path, name, content)
+        folder = str(tmp_path)
+        with pytest.raises(ValueError, match="missing elements file"):
+            generate_test_file(folder, framework="pytest")
 
     def test_copies_input_templates(self, csv_project):
         templates = csv_project / "input_templates"

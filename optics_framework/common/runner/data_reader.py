@@ -5,7 +5,7 @@ import re
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache
-from typing import Iterable, Optional, Dict, Set, List, Tuple, cast
+from typing import Any, Iterable, Literal, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -349,9 +349,11 @@ def named_entries(section: object) -> list[tuple[str, object]]:
     return [entry for item in items if isinstance(item, dict) for entry in item.items()]
 
 
+SectionKind = Literal["test_cases", "modules", "elements", "api"]
+
 # The keys a project YAML names each section by, as words in lower case. The file classifier and every
 # reader take them from here, so a file is never sorted under a section whose reader skips it.
-SECTION_KEYS: dict[str, frozenset[str]] = {
+SECTION_KEYS: dict[SectionKind, frozenset[str]] = {
     "test_cases": frozenset({"test cases", "testcases"}),
     "modules": frozenset({"modules"}),
     "elements": frozenset({"elements"}),
@@ -359,7 +361,7 @@ SECTION_KEYS: dict[str, frozenset[str]] = {
 }
 
 
-def yaml_section_name(key: object) -> Optional[str]:
+def yaml_section_name(key: object) -> Optional[SectionKind]:
     """The section a YAML key names (``test_cases``, ``modules``, ``elements`` or ``api``), or None.
 
     Case is ignored and ``_`` or ``-`` reads as a space, so ``Test Cases``, ``test_cases``
@@ -370,21 +372,61 @@ def yaml_section_name(key: object) -> Optional[str]:
     return next((section for section, spellings in SECTION_KEYS.items() if words in spellings), None)
 
 
-def yaml_sections(data: object) -> set[str]:
-    """The sections a project YAML holds, by ``SECTION_KEYS``."""
-    return {section for key in data if (section := yaml_section_name(key))} if isinstance(data, dict) else set()
-
-
-def yaml_section_values(data: object, section: str) -> list[object]:
+def _yaml_section_values(data: object, section: SectionKind) -> list[Any]:
     """What a YAML file holds under every key that names ``section``, in file order."""
     if not isinstance(data, dict):
         return []
     return [value for key, value in data.items() if yaml_section_name(key) == section]
 
 
-def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
+def yaml_section(data: object, section: SectionKind) -> list[tuple[str, object]]:
     """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
-    return [entry for value in yaml_section_values(data, section) for entry in named_entries(value)]
+    return [entry for value in _yaml_section_values(data, section) for entry in named_entries(value)]
+
+
+def _shaped(kind: SectionKind, value: object) -> bool:
+    """Whether a value under a section's key holds that section: a mapping, no value, or for named entries a list
+    with a mapping in it (the reader skips the other items)."""
+    if value is None or isinstance(value, dict):
+        return True
+    return kind != "api" and isinstance(value, list) and (not value or any(isinstance(item, dict) for item in value))
+
+
+def yaml_section_kinds(data: object) -> set[SectionKind]:
+    """The sections a project YAML holds, each in its own shape.
+
+    A data file beside the project may use one of these words as a key (``elements: [Hydrogen, Helium]``), so a key
+    counts only when it holds a mapping, or for named entries a list with a mapping in it; API definitions are always
+    a mapping. A key with no value still counts, so its reader reports the empty section as before.
+    """
+    if not isinstance(data, dict):
+        return set()
+    return {kind for key, value in data.items() if (kind := yaml_section_name(key)) and _shaped(kind, value)}
+
+
+_NOT_API_DEFINITIONS = "API definitions must be a mapping, with collections: and optionally global_defaults:"
+
+
+def api_data_from(data: object) -> ApiData:
+    """The API definitions a document holds under its api key, or at its top level when no api key holds them.
+
+    An api key holding a mapping holds the definitions, and two such keys are refused rather than one dropped. An api
+    key holding a list or a plain value is data, as discovery reads it (``apis: [users]`` beside ``collections:``),
+    so the document is read whole when it holds ``collections:`` or ``global_defaults:``. An api key with no value,
+    or a document with neither, holds no definitions and is refused.
+    """
+    content = data
+    if isinstance(data, dict) and (sections := {k: v for k, v in data.items() if yaml_section_name(k) == "api"}):
+        defining = [key for key, value in sections.items() if isinstance(value, dict)]
+        if len(defining) > 1:
+            raise ValueError(f"API definitions are under more than one key ({', '.join(map(repr, defining))}); use one key")
+        if defining:
+            content = sections[defining[0]]
+        elif None in sections.values() or not {"collections", "global_defaults"} & data.keys():
+            raise ValueError(_NOT_API_DEFINITIONS)
+    if not isinstance(content, dict):
+        raise ValueError(_NOT_API_DEFINITIONS)
+    return ApiData.model_validate(content)
 
 
 def yaml_steps(written: object) -> list[str]:
@@ -636,10 +678,8 @@ class YAMLDataReader(DataReader):
         :rtype: ApiData
         """
         data = self.read_file(file_path)
-        api_values = yaml_section_values(data, "api")
-        api_data_content = api_values[0] if api_values else data
         try:
-            new_api_data = ApiData(**api_data_content)
+            new_api_data = api_data_from(data)
             internal_logger.debug(
                 f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
             )

@@ -18,7 +18,7 @@ from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import BASE_KEY, env_names, load_project_yaml, mask_env_defaults
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, yaml_sections
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, yaml_section_kinds
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
 
@@ -758,11 +758,10 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
 
 
 def _detect_yaml_types(file_path: str) -> List[Tuple[str, str]]:
-    """The sections the runner reads from this YAML, by the same keys (``data_reader.SECTION_KEYS``)."""
     try:
         if os.path.basename(file_path).lower() == "config.yaml":
             return [("yaml", "config")]
-        sections = yaml_sections(load_project_yaml(file_path))
+        sections = yaml_section_kinds(load_project_yaml(file_path))
         return [("yaml", kind) for kind in ("test_cases", "modules", "elements") if kind in sections]
     except Exception as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
