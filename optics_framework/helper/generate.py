@@ -340,7 +340,9 @@ class _NameWalk:
         # A module that only a popup rule, Run Loop or Condition runs adds its names without marking its steps reached.
         for index, (keyword, params) in enumerate(self.steps_of[name]):
             if reached:
-                self.before[(name, index)] = self.before.get((name, index), frozenset()) | current
+                # A generated module runs the same code on every path, so a name counts only if each path sets it.
+                key = (name, index)
+                self.before[key] = self.before[key] & current if key in self.before else current
             if keyword in self.steps_of:
                 current = self.run(keyword, current, reached, running)
                 continue
@@ -356,7 +358,7 @@ def _run_time_names(test_cases: "TestCases", modules: "Modules", config: "Config
 
     With ``one_session``, as in the runner and a generated pytest module, a name set by an earlier test counts in a
     later one; a generated Robot suite opens a session per test, so there each test starts again. A module that several
-    paths reach counts the names of any of them, and a popup rule's module may run before any step."""
+    paths reach counts only the names every one of them sets, and a popup rule's module may run before any step."""
     walk = _NameWalk(modules)
     popups: frozenset[str] = frozenset()
     for rule in config.get("popup_rules") or []:

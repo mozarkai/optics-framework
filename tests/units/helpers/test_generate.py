@@ -274,6 +274,14 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'late' not found in elements"):
             generate_test_file(folder, framework="robot")
 
+    def test_robot_counts_a_name_for_a_module_only_when_every_test_reaching_it_sets_it(self, csv_project):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nStore,Login Module\nRead,Login Module\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Setter,Evaluate,${late},1\nLogin Module,Enter Text,${username_field},${late}\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework="robot")
+
     def test_generation_rejects_a_name_with_no_definition(self, csv_project):
         _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
         folder = str(csv_project)
