@@ -28,7 +28,7 @@ from optics_framework.common.logging_config import (
 )
 from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback
+from optics_framework.common import fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names, is_devices_block
 from optics_framework.common.caller_policy import refuse_local_capabilities
@@ -1672,3 +1672,15 @@ async def delete_session(session_id: str):
     await asyncio.to_thread(session_manager.terminate_session, session_id)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
+
+
+def _step_session(session_id: str) -> Session:
+    """The session a step may run on: it exists and is not the ID of a start call with devices."""
+    session = session_manager.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    _refuse_devices_call(session)
+    return session
+
+
+app.include_router(locator_routes.router(_step_session, _sharing))

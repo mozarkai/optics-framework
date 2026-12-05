@@ -8,6 +8,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Optional, Any
 from urllib.parse import urlsplit
 from playwright.async_api import (
@@ -21,10 +22,11 @@ from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.async_utils import run_async
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -1021,6 +1023,68 @@ class Playwright(DriverInterface):
             timeout=self._navigation_timeout_ms(),
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
+
+    def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        changes = {
+            ScreenChange.SCROLL: self._scroll_one_screen,
+            ScreenChange.VIEWPORT: lambda: self._resize_viewport(size),
+            ScreenChange.COLOR_SCHEME: self._flip_color_scheme,
+            ScreenChange.RELOAD: self._reload,
+        }
+        try:
+            undo = changes[change]()
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0105, message=f"Could not apply {change.value} screen change: {e}", cause=e) from e
+        try:
+            self.wait_for_page_settled()
+        except Exception as e:
+            try:
+                undo()
+            except Exception as undo_err:
+                internal_logger.debug("[Playwright] Failed to undo %s after settle error: %s", change.value, undo_err)
+            if isinstance(e, PlaywrightError):
+                raise_if_session_dead(e)
+            raise
+        return undo
+
+    def _scroll_one_screen(self) -> Callable[[], None]:
+        x, y, height, max_y = self.run(self.page.evaluate(
+            "() => [scrollX, scrollY, innerHeight, Math.max(0, document.documentElement.scrollHeight - innerHeight)]"
+        ))
+        delta = -height if y > 0 and y >= max_y else height
+        self.run(self._scroll_by(delta))
+        return lambda: self.run(self.page.evaluate(
+            "([left, top]) => scrollTo({left, top, behavior: 'instant'})", [x, y],
+        ))
+
+    def _resize_viewport(self, size: Optional[tuple[int, int]]) -> Callable[[], None]:
+        if size is None:
+            raise OpticsError(Code.E0403, message="A viewport change needs a width and a height.")
+        before = self.page.viewport_size
+        if before is None:
+            # A page with no viewport of its own (no_viewport, an attached browser) has no size to restore.
+            raise OpticsError(Code.E0105, message="This page has no viewport size to restore after a resize.")
+        self.run(self.page.set_viewport_size({"width": size[0], "height": size[1]}))
+        return lambda: self.run(self.page.set_viewport_size(before))
+
+    def _flip_color_scheme(self) -> Callable[[], None]:
+        dark = self.run(self.page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
+        self.run(self.page.emulate_media(color_scheme="light" if dark else "dark"))
+        return lambda: self.run(self.page.emulate_media(color_scheme="dark" if dark else "light"))
+
+    def _reload(self) -> Callable[[], None]:
+        self.run(
+            self.page.reload(
+                timeout=self._navigation_timeout_ms(),
+                wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
+            ),
+            timeout_s=self._call_budget_s(self._navigation_timeout_ms() / 1000),
+        )
+        # What the page held before the reload is gone; nothing puts it back.
+        return lambda: None
 
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))

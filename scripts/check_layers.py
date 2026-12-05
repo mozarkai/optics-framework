@@ -35,7 +35,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",
     )),
     ("agent kernel", (
-        "common.agent_core", "common.screen_snapshot", "common.nl_agent", "common.step_curation",
+        "common.agent_core", "common.screen_snapshot", "common.locator_checks", "common.nl_agent", "common.step_curation",
         "common.llm_interface", "engines.llm_models.",
     )),
     ("session assembly", ("common.session_manager", "common.optics_builder", "common.factories", "common.base_factory")),
@@ -44,7 +44,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("project reader", ("common.runner.data_reader",)),
     ("execution engine", ("common.execution", "common.runner.repeat_trace", "common.runner.flaky_runs", "common.runner.flaky_causes",
                           "common.runner.test_runnner", "helper.execute")),
-    ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "")),
+    ("front ends", ("helper.", "optics", "common.expose_api", "common.locator_routes", "common.http_guard", "")),
 )
 
 
