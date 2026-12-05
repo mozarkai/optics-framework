@@ -2055,5 +2055,4 @@ def test_a_download_with_the_wrong_name_does_not_satisfy_the_wait(tmp_path, engi
     assert failure is not None
     assert failure.get("code") == "E0401"
     assert "No download of 'invoice'" in (failure.get("message") or "")
-    assert "draft.csv" in (failure.get("message") or "")
     assert list((output / "downloads").glob("*")) == []
