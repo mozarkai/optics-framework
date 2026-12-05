@@ -489,7 +489,9 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
 
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
-    caps = cfg.get("capabilities") or {}
+    caps = _validated_capabilities(cfg.get("capabilities"), name)
+    if isinstance(caps, Check):
+        return caps
     problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
     if driver in ("appium", "selenium") and not cfg.get("url"):
         problems, fatal = ["url is missing", *problems], True
@@ -751,7 +753,10 @@ def _appium_entry(folder: str) -> dict | None:
 
 def _appium_platform(folder: str) -> str:
     """The project's appium platformName, lower case; a project with no platformName gets the Android checks."""
-    caps = _promoted((_appium_entry(folder) or {}).get("capabilities") or {})
+    raw_caps = (_appium_entry(folder) or {}).get("capabilities") or {}
+    if not isinstance(raw_caps, dict):
+        return "android"
+    caps = _promoted(raw_caps)
     return str(_cap(caps, "platformName") or "android").strip().lower()
 
 
@@ -933,3 +938,16 @@ def run_doctor(folder: str | None = None, check: bool = False) -> int:
     diagnosis = diagnose(folder)
     print_diagnosis(diagnosis)
     return 1 if check and diagnosis.failed else 0
+
+
+def _validated_capabilities(raw_caps: Any, name: str) -> dict | Check:
+    if raw_caps is None:
+        return {}
+    if isinstance(raw_caps, dict):
+        return raw_caps
+    return Check(
+        name,
+        "fail",
+        "capabilities must be a mapping",
+        "Edit config.yaml in this project folder.",
+    )
