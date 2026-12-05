@@ -669,6 +669,8 @@ class TestRunner(Runner):
             if result is not None:
                 return result
 
+            if self.config.halt_duration > 0:
+                self._list_failed_steps_elements()
             await asyncio.sleep(self.config.halt_duration)
             should_retry = await self._process_commands(keyword_node, module_node)
         finally:
