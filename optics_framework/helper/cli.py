@@ -111,6 +111,7 @@ class GenerateArgs(BaseModel):
     project_path: str
     framework: str = "pytest"
     output_file: str|None = None
+    keep_secrets: bool = False
 
     def __init__(self, **data):
         super().__init__(**data)
@@ -137,15 +138,25 @@ class GenerateCommand(Command):
             default="pytest",
             help="Test framework to use for code generation (default: pytest)",
         )
+        parser.add_argument(
+            "--keep-secrets",
+            action="store_true",
+            help="Keep literal secrets in generated config instead of redacting to '****' (unsafe; prefer ${ENV_VAR})",
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
         generate_args = GenerateArgs(
-            project_path=args.project_path, output_file=args.output, framework=args.framework)
+            project_path=args.project_path,
+            output_file=args.output,
+            framework=args.framework,
+            keep_secrets=args.keep_secrets,
+        )
         generate_framework_code(
             generate_args.project_path,
             generate_args.framework,
             generate_args.output_file,
+            keep_secrets=generate_args.keep_secrets,
         )
 
 class ServerArgs(BaseModel):

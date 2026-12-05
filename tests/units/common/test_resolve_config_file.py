@@ -43,3 +43,14 @@ def test_from_needs_a_json_object_and_keeps_its_value_out_of_the_error(monkeypat
     with pytest.raises(OpticsError, match=r"\$from: \$CAPS") as error:
         resolve_config_file({"capabilities": {"$from": "$CAPS"}}, folder)
     assert "secret" not in error.value.message
+
+
+def test_without_base_dir_expands_env_and_keeps_relative_paths(env):
+    resolved = resolve_config_file(
+        {"driver_sources": [{"appium": {"enabled": True, "url": "https://$HUB/wd/hub", "capabilities": {"app": "./app.apk"}}}]}
+    )
+    assert resolved["driver_sources"][0]["appium"] == {
+        "enabled": True,
+        "url": "https://hub.example.com/wd/hub",
+        "capabilities": {"app": "./app.apk"},
+    }
