@@ -150,7 +150,7 @@ def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=Non
     )
     collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
     flow_control.session.apis.collections["testcol"] = collection
-    monkeypatch.setattr("requests.request", lambda *a, **kw: resp)
+    monkeypatch.setattr("requests.Session.request", lambda *a, **kw: resp)
 
 
 class TestInvokeApi:
@@ -205,11 +205,11 @@ class TestInvokeApi:
         flow_control.session.elements.add_element("resource", "orders")
         calls = []
 
-        def request(_method, url, *, headers, json, timeout):
+        def request(_self, _method, url, *, headers, json, timeout, allow_redirects=False):
             calls.append((url, timeout))
             return response
 
-        monkeypatch.setattr("requests.request", request)
+        monkeypatch.setattr("requests.Session.request", request)
 
         assert flow_control.invoke_api("testcol.bar")["body"] == {"ok": True}
         assert calls == [(expected_url, expected_timeout)]
@@ -224,7 +224,7 @@ class TestInvokeApi:
         _api(flow_control, monkeypatch, fake_response, resp=fake_response(json_data={"ok": True}))
         api = flow_control.session.apis.collections["testcol"].apis["bar"]
         api.request.timeout = bad_timeout
-        monkeypatch.setattr("requests.request", lambda *a, **kw: pytest.fail("An invalid request was sent"))
+        monkeypatch.setattr("requests.Session.request", lambda *a, **kw: pytest.fail("An invalid request was sent"))
 
         with pytest.raises(OpticsError, match="timeout must be greater than zero") as error:
             flow_control.invoke_api("testcol.bar")
