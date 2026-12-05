@@ -27,7 +27,7 @@ from optics_framework.common.runner.data_reader import (
     is_elements_header,
     merge_dicts,
     read_popup_rules,
-    yaml_sections,
+    yaml_section_kinds,
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
@@ -310,7 +310,7 @@ def identify_file_content(file_path: str) -> Set[str]:
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
-        return yaml_sections(load_project_yaml(file_path))
+        return yaml_section_kinds(load_project_yaml(file_path))
     except Exception as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()

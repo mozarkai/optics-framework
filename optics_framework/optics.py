@@ -35,7 +35,7 @@ from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
 from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
-from optics_framework.common.runner.data_reader import yaml_section_values
+from optics_framework.common.runner.data_reader import api_data_from
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -546,8 +546,7 @@ class Optics:
             data = api_data
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        api_values = yaml_section_values(data, "api")
-        apis = ApiData(**(api_values[0] if api_values else data))
+        apis = api_data_from(data)
         for session in self._sessions():
             session.apis = apis
 
