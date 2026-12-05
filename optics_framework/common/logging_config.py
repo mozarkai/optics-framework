@@ -228,7 +228,7 @@ def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> 
             for ascii_only in (True, False)
         }.difference(ordered)
         for secret in sorted(escaped, key=len, reverse=True):
-            text = text.replace(secret, "****")
+            text = text.replace(secret, mask)
     for secret in ordered:
         text = text.replace(secret, mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)

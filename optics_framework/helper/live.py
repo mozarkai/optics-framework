@@ -581,22 +581,18 @@ class LiveController:
         try:
             param_candidates = step_candidates(method, params, self._session_elements(), _undefined_element)
         except OpticsError as exc:
-            failed = ActionResult(
-                raw=raw,
-                keyword=func_name,
-                params=params,
-                status=ActionStatus.FAIL,
-                message=self._format_error(exc),
-                error=exc,
-                elapsed=time.time() - start,
-            )
-            secret = self._secret_unless_unreadable(method, func_name, params)
-            self._trace_typed(raw, func_name, params, failed, [], start, secret=secret, ran=False)
-            return failed
+            try:
+                secret = self._typing_and_secret(method, func_name, params)[1]
+            except OpticsError:
+                return self._never_ran(raw, func_name, params, exc, start, hidden=self._typed_value(method, func_name, params))
+            return self._never_ran(raw, func_name, params, exc, start, secret=secret)
 
         if self._action_keyword is not None:
             self._action_keyword._start_popup_run()
-        typing, secret = self._typing_and_secret(method, func_name, params)
+        try:
+            typing, secret = self._typing_and_secret(method, func_name, params)
+        except OpticsError as unread:
+            return self._never_ran(raw, func_name, params, unread, start, hidden=self._typed_value(method, func_name, params))
         with trajectory.collecting_heals() as heals:
             result = self._attempt_combos(method, param_candidates, raw, func_name, params, start)
         self._trace_typed(raw, func_name, params, result, heals, start, secret=secret)
@@ -708,21 +704,39 @@ class LiveController:
         return result.value, result.strategy
 
     def _typing_and_secret(self, method: Callable[..., Any], func_name: str, params: list[str]) -> tuple[Typing, str]:
-        """The step's typing, and the raw value it types into a secret field, masked in every later log line and
-        everywhere in the trajectory."""
+        """The step's typing, and the raw value it types into a secret field.
+
+        That value, and each value held by a ``${name}`` it fills into a secret field, is masked in every later log
+        line and everywhere in the trajectory; the step itself keeps the reference.
+        """
         typing = self._typing(method, func_name, params)
         secret = self._typed_secret(func_name, typing)
-        if secret:
-            mask_typed_secret(secret)
-            self.trace.typed_secrets.add(secret)
+        for value in filter(None, (secret, *self._referenced_secrets(func_name, typing))):
+            mask_typed_secret(value)
+            self.trace.typed_secrets.add(value)
         return typing, secret
 
-    def _secret_unless_unreadable(self, method: Callable[..., Any], func_name: str, params: list[str]) -> str:
-        """The value a step that never ran would have typed into a secret field, or none if the screen cannot be read."""
+    def _never_ran(
+        self, raw: str, func_name: str, params: list[str], exc: OpticsError, start: float, *, secret: str = "", hidden: str = "",
+    ) -> ActionResult:
+        """A keyword that failed before it ran: its error as the result, traced with no tool call."""
+        failed = ActionResult(
+            raw=raw, keyword=func_name, params=params, status=ActionStatus.FAIL,
+            message=self._format_error(exc), error=exc, elapsed=time.time() - start,
+        )
+        self._trace_typed(raw, func_name, params, failed, [], start, secret=secret, hidden=hidden, ran=False)
+        return failed
+
+    @staticmethod
+    def _typed_value(method: Callable[..., Any], func_name: str, params: list[str]) -> str:
+        """The literal value a step would type, read without the screen; a ``${name}`` is a reference, not a value."""
+        value_param = TYPED_VALUE_PARAMS.get(func_name, "")
         try:
-            return self._typing_and_secret(method, func_name, params)[1]
-        except OpticsError:
+            bound = bind(method, params, hidden=True) if value_param in inspect.signature(method).parameters else {}
+        except ValueError:
             return ""
+        value = str(bound.get(value_param) or "")
+        return "" if utils.whole_var_name(value) else value
 
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
         """``params`` bound, the field they name and the field their typed value goes into, read before the step."""
@@ -746,6 +760,15 @@ class LiveController:
         bound, _, into = typing
         value = str(bound.get(TYPED_VALUE_PARAMS.get(func_name, ""), ""))
         return value if into is not None and typed_secret(into, value, self._session_elements().elements) else ""
+
+    def _referenced_secrets(self, func_name: str, typing: Typing) -> list[str]:
+        """The values of the ``${name}`` the step fills into a secret field, else none."""
+        bound, _, into = typing
+        name = utils.whole_var_name(str(bound.get(TYPED_VALUE_PARAMS.get(func_name, ""), "")))
+        if into is None or not name:
+            return []
+        values = (utils.strip_sensitive_prefix(value) for value in self._session_elements().elements.get(name, ()))
+        return [value for value in values if typed_secret(into, value)]
 
     def _redact_typed_secret(
         self, method: Callable[..., Any], func_name: str, params: list[str], typing: Typing, secret: str,
@@ -1382,15 +1405,18 @@ class LiveController:
 
     def _trace_typed(
         self, raw: str, keyword: str, params: List[str], result: ActionResult, heals: List[dict], start: float,
-        *, secret: str = "", ran: bool = True,
+        *, secret: str = "", hidden: str = "", ran: bool = True,
     ) -> None:
         """A typed keyword as the person's request, then Optics running it: no model chose it.
 
-        A value typed into a secret field is masked here whatever its length, since only longer ones reach the log
-        masking, and the screen the keyword left is read once it ran. A keyword that never ran has no tool call.
+        A value typed into a secret field is masked everywhere whatever its length, since only longer ones reach the
+        log masking, and the screen the keyword left is read once it ran. A value ``hidden`` is masked in this step
+        only: the keyword never ran on a screen it could read, so no one can tell whether that value is secret. A
+        keyword that never ran has no tool call.
         """
-        if secret:
-            params = [_mask_typed(param, secret) for param in params]
+        mask = secret or hidden
+        if mask:
+            params = [_mask_typed(param, mask) for param in params]
             raw = " ".join([keyword, *params])
         ok = result.status is ActionStatus.PASS
         lines = ["ok" if ok else "FAIL"]
@@ -1400,8 +1426,8 @@ class LiveController:
             lines.append(f"error: {result.message}")
         if ok and result.value is not None:
             lines.append(f"result: {result.value}")
-        if secret:
-            lines = [line.replace(secret, trajectory.MASK) for line in lines]
+        if mask:
+            lines = [line.replace(mask, trajectory.MASK) for line in lines]
         if ran:
             lines.append(self._screen_rows())
         self.trace.user(raw, start)

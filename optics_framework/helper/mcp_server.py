@@ -1168,7 +1168,10 @@ def _caller_trajectory(sid: str) -> dict[str, Any]:
     else:
         document = ended.trajectory
     if not document["steps"]:
-        raise ToolError(f"Session '{sid}' has run no steps, and a trajectory needs at least one.")
+        raise ToolError(
+            f"Session '{sid}' has run no steps, and a trajectory needs at least one. Only the core tools record "
+            "steps; the full toolset's keyword tools do not."
+        )
     return document
 
 
@@ -1239,8 +1242,9 @@ def _add_resources(mcp: "FastMCP") -> None:
 
     @mcp.resource("optics://session/{session_id}/trajectory", mime_type="application/json")
     def session_trajectory(session_id: str) -> dict[str, Any]:
-        """Every step this session ran, passed or failed, as an ATIF agent trajectory with its screens as text
-        rows and each AI self-heal embedded; secret values masked. Kept after it ends, until the server stops."""
+        """Every step this session's core tools ran, passed or failed, as an ATIF agent trajectory with its screens
+        as text rows and each AI self-heal embedded; secret values masked. Kept after it ends, until the server stops.
+        The full toolset's keyword tools record no step, as in the steps resource."""
         return _caller_trajectory(session_id)
 
 
