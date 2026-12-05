@@ -21,6 +21,8 @@ _SYSLOG_LEVELS = {
 }
 # The process id that writes a threadtime or brief logcat line.
 _LOGCAT_PID = re.compile(r"^\d\d-\d\d\s+[\d:.]+\s+(\d+)\s|^[VDIWEFA]/[^(]*\(\s*(\d+)\)")
+# ActivityManager writes the lines that start and end an app's processes; another line may quote one, as a page source can.
+_ACTIVITY_MANAGER = re.compile(r"^\d\d-\d\d\s+[\d:.]+\s+\d+\s+\d+\s+[VDIWEFA]\s+ActivityManager\s*:|^[VDIWEFA]/ActivityManager\s*[(:]")
 # UiAutomator2's own server logs under the tag "appium", each reply whole: a page source names the app it shows.
 _APPIUM_SERVER = re.compile(r"^\d\d-\d\d\s+[\d:.]+\s+\d+\s+\d+\s+[VDIWEFA]\s+appium\s*:|^[VDIWEFA]/appium\s*\(")
 # The level a server that parses its lines itself gives, in Selenium's names.
@@ -120,7 +122,7 @@ class AppLogcat:
         return [record for index, record in enumerate(records) if index in kept]
 
     def _end(self, line: str, pids: set[str]) -> None:
-        if ended := self._ended.search(line):
+        if _ACTIVITY_MANAGER.search(line) and (ended := self._ended.search(line)):
             pids.discard(ended.group(1) or ended.group(2))
 
     def _is_the_apps(self, line: str, pids: set[str]) -> bool:

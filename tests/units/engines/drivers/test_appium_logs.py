@@ -123,6 +123,8 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
     logs.arrive("logcat", "12-04 10:52:18.000  4321  4321 W OldApp: written while another app held the id",
                 "12-04 10:52:18.082   580   612 I ActivityManager: Start proc 4321:in.app/u0a190 for activity in.app/.Main",
                 "12-04 10:52:18.300  4321  4321 I Home: home shown", *named_by_others,
+                '12-04 10:52:18.400  2001  2020 I appium  : AppiumResponse: {"value":"Process in.app (pid 4321) has died"}',
+                "12-04 10:52:18.500  4321  4321 I Home: still running",
                 "12-04 10:52:19.000   580   600 I ActivityManager: Process in.app (pid 4321) has died",
                 "12-04 10:52:20.000  4321  4321 W GoogleApp: another app given the app's old process id")
 
@@ -136,7 +138,7 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
                 "12-04 10:52:23.800  2200  2200 I Contacts: another app's line")
 
     assert before == []
-    assert [r["message"].split(": ", 1)[1] for r in after] == ["home shown"]
+    assert [r["message"].split(": ", 1)[1] for r in after] == ["home shown", "still running"]
     assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all", since_last_call="true")] == [
         "FATAL EXCEPTION: main", "java.lang.IllegalStateException: cart", "Process: in.app, PID: 4500",
     ]
