@@ -2513,3 +2513,22 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_radio_group_reports_both_states_after_changing_selection(tmp_path, engine):
+    page = tmp_path / "delivery.html"
+    page.write_text(
+        '<label><input type="radio" name="delivery" id="standard" checked> Standard</label>'
+        '<label><input type="radio" name="delivery" id="express"> Express</label>',
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [
+        "Is Element,css=#standard,checked,2",
+        "Is Element,css=#express,unchecked,2",
+        "Press Element,css=#express",
+        "Is Element,css=#standard,unchecked,2",
+        "Is Element,css=#express,checked,2",
+    ], config=_browser_config(engine), launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is True
