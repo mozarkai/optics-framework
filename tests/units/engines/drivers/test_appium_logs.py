@@ -112,18 +112,19 @@ def test_a_crash_report_names_the_apps_process_when_no_start_was_seen(monkeypatc
     ]
 
 
-def test_before_the_apps_process_is_seen_a_remote_session_gets_only_lines_naming_it(monkeypatch, tmp_path):
+def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypatch, tmp_path):
     logs = DeviceLogs()
     optics = session(monkeypatch, tmp_path, ANDROID, logs, remote=True)
-    logs.arrive("logcat",
-                "12-04 10:52:17.000  1859  1900 W GoogleApp: another app's line",
-                "12-04 10:52:17.100   580   612 I ActivityManager: Displayed in.app/.Main",
-                "12-04 10:52:17.300  4321  4321 I Home: home shown",
-                "W/GoogleApp: a line logcatFormat tag writes with no process id",
-                "I/ActivityManager: Displayed in.app/.Settings")
-    assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all")] == [
-        "Displayed in.app/.Main", "Displayed in.app/.Settings",
-    ]
+    # A line naming the app may come from any app; a line with no process id cannot be traced to its writer.
+    named_by_others = ["12-04 10:52:17.000  1859  1900 W GoogleApp: data for in.app: card 4111",
+                       "W/GoogleApp: data for in.app: card 4111", "I/appium: page source of in.app"]
+    logs.arrive("logcat", *named_by_others, "12-04 10:52:17.100   580   612 I ActivityManager: Displayed in.app/.Main")
+    before = optics.get_logs(level="all", since_last_call="true")
+    logs.arrive("logcat", "12-04 10:52:18.082   580   612 I ActivityManager: Start proc 4321:in.app/u0a190 for activity in.app/.Main",
+                "12-04 10:52:18.300  4321  4321 I Home: home shown", *named_by_others)
+
+    assert before == []
+    assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all", since_last_call="true")] == ["home shown"]
 
 
 @pytest.mark.parametrize(("capabilities", "kind", "says"), [

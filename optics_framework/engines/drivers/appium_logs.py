@@ -57,8 +57,11 @@ class AppLogcat:
     push a crash out of the newest lines Get Logs returns. The app's process ids come from the lines ActivityManager
     writes when it starts one ("Start proc 7823:in.app/u0a190") and from a crash report ("Process: in.app, PID:
     7823"). Until one of them has been seen, such as when the session attached to an app already running, every
-    line is kept, since none can be told apart; for a reader that must see only the app's own lines (``own_only``),
-    only those that name it.
+    line is kept, since none can be told apart.
+
+    A reader that must see only the app's own lines (``own_only``) gets only those its processes write. Only the
+    process id tells who wrote a line: any app can write one naming the package, and a line with no process id
+    (logcatFormat raw, tag, ...) cannot be traced to its writer. Until a process id is seen, it gets none.
     """
 
     def __init__(self, package: str):
@@ -82,7 +85,9 @@ class AppLogcat:
         found = _LOGCAT_PID.search(line)
         if found is not None and (found.group(1) or found.group(2)) in self._pids:
             return True
-        # A line with no process id (logcatFormat raw, tag, time, ...) cannot be told apart; own_only keeps it only when it names the app.
-        if found is None and not own_only:
+        if own_only:
+            return False
+        # A line with no process id (logcatFormat raw, tag, time, ...) cannot be told apart.
+        if found is None:
             return True
         return self._named.search(line) is not None and _APPIUM_SERVER.search(line) is None
