@@ -1487,7 +1487,9 @@ class LiveController:
         elements = self.session.group.elements
         for name, values in (elements.elements if elements is not None else {}).items():
             if name.strip().lower() not in present and name not in self._stored_names and (only is None or name in only):
-                yield from ((name, REDACTED if name in self._secret_names else value) for value in values)
+                # A recorded step that stored over an element read it first: the file keeps what that step read.
+                kept = self._unsaved_stores.get(name) or values
+                yield from ((name, REDACTED if name in self._secret_names else value) for value in kept)
 
     # -- Teardown -----------------------------------------------------------------
 
