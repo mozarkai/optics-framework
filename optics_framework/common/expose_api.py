@@ -24,7 +24,7 @@ from optics_framework.common.execution import (
     ExecutionParams,
 )
 from optics_framework.common.logging_config import (
-    internal_logger, reconfigure_logging, redact_secret_values, use_secrets,
+    holding_logs_for_secret, internal_logger, reconfigure_logging, redact_secret_values, use_secrets,
 )
 from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
@@ -40,6 +40,7 @@ from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64,
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
+from optics_framework.helper import builder
 from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
@@ -127,6 +128,7 @@ DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
 add_http_guards(app)
+app.include_router(builder.router)
 
 
 class AppiumUpdateRequest(BaseModel):
@@ -164,7 +166,7 @@ class PopupRulesUpdate(BaseModel):
 class SessionModulesUpdate(BaseModel):
     """Request model for replacing the modules a running session can run, such as the one a popup rule runs."""
 
-    modules_csv: str = ""
+    modules_csv: Optional[str] = ""
     elements_csv: str = ""
 
 
@@ -935,7 +937,23 @@ _Params = List[str | List[str]] | Dict[str, str | List[str]]
 def _raw_places(method: Callable[..., Any]) -> set[int | str]:
     """The params a keyword reads as written: their positions, and their names for a params map."""
     raw = utils.raw_param_indices(method)
-    return raw | utils.raw_param_names(method) | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+    return raw | {utils.STORE_AS} | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+
+
+def _split_request_store_as(params: _Params) -> tuple[_Params, str | None]:
+    """Split ``store_as`` off list or dict request params, validating its name when given."""
+    if isinstance(params, dict):
+        if utils.STORE_AS not in params:
+            return params, None
+        rest = {name: value for name, value in params.items() if name != utils.STORE_AS}
+        written = params[utils.STORE_AS]
+        if not isinstance(written, str):
+            raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
+        return rest, utils.store_name(written)
+    clean, store_as = utils.split_store_as(params)
+    if store_as is not None:
+        utils.require_store_name(store_as)
+    return clean, store_as
 
 
 def _written_as_is(value: Any, raw: set[int | str]) -> bool:
@@ -1080,10 +1098,14 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
 
         if not method:
             raise keyword_not_found(request.keyword, keywords.keyword_map)
-        params = _with_held_values(session, method, request.params)
+        params, store_as = _split_request_store_as(request.params)
+        params = _with_held_values(session, method, params)
         _reject_server_env_read(keyword_slug, params)
 
-        result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
+        with holding_logs_for_secret(store_as):
+            result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
+            if store_as is not None:
+                utils.store_result(session.elements, store_as, result)
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
@@ -1188,15 +1210,16 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     sharing = _sharing(session)
     try:
-        modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
+        modules, elements = _read_session_modules(body.modules_csv or "", body.elements_csv)
         # Through a device where there is one: it refuses a name that a device's values hold.
         store = sharing[-1].elements
         if isinstance(store, ElementData):
             store.elements.update(elements.elements)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    for member in sharing:
-        member.modules = modules
+    if body.modules_csv is not None:
+        for member in sharing:
+            member.modules = modules
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 
