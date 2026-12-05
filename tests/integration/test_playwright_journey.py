@@ -348,6 +348,51 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     assert "Cookie preferences" in report
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux can lack a display for a window")
+@pytest.mark.parametrize("says_no_display", [
+    pytest.param(True, id="the-browser-says-no-display"),
+    pytest.param(False, id="the-browser-fails-for-another-reason"),
+])
+def test_a_headed_browser_with_no_display_says_how_to_run(tmp_path, monkeypatch, full_chromium, says_no_display):
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    if not says_no_display:
+        async def launch_without_a_browser(self, **options):
+            raise playwright_api.Error(
+                "BrowserType.launch: Target page, context or browser has been closed\nBrowser logs:\n"
+                "/ms-playwright/chromium/chrome: error while loading shared libraries: libnss3.so"
+            )
+
+        monkeypatch.setattr(playwright_api.BrowserType, "launch", launch_without_a_browser)
+    project = _project(tmp_path, ["Assert Presence,Sign in"], config=CONFIG.replace("headless: true", "headless: false"))
+
+    assert run_project(project, use_printer=False) is False
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase[@name='Suite Setup']")
+    setup = next(child for child in case if child.tag in ("failure", "error"))
+    assert setup.get("code") == "E0102"
+    if says_no_display:
+        assert "Set headless: true under capabilities" in setup.text
+        assert "xvfb-run -a in front of the optics command" in setup.text
+    else:
+        assert "has no display" not in setup.text
+        assert "libnss3.so" in setup.text  # the line that says why stays in the report
+
+
+def test_a_page_that_fails_to_load_gets_no_display_advice(tmp_path, monkeypatch):
+    async def goto_that_fails(self, url, **options):
+        raise playwright_api.Error("Page.goto: net::ERR_FAILED, the site says: cannot open display")
+
+    monkeypatch.setattr(playwright_api.Page, "goto", goto_that_fails)
+    project = _project(tmp_path, ["Assert Presence,Sign in"])
+
+    assert run_project(project, use_printer=False) is False
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase[@name='Suite Setup']")
+    setup = next(child for child in case if child.tag in ("failure", "error"))
+    assert setup.get("code") == "E0102"
+    assert "has no display" not in setup.text
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 
