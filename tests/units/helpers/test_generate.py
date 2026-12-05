@@ -10,6 +10,7 @@ from optics_framework.common.runner.data_reader import YAMLDataReader
 from optics_framework.helper.generate import (
     PytestGenerator,
     RobotGenerator,
+    _mask_url_secrets,
     generate_test_file,
 )
 
@@ -211,3 +212,276 @@ class TestGenerateTestFile:
         folder = str(csv_project)
         with pytest.raises(ValueError, match="Element 'undefined_name' not found in elements"):
             generate_test_file(folder, framework="pytest")
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_redacts_literal_secrets_and_preserves_env_refs(self, tmp_path, caplog, framework):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(
+            tmp_path,
+            "config.yaml",
+            """\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "https://user:rawpass123@hub.example.com/wd/hub?api_key=rawquery456"
+      capabilities:
+        platformName: Android
+        "mozark:options":
+          secret: raw-hub-secret
+          token: "${HUB_TOKEN}"
+        headers:
+          Authorization: "Bearer raw-bearer-token"
+          X-Hub-Key: "${HUB_KEY}"
+        api_key_env: HUB_API_KEY
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        with caplog.at_level("WARNING"):
+            generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework)
+
+        for secret in ("rawpass123", "rawquery456", "raw-hub-secret", "raw-bearer-token"):
+            assert secret not in code
+        assert "****" in code
+        assert "${HUB_TOKEN}" in code
+        assert "${HUB_KEY}" in code
+        assert "HUB_API_KEY" in code
+        assert "resolve_config_file" in code
+        assert "Redacted secret value(s)" in caplog.text
+
+    def test_generated_pytest_expands_env_vars_at_runtime(self, tmp_path, monkeypatch):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(
+            tmp_path,
+            "config.yaml",
+            """\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "${HUB_URL:-http://127.0.0.1:4723}"
+      capabilities:
+        "mozark:options":
+          secret: "${HUB_SECRET}"
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        monkeypatch.delenv("HUB_URL", raising=False)
+        monkeypatch.setenv("HUB_SECRET", "runtime-only-secret")
+        generate_test_file(str(tmp_path), framework="pytest")
+        code = _generated_output(tmp_path, "pytest")
+        assert "runtime-only-secret" not in code
+
+        # Evaluate only the config setup prefix up to @pytest.fixture so no driver connects.
+        prefix = code.split("@pytest.fixture", 1)[0]
+        namespace = {"__file__": str(tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py")}
+        exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
+        appium = namespace["CONFIG"]["driver_sources"][0]["appium"]
+        assert appium["url"] == "http://127.0.0.1:4723"
+        assert appium["capabilities"]["mozark:options"]["secret"] == "runtime-only-secret"
+
+    def test_generated_pytest_preserves_dollars_in_session_env_variables(self, tmp_path, monkeypatch):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(
+            tmp_path,
+            "config.yaml",
+            """\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "${HUB_URL:-http://127.0.0.1:4723}"
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        monkeypatch.delenv("HUB_URL", raising=False)
+        monkeypatch.setenv("TEST_SESSION_ENV_VARIABLES", '{"session_token": "p@ss$UNSET_DOLLAR"}')
+        generate_test_file(str(tmp_path), framework="pytest")
+        code = _generated_output(tmp_path, "pytest")
+        prefix = code.split("@pytest.fixture", 1)[0]
+        namespace = {"__file__": str(tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py")}
+        exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
+        assert namespace["CONFIG"]["session_token"] == "p@ss$UNSET_DOLLAR"
+
+    def test_keep_secrets_retains_literals_when_opted_out(self, tmp_path, caplog):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(
+            tmp_path,
+            "config.yaml",
+            """\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "https://user:keptpass@hub.example.com/wd/hub"
+      capabilities:
+        secret: kept-secret
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        with caplog.at_level("WARNING"):
+            generate_test_file(str(tmp_path), framework="pytest", keep_secrets=True)
+        code = _generated_output(tmp_path, "pytest")
+        assert "keptpass" in code
+        assert "kept-secret" in code
+        assert "Redacted secret" not in caplog.text
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize(
+        ("snippet", "forbidden", "expected_pytest", "expected_robot"),
+        [
+            (
+                'url: "https://user:${HUB_PASS:-raw-url-pass}@${HUB_HOST:-hub.example.com}/wd/hub?api_key=${QUERY_KEY:-raw-query-key}"',
+                ("raw-url-pass", "raw-query-key"),
+                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
+                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
+            ),
+            (
+                'capabilities:\n        $from: \'{"mozark:options": {"secret": "raw-from-secret"}}\'',
+                ("raw-from-secret",),
+                ('"secret": "****"',),
+                (r'\\"secret\\": \\"****\\"',),
+            ),
+            (
+                'capabilities:\n        "mozark:options":\n          secret: "${HUB_SECRET:-raw-hub-secret}"\n          secret_mixed: "raw-prefix-${TOKEN_SUFFIX}"\n          token: "${HUB_TOKEN}"',
+                ("raw-hub-secret", "raw-prefix-"),
+                ("${HUB_SECRET:-****}", "****${TOKEN_SUFFIX}", "${HUB_TOKEN}"),
+                ("${HUB_SECRET:-****}", r"****\${TOKEN_SUFFIX}", "${HUB_TOKEN}"),
+            ),
+            (
+                'capabilities:\n        headers:\n          Authorization: "Bearer ${AUTH_TOKEN}"\n          X-Alt-Auth: "Bearer raw-header-frag-${AUTH_SUFFIX}"',
+                ("raw-header-frag-",),
+                ("Bearer ${AUTH_TOKEN}", "Bearer ****${AUTH_SUFFIX}"),
+                (r"Bearer \${AUTH_TOKEN}", r"Bearer ****\${AUTH_SUFFIX}"),
+            ),
+            (
+                'url: "${HUB_WRAPPER_URL:-https://hub.example.com/?token=raw-wrapped-token}"',
+                ("raw-wrapped-token",),
+                (r"${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
+                (r"\${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
+            ),
+            (
+                'url: "https://${HUB_USER:-user}@hub.example.com/?token=${SEMI_TOKEN:-alpha;omega}&api_key=${12345}&contact=user:notpass@example.com"',
+                ("alpha", "omega", "${12345}"),
+                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
+                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
+            ),
+        ],
+    )
+    def test_redacts_secret_env_defaults_and_from_json_cases(
+        self, tmp_path, caplog, framework, snippet, forbidden, expected_pytest, expected_robot
+    ):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(
+            tmp_path,
+            "config.yaml",
+            f"""\
+driver_sources:
+  - appium:
+      enabled: true
+      {snippet}
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        with caplog.at_level("WARNING"):
+            generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework)
+        for secret in forbidden:
+            assert secret not in code
+        for marker in (expected_robot if framework == "robot" else expected_pytest):
+            assert marker in code
+        assert "Redacted secret" in caplog.text
+
+    def test_refuses_env_fallback_in_from_key(self, tmp_path):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(
+            tmp_path,
+            "config.yaml",
+            """\
+driver_sources:
+  - appium:
+      enabled: true
+      capabilities:
+        $from: '${CAPS_ENV:-{"secret":"raw"}}'
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        project = str(tmp_path)
+        with pytest.raises(ValueError, match="Unsupported env fallback"):
+            generate_test_file(project, framework="pytest")
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        (
+            "https://user:rawpass@hub.example.com/wd/hub?api_key=rawkey&token=${HUB_TOKEN}&page=1",
+            "https://user:****@hub.example.com/wd/hub?api_key=****&token=${HUB_TOKEN}&page=1",
+        ),
+        ("https://:rawpass@hub.example.com/wd/hub", "https://:****@hub.example.com/wd/hub"),
+        (
+            "https://user:${PASS:-old}@hub.example.com/wd/hub?token=${TOK:-oldtok}",
+            "https://user:${PASS:-****}@hub.example.com/wd/hub?token=${TOK:-****}",
+        ),
+        (
+            "${HUB_URL:-https://hub.example.com/?token=raw-token}",
+            "${HUB_URL:-https://hub.example.com/?token=****}",
+        ),
+        (
+            "${HUB_URL:-https://hub.example.com/?token=${HUB_TOKEN}}",
+            "${HUB_URL:-https://hub.example.com/?token=${HUB_TOKEN}}",
+        ),
+        (
+            "${BASE:-https://hub.example.com/?token=raw-token}/path",
+            "${BASE:-https://hub.example.com/?token=****}/path",
+        ),
+        (
+            "https://user:alpha@omega@hub.example.com?page=1;token=raw-token&email=a@b",
+            "https://user:****@hub.example.com?page=1;token=****&email=a@b",
+        ),
+        (
+            "https://hub.example.com/?token=raw-token&%74oken=raw-token&page=1",
+            "https://hub.example.com/?token=****&%74oken=****&page=1",
+        ),
+        (
+            "https://hub.example.com?contact=user:secret@example.com#frag:p@example.com",
+            "https://hub.example.com?contact=user:secret@example.com#frag:p@example.com",
+        ),
+        ("https://${HUB_USER:-user}@hub.example.com/wd/hub", "https://${HUB_USER:-user}@hub.example.com/wd/hub"),
+        (
+            "https://${HUB_USER:-user}:rawpass@hub.example.com/wd/hub",
+            "https://${HUB_USER:-user}:****@hub.example.com/wd/hub",
+        ),
+        (
+            "https://hub.example.com/?token=${QUERY_TOKEN:-alpha;omega}",
+            "https://hub.example.com/?token=${QUERY_TOKEN:-****}",
+        ),
+        (
+            "https://hub.example.com/?token=${12345}&api_key=${unfinished;page=1",
+            "https://hub.example.com/?token=****&api_key=****;page=1",
+        ),
+    ],
+)
+def test_mask_url_secrets_spec_table(raw_url, expected):
+    assert _mask_url_secrets(raw_url) == expected
