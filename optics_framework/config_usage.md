@@ -66,6 +66,28 @@ An exception leaving the block retains the traces, and `optics.run_artifact_path
 lists the saved files after cleanup. A normal exit or an explicit `optics.quit()`
 discards the traces.
 
+### Android Appium failure recordings
+
+Set `capabilities.record_on_failure` to `true` on an Android Appium driver to
+save an MP4 when a local `optics execute` run fails. The option is off by default.
+
+```yaml
+driver_sources:
+  - appium:
+      enabled: true
+      url: http://127.0.0.1:4723
+      capabilities:
+        platformName: Android
+        automationName: UiAutomator2
+        record_on_failure: true
+```
+
+Recording starts when Optics creates a session and captures up to its first
+three minutes. Attached sessions are excluded. A failed run keeps recordings
+in `appium-recordings-*/recording-*.mp4` beneath `execution_output_path`. A
+passing run discards them. Recordings can show sensitive screen content, so
+review them before sharing or publishing them as CI artifacts.
+
 ### chrome
 - What it does: Drives your own Chromium browser (Chrome, Chrome Beta, Chrome for Testing, Chromium, Brave, Edge) with your signed-in profiles and tabs through the bundled Optics Chrome Bridge MV3 extension and local Python native messaging host. No Playwright or Node.js install is required. Run `optics chrome setup` once per browser.
 ```yaml
