@@ -722,3 +722,30 @@ def test_a_selenium_older_than_4_50_refuses_wait_for_response(tmp_path, server_u
     assert caught.value.code == Code.E0105
     assert "selenium 4.50 or later" in str(caught.value)
     assert "4.49.0 is installed" in str(caught.value)
+
+
+# Each control on svg.html and what the page says once it is pressed; WebDriver's page source has no shadow roots,
+# so the pin in one is left out.
+SVG_CONTROLS = {"Close map": "Map closed", "Zoom in": "Zoomed in", "Legend": "Legend open"}
+
+
+def test_screen_elements_list_svg_controls_by_xpaths_that_reach_them(tmp_path, server_url):
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+        "elements_sources": [{"selenium_find_element": {"enabled": True}}, {"selenium_page_source": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+    said = {}
+    try:
+        optics.launch_app((FIXTURE / "svg.html").as_uri())
+        listed = {el["text"]: el for el in optics.get_interactive_elements()}
+        for label in SVG_CONTROLS.keys() & listed.keys():
+            optics.press_element(listed[label]["xpath"])
+            said[label] = optics.get_text("//p[@id='result']")
+    finally:
+        optics.quit()
+    # An svg element, and the HTML a foreignObject holds, is outside the HTML namespace a plain xpath name matches.
+    assert said == SVG_CONTROLS
