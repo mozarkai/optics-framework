@@ -280,15 +280,13 @@ class TestDryRunAll:
                 await super().publish_event(event)
                 if event.entity_type == "keyword" and event.status == PASS:
                     a_stored.set()
-                    await b_read_done.wait()
+                    await asyncio.wait_for(b_read_done.wait(), timeout=5)
 
         class _SyncedEventsB(RecordingEvents):
             async def publish_event(self, event):
                 if event.entity_type == "test_case" and event.status == RUNNING:
-                    await a_stored.wait()
+                    await asyncio.wait_for(a_stored.wait(), timeout=5)
                 await super().publish_event(event)
-                if event.entity_type == "keyword" and event.status == FAIL:
-                    b_read_done.set()
 
         events_a = _SyncedEventsA()
         events_b = _SyncedEventsB()
@@ -313,7 +311,15 @@ class TestDryRunAll:
             events_b,
         )
 
-        res_a, res_b = await asyncio.gather(runner_a.dry_run_all(), runner_b.dry_run_all())
+        async def _run_b():
+            try:
+                return await runner_b.dry_run_all()
+            finally:
+                b_read_done.set()
+
+        res_a, res_b = await asyncio.wait_for(
+            asyncio.gather(runner_a.dry_run_all(), _run_b()), timeout=5
+        )
         assert res_a is None
         assert res_b is None
         assert runner_a.result_printer.test_state["T"].status == "PASS"
@@ -321,6 +327,90 @@ class TestDryRunAll:
         assert b_read_done.is_set()
         assert shared_elements.get_element("only_a") is None
         assert shared_elements.get_element("only_b") is None
+
+    async def test_concurrent_dry_run_test_case_calls_on_one_runner_are_isolated(self):
+        def read_value(element):
+            return element
+
+        shared_elements = cards(1)
+        a_stored = asyncio.Event()
+        b_done = asyncio.Event()
+
+        class _SyncedRunnerEvents(RecordingEvents):
+            async def publish_event(self, event):
+                if event.entity_type == "module" and event.name == "MB1" and event.status == RUNNING:
+                    await asyncio.wait_for(a_stored.wait(), timeout=5)
+                await super().publish_event(event)
+                if event.entity_type == "module" and event.name == "MA" and event.status == PASS:
+                    a_stored.set()
+                    await asyncio.wait_for(b_done.wait(), timeout=5)
+
+        events = _SyncedRunnerEvents()
+        runner = _TestRunner(
+            FakeSession(
+                {"A": ["MA", "MA_READ"], "B": ["MB1", "MB2"]},
+                {
+                    "MA": [("Read Value", ["${card}", "store_as=only_a"])],
+                    "MA_READ": [("Read Value", ["${only_a}"])],
+                    "MB1": [("Read Value", ["${card}", "store_as=only_b"]), ("Read Value", ["${only_b}"])],
+                    "MB2": [("Read Value", ["${only_a}"])],
+                },
+                shared_elements,
+            ),
+            {"read_value": read_value},
+            NullResultPrinter(),
+            events,
+        )
+
+        async def _run_b():
+            try:
+                return await runner.dry_run_test_case("B")
+            finally:
+                b_done.set()
+
+        res_a, res_b = await asyncio.wait_for(
+            asyncio.gather(runner.dry_run_test_case("A"), _run_b()), timeout=5
+        )
+        assert res_a.status == "PASS"
+        assert res_b.status == "FAIL"
+        mb1_pass = [r for r in events.records() if r["entity_type"] == "module" and r["name"] == "MB1" and r["status"] == PASS]
+        assert len(mb1_pass) == 1
+        assert shared_elements.get_element("only_a") is None
+        assert shared_elements.get_element("only_b") is None
+
+    async def test_dry_run_validates_candidates_in_fallback_order_and_respects_attempt_cap(self):
+        called = []
+
+        def read_value(element):
+            called.append(element)
+            return element
+
+        def two_args(first, second):
+            called.append((first, second))
+
+        capped = [f"${{missing_{i}}}" for i in range(20)] + ["//reachable_only_past_cap"]
+        runner, events = setup(
+            {"Advances": ["AdvM"], "BadArity": ["ArityM"], "Capped": ["CapM"]},
+            {
+                "AdvM": [("Read Value", ["${adv}"])],
+                "ArityM": [("Two Args", ["${adv}"])],
+                "CapM": [("Read Value", ["${capped}"])],
+            },
+            {"read_value": read_value, "two_args": two_args},
+            elements(adv=["${missing_first}", "//v1"], capped=capped),
+        )
+
+        await runner.dry_run_all()
+        assert called == []
+        tc_statuses = {
+            r["name"]: r["status"]
+            for r in events.records()
+            if r["entity_type"] == "test_case" and r["status"] != RUNNING
+        }
+        assert tc_statuses == {"Advances": PASS, "BadArity": FAIL, "Capped": FAIL}
+        kw_fails = [r for r in events.records() if r["entity_type"] == "keyword" and r["status"] == FAIL]
+        assert [r["code"] for r in kw_fails] == ["E0403", "E0201"]
+        assert "missing_19" in kw_fails[1]["message"]
 
 
 class _SyncSubscriber:
@@ -412,13 +502,16 @@ class TestPytestRunnerParity:
         def define_var(target, value):
             called.append((target, value))
 
-        define_var._defines_variable = True
+        define_var._defined_variables = (
+            lambda params: [params[0].removeprefix("${").removesuffix("}")] if params else []
+        )
         define_var._raw_param_indices = {0}
 
         runner, events = _pytest_setup(
             monkeypatch,
             {
                 "InvalidStore": ["InvalidStoreM"],
+                "ScopedDef": ["ScopedDefM"],
                 "InvalidDef": ["InvalidDefM"],
                 "Scoped": ["ScopedM"],
                 "UnknownWithMissing": ["UnknownMissingM"],
@@ -426,6 +519,7 @@ class TestPytestRunnerParity:
             },
             {
                 "InvalidStoreM": [("Read Text", ["store_as=leaked"])],
+                "ScopedDefM": [("Define Var", ["${valid_var}", "hello"]), ("Read Text", ["${valid_var}"])],
                 "InvalidDefM": [("Define Var", ["${broken}"])],
                 "ScopedM": [("Read Text", ["${card}", "store_as=temp"]), ("Read Text", ["${temp}"])],
                 "UnknownMissingM": [("Missing Keyword", ["${missing}"])],
@@ -437,6 +531,9 @@ class TestPytestRunnerParity:
         with pytest.raises(pytest.fail.Exception):
             runner.execute_test_case_sync("InvalidStore", dry_run=True)
         assert runner.elements.get_element("leaked") is None
+
+        assert runner.execute_test_case_sync("ScopedDef", dry_run=True).status == "PASS"
+        assert runner.elements.get_element("valid_var") is None
 
         with pytest.raises(pytest.fail.Exception):
             runner.execute_test_case_sync("InvalidDef", dry_run=True)

@@ -80,6 +80,11 @@ class _StepOutcome:
     lookups: dict[str, float] | None = None
 
 
+_DRY_RUN_STORES: contextvars.ContextVar[Optional[dict[int, ElementData]]] = contextvars.ContextVar(
+    "runner_dry_run_stores", default=None
+)
+
+
 @dataclass(frozen=True)
 class _StepCtx:
     """Per-step nodes, result entry, and start timestamp for TestRunner handlers."""
@@ -206,22 +211,28 @@ class Runner:
         return self._resolve_var(param)
 
     def _active_elements(self) -> ElementData:
-        return getattr(self, "_dry_run_elements", None) or self.elements
+        stores = _DRY_RUN_STORES.get()
+        if stores is not None and id(self) in stores:
+            return stores[id(self)]
+        return self.elements
 
     @contextlib.contextmanager
     def _dry_run_element_scope(self):
-        """Use a separate ElementData copy for one dry-run invocation without mutating session elements."""
-        outer = getattr(self, "_dry_run_elements", None)
-        if outer is None:
-            self._dry_run_elements = ElementData(
+        """Use a separate ElementData copy per async task without mutating session elements."""
+        outer = _DRY_RUN_STORES.get()
+        token: Optional[contextvars.Token[Optional[dict[int, ElementData]]]] = None
+        if outer is None or id(self) not in outer:
+            updated = dict(outer) if outer is not None else {}
+            updated[id(self)] = ElementData(
                 elements={key: list(values) for key, values in self.elements.elements.items()},
                 secrets=set(self.elements.secrets),
             )
+            token = _DRY_RUN_STORES.set(updated)
         try:
             yield
         finally:
-            if outer is None:
-                self._dry_run_elements = None
+            if token is not None:
+                _DRY_RUN_STORES.reset(token)
 
     def _names_the_project_may_define(self) -> Counter[str]:
         """Count names any module step may define, once per dry run."""
@@ -246,6 +257,24 @@ class Runner:
         for defined_name in (*defined_variables(method, raw_params), *checked_defines):
             elements.store(defined_name, dry_run_placeholder(defined_name))
 
+    def _validate_candidates_dry_run(
+        self,
+        name: str,
+        method: Callable[..., Any],
+        candidates: List[List[Any]],
+        elements: ElementData,
+    ) -> fallback.Combo:
+        """Validate candidate combinations up to ``MAX_ATTEMPTS``, stopping at the first that binds."""
+        def attempt(combo: fallback.Combo) -> fallback.Combo:
+            positional, keywords = step_arguments(method, list(combo), elements)
+            bind_params(name, method, positional, keywords)
+            return combo
+
+        try:
+            return fallback.run(candidates, attempt, f"keyword '{name}'")
+        except fallback.FallbackExhausted as exc:
+            raise exc.last from None
+
     def _validate_keyword_dry_run(
         self,
         name: str,
@@ -263,17 +292,24 @@ class Runner:
 
         elements = self._active_elements()
         raw = utils.raw_param_indices(method)
-        first_combo = [values[0] for values in step_candidates(method, written, elements)]
+        candidates = step_candidates(method, written, elements)
+        if store_as is not None:
+            utils.require_store_name(store_as)
+
+        try:
+            winning_combo = self._validate_candidates_dry_run(name, method, candidates, elements)
+        except Exception:
+            if isinstance(keyword_result, KeywordResult):
+                first_combo = [values[0] for values in candidates]
+                keyword_result.resolved_name = self._format_resolved_name(name, first_combo)
+            raise
+
         if isinstance(keyword_result, KeywordResult):
             resolver = resolve_fn or self._resolve_var
-            display = utils.substitute_inline(method, first_combo, elements)
+            display = utils.substitute_inline(method, list(winning_combo), elements)
             resolved_display = [param if i in raw else resolver(param) for i, param in enumerate(display)]
             keyword_result.resolved_name = self._format_resolved_name(name, resolved_display)
 
-        if store_as is not None:
-            utils.require_store_name(store_as)
-        positional, keywords = step_arguments(method, first_combo, elements)
-        bind_params(name, method, positional, keywords)
         checked_value = dry_run_value(method, raw_params, elements, self._names_the_project_may_define())
         checked_defines = dry_run_names(method, checked_value)
         self._publish_dry_run_placeholders(method, raw_params, checked_defines, elements)
