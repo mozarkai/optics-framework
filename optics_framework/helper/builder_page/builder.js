@@ -178,43 +178,48 @@ async function startSession() {
   await attach(reply.session_id);
 }
 
+function handleStreamChunk(chunk) {
+  const lines = chunk.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart());
+  if (!lines.length) return;
+  const data = JSON.parse(lines.join("\n"));
+  if (data.type === "error") say(data.message, true);
+  else if ("screenshot" in data) showScreen(data);
+}
+
+async function consumeStream(id, handle, controller) {
+  const url = `/v1/sessions/${encodeURIComponent(id)}/workspace/stream`;
+  try {
+    const reply = await fetch(url, {headers: authHeaders({Accept: "text/event-stream"}), signal: controller.signal});
+    if (!reply.ok || !reply.body) {
+      if (reply.status === 401) $("token-bar").hidden = false;
+      throw new Error(`stream failed: ${reply.status}`);
+    }
+    const reader = reply.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      const chunks = buffer.split(/\r?\n\r?\n/);
+      buffer = chunks.pop() ?? "";
+      chunks.forEach(handleStreamChunk);
+    }
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    console.warn("Workspace stream ended:", error);
+  }
+  if (!controller.signal.aborted && state.stream === handle) {
+    say(`The screen of session ${id} stopped coming: the session ended or the server restarted. Start or pick a session; your steps are kept.`, true);
+    state.session = null;
+    $("stop").disabled = true;
+  }
+}
+
 function openStream(id) {
   const controller = new AbortController();
   const handle = {close: () => controller.abort()};
-  const url = `/v1/sessions/${encodeURIComponent(id)}/workspace/stream`;
-  (async () => {
-    try {
-      const reply = await fetch(url, {headers: authHeaders({Accept: "text/event-stream"}), signal: controller.signal});
-      if (!reply.ok || !reply.body) {
-        if (reply.status === 401) $("token-bar").hidden = false;
-        throw new Error(`stream failed: ${reply.status}`);
-      }
-      const reader = reply.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const {done, value} = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, {stream: true});
-        const chunks = buffer.split(/\r?\n\r?\n/);
-        buffer = chunks.pop() ?? "";
-        for (const chunk of chunks) {
-          const lines = chunk.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart());
-          if (!lines.length) continue;
-          const data = JSON.parse(lines.join("\n"));
-          if (data.type === "error") say(data.message, true);
-          else if ("screenshot" in data) showScreen(data);
-        }
-      }
-    } catch (error) {
-      if (controller.signal.aborted) return;
-    }
-    if (!controller.signal.aborted && state.stream === handle) {
-      say(`The screen of session ${id} stopped coming: the session ended or the server restarted. Start or pick a session; your steps are kept.`, true);
-      state.session = null;
-      $("stop").disabled = true;
-    }
-  })();
+  void consumeStream(id, handle, controller);
   return handle;
 }
 

@@ -913,8 +913,8 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
     for identifier, stack in stacks.items():
         ble_caps = _enabled_caps(stack, "driver_sources", "ble")
         rows = check_usb_screen(_enabled_caps(stack, "elements_sources", "usb_screenshot"), ble_caps)
-        section, rows = (usb_only, rows) if ble_caps is None else (bluetooth, check_ble(ble_caps) + rows)
-        section += [_named(identifier, row) for row in rows]
+        target, rows = (usb_only, rows) if ble_caps is None else (bluetooth, check_ble(ble_caps) + rows)
+        target.extend(_named(identifier, row) for row in rows)
     sections = [
         ("Mobile", check_mobile(host, port) + [_appium_row(*address) for address in others]),
         ("Desktop", list(dict.fromkeys(desktop_rows))),
