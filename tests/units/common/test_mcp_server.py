@@ -456,6 +456,14 @@ def test_a_tap_reply_shows_how_long_the_step_looked(desktop):
     assert "lookup: Text 0.412s, OCR 1.020s" in _shown(reply)
 
 
+def test_a_tap_reply_keeps_the_lookup_line_when_the_checks_overflow_the_budget(desktop):
+    desktop.lookups = {"TextElementStrategy": 0.4123}
+    expectations = [f"{n} {'x' * 90}" for n in range(100)]
+    reply, = _calls(("tap", {"target": "Add Event", "expect_absent": expectations}))
+    assert "more lines cut" in _shown(reply)
+    assert "lookup: Text 0.412s" in _shown(reply)
+
+
 def test_a_tap_reply_has_no_lookup_line_when_nothing_looked(desktop):
     reply, = _calls(("tap", {"target": "Add Event"}))
     assert "lookup:" not in _shown(reply)
