@@ -1292,11 +1292,15 @@ class Playwright(DriverInterface):
         return {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(direction, (0, -pixels))
 
     @network_action
-    def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
-        delta_x, delta_y = self._scroll_delta(direction, pixels)
-        for _ in range(2):
-            self.run(self._scroll_by(delta_y, delta_x))
-            self.run(self.page.wait_for_timeout(120))
+    def scroll(self, direction: str, duration: int = 1000, event_name=None):
+        self.run(self._scroll_async(direction))
+
+    async def _scroll_async(self, direction: str):
+        # One window's worth, as the Selenium driver scrolls; a wheel has no duration.
+        width, height = await self.page.evaluate("() => [window.innerWidth, window.innerHeight]")
+        delta_x, delta_y = self._scroll_delta(direction, width if self._scroll_delta(direction, 1)[0] else height)
+        await self._scroll_by(delta_y, delta_x)
+        await self.page.wait_for_timeout(120)
 
 
     # =====================================================
