@@ -1387,14 +1387,12 @@ class Optics:
     @keyword("Read Data")
     @fallback_params
     def read_data(
-        self, element: fallback_str, source: fallback_str, query: fallback_str = ""
+        self, element: str, source: fallback_str, query: fallback_str = ""
     ) -> Any:
-        """Read data from a specified source."""
+        """Read data from a specified source; ``element`` names where it is stored, so a held ``${name}`` stays as written."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.read_data(
-            cast(str, element), cast(str, source), cast(str, query)
-        )
+        return self.flow_control.read_data(element, cast(str, source), cast(str, query))
 
     @keyword("Run Loop")
     def run_loop(self, target: str, *args: str) -> Any:
