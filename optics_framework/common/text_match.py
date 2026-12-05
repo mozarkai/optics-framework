@@ -158,8 +158,9 @@ def _band(bbox: Sequence[Sequence[float]], left: float, top: float, right: float
     ring = sorted(bbox, key=lambda p: math.atan2(p[1] - centre_y, p[0] - centre_x))
     edges = [(ring[i], ring[(i + 1) % 4]) for i in range(4)]
     middles = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in edges]
-    # The text's two ends are the opposite edges whose middles lie furthest apart across the frame.
-    ends = min((0, 2), (1, 3), key=lambda pair: (-abs(middles[pair[0]][0] - middles[pair[1]][0]), abs(middles[pair[0]][1] - middles[pair[1]][1])))
+    # The text's two ends are the opposite edges whose middles lie furthest apart, so the band follows the text's length
+    # even on a steep line; of two pairs as far apart, the one that runs further across the frame.
+    ends = max((0, 2), (1, 3), key=lambda pair: (round(math.dist(middles[pair[0]], middles[pair[1]]), 6), abs(middles[pair[0]][0] - middles[pair[1]][0])))
     (left_x, left_y), (right_x, right_y) = sorted(middles[i] for i in ends)
     if right_x <= left_x:
         return level
@@ -306,8 +307,11 @@ def _tap(line: list[_Token]) -> tuple[float, float]:
     x = (min(start for start, _, _ in spans) + max(end for _, end, _ in spans)) / 2
     if all(w.band.level for w in line):
         return x, (min(w.top for w in line) + max(w.bottom for w in line)) / 2
-    # On a tilted line the tap is read on the band of the word under it, never on a band carried past its own detection.
-    _, _, under = min(spans, key=lambda span: max(span[0] - x, x - span[1], 0))
+    # On a tilted line the tap is read on the band of the word under it, never on a band carried past its own detection;
+    # a middle that falls in a gap between words moves to the middle of the nearest one.
+    start, end, under = min(spans, key=lambda span: max(span[0] - x, x - span[1], 0))
+    if not start <= x <= end:
+        x = (start + end) / 2
     top, bottom = under.band.at(x)
     return x, (top + bottom) / 2
 
