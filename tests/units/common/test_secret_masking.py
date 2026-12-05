@@ -42,3 +42,7 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
 )
 def test_mask_secrets_masks_url_credentials_including_hash_and_semicolon(raw_url, expected):
     assert mask_secrets(raw_url) == expected
+
+
+def test_mask_secrets_masks_overlapping_values_as_one_span():
+    assert mask_secrets("status north-bridge-south ready", extra=("north-bridge", "bridge-south")) == "status **** ready"

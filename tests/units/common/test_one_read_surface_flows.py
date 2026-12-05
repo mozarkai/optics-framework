@@ -266,6 +266,23 @@ def test_a_failed_test_case_lists_and_saves_one_read_of_its_screen(monkeypatch, 
     assert device.reads() == 2
 
 
+def test_a_failed_test_case_masks_overlapping_values_in_its_element_list(monkeypatch, tmp_path, fake_appium_up):
+    monkeypatch.setenv("OPTICS_TEST_TOKEN_ONE", "north-bridge")
+    monkeypatch.setenv("OPTICS_TEST_TOKEN_TWO", "bridge-south")
+    device = Device(screen(node("north-bridge-south", "[0,0][200,50]", "in.app:id/message")))
+    monkeypatch.setattr(appium_webdriver, "Remote", device.remote)
+    output = tmp_path / "out"
+    project = _project(tmp_path / "project", [
+        "Launch App",
+        "Read Data,${token_one},ENV:OPTICS_TEST_TOKEN_ONE",
+        "Read Data,${token_two},ENV:OPTICS_TEST_TOKEN_TWO",
+        "Assert Equality,1,2",
+    ], output)
+    assert execute_module.run_project(project, use_printer=False) is False
+    records = json.loads((output / "failed_steps_elements.json").read_text(encoding="utf-8"))
+    assert [element["label"] for element in records[0]["elements"]] == ["****"]
+
+
 CHECKOUT = screen(node("Checkout", "[0,0][200,50]", "in.app:id/checkout"), node("Pay", "[0,100][200,150]", "in.app:id/pay"))
 
 

@@ -117,7 +117,7 @@ _active_secrets: ContextVar[set[str] | None] = ContextVar("_active_secrets", def
 _config_secrets: frozenset[str] = frozenset()
 _unscoped_secrets: tuple[str, ...] = ()
 _MAX_UNSCOPED_SECRETS = 256
-# Both kinds, longest first, so overlapping secrets mask whole without a sort per record.
+# Snapshot both kinds for readers that mask without taking the lock.
 _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
@@ -217,19 +217,14 @@ def is_secret_value(text: str) -> bool:
 
 
 def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
-    known = {*(_active_secrets.get() or ()), *filter(None, extra)}
-    ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
-    # Report fields such as a stored response can already be JSON strings.
+    forms = {*(_active_secrets.get() or ()), *_process_order, *filter(None, extra)}
+    # Some strings already contain JSON-escaped values.
     if "\\" in text:
-        escaped = {
-            json.dumps(secret, ensure_ascii=ascii_only)[1:-1]
-            for secret in ordered
-            for ascii_only in (True, False)
-        }.difference(ordered)
-        for secret in sorted(escaped, key=len, reverse=True):
-            text = text.replace(secret, "****")
-    for secret in ordered:
-        text = text.replace(secret, "****")
+        forms = {written for value in forms for written in _written_forms(value)}
+    return _mask_structured_secrets(_mask_spans(text, _matching_spans(text, forms)))
+
+
+def _mask_structured_secrets(text: str) -> str:
     text = _URL_PASSWORD.sub(r"\1****@", text)
     text = _QUERY_PARAM.sub(_mask_secret_param, text)
     # A marked value logged before its keyword registers it, or in a process that never does.
@@ -245,17 +240,28 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     masked too: the cut may have run through that secret, which leaves a prefix no exact match finds. Even a short
     such end is masked, since one character of a password is still one.
     """
-    forms = {form for secret in {*(_active_secrets.get() or ()), *_process_order} if secret for form in _written_forms(secret)}
-    spans = [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
+    forms = {form for value in {*(_active_secrets.get() or ()), *_process_order} for form in _written_forms(value)}
+    spans = _matching_spans(text, forms)
     end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
     if end:
         spans.append((len(text) - end, len(text)))
+    return _mask_structured_secrets(_mask_spans(text, spans))
+
+
+def _matching_spans(text: str, forms: set[str]) -> list[tuple[int, int]]:
+    return [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """Mask all matches from the original text so substitutions cannot hide an overlapping match."""
+    if not spans:
+        return text
     masked, at = [], 0
     for start, stop in sorted(spans):
         if start > at or not masked:
-            masked += [text[at:start], "****"]
+            masked.extend((text[at:start], "****"))
         at = max(at, stop)
-    return mask_secrets("".join([*masked, text[at:]]))
+    return "".join((*masked, text[at:]))
 
 
 def _written_forms(secret: str) -> set[str]:
