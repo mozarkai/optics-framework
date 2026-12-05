@@ -218,6 +218,7 @@ class SeleniumDriver(DriverInterface):
         """End the current Selenium session."""
         if self.driver is not None:
             try:
+                self._restore_network(self.driver)
                 if not self._clear_clipboard():
                     internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
                 self.driver.quit()
@@ -234,6 +235,18 @@ class SeleniumDriver(DriverInterface):
                 self._clipboard_used = False
                 self._clipboard_site = None
                 self._network_conditions = False
+
+    def _restore_network(self, driver: webdriver.Remote) -> None:
+        """Bring Chrome back online before the session empties the clipboard, which may need to load a page.
+
+        A failure is logged, so the clipboard is still emptied and the session still quits."""
+        if not self._network_conditions:
+            return
+        try:
+            self._delete_network_conditions(driver)
+        except Exception as e:  # a lost connection raises urllib3's errors too
+            internal_logger.warning("Could not bring the browser back online before ending the session: %s",
+                                    getattr(e, "msg", None) or e)
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """

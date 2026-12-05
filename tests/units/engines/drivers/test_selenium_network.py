@@ -22,12 +22,14 @@ class WebDriver:
 
     Like chromedriver, it sets network conditions on the tab in use, and on each tab it switches to while they are
     set; deleting them clears the tab in use only. ``offline`` holds the tabs whose network is cut, and a tab in
-    ``closed`` is still listed but is gone by the time the session switches to it."""
+    ``closed`` is still listed but is gone by the time the session switches to it. ``refusals`` fails the commands
+    it names. The clipboard script works on a tab that is online and fails on one that is offline."""
 
-    def __init__(self, browser="chrome", refusal=None, tabs=("first",)):
+    def __init__(self, browser="chrome", refusal=None, tabs=("first",), refusals=None):
         self.capabilities = {"browserName": browser}
-        self.refusal = refusal
+        self.refusal, self.refusals = refusal, dict(refusals or {})
         self.sent = []
+        self.current_url, self.clipboard, self.quit_called = "https://shop.example/checkout", "", False
         self.tabs, self.tab, self.closed = list(tabs), tabs[0], set()
         self.offline, self.conditions = set(), False
         self.switch_to = self
@@ -51,8 +53,8 @@ class WebDriver:
 
     def execute(self, command, params=None):
         self.sent.append((command, params))
-        if self.refusal:
-            raise self.refusal
+        if self.refusal or command in self.refusals:
+            raise self.refusal or self.refusals[command]
         if self.tab in self.closed:
             raise NoSuchWindowException(self.tab)
         if command == "setNetworkConditions":
@@ -63,8 +65,16 @@ class WebDriver:
             self.offline.discard(self.tab)
         return {"value": None}
 
+    def execute_async_script(self, script, write, text):
+        self.sent.append(("clipboard", text))
+        if self.tab in self.offline:
+            return {"error": "the network is offline"}
+        if write:
+            self.clipboard = text
+        return {}
+
     def quit(self):
-        pass
+        self.quit_called = True
 
 
 def session(monkeypatch, *browsers):
@@ -158,3 +168,31 @@ def test_online_skips_a_tab_closed_since_it_went_offline(monkeypatch):
 
     assert chrome.offline - chrome.closed == set()
     assert chrome.tab == "orders"
+
+
+@pytest.mark.parametrize("tab_in_use", ["checkout", "help"])
+def test_ending_an_offline_session_brings_chrome_back_online_before_it_empties_the_clipboard(monkeypatch, tab_in_use):
+    chrome = WebDriver(tabs=("checkout", "help"))
+    driver = session(monkeypatch, chrome)
+    driver.set_clipboard_text("4111 1111 1111 1111")
+    driver.set_network("offline")
+    chrome.switch_to.window(tab_in_use)
+
+    driver.terminate()
+
+    assert chrome.clipboard == ""
+    assert chrome.offline == set()
+    assert chrome.quit_called
+
+
+def test_a_session_chrome_cannot_bring_back_online_still_empties_the_clipboard_and_quits(monkeypatch):
+    chrome = WebDriver(refusals={"deleteNetworkConditions": WebDriverException("chrome not reachable")})
+    driver = session(monkeypatch, chrome)
+    driver.set_clipboard_text("4111 1111 1111 1111")
+    driver.set_network("offline")
+
+    driver.terminate()
+
+    assert chrome.sent[-2:] == [("deleteNetworkConditions", None), ("clipboard", "")]
+    assert chrome.quit_called
+    assert driver.driver is None
