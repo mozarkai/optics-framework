@@ -8,13 +8,13 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 
-from optics_framework.common import screen_snapshot, utils
+from optics_framework.common import agent_core, screen_snapshot, utils
 from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.tn3270 import Tn3270, Tn3270Capabilities, _parse_endpoint
-from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, Screen3270
-from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, _build_ssl_context
+from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, PFKey, Screen3270
+from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, TnzTransport, _build_ssl_context
 from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 from optics_framework.helper.execute import run_project
 from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
@@ -173,12 +173,24 @@ def test_protected_field_overflow_and_disconnect_error_codes() -> None:
             assert userid_field is not None
             with pytest.raises(OpticsError) as exc_over:
                 driver.enter_text_element(userid_field, "TOOLONGUSERID")
-            assert exc_over.value.code == Code.E0405
+            assert exc_over.value.code == Code.E0403
+
+            with pytest.raises(OpticsError) as exc_bad_char:
+                driver.enter_text_element(userid_field, "BAD🚀")
+            assert exc_bad_char.value.code == Code.E0403
 
             pw_field = screen_src.locate("label=PASSWORD")
             driver.enter_text_element(userid_field, "IBMUSER")
             driver.enter_text_element(pw_field, "SYS1")
             driver.press_keycode("ENTER")
+
+            # Navigation keys & PFKey repeat on live screen
+            exit_key = screen_src.locate("key=Exit")
+            assert isinstance(exit_key, PFKey)
+            driver.press_element(PFKey(key="PF1", label="Inquiry", row=24, col=10, end_col=19), repeat=1)
+            screen_src.assert_elements(["ACCOUNT BALANCE INQUIRY"], timeout=5, rule="any")
+            driver.press_keycode("BACK")
+            screen_src.assert_elements(["SIMBANK MAIN MENU"], timeout=5, rule="any")
 
             opt_field = screen_src.locate("label=OPTION")
             assert opt_field is not None
@@ -334,3 +346,184 @@ def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
         passed = run_project(str(project_dir), use_printer=False)
 
     assert passed is True
+
+
+def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Path) -> None:
+    # Real TnzTransport unlock-timeout raises E0405 (non-retryable) and cleans up cleanly.
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url, extra_caps={"aid_timeout_ms": 500})
+        try:
+            driver.launch_app()
+            assert driver._endpoint_key.startswith("tn3270://")
+            transport = driver._transport
+            assert isinstance(transport, TnzTransport)
+            transport._tnz.pwait = True
+            with pytest.raises(OpticsError) as unlock_err:
+                driver.press_keycode("ENTER")
+            assert unlock_err.value.code == Code.E0405
+            transport._tnz.pwait = False
+
+            # Direct cursor on protected heading refuses enter_text with E0405.
+            driver.press_element(screen_src.locate("FIRST NATIONAL BANK"))
+            with pytest.raises(OpticsError) as prot_err:
+                driver.enter_text("NOPE")
+            assert prot_err.value.code == Code.E0405
+
+            # Simulate an unformatted screen: erase_eof clears only current row, not the entire buffer.
+            tnz_client = transport._tnz
+            saved_fa = bytearray(tnz_client.plane_fa)
+            saved_dc = bytearray(tnz_client.plane_dc)
+            try:
+                tnz_client.plane_fa[:] = b"\x00" * tnz_client.buffer_size
+                enc = "AB".encode("cp037")
+                tnz_client.plane_dc[0:2] = enc
+                tnz_client.plane_dc[80:82] = enc
+                transport._run(lambda: tnz_client.set_cursor_position(1, 1))
+                transport.erase_eof()
+                assert bytes(tnz_client.plane_dc[0:2]) == b"\x00\x00"
+                assert bytes(tnz_client.plane_dc[80:82]) == enc
+            finally:
+                tnz_client.plane_fa[:] = saved_fa
+                tnz_client.plane_dc[:] = saved_dc
+                driver._bump()
+
+            # Numeric field rejects alphabetic input with E0403.
+            orig_snapshot = driver.snapshot
+            num_scr = Screen3270.from_planes(
+                2, 40, 2, False,
+                bytes([0xE0, *([0] * 7), 0xD0, *([0] * 7), 0xE0, *([0] * 63)]),
+                bytes([0, *b"NUM:  ".decode().encode("cp037"), *([0] * 73)]),
+                bytes(80), bytes(80), bytes(80),
+            )
+            driver.snapshot = lambda **_kw: num_scr  # type: ignore[method-assign]
+            try:
+                num_field = num_scr.locate("label=NUM")[0]
+                with pytest.raises(OpticsError) as num_exc:
+                    driver.enter_text_element(num_field, "ABC")
+                assert num_exc.value.code == Code.E0403
+            finally:
+                driver.snapshot = orig_snapshot  # type: ignore[method-assign]
+
+            # strict_overflow=False truncates cleanly at capacity instead of spilling into adjacent protected bytes.
+            trunc_driver, trunc_src = _new_driver(server.url, extra_caps={"strict_overflow": False})
+            try:
+                trunc_driver.launch_app()
+                uid = trunc_src.locate("label=USERID")
+                assert uid is not None
+                trunc_driver.enter_text_element(uid, "12345678SPILL")
+                assert trunc_src.locate("label=USERID").text.strip() == "12345678"
+            finally:
+                trunc_driver.terminate()
+        finally:
+            driver.terminate()
+
+    # Verify agent_core & screen_snapshot recognize 3270 structured locators.
+    assert agent_core._is_locator("field=USERID") is True
+    assert agent_core._is_locator("key=Exit") is True
+    assert screen_snapshot._recordable("region=1,1,1,10", screen_snapshot.Snapshot((), "", ())) == ("region=1,1,1,10", "")
+
+
+def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import datetime as dt
+    import ipaddress
+    import ssl
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    now = dt.datetime.now(dt.timezone.utc)
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OpticsTestCA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    def _issue(cn: str, san: list[x509.GeneralName] | None = None):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+            .issuer_name(ca_name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(minutes=5))
+            .not_valid_after(now + dt.timedelta(days=1))
+        )
+        if san:
+            builder = builder.add_extension(x509.SubjectAlternativeName(san), critical=False)
+        return key, builder.sign(ca_key, hashes.SHA256())
+
+    srv_key, srv_cert = _issue("127.0.0.1", [x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.DNSName("localhost")])
+    cli_key, cli_cert = _issue("tn3270-client")
+
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    ca_path = certs / "ca.pem"
+    srv_cert_path, srv_key_path = certs / "srv.pem", certs / "srv.key"
+    cli_cert_path, cli_key_path = certs / "cli.pem", certs / "cli.key"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    srv_cert_path.write_bytes(srv_cert.public_bytes(serialization.Encoding.PEM))
+    srv_key_path.write_bytes(srv_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+    cli_cert_path.write_bytes(cli_cert.public_bytes(serialization.Encoding.PEM))
+    key_pass = "mtls-pass-987"
+    cli_key_path.write_bytes(
+        cli_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(key_pass.encode("utf-8")),
+        )
+    )
+
+    srv_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    srv_ssl.load_cert_chain(certfile=str(srv_cert_path), keyfile=str(srv_key_path))
+    srv_ssl.load_verify_locations(cafile=str(ca_path))
+    srv_ssl.verify_mode = ssl.CERT_REQUIRED
+
+    monkeypatch.setenv("TN3270_KEY_PASS", key_pass)
+    with MockTn3270Server(tn3270e=True, ssl_context=srv_ssl) as server:
+        # Untrusted/missing CA must fail handshake when verify_tls=True.
+        bad_driver, _ = _new_driver(server.url, extra_caps={"verify_tls": True, "connect_timeout_ms": 2000})
+        try:
+            with pytest.raises(OpticsError) as tls_err:
+                bad_driver.launch_app()
+            assert tls_err.value.code == Code.E0102
+        finally:
+            bad_driver.terminate()
+
+        # Relative paths against project_path + env-expanded client_key_password connect cleanly over mTLS.
+        cfg = Config(
+            driver_sources=[{
+                "tn3270": DependencyConfig(
+                    enabled=True,
+                    url=server.url,
+                    capabilities={
+                        "verify_tls": True,
+                        "ca_cert": "certs/ca.pem",
+                        "client_cert": "certs/cli.pem",
+                        "client_key": "certs/cli.key",
+                        "client_key_password": "${TN3270_KEY_PASS}",
+                        "settle_quiet_ms": 30,
+                    },
+                )
+            }],
+            elements_sources=[{"tn3270_screen": DependencyConfig(enabled=True)}],
+            project_path=str(tmp_path),
+        )
+        sdk = EventSDK(ConfigHandler(cfg))
+        good_driver = Tn3270({"url": server.url, "capabilities": cfg.driver_sources[0]["tn3270"].capabilities}, event_sdk=sdk)
+        good_src = Tn3270Screen(driver=good_driver)
+        try:
+            good_driver.launch_app()
+            assert good_driver._endpoint_key.startswith("tn3270s://")
+            good_src.assert_elements(["FIRST NATIONAL BANK"], timeout=5, rule="any")
+        finally:
+            good_driver.terminate()
