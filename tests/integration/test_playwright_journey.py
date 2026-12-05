@@ -14,7 +14,6 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 from html import escape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -27,6 +26,7 @@ playwright_api = pytest.importorskip("playwright.async_api")
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 from optics_framework.optics import Optics  # noqa: E402
+from tests.integration import network_checks  # noqa: E402
 from tests.integration.network_shop import COOKIE, SECRET_KEY, SECRET_NUMBER, SECRET_VALUE, TICKET  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -1711,83 +1711,29 @@ def orders_sdk(tmp_path, shop):
 
 
 def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
-    orders_sdk.execute_script("fetch('/api/null')")
-    captured = orders_sdk.wait_for_response("/api/null", path="$")
-    assert captured["body"] is None
-    assert "reason" not in captured
-
-    orders_sdk.execute_script("fetch('/api/compressed')")
-    with pytest.raises(OpticsError, match="too large") as caught:
-        orders_sdk.wait_for_response("/api/compressed", path="$")
-    assert caught.value.code == Code.E0401
-
-
-def _assert_private_error(error, code, secret):
-    assert error.code == code
-    assert secret not in str(error)
-    assert secret not in "".join(traceback.format_exception(error))
-    for chained in (error.__cause__, error.__context__):
-        if chained is not None:
-            assert secret not in str(chained)
+    network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
 
 
 def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
-    secret = "privateOperator"
-    orders_sdk.enter_text("Search", "@:" + secret)
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as caught:
-        orders_sdk.wait_for_response("/api/fail", path=f"`{secret}`")
-    _assert_private_error(caught.value, Code.E0403, secret)
+    network_checks.check_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk, "Search")
 
 
 def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
-    secret = "boom"
-    orders_sdk.enter_text("Search", "@:" + secret)
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as caught:
-        orders_sdk.wait_for_response("/api/fail", path="$.error", condition="int($) > 0")
-    _assert_private_error(caught.value, Code.E0403, secret)
-
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as refused:
-        orders_sdk.wait_for_response("/api/fail", path="$.error", condition="$.upper()")
-    _assert_private_error(refused.value, Code.E0406, secret)
+    network_checks.check_failed_conversion_keeps_the_matched_value_private(orders_sdk, "Search")
 
 
-@pytest.mark.parametrize("url,path,condition,code", [
-    ("", "$", None, Code.E0403),
-    ("  ", "$", None, Code.E0403),
-    ("/api/fail", "$.", None, Code.E0403),
-    ("/api/fail", "$", "$ ==", Code.E0403),
-    ("/api/fail", "$", "unknown > 0", Code.E0403),
-    ("/api/fail", "$", "len()", Code.E0403),
-    ("/api/fail", "$", "$.upper()", Code.E0406),
-])
+@network_checks.invalid_waits
 def test_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, condition, code):
-    orders_sdk.press_element("Load broken")
-    with pytest.raises(OpticsError) as caught:
-        orders_sdk.wait_for_response(url, path=path, condition=condition)
-    assert caught.value.code == code
-    assert orders_sdk.wait_for_response("/api/fail", path="$.error")["body"] == {"error": "boom"}
+    network_checks.check_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, condition, code)
 
 
 def test_binary_media_type_ignores_filename_parameter(orders_sdk):
-    orders_sdk.execute_script("fetch('/api/binary')")
-    assert orders_sdk.wait_for_response("/api/binary")["reason"] == "binary"
+    network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
-@pytest.mark.parametrize("route,expected", [
-    ("/api/gzip-json", {"n": 1}),
-    ("/api/br-json", {"n": 1}),
-    ("/api/chunked-json", {"n": 1}),
-    ("/api/no-length", "small"),
-    ("/api/compressed", "too large"),
-])
+@network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
-    orders_sdk.execute_script(f"fetch('{route}').then(r => r.arrayBuffer()).then(() => true)")
-    response = orders_sdk.wait_for_response(route)
-    assert response["status"] == 200
-    assert response.get("reason", response["body"]) == expected
+    network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
 
 
 def test_sdk_wait_before_launch_reports_missing_page(tmp_path):

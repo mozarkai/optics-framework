@@ -1,0 +1,92 @@
+"""Wait For Response checks that the Playwright and Selenium journeys share.
+
+Each check takes an Optics SDK whose page is the shop's network page. A script fires its request
+without waiting for it, so the same script works on either driver.
+"""
+import traceback
+
+import pytest
+
+from optics_framework.common.error import Code, OpticsError
+
+invalid_waits = pytest.mark.parametrize("url,path,condition,code", [
+    ("", "$", None, Code.E0403),
+    ("  ", "$", None, Code.E0403),
+    ("/api/fail", "$.", None, Code.E0403),
+    ("/api/fail", "$", "$ ==", Code.E0403),
+    ("/api/fail", "$", "unknown > 0", Code.E0403),
+    ("/api/fail", "$", "len()", Code.E0403),
+    ("/api/fail", "$", "$.upper()", Code.E0406),
+])
+
+decoded_sizes = pytest.mark.parametrize("route,expected", [
+    ("/api/gzip-json", {"n": 1}),
+    ("/api/br-json", {"n": 1}),
+    ("/api/chunked-json", {"n": 1}),
+    ("/api/no-length", "small"),
+    ("/api/compressed", "too large"),
+])
+
+
+def check_root_body_check_distinguishes_json_null_from_an_omitted_body(sdk):
+    sdk.execute_script("fetch('/api/null')")
+    captured = sdk.wait_for_response("/api/null", path="$")
+    assert captured["body"] is None
+    assert "reason" not in captured
+
+    sdk.execute_script("fetch('/api/compressed')")
+    with pytest.raises(OpticsError, match="too large") as caught:
+        sdk.wait_for_response("/api/compressed", path="$")
+    assert caught.value.code == Code.E0401
+
+
+def _assert_private_error(error, code, secret):
+    assert error.code == code
+    assert secret not in str(error)
+    assert secret not in "".join(traceback.format_exception(error))
+    for chained in (error.__cause__, error.__context__):
+        if chained is not None:
+            assert secret not in str(chained)
+
+
+def check_invalid_jsonpath_keeps_the_registered_operator_private(sdk, search_field):
+    secret = "privateOperator"
+    sdk.enter_text(search_field, "@:" + secret)
+    sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as caught:
+        sdk.wait_for_response("/api/fail", path=f"`{secret}`")
+    _assert_private_error(caught.value, Code.E0403, secret)
+
+
+def check_failed_conversion_keeps_the_matched_value_private(sdk, search_field):
+    secret = "boom"
+    sdk.enter_text(search_field, "@:" + secret)
+    sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as caught:
+        sdk.wait_for_response("/api/fail", path="$.error", condition="int($) > 0")
+    _assert_private_error(caught.value, Code.E0403, secret)
+
+    sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as refused:
+        sdk.wait_for_response("/api/fail", path="$.error", condition="$.upper()")
+    _assert_private_error(refused.value, Code.E0406, secret)
+
+
+def check_invalid_wait_leaves_matching_response_available(sdk, url, path, condition, code):
+    sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as caught:
+        sdk.wait_for_response(url, path=path, condition=condition)
+    assert caught.value.code == code
+    assert sdk.wait_for_response("/api/fail", path="$.error")["body"] == {"error": "boom"}
+
+
+def check_binary_media_type_ignores_filename_parameter(sdk):
+    sdk.execute_script("fetch('/api/binary')")
+    assert sdk.wait_for_response("/api/binary")["reason"] == "binary"
+
+
+def check_decoded_size_controls_response_capture(sdk, route, expected):
+    sdk.execute_script(f"fetch('{route}').then(r => r.arrayBuffer()).then(() => true)")
+    response = sdk.wait_for_response(route)
+    assert response["status"] == 200
+    assert response.get("reason", response["body"]) == expected
