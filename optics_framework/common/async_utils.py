@@ -34,12 +34,15 @@ def _get_or_create_persistent_loop() -> asyncio.AbstractEventLoop:
     return _persistent_loop
 
 
-def run_async(coro: Coroutine[Any, Any, Any], timeout: float):
+def run_async(coro: Coroutine[Any, Any, Any], timeout: float, code: Code = Code.E0401, hint: str | None = None):
     """
     Safely run async coroutine from sync code.
     - Works with pytest / nested loops
     - Avoids deadlocks
     - Stable for Playwright
+
+    A coroutine that outlasts ``timeout`` fails with ``code`` and ``hint``: the action failed,
+    unless the caller says what else the wait was for, such as starting a session.
     """
     # 🔹 Always use persistent background loop to avoid deadlocks when called from async context
     # When called from FastAPI/async context, using the running loop causes deadlocks because
@@ -52,7 +55,7 @@ def run_async(coro: Coroutine[Any, Any, Any], timeout: float):
         # Cancel the coroutine if it's still running to prevent it from continuing
         if not future.done():
             future.cancel()
-        raise OpticsError(Code.E0102, f"Timed out after {timeout:g} seconds", cause=e)
+        raise OpticsError(code, f"Timed out after {timeout:g} seconds", cause=e, hint=hint)
     except Exception:
         # Cancel the coroutine if it's still running to prevent it from continuing
         if not future.done():
