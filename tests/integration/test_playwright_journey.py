@@ -1361,3 +1361,51 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
                             capture_output=True, text=True, timeout=90)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def fixture_site():
+    """The fixture pages over http://localhost, an origin a browser trusts with the clipboard as it trusts https."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(FIXTURE)))
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield f"http://localhost:{server.server_address[1]}"
+    server.shutdown()
+
+
+def _require_browser(name):
+    async def launch():
+        async with playwright_api.async_playwright() as pw:
+            browser = await getattr(pw, name).launch(headless=True)
+            await browser.close()
+    try:
+        asyncio.run(launch())
+    except Exception as e:
+        if name == "chromium" and os.environ.get("CI"):
+            raise
+        pytest.skip(f"{name} is not installed for Playwright: {e}")
+
+
+@pytest.mark.parametrize("browser", ["chromium", "webkit"])
+@pytest.mark.parametrize("served", ["file", "http"])
+def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, fixture_site, browser, served):
+    _require_browser(browser)
+    page = (FIXTURE / "clipboard.html").as_uri() if served == "file" else f"{fixture_site}/clipboard.html"
+    config = CONFIG.replace("headless: true\n", f"headless: true\n        browser: {browser}\n")
+    project = _project(tmp_path, [
+        f"Launch App,{page}",
+        "Press Element,Copy code",
+        "Assert Presence,Copied",
+        "Get Clipboard Text,store_as=copied",
+        "Assert Equality,${copied},REF-2026",
+        "Set Clipboard Text,WELCOME2026",
+        "Press Element,Paste",
+        "Assert Presence,Pasted",
+        "Assert Text,css=#code,WELCOME2026,2",
+    ], config)
+
+    assert run_project(project, use_printer=False) is True

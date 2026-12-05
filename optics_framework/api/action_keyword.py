@@ -6,7 +6,11 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.logging_config import internal_logger, register_marked_secret
+from optics_framework.common.logging_config import (
+    internal_logger,
+    is_secret_value,
+    register_marked_secret,
+)
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
@@ -15,7 +19,7 @@ from optics_framework.common.strategies import (
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import fallback, keyword_outcome, test_context, utils
-from optics_framework.common.caller_policy import refuse_server_read
+from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
@@ -1561,6 +1565,38 @@ class ActionKeyword:
         duration = _bounded(seconds, "seconds", 0, _MAX_BACKGROUND_S, float)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "send_app_to_background")
         self.driver.background_app(duration, event_name=event_name)
+    def get_clipboard_text(self) -> str:
+        """
+        Read plaintext text from the device clipboard.
+
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
+        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
+        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
+        Use ``store_as`` with a secret-named variable (for example ``api_token``) so the
+        value is masked in logs and reports.
+        """
+        refuse_host_clipboard(self._config, self.driver)
+        internal_logger.info("Reading clipboard text")
+        return self.driver.get_clipboard_text()
+
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """
+        Put plaintext text on the device clipboard.
+
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
+        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
+        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
+        Prefix a secret with ``@:`` (for example ``@:invite_token``) so it is masked
+        in logs and reports.
+        """
+        refuse_host_clipboard(self._config, self.driver)
+        register_marked_secret(text)
+        content = utils.strip_sensitive_prefix(text)
+        if is_secret_value(text):
+            internal_logger.info("Setting clipboard text (secret, %s characters)", len(content))
+        else:
+            internal_logger.info("Setting clipboard text (%s characters)", len(content))
+        self.driver.set_clipboard_text(content, event_name=event_name)
 
     def clear_element_text(self, element: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                            aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:
