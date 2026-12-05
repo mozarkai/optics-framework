@@ -557,7 +557,8 @@ class FlowControl:
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
-            (pandas-style). Any ``${varname}`` in the query is resolved from `session.elements` before
+            (pandas-style), or ``"raw"`` with an ``ENV:`` source to keep the environment value verbatim without
+            JSON/CSV parsing. Any ``${varname}`` in the query is resolved from `session.elements` before
             evaluation. Default ``""``.
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
@@ -569,7 +570,7 @@ class FlowControl:
         elem_name = self._extract_element_name(input_element)
         internal_logger.debug(f"[READ_DATA] Extracted element name: {elem_name}")
 
-        df, direct_env_value = self._load_data_frame(file_path)
+        df, direct_env_value = self._load_data_frame(file_path, raw_env=query.strip().lower() == "raw")
         if direct_env_value is not None:
             # Always store the value in session.elements, even if not in ${name} format
             runner_elements = getattr(self.session, "elements", None)
@@ -589,7 +590,7 @@ class FlowControl:
         store_value = self._store_result(elem_name, result)
         return store_value
 
-    def _load_data_frame(self, file_path):
+    def _load_data_frame(self, file_path, *, raw_env: bool = False):
         """Loads data into a DataFrame from list, file, or environment variable."""
         if isinstance(file_path, list):
             data = file_path
@@ -599,18 +600,20 @@ class FlowControl:
             return pd.DataFrame(data[1:], columns=data[0]), None
         refuse_server_read(self.config_handler.config, "Read Data from a file or ENV: source")
         if reads_environment(file_path):
-            return self._load_env_data(file_path.removeprefix(ENV_SOURCE_PREFIX))
+            return self._load_env_data(file_path.removeprefix(ENV_SOURCE_PREFIX), raw=raw_env)
         elif isinstance(file_path, str):
             return self._load_file_data(file_path), None
         else:
             internal_logger.error("[READ_DATA] file_path must be a list or a file path string.")
             raise OpticsError(Code.E0501, message="file_path must be a list or a file path string.")
 
-    def _load_env_data(self, env_var):
+    def _load_env_data(self, env_var, *, raw: bool = False):
         env_data = os.environ.get(env_var)
         internal_logger.debug(f"[READ_DATA] Loading data from environment variable: {env_var}")
         if env_data is None:
             raise OpticsError(Code.E0501, message=f"Environment variable '{env_var}' not found.")
+        if raw:
+            return pd.DataFrame(), env_data
 
         # Only try JSON parsing if the value looks like JSON (starts with [, {, or ")
         # This prevents numeric strings like "76e75538" from being parsed as scientific notation

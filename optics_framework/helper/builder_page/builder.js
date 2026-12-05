@@ -21,6 +21,7 @@ const state = {
   steps: [],
   nextStep: 1,
   secrets: new Map(),   // step id -> a secret value typed while building; kept in memory only, never sent to a file
+  token: "",            // optional OPTICS_API_TOKEN bearer token; kept in memory only
   preview: null,
 };
 
@@ -39,14 +40,19 @@ function parseBody(text) {
   }
 }
 
+function authHeaders(extra = {}) {
+  return state.token ? {...extra, Authorization: `Bearer ${state.token}`} : extra;
+}
+
 async function api(method, path, body) {
   const reply = await fetch(path, {
     method,
-    headers: body === undefined ? {} : {"Content-Type": "application/json"},
+    headers: authHeaders(body === undefined ? {} : {"Content-Type": "application/json"}),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = parseBody(await reply.text());
   if (!reply.ok) {
+    if (reply.status === 401) $("token-bar").hidden = false;
     const error = new Error(describe(data?.detail ?? data) || `${method} ${path}: ${reply.status}`);
     error.status = reply.status;
     error.detail = data?.detail;
@@ -84,6 +90,7 @@ async function readText(handle) {
 
 async function readTree(dir, prefix, files, skipped) {
   for await (const [name, handle] of dir.entries()) {
+    if (name.startsWith(".")) continue;
     const path = prefix + name;
     if (handle.kind === "directory") {
       await readTree(handle, `${path}/`, files, skipped);
@@ -172,23 +179,43 @@ async function startSession() {
 }
 
 function openStream(id) {
-  const stream = new EventSource(`/v1/sessions/${encodeURIComponent(id)}/workspace/stream`);
-  stream.onmessage = (event) => {
-    const data = JSON.parse(event.data);
-    if (data.type === "error") {
-      say(data.message, true);
-      return;
+  const controller = new AbortController();
+  const handle = {close: () => controller.abort()};
+  const url = `/v1/sessions/${encodeURIComponent(id)}/workspace/stream`;
+  (async () => {
+    try {
+      const reply = await fetch(url, {headers: authHeaders({Accept: "text/event-stream"}), signal: controller.signal});
+      if (!reply.ok || !reply.body) {
+        if (reply.status === 401) $("token-bar").hidden = false;
+        throw new Error(`stream failed: ${reply.status}`);
+      }
+      const reader = reply.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream: true});
+        const chunks = buffer.split(/\r?\n\r?\n/);
+        buffer = chunks.pop() ?? "";
+        for (const chunk of chunks) {
+          const lines = chunk.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart());
+          if (!lines.length) continue;
+          const data = JSON.parse(lines.join("\n"));
+          if (data.type === "error") say(data.message, true);
+          else if ("screenshot" in data) showScreen(data);
+        }
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
     }
-    if ("screenshot" in data) showScreen(data);
-  };
-  stream.onerror = () => {
-    if (stream.readyState === EventSource.CLOSED && state.stream === stream) {
+    if (!controller.signal.aborted && state.stream === handle) {
       say(`The screen of session ${id} stopped coming: the session ended or the server restarted. Start or pick a session; your steps are kept.`, true);
       state.session = null;
       $("stop").disabled = true;
     }
-  };
-  return stream;
+  })();
+  return handle;
 }
 
 async function attach(id) {
@@ -301,11 +328,13 @@ function hover(event) {
 // ---- Picking and measured locators -----------------------------------------------------------------------------
 
 function pickPayload(row) {
+  const secret = Boolean($("step-form")?.querySelector('input[id^="secret-"]:checked'));
+  const flag = secret ? {secret: true} : {};
   const locator = row.loc ?? row.xpath;
-  if (locator) return {locator};
-  if (row.ocr && row.text) return {locator: `TEXT_ONLY:${row.text}`};
+  if (locator) return {locator, ...flag};
+  if (row.ocr && row.text) return {locator: `TEXT_ONLY:${row.text}`, ...flag};
   const box = row.window_bounds ?? row.bounds;
-  if (box) return {at: [(box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2]};
+  if (box) return {at: [(box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2], ...flag};
   throw new Error("This element has no locator or bounds to measure");
 }
 
@@ -370,7 +399,13 @@ function chosenLocators() {
 
 function pendingElements() {
   const pending = new Map();
-  for (const step of state.steps) if (step.element && !step.saved) pending.set(step.element.name, step.element.locators);
+  const saved = state.project?.elements ?? {};
+  for (const step of state.steps) {
+    if (!step.element || step.saved) continue;
+    const existing = saved[step.element.name];
+    if (existing && existing.join("\n") === step.element.locators.join("\n")) continue;
+    pending.set(step.element.name, step.element.locators);
+  }
   return pending;
 }
 
@@ -677,7 +712,18 @@ async function save() {
     if (stale.length) {
       throw new Error(`Changed on disk since the project was opened: ${stale.join(", ")}. Nothing was written; open the project again and save.`);
     }
-    await writeFiles(planned.files);
+    try {
+      await writeFiles(planned.files);
+    } catch (error) {
+      // Refresh project state from whatever files were written before the failure so Save and Run can retry cleanly.
+      try {
+        await loadProject();
+      } catch {
+        // Keep the original write error.
+      }
+      renderSteps();
+      throw error;
+    }
   });
   for (const step of planned.steps) {
     step.saved = true;
@@ -693,16 +739,28 @@ async function save() {
 
 // ---- Start -----------------------------------------------------------------------------------------------------
 
-async function start() {
-  if (!window.showDirectoryPicker) {
-    $("open-project").disabled = true;
-    $("project-name").textContent = "Saving to project files needs Chrome or Edge (the File System Access API); you can still pick, run and see locators.";
-  }
+async function loadCatalog() {
   const [keywords, params] = await Promise.all([api("GET", "/v1/keywords"), api("GET", "/v1/builder/params")]);
   state.keywords = keywords;
   state.params = params;
   $("keyword").replaceChildren(...keywords.map((info) => Object.assign(document.createElement("option"), {value: info.keyword_slug, textContent: info.keyword})));
   renderParams();
+}
+
+async function applyToken() {
+  state.token = $("api-token").value.trim();
+  $("api-token").value = "";
+  await loadCatalog();
+  $("token-bar").hidden = true;
+  say("Connected with API token.");
+}
+
+async function start() {
+  if (!window.showDirectoryPicker) {
+    $("open-project").disabled = true;
+    $("project-name").textContent = "Saving to project files needs Chrome or Edge (the File System Access API); you can still pick, run and see locators.";
+  }
+  $("apply-token").addEventListener("click", guarded(applyToken));
   $("open-project").addEventListener("click", guarded(openProject));
   $("start").addEventListener("click", guarded(startSession));
   $("attach").addEventListener("click", guarded(() => attach($("session-id").value.trim())));
@@ -716,7 +774,8 @@ async function start() {
   $("preview").addEventListener("click", guarded(preview));
   $("save-form").addEventListener("submit", guarded(save));
   $("save-form").addEventListener("input", clearPreview);
-  window.addEventListener("pagehide", () => state.secrets.clear());
+  window.addEventListener("pagehide", () => { state.secrets.clear(); state.token = ""; });
+  await loadCatalog();
 }
 
 try {

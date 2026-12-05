@@ -275,12 +275,12 @@ def test_a_secret_is_saved_as_a_read_of_its_environment_variable(tmp_path):
         {"keyword": "Enter Text", "params": {"element": "${password_field}"}, "secrets": {"text": "SHOP_PASSWORD"}}]}])
     assert reply.status_code == 200, reply.text
     assert only_added(files["modules.yaml"], reply.json()["files"]["modules.yaml"]) == [
-        "    - Read Data ${secret_shop_password} ENV:SHOP_PASSWORD\n",
+        "    - Read Data ${secret_shop_password} ENV:SHOP_PASSWORD raw\n",
         "    - Enter Text ${password_field} ${secret_shop_password}\n",
     ]
     _, modules, _ = saved(tmp_path, files, reply)
     read, typed = modules["Type"][-2:]
-    assert read == ("Read Data", ["${secret_shop_password}", "ENV:SHOP_PASSWORD"])
+    assert read == ("Read Data", ["${secret_shop_password}", "ENV:SHOP_PASSWORD", "raw"])
     assert typed == ("Enter Text", ["${password_field}", "${secret_shop_password}"])
 
     for secrets in ({"text": "SHOP PASSWORD"}, {"text": "$(id)"}):
@@ -309,3 +309,50 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     yaml_reply = edits(yaml_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH2"}])
     assert yaml_reply.status_code == 200, yaml_reply.text
     assert only_added(yaml_files["cases.yaml"], yaml_reply.json()["files"]["cases.yaml"]) == ["    - Type: PH2\n"]
+
+
+def test_project_edits_caps_size_handles_surrogates_and_skips_unrelated_bad_yaml():
+    op = expose_api.app.openapi()["paths"]["/v1/project/edits"]["post"]
+    schema = op["requestBody"]["content"]["application/json"]["schema"]
+    assert op["requestBody"]["required"] is True
+    assert {"files", "changes"} <= set(schema["properties"])
+
+    over_size = edits({"modules.csv": "x" * (5 * 1024 * 1024 + 1)}, [])
+    assert over_size.status_code == 413
+
+    # Oversized raw non-JSON body is refused before JSON parsing ever runs.
+    raw_over = client.post(
+        "/v1/project/edits",
+        content=b"{" + b"x" * (5 * 1024 * 1024 + 1),
+        headers={"Content-Type": "application/json"},
+    )
+    assert raw_over.status_code == 413
+
+    surrogate = client.post(
+        "/v1/project/edits",
+        content=b'{"files":{"modules.csv":"module_name,module_step\\nM,\\ud800\\n"},"changes":[]}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert surrogate.status_code == 400
+
+    mixed = {**MODULE_FILES["csv"], "helm/template.yaml": "key: {{ .Values.x }\n"}
+    ok = edits(mixed, [{"add": "steps", "module": "Type", "steps": [{"keyword": "Launch App"}]}])
+    assert ok.status_code == 200, ok.text
+
+    targeted = edits(mixed, [{"add": "steps", "module": "Type", "file": "helm/template.yaml", "steps": [{"keyword": "Launch App"}]}])
+    assert targeted.status_code == 400
+
+
+def test_builder_page_loads_with_api_token_while_api_routes_require_it(monkeypatch):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    monkeypatch.setenv("OPTICS_API_TOKEN", "top-secret-token")
+    with TestClient(expose_api.app) as client:
+        assert client.get("/builder").status_code == 200
+        assert client.get("/builder/builder.js").status_code == 200
+        assert client.get("/v1/keywords").status_code == 401
+        assert client.post("/v1/project/edits", json={"files": {}, "changes": []}).status_code == 401
+        headers = {"Authorization": "Bearer top-secret-token"}
+        assert client.get("/v1/keywords", headers=headers).status_code == 200
+        assert client.post("/v1/project/edits", json={"files": {}, "changes": []}, headers=headers).status_code == 200
