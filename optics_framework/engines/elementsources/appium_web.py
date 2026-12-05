@@ -203,3 +203,28 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             xpath = utils.web_xpath(utils.without_prefix(element, "xpath="))
             return None if xpath is None else (AppiumBy.XPATH, xpath)
         return None
+
+    def count(self, element: str) -> int | None:
+        """How many nodes ``element`` matches in the page in front; None when the page cannot be read.
+
+        ``find_elements`` answers an empty list for a locator the page does not hold, so a readable
+        page counts 0 without raising and only a failure to read raises here. That is why this does
+        not simply propagate: ``web_context`` reports a page it cannot attach to as ``E0201``, and
+        ``locator_checks._count_one`` turns any ``E02xx`` into 0, which ``_source_counts`` would read
+        as "every source counts 0" and skip the lookup for a locator that is merely unread. The
+        liveness check has to run before that, too, or a session that ended would be reported as a
+        page this source cannot count.
+        """
+        if not self.can_locate(element):
+            return None
+        query = self._dom_query(element)
+        try:
+            with self.driver.web_context([query]) as driver:
+                return len(driver.find_elements(*query))
+        except OpticsError as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: no web content to count yet: {e}")
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: the page could not be counted yet: {e.msg}")
+        return None
