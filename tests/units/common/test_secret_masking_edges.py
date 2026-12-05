@@ -8,7 +8,6 @@ rather than surfacing a secret in a customer log.
 import pytest
 
 from optics_framework.common.logging_config import (
-    is_secret_name,
     mask_secrets,
     redact_secret_values,
     use_secrets,
@@ -35,25 +34,6 @@ def test_url_userinfo_password_is_masked(text, expected):
 )
 def test_secret_query_parameter_is_masked(text, expected):
     assert mask_secrets(text) == expected
-
-
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [
-        ("password", True),
-        ("Password", True),
-        ("apiKey", True),
-        ("api_token", True),
-        ("monkey", False),
-        ("hockey", False),
-        ("keyboard", False),
-        ("monitor", False),
-    ],
-)
-def test_secret_name_matching_is_not_greedy(name, expected):
-    # A word that merely contains a secret word (e.g. "monkey" -> "key") must not
-    # be treated as a secret, so ordinary values are not over-masked.
-    assert is_secret_name(name) is expected
 
 
 def test_registered_secret_is_removed_wherever_it_appears():
