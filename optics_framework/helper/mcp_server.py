@@ -31,7 +31,6 @@ from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
     ADVICE,
     COORDINATE_TAPS,
-    ELEMENT_SLOTS,
     KEYWORD_CLASSES,
     NON_VERIFYING_KEYWORDS,
     RESOURCE_KEYWORDS,
@@ -43,6 +42,7 @@ from optics_framework.common.agent_core import (
     Value,
     as_fail,
     cut,
+    element_params,
     error_hint,
     error_kind,
     error_parts,
@@ -201,6 +201,8 @@ _MAX_TEXT_CHARS = 8000
 # The terminate reply carries a recording that fits whole, since an agent reads replies but seldom resources; the rest is room for its last line.
 _INLINE_MAX_CHARS = _MAX_TEXT_CHARS - 200
 _RESULT_CHARS = 2000
+# Get Logs' rows get more room than another result: the reply holds 8,000 characters, and the screen comes after them.
+_LOG_CHARS = 4000
 _FACT_CHARS = 700
 _JPEG_EDGE = 1024
 _JPEG_QUALITY = 70
@@ -428,7 +430,7 @@ def _with_hints(fail: Fail, action: Action) -> Fail:
     fn, example = _keyword_functions().get(action.keyword), _TOOLS[action.verb][1]
     if fn is not None:
         required = ", ".join(
-            f'"{p.name}": "{"e7" if p.name in ELEMENT_SLOTS else f"<{p.name}>"}"'
+            f'"{p.name}": "{"e7" if p.name in element_params(action.keyword) else f"<{p.name}>"}"'
             for p in visible_params(fn) if p.default is inspect.Parameter.empty
         )
         example = f'run_keyword(keyword="{action.keyword}", params={{{required}}})'
@@ -763,10 +765,41 @@ def _step_notes(step: Step, keyword: str) -> list[str]:
         named = step.action.target or step.action.until or next(iter(step.prepared.tried), "")
         lines.append(f'note: "{named}" was found by {step.strategy}, not by an exact locator')
     if step.result is not None and step.ok and step.action.verb == "keyword":
-        # A line break stays visible as \n: an agent that typed two lines must see two lines.
-        text = "\\n".join(" ".join(line.split()) for line in str(step.result).splitlines() if line.strip())
-        lines.append(f"result: {text[:_RESULT_CHARS]}{'…' if len(text) > _RESULT_CHARS else ''}")
+        lines += _result_lines(step.result, keyword)
     return lines
+
+
+def _result_lines(result: Any, keyword: str) -> list[str]:
+    """A keyword's return value; Get Logs' a row per line."""
+    if keyword == "get_logs" and isinstance(result, list):
+        return _log_rows(result)
+    # A line break stays visible as \n: an agent that typed two lines must see two lines.
+    text = "\\n".join(" ".join(line.split()) for line in str(result).splitlines() if line.strip())
+    return [f"result: {text[:_RESULT_CHARS]}{'…' if len(text) > _RESULT_CHARS else ''}"]
+
+
+def _log_rows(records: list[Any]) -> list[str]:
+    """Get Logs' records a row each, the newest whole rows that fit in ``_LOG_CHARS``.
+
+    They come oldest first and the newest matter most, such as a crash that just happened; a row is the message
+    after its level and source, not the record's dict, which takes twice the room. Their order gives the time.
+    """
+    rows = [
+        f"  {r.get('level')} {r.get('source')}: {' '.join(str(r.get('message', '')).split())}"
+        for r in records if isinstance(r, dict)
+    ]
+    shown: list[str] = []
+    used = 0
+    for row in reversed(rows):
+        row = row[:_RESULT_CHARS]
+        if shown and used + len(row) > _LOG_CHARS:
+            break
+        shown.append(row)
+        used += len(row) + 1
+    head = f"result: {len(rows)} log lines, oldest first"
+    if len(shown) < len(rows):
+        head += f"; the newest {len(shown)} shown. Narrow with level, contains or since_last_call to see the rest"
+    return [head, *reversed(shown)]
 
 
 def _step_reply(step: Step, screen: str) -> Any:
@@ -958,7 +991,7 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
         request_params = _stringify_params(kwargs)
         try:
             async with slot.lock:
-                request_params = slot.session.expand_refs(request_params)
+                request_params = slot.session.expand_refs(slug, request_params)
                 slot.last_used = time.monotonic()
                 request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=slug, params=request_params)
                 try:
@@ -1161,6 +1194,11 @@ def _add_resources(mcp: "FastMCP") -> None:
     async def screen_elements(session_id: str) -> Any:
         """Captured screen elements for the current screen."""
         return await _observe(session_id, "get_screen_elements")
+
+    @mcp.resource("optics://session/{session_id}/logs", mime_type="application/json")
+    async def session_logs(session_id: str) -> Any:
+        """The app's or browser's newest 200 warning and error log lines as {timestamp, level, source, message}, secrets masked; run_keyword get_logs reads other levels and filters."""
+        return await _observe(session_id, "get_logs", {"level": "warning", "max_lines": "200"})
 
     @mcp.resource("optics://session/{session_id}/steps", mime_type="application/json")
     def session_steps(session_id: str) -> dict[str, Any]:

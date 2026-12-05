@@ -18,7 +18,7 @@ _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_p
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
 # Expanded by the driver at connect time, which also masks the referenced values out of its errors.
 _DRIVER_EXPANDED = {"playwright": frozenset({"url", "headers"})}
-_BASE_KEY = "$from"
+BASE_KEY = "$from"
 MAX_YAML_NODES = 1_000_000
 
 
@@ -87,8 +87,8 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     return node.value if isinstance(node, yaml.SequenceNode) else []
 
 
-def resolve_config_file(data: dict, base_dir: str) -> dict:
-    """Expand environment references and resolve ``./`` paths against ``base_dir`` in a parsed config file.
+def resolve_config_file(data: dict, base_dir: Optional[str] = None) -> dict:
+    """Expand environment references and, when ``base_dir`` is set, resolve ``./`` paths against it.
 
     ``element_sources`` is read as ``elements_sources``; when both are set, ``elements_sources`` wins."""
     if "element_sources" in data:
@@ -111,7 +111,7 @@ def _resolve_field(resolver: "_Resolver", key: str, value: Any) -> Any:
 class _Resolver:
     """Resolves one config file; a container that YAML aliases share is resolved once and stays shared."""
 
-    def __init__(self, base_dir: str) -> None:
+    def __init__(self, base_dir: Optional[str]) -> None:
         self.base_dir = base_dir
         self.done: dict[tuple[int, bool, frozenset[str]], Any] = {}
 
@@ -131,7 +131,7 @@ class _Resolver:
         if not isinstance(value, str):
             return value
         value = expand_env(value)
-        if not value.startswith(_RELATIVE_PREFIXES):
+        if self.base_dir is None or not value.startswith(_RELATIVE_PREFIXES):
             return value
         path = os.path.abspath(os.path.join(self.base_dir, value))
         if must_exist and not os.path.exists(path):
@@ -142,9 +142,9 @@ class _Resolver:
         resolved = {
             key: _checked(item) if key in keep else self.value(item, must_exist, keep)
             for key, item in value.items()
-            if key != _BASE_KEY
+            if key != BASE_KEY
         }
-        return {**_base_map(value[_BASE_KEY]), **resolved} if _BASE_KEY in value else resolved
+        return {**_base_map(value[BASE_KEY]), **resolved} if BASE_KEY in value else resolved
 
 
 def _base_map(reference: Any) -> dict:
@@ -162,7 +162,7 @@ def _base_map(reference: Any) -> dict:
 def _checked(value: Any) -> Any:
     """Raise for an unset reference in ``value``, but return it unexpanded."""
     if isinstance(value, dict):
-        if _BASE_KEY in value:
+        if BASE_KEY in value:
             raise OpticsError(
                 Code.E0501,
                 message="The config takes $from in a map the driver expands at run time, such as Playwright headers. Give its keys one by one.",
@@ -427,3 +427,32 @@ class ConfigHandler:
         if key in self.DEPENDENCY_KEYS:
             return self._enabled_configs.get(key, default if default is not None else [])
         return getattr(self.config, key, default)
+
+
+_AUTH_SCHEME_PREFIX = re.compile(
+    r"^(?:Bearer|Basic|Digest|Token|ApiKey|Negotiate|HOBA|Mutual)\s+",
+    re.IGNORECASE,
+)
+
+
+def mask_env_defaults(value: str, mask: str = "****") -> str:
+    """Redact literal fragments and non-empty ``${NAME:-default}`` fallbacks, preserving ``${NAME}`` tokens and leading auth schemes."""
+    scheme = _AUTH_SCHEME_PREFIX.match(value)
+    prefix = scheme.group(0) if scheme else ""
+    rest = value[len(prefix):]
+    parts: list[str] = []
+    pos = 0
+    for match in _ENV_REFERENCE.finditer(rest):
+        if match.start() > pos:
+            parts.append(mask)
+        braced, default, bare = match.groups()
+        if braced and default and default != mask:
+            parts.append(f"${{{braced}:-{mask}}}")
+        elif braced or bare:
+            parts.append(match.group(0))
+        else:
+            parts.append(mask)
+        pos = match.end()
+    if pos < len(rest):
+        parts.append(mask)
+    return prefix + "".join(parts)
