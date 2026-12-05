@@ -49,6 +49,20 @@ def _run(tmp_path, test_cases: str) -> tuple[bool, dict[str, ET.Element], ET.Ele
     return passed, *_report(tmp_path)
 
 
+@pytest.mark.parametrize("command", ["execute", "dry_run"])
+def test_report_write_failure_exits_nonzero(tmp_path, cli, command):
+    _project(tmp_path, "Passing case,Pass\n")
+    report = tmp_path / "execution_output" / "junit_output.xml"
+    report.mkdir(parents=True)
+
+    result = cli(command, str(tmp_path), "--output", "none")
+
+    assert result.returncode == 1
+    assert "Failed to write JUnit report:" in result.stderr
+    assert "junit_output.xml" in result.stderr
+    assert report.is_dir()
+
+
 @pytest.fixture
 def run_with(tmp_path, cli):
     def run(runner: str, test_cases: str) -> tuple[bool, dict[str, ET.Element], ET.Element]:
