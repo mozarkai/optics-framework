@@ -4,6 +4,7 @@ import asyncio
 import base64
 import re
 import threading
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from typing import Any, Optional
@@ -88,8 +89,13 @@ class BidiNetworkSource:
         self._collector: Optional[str] = None
         self._parents: dict[str, Optional[str]] = {}
         self._closed: set[str] = set()
-        self._started: dict[tuple[Any, int], RequestStart] = {}
+        # A request's start, or None for one made before the latest action, which no wait can claim.
+        self._started: dict[tuple[Any, int], Optional[RequestStart]] = {}
         self._parked: dict[tuple[Any, int], Any] = {}
+        # The browser's clock less this machine's, and how far that reading can be off, in ms; None when unread.
+        self._clock_offset_ms: Optional[float] = None
+        self._clock_error_ms = 0.0
+        self._action_ms = float("-inf")
         self.unavailable: Optional[str] = "No Selenium session has started"
 
     def attach(self, driver: Any) -> None:
@@ -118,6 +124,7 @@ class BidiNetworkSource:
             contexts.add_event_handler("context_created", self._handing_to_loop(self._context_created))
             contexts.add_event_handler("context_destroyed", self._handing_to_loop(self._context_destroyed))
             self._contexts = contexts
+            self._read_clock(driver)
             self._run(self.capture.open_scope, driver.current_window_handle)
         except Exception as e:  # capture is optional, so it never stops a session from starting
             internal_logger.debug("[Selenium] Network responses are not captured: %s", e)
@@ -147,6 +154,8 @@ class BidiNetworkSource:
         started can still be on its way when the next action begins. The browser sends its earlier
         events before its reply to a BiDi command, and the event loop handles them in turn.
         """
+        if self._clock_offset_ms is not None:
+            self._action_ms = time.time() * 1000 + self._clock_offset_ms
         contexts, loop = self._contexts, self._loop
         if contexts is not None and loop is not None:
             try:
@@ -163,6 +172,19 @@ class BidiNetworkSource:
             raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
         self._run(self.capture.open_scope, scope)
         return asyncio.run_coroutine_threadsafe(self.capture.wait(scope, url, method, status, timeout_s), loop).result()
+
+    def _read_clock(self, driver: Any) -> None:
+        """How far the browser's clock is from this machine's, which a remote browser's can be."""
+        self._clock_offset_ms, self._action_ms = None, float("-inf")
+        try:
+            before = time.time() * 1000
+            browser_ms = float(driver.execute_script("return Date.now()"))
+            after = time.time() * 1000
+        except Exception as e:  # without the clock, only the order events arrive in decides
+            internal_logger.debug("[Selenium] The browser's clock was not read: %s", e)
+            return
+        self._clock_offset_ms = browser_ms - (before + after) / 2
+        self._clock_error_ms = (after - before) / 2 + 1
 
     def _start_loop(self) -> None:
         self.capture = NetworkCapture()
@@ -220,7 +242,7 @@ class BidiNetworkSource:
         self._closed.add(context)
         self.capture.close_scope(context)
         self._parents = {child: parent for child, parent in self._parents.items() if self._top(child) != context}
-        self._started = {key: start for key, start in self._started.items() if start.scope != context}
+        self._started = {key: start for key, start in self._started.items() if start is None or start.scope != context}
 
     def _captured_scope(self, event: Any) -> Optional[str]:
         """The open window whose capture takes ``event``'s request, or None when no capture takes it."""
@@ -233,9 +255,26 @@ class BidiNetworkSource:
     def _key(event: Any) -> tuple[Any, int]:
         return (_field(event, "request") or {}).get("request"), _field(event, "redirect_count") or 0
 
+    def _made_before_the_action(self, event: Any) -> bool:
+        """Whether the browser stamped this request before the latest action began.
+
+        Chrome and Edge stamp a request when the page makes it, and their BiDi event can arrive after the
+        next action has begun. Firefox stamps it when it sends the event, so for it this only confirms
+        the order the events came in.
+        """
+        stamp = _field(event, "timestamp")
+        return isinstance(stamp, (int, float)) and stamp < self._action_ms - self._clock_error_ms
+
     def _request_sent(self, event: Any) -> None:
         scope = self._captured_scope(event)
         if scope is None:
+            return
+        if self._made_before_the_action(event):
+            # A stale request no wait can claim: its response is let go when it comes.
+            self._started[self._key(event)] = None
+            if (completed := self._parked.pop(self._key(event), None)) is not None:
+                self._started.pop(self._key(event))
+                self._drop_response(completed)
             return
         self.capture.open_scope(scope)
         start = self.capture.request_started(scope)
@@ -249,8 +288,12 @@ class BidiNetworkSource:
 
     def _response_completed(self, event: Any) -> None:
         key = self._key(event)
-        if (start := self._started.pop(key, None)) is not None:
-            self._complete(start, event)
+        if key in self._started:
+            start = self._started.pop(key)
+            if start is None:
+                self._drop_response(event)
+            else:
+                self._complete(start, event)
         elif self._captured_scope(event) is not None:
             # Selenium hands each event to a thread of its own, so this response's start can come after it.
             self._parked[key] = event

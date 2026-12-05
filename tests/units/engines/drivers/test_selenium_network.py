@@ -1,5 +1,6 @@
 """The Selenium driver's WebDriver BiDi source for Wait For Response, without a browser."""
 import base64
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -60,7 +61,10 @@ class _Contexts:
 
 @pytest.fixture
 def session():
-    driver = SimpleNamespace(network=_Network(), browsing_context=_Contexts(), current_window_handle="window")
+    driver = SimpleNamespace(
+        network=_Network(), browsing_context=_Contexts(), current_window_handle="window",
+        execute_script=lambda script: time.time() * 1000,  # the browser's Date.now(), on this machine's clock
+    )
     source = BidiNetworkSource()
     source.attach(driver)
     yield source, driver
@@ -110,6 +114,25 @@ def test_an_action_waits_for_the_events_the_browser_sent_before_it(session):
     with pytest.raises(OpticsError) as caught:
         source.wait("window", "/api/orders", None, None, 0.3)
     assert caught.value.code == Code.E0401
+
+
+@pytest.mark.parametrize(("stamped_s", "claimed"), [(-1, False), (1, True)], ids=["before the action", "after it"])
+def test_the_browsers_stamp_decides_whether_a_late_request_counts(session, stamped_s, claimed):
+    source, driver = session
+    handlers = driver.network.handlers
+    stamp = time.time() * 1000 + stamped_s * 1000
+    source.action_started()
+    # Chrome stamps a request when the page makes it, and its events can come after the next action began.
+    handlers["before_request_sent"]({**_sent("r1"), "timestamp": stamp})
+    handlers["response_completed"]({**_completed("r1"), "timestamp": stamp + 5})
+
+    if claimed:
+        assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+    else:
+        with pytest.raises(OpticsError) as caught:
+            source.wait("window", "/api/orders", None, None, 0.3)
+        assert caught.value.code == Code.E0401
+        assert driver.network.dropped == ["r1"]
 
 
 def test_a_frames_request_counts_for_its_window(session):
