@@ -3,7 +3,7 @@ from typing import Optional
 from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common.caller_policy import refuse_local_resource
+from optics_framework.common.caller_policy import refuse_local_resource, refuse_unscoped_logs
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.session_logs import LogRecord, check_log_options, select_logs
@@ -183,7 +183,9 @@ class AppManagement:
         and crash logs on iOS through Appium, the console and uncaught page errors on Playwright (every tab, popup
         and frame), and Chrome's browser log on Selenium. Secrets are masked. Logcat keeps the lines of the app the
         session names, a crash included; the iOS system log holds every app on the device, so filter it with
-        contains. A driver that keeps no logs refuses the keyword.
+        contains. A driver that keeps no logs refuses the keyword. A remote caller (optics serve, HTTP MCP) gets only the
+        lines of its own app or browser, so it is refused the iOS logs, logcat when the session names no app, and the
+        console of a browser it adopted rather than started.
 
         :param level: The lowest level to return: error, warning, info or all.
         :param since_last_call: Only lines that arrived after the last Get Logs that set it. Lines that read filters out are not returned later.
@@ -194,4 +196,5 @@ class AppManagement:
         since = utils.to_bool(since_last_call)
         # Refused before the read, which moves the since_last_call cursor past lines this call would not return.
         check_log_options(level, max_lines)
-        return select_logs(self.driver.read_logs(since), level, contains, max_lines, since)
+        own_only = refuse_unscoped_logs(self._config, self.driver)
+        return select_logs(self.driver.read_logs(since, own_only=own_only), level, contains, max_lines, since)

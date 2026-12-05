@@ -12,6 +12,7 @@ from tests.units.fake_appium import AppiumServer, appium_driver
 ANDROID = {"platformName": "Android", "appium:automationName": "UiAutomator2", "appium:appPackage": "in.app"}
 IOS = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:bundleId": "in.app"}
 MAC = {"platformName": "Mac", "appium:automationName": "Mac2", "appium:bundleId": "in.app"}
+ANDROID_WITHOUT_APP = {key: value for key, value in ANDROID.items() if key != "appium:appPackage"}
 EPOCH_MS = 1_796_000_000_000
 
 
@@ -35,13 +36,14 @@ class DeviceLogs:
         return {"value": self.pending.pop(params["type"], [])}
 
 
-def session(monkeypatch, tmp_path, capabilities, logs):
+def session(monkeypatch, tmp_path, capabilities, logs, remote=False):
     monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer({"getLog": logs}).remote)
     optics = Optics()
     optics.setup(config={
         "driver_sources": [{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": capabilities}}],
         "elements_sources": [{"appium_find_element": {"enabled": True}}],
         "execution_output_path": str(tmp_path),
+        "remote_caller": remote,
     })
     optics.launch_app()
     return optics
@@ -108,6 +110,53 @@ def test_a_crash_report_names_the_apps_process_when_no_start_was_seen(monkeypatc
     assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all")] == [
         "FATAL EXCEPTION: main", "Process: in.app, PID: 4321",
     ]
+
+
+def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypatch, tmp_path):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, ANDROID, logs, remote=True)
+    # A line naming the app may come from any app; a line with no process id cannot be traced to its writer.
+    named_by_others = ["12-04 10:52:17.000  1859  1900 W GoogleApp: data for in.app: card 4111",
+                       "W/GoogleApp: data for in.app: card 4111", "I/appium: page source of in.app"]
+    logs.arrive("logcat", *named_by_others, "12-04 10:52:17.100   580   612 I ActivityManager: Displayed in.app/.Main")
+    before = optics.get_logs(level="all", since_last_call="true")
+    logs.arrive("logcat", "12-04 10:52:18.000  4321  4321 W OldApp: written while another app held the id",
+                "12-04 10:52:18.082   580   612 I ActivityManager: Start proc 4321:in.app/u0a190 for activity in.app/.Main",
+                "12-04 10:52:18.300  4321  4321 I Home: home shown", *named_by_others,
+                '12-04 10:52:18.400  2001  2020 I appium  : AppiumResponse: {"value":"Process in.app (pid 4321) has died"}',
+                "12-04 10:52:18.500  4321  4321 I Home: still running",
+                "12-04 10:52:19.000   580   600 I ActivityManager: Process in.app (pid 4321) has died",
+                "12-04 10:52:20.000  4321  4321 W GoogleApp: another app given the app's old process id")
+
+    after = optics.get_logs(level="all", since_last_call="true")
+    logs.arrive("logcat", "12-04 10:52:22.000  4500  4500 I Other: written while another app held the id",
+                "12-04 10:52:22.500   580   600 I ActivityManager: Process other.app (pid 4500) has died",
+                "12-04 10:52:23.639  4500  4500 E AndroidRuntime: FATAL EXCEPTION: main",
+                "12-04 10:52:23.639  4500  4500 E AndroidRuntime: java.lang.IllegalStateException: cart",
+                "12-04 10:52:23.639  4500  4500 E AndroidRuntime: Process: in.app, PID: 4500",
+                "12-04 10:52:23.700  1859  1900 W GoogleApp: Process: in.app, PID: 2200",
+                "12-04 10:52:23.800  2200  2200 I Contacts: another app's line")
+
+    assert before == []
+    assert [r["message"].split(": ", 1)[1] for r in after] == ["home shown", "still running"]
+    assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all", since_last_call="true")] == [
+        "FATAL EXCEPTION: main", "java.lang.IllegalStateException: cart", "Process: in.app, PID: 4500",
+    ]
+
+
+@pytest.mark.parametrize(("capabilities", "kind", "says"), [
+    pytest.param(IOS, "syslog", "system and crash logs", id="ios"),
+    pytest.param(ANDROID_WITHOUT_APP, "logcat", "appium:appPackage", id="android naming no app"),
+])
+def test_a_remote_session_is_refused_a_log_of_the_whole_device(monkeypatch, tmp_path, capabilities, kind, says):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, capabilities, logs, remote=True)
+    logs.arrive(kind, "12-04 10:52:17.000  1859  1900 W GoogleApp: another app's line")
+    with pytest.raises(OpticsError) as caught:
+        optics.get_logs(level="all", since_last_call="true")
+    assert caught.value.code == Code.E0501
+    assert says in str(caught.value)
+    assert logs.pending[kind], "refused before the read, so the server's lines stay unread"
 
 
 def test_a_new_session_starts_a_new_log(monkeypatch, tmp_path):
