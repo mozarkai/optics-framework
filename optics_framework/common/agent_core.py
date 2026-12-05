@@ -526,6 +526,12 @@ def _without_store_as(params: Mapping[str, Value]) -> tuple[Mapping[str, Value],
     return rest, {utils.STORE_AS: utils.store_name(written if isinstance(written, str) else "")}
 
 
+def _check_store_as(kept: Mapping[str, str], protected: Collection[str]) -> None:
+    target = kept.get(utils.STORE_AS)
+    if target and target in protected:
+        raise _invalid(f'store_as cannot overwrite the caller element "{target}"; choose another name')
+
+
 def _keyword_call(
     action: Action, refs: RefTable, keywords: Keywords, found: tuple[Row, Ladder] | None,
 ) -> tuple[Call, dict[str, tuple[Row, Ladder]]]:
@@ -828,9 +834,12 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, protected_elements: Collection[str] | None = None,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
+        self._initial_elements: frozenset[str] = frozenset(
+            elements if protected_elements is None else protected_elements
+        ) if (elements or protected_elements) else frozenset()
         self.loop_limit = loop_limit
         self.refs = RefTable()
         self.steps: list[Step] = []
