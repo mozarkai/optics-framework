@@ -518,6 +518,7 @@ class ExecuteArgs(BaseModel):
     exclude: list[str] | None = None
     on: list[str] | None = None
     split: bool = False
+    repeat: int = 1
 
 
 class ExecuteCommand(Command):
@@ -551,6 +552,10 @@ class ExecuteCommand(Command):
             action="store_true",
             help="With --on, share the test cases out across the devices instead of running each on every device.",
         )
+        parser.add_argument(
+            "--repeat", type=int, default=1, metavar="N",
+            help="Run each selected test case N times, sharing the N attempts across any devices selected by --on.",
+        )
         parser.set_defaults(func=self.execute)
         self.parser = parser
 
@@ -563,7 +568,10 @@ class ExecuteCommand(Command):
             exclude=args.exclude,
             on=args.on,
             split=args.split,
+            repeat=args.repeat,
         )
+        if execute_args.repeat < 1:
+            self.parser.error("--repeat requires a positive integer.")
         if execute_args.split and not execute_args.on:
             self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
         if execute_args.on:
@@ -577,6 +585,7 @@ class ExecuteCommand(Command):
                 exclude=execute_args.exclude,
                 output=execute_args.output,
                 runner=execute_args.runner,
+                repeat=execute_args.repeat,
             )
             return
         from optics_framework.helper.execute import execute_main
@@ -587,6 +596,7 @@ class ExecuteCommand(Command):
             output=execute_args.output,
             include=execute_args.include,
             exclude=execute_args.exclude,
+            repeat=execute_args.repeat,
         )
 
 

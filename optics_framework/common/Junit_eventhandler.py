@@ -150,6 +150,7 @@ class PlannedCase(NamedTuple):
     name: str
     kind: str
     steps: CasePlan
+    repeat: dict[str, str] | None = None
 
 
 def suite_name(config: Config) -> str | None:
@@ -297,7 +298,11 @@ class JUnitEventHandler(EventSubscriber):
             f"Handling test_case event: id={event.entity_id}, status={event.status}, timestamp={event_time}")
         if event.status == EventStatus.NOT_RUN and event.entity_id not in self.testcase_cases:
             self.started_names.setdefault(session_id, set()).add(event.name)
-            self._add_not_run(session_suite, session_id, self._planned(session_id, event.name), event.message)
+            planned = self._planned(session_id, event.name)
+            repeat = _repeat(event)
+            if repeat and planned.repeat is None:
+                planned = planned._replace(kind=event.extra.get("kind", ""), repeat=repeat)
+            self._add_not_run(session_suite, session_id, planned, event.message)
         elif event.status == EventStatus.RUNNING:
             timestamp = _iso_time(event.start_time or event_time)
             session_suite.attrib.setdefault("timestamp", timestamp)
@@ -305,6 +310,7 @@ class JUnitEventHandler(EventSubscriber):
                 session_suite, "testcase",
                 name=event.name, id=event.entity_id, classname=self._classname(session_id),
                 **_kind(event.extra.get("kind")), **_moved_from(event.extra.get("moved_from")), time="0", timestamp=timestamp,
+                **_repeat(event),
             )
             self.testcase_cases[event.entity_id] = testcase
             self.start_times[event.entity_id] = event_time
@@ -498,7 +504,7 @@ class JUnitEventHandler(EventSubscriber):
         status = EventStatus.ERROR if start_error else EventStatus.NOT_RUN
         testcase = ET.SubElement(
             suite, "testcase", name=case.name, classname=self._classname(session_id), **_kind(case.kind),
-            time="0", status=status.value,
+            time="0", status=status.value, **(case.repeat or {}),
         )
         _add_not_run_steps(testcase, case.steps)
         if start_error:
@@ -526,13 +532,17 @@ def run_plan(test_cases: Optional[TestCaseNode]) -> List[PlannedCase]:
                 keyword = keyword.next
             modules.append(PlannedModule(module.name, keywords, module.device))
             module = module.next
-        plan.append(PlannedCase(case.name, case.kind.value, modules))
+        plan.append(PlannedCase(case.name, case.kind.value, modules, case.repeat_attributes()))
         case = case.next
     return plan
 
 
 def _kind(kind: str | None) -> Dict[str, str]:
     return {"kind": kind} if kind else {}
+
+
+def _repeat(event: Event) -> dict[str, str]:
+    return {key: event.extra[key] for key in ("logical_case", "repeat_index") if key in event.extra}
 
 
 def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
