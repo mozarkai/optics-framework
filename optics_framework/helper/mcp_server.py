@@ -21,6 +21,7 @@ from functools import partial
 from typing import Annotated, Any, Literal
 
 import cv2
+import uvicorn
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
@@ -61,6 +62,8 @@ from optics_framework.common.logging_config import (
     drain_console_logs,
     internal_logger,
 )
+from optics_framework.common.server_metrics import METRICS_PATH, request_timer, serve_metrics
+from optics_framework.common.server_ops import DrainingServer, drain_timeout_s, probe_endpoints
 from optics_framework.common.screen_snapshot import (
     diff,
     Row,
@@ -119,6 +122,7 @@ def _sized_camera(capabilities: dict[str, Any], settings: dict[str, Any] | None 
 
 try:
     from fastmcp import FastMCP
+    from fastmcp import settings as fastmcp_settings
     from fastmcp.exceptions import ToolError
     from fastmcp.server.dependencies import get_context, get_http_headers
     from fastmcp.tools import Tool, ToolResult
@@ -127,7 +131,7 @@ try:
 
     _FASTMCP_IMPORT_ERROR: ImportError | None = None
 except ImportError as _e:  # pragma: no cover - exercised only without the extra
-    FastMCP = None  # type: ignore[assignment,misc]
+    FastMCP = fastmcp_settings = None  # type: ignore[assignment,misc]
     ToolError = RuntimeError  # type: ignore[assignment,misc]
     Tool = ToolResult = Image = TextContent = ToolAnnotations = get_context = get_http_headers = None  # type: ignore[assignment,misc]
     _FASTMCP_IMPORT_ERROR = _e
@@ -1412,6 +1416,33 @@ def _add_core_tools(mcp: "FastMCP", core: list[tuple[Callable[..., Any], Any, st
         mcp.add_tool(tool)
 
 
+def _serve_http(mcp: "FastMCP", transport: str, host: str, port: int) -> None:
+    """Serve MCP with the probes and ``/metrics`` of ``optics serve``; a SIGTERM drains as it does there."""
+    try:
+        timeout_s = drain_timeout_s()
+    except ValueError as e:
+        raise SystemExit(f"optics mcp: {e}") from e
+    routes = {**probe_endpoints(expose_api.server_state), METRICS_PATH: serve_metrics}
+    # A route at MCP's own path would never answer, and an open probe path there would let anyone reach MCP.
+    routes.pop(fastmcp_settings.streamable_http_path, None)
+    for path, endpoint in routes.items():
+        mcp.custom_route(path, methods=["GET"], include_in_schema=False)(endpoint)
+    app = mcp.http_app(
+        transport=transport,
+        # fastmcp's guard runs first and also checks Origin, so it must trust the CORS origins.
+        host_origin_protection="auto", allowed_hosts=allowed_hosts() or None, allowed_origins=cors_origins() or None,
+        # Only the probes skip the token. A browser MCP client reads its session from mcp-session-id, so CORS exposes it.
+        middleware=[request_timer(), *http_guards(open_paths=frozenset(routes) - {METRICS_PATH},
+                                                  expose_headers=("mcp-session-id",))],
+    )
+    # fastmcp's own uvicorn settings, under a server whose first SIGTERM waits for the open sessions
+    config = uvicorn.Config(
+        app, host=host, port=port, lifespan="on", timeout_graceful_shutdown=2, ws="websockets-sansio",
+        log_level=fastmcp_settings.log_level.lower(),
+    )
+    DrainingServer(config, expose_api.server_state, timeout_s).run()
+
+
 def run_mcp_server(
     transport: str = "stdio", host: str = "127.0.0.1", port: int = 8090, toolset: str | None = None,
 ) -> None:
@@ -1434,15 +1465,7 @@ def run_mcp_server(
             mcp.run(transport="stdio")
         else:
             warn_if_exposed("optics mcp", host)
-            mcp.run(
-                transport=transport, host=host, port=port,
-                # fastmcp's guard runs first and also checks Origin, so it must trust the CORS origins.
-                host_origin_protection="auto", allowed_hosts=allowed_hosts() or None,
-                allowed_origins=cors_origins() or None,
-                # No path skips the token: fastmcp serves no probe, and its path setting can put MCP at "/".
-                # A browser MCP client reads its session from mcp-session-id, so CORS exposes it.
-                middleware=http_guards(open_paths=frozenset(), expose_headers=("mcp-session-id",)),
-            )
+            _serve_http(mcp, transport, host, port)
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
         for sid, slot in _STATES.items():
@@ -1452,6 +1475,7 @@ def run_mcp_server(
         _ENDED.clear()
         expose_api.session_manager.terminate_all()
         expose_api.server_reads_allowed = False
+        expose_api.server_state.draining = False
     if transport == "stdio" and not drain_console_logs():
         # The listener is stuck writing to an unread stderr while holding the stdout
         # buffer lock, so a normal interpreter shutdown would hang or abort.
