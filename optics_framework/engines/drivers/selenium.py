@@ -394,7 +394,13 @@ class SeleniumDriver(DriverInterface):
         try:
             script = f"""
             var element = document.elementFromPoint({coor_x}, {coor_y});
-            if (element) element.click();
+            if (!element) return;
+            // An SVG node has no click(), so it gets the event that click() would send.
+            if (element.click) element.click();
+            else element.dispatchEvent(new MouseEvent('click', {{
+                bubbles: true, cancelable: true, composed: true, view: window,
+                clientX: {coor_x}, clientY: {coor_y}
+            }}));
             """
             timestamp = self.event_sdk.get_current_time_for_events()
             self.driver.execute_script(script)
