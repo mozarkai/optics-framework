@@ -365,6 +365,9 @@ class ConfigHandler:
 
     def __init__(self, config: Config):
         self.project_name: Optional[str] = None
+        if config.execution_output_path:
+            # The logs expand `~` themselves; expanding it here sends the report and captures to the same folder.
+            config.execution_output_path = os.path.expanduser(config.execution_output_path)
         if config.execution_output_path is None:
             if config.project_path is not None:
                 config.execution_output_path = os.path.join(

@@ -242,3 +242,19 @@ def test_run_project_on_a_run_that_cannot_start_returns_false_with_its_report(tm
     assert run_project(str(tmp_path), use_printer=False) is False
     cases, _ = _report(tmp_path)
     assert cases["TC One"].find("error").get("code") == "E0102"
+
+
+def test_a_home_relative_output_path_keeps_the_report_with_the_logs(tmp_path, monkeypatch):
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.chdir(tmp_path)
+    _project(project, "TC One,Pass\n", config=_CONFIG + "execution_output_path: ~/runs\nfile_log: true\n")
+    assert run_project(str(project), use_printer=False) is True
+    runs = home / "runs"
+    assert (runs / "execution_logs.log").is_file()
+    suite = ET.parse(runs / "junit_output.xml").getroot().find("testsuite")  # nosec B314
+    assert [case.get("name") for case in suite.findall("testcase")] == ["TC One"]
+    assert not (tmp_path / "~").exists()
