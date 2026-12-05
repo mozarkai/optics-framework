@@ -1,5 +1,6 @@
 """optics execute --on: one suite on several devices at once, each a real Chrome, read through the one report it writes."""
 import csv
+import json
 import os
 import pathlib
 import queue
@@ -628,3 +629,105 @@ def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_spl
     # A failed suite setup skips every case but the suite teardown, on a device of a pool as on any run; the cases
     # that no device could take carry the failed suite setups, not a lost device.
     assert (result.returncode, passed, ph2, nobody) == (1, ran, [("Suite Setup", "FAIL"), ("Suite Teardown", "PASS")], left)
+
+
+def test_each_device_keeps_its_own_event_log_and_log_file_where_config_yaml_names_one(tmp_path, cli, chrome):
+    logs = "json_log: true\njson_path: ./logs/events.json\nfile_log: true\nlog_path: ./logs/run.log\n"
+    folder = _project(tmp_path, logs + _devices("PH1", "PH2"), [("Store Is Open", "Pause")])
+    (folder / "logs").mkdir()
+    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "none")
+    devices = {
+        device: {(event.get("extra") or {}).get("device") for event in json.loads((folder / "logs" / device / "events.json").read_text())}
+        for device in ("PH1", "PH2")
+    }
+    files = sorted(path.relative_to(folder / "logs").as_posix() for path in (folder / "logs").glob("*/*"))
+    assert (result.returncode, devices, files) == (
+        0,
+        {"PH1": {"PH1", None}, "PH2": {"PH2", None}},
+        ["PH1/events.json", "PH1/run.log", "PH2/events.json", "PH2/run.log"],
+    )
+
+
+def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chrome, locked_seats):
+    folder = _meeting_project(tmp_path, locked_seats, [], {"PH1": {}, "PH2": {}})
+    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--repeat", "2", "--output", "plain")
+    assert result.returncode == 1
+    assert "--repeat splits attempts across devices" in (result.stdout + result.stderr)
+
+
+def test_abandoned_meeting_with_large_value_does_not_deadlock_pool(tmp_path, cli, chrome):
+    big = "X" * 24_000
+    modules = (
+        "module_name,module_step,param_1,param_2,param_3\n"
+        "Meet,Sleep,${pause},,\n"
+        "Meet,Check Across Devices,${val},same,2\n"
+        "Later,Sleep,1,,\n"
+    )
+    config = SOURCES + "devices:\n" + "".join(
+        f"  {dev}:\n{CHROME}    values: {{pause: '{pause}', val: '{val}'}}\n"
+        for dev, pause, val in (("PH1", "0", "short"), ("PH2", "3", big))
+    )
+    folder = _project(tmp_path, config, [("First", "Meet"), ("Second", "Later")], modules)
+    started = time.monotonic()
+    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "none")
+    took = time.monotonic() - started
+    suites = _suites(folder)
+    assert result.returncode == 1
+    assert took < 45
+    assert ("Second", "PASS") in [(name, status) for name, status, _ in suites["PH1"]]
+
+
+def test_pool_exception_in_serve_aborts_workers_without_hanging(tmp_path, chrome, monkeypatch):
+    from optics_framework.helper import device_pool
+    from optics_framework.helper.lease_broker import Broker
+
+    folder = _project(tmp_path, _devices("PH1", "PH2"), [("Case 1", "Pause"), ("Case 2", "Pause")])
+    seen = 0
+    ended = []
+    real_commit = device_pool._Pool._commit
+    real_ended = Broker.ended
+
+    def explode(self, event):
+        nonlocal seen
+        seen += 1
+        if seen == 2:
+            raise RuntimeError("injected pool crash")
+        return real_commit(self, event)
+
+    def track_ended(self, device):
+        ended.append(device)
+        return real_ended(self, device)
+
+    monkeypatch.setattr(device_pool._Pool, "_commit", explode)
+    monkeypatch.setattr(Broker, "ended", track_ended)
+    started = time.monotonic()
+    folder_str = str(folder)
+    with pytest.raises(RuntimeError, match="injected pool crash"):
+        device_pool.run_pool(folder_str, ["PH1", "PH2"], use_printer=False)
+    assert time.monotonic() - started < 30
+    assert set(ended) == {"PH1", "PH2"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is POSIX-only")
+def test_non_split_killed_worker_reports_e0701_for_the_interrupted_case(tmp_path, chrome):
+    modules = SHOP_MODULES + "Wait,Sleep,6\n"
+    folder = _project(tmp_path, _devices("PH1", "PH2"), [("Long", "Wait"), ("Next", "Pause")], modules)
+    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
+    printed = _lines(run)
+    for line in printed:
+        if 'RUNNING' in line and 'test case "Long"' in line:
+            break
+    devices = _pool_and_devices(run)[1]
+    assert len(devices) >= 1
+    os.kill(devices[0], signal.SIGKILL)
+    list(printed)
+    assert run.wait(60) == 1
+    root = ET.parse(folder / "execution_output" / "junit_output.xml").getroot()  # nosec B314
+    errors = [
+        (case.get("name"), err.get("code"))
+        for suite in root.iter("testsuite")
+        for case in suite.iter("testcase")
+        for err in case.iter("error")
+    ]
+    assert any(name == "Long" and code == "E0701" for name, code in errors)
+    assert not any(code == "E0706" for _, code in errors)
