@@ -68,6 +68,7 @@ class PopupIO:
     screenshot: Callable[[], Any]
     save_image: Callable[[Any, str], Optional[str]]
     save_text: Callable[[str, str], Optional[str]]
+    key: Optional[Callable[[str], None]] = None
 
 
 class PopupEvent(BaseModel):
@@ -268,6 +269,10 @@ class PopupGuard:
                 self._io.back()
             elif action.type == "alert":
                 self._io.alert(action.target or "")
+            elif action.type == "key":
+                if self._io.key is None:
+                    return None
+                self._io.key(action.target or "")
             else:
                 return None
         except Exception as e:  # noqa: BLE001 - an action that fails leaves the popup up and the caller reports that
