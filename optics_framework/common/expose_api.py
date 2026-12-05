@@ -32,7 +32,7 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback
+from optics_framework.common import fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names, is_devices_block
 from optics_framework.common.caller_policy import refuse_local_capabilities
