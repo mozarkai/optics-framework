@@ -303,6 +303,9 @@ def _own_candidates(target: Target) -> Iterator[Candidate]:
 def _text_candidates(target: Target, tag: str) -> Iterator[Candidate]:
     if not target.label or target.secret:
         return
+    # Never offer a typed input value (e.g. a PIN in <input type=text value="1234">) as a text locator.
+    if target.row.get("value") and target.label == str(target.row.get("value")):
+        return
     yield Candidate(_text_rung(target.label), Kind.TEXT)
     extra = target.row.get("extra") if isinstance(target.row.get("extra"), dict) else {}
     if tag != "*" and extra.get("tag"):
