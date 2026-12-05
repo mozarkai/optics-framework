@@ -43,7 +43,7 @@ from optics_framework.common.caller_policy import (
     refuse_remote_endpoint,
     refuse_tn3270_remote_target,
 )
-from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
+from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows, yaml_section_values
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.step_params import public_params, split_store_as_params
 from optics_framework.common import utils
@@ -121,7 +121,6 @@ KEY_IMAGE_DETECTION = "image_detection"
 KEY_AUDIO_SOURCES = "audio_sources"
 KEY_SPEECH_TO_TEXT = "speech_to_text"
 KEY_TEXT_TO_SPEECH = "text_to_speech"
-KEY_API = "api"
 KEY_ENABLED = "enabled"
 KEY_URL = "url"
 KEY_CAPABILITIES = "capabilities"
@@ -601,7 +600,8 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     """
     if not isinstance(api_data, dict):
         raise ValueError("api_data must be a dictionary (inline API definition)")
-    content = api_data.get(KEY_API, api_data)
+    api_values = yaml_section_values(api_data, "api")
+    content = api_values[0] if api_values else api_data
     try:
         return ApiData(**content)
     except ValidationError as e:
