@@ -1084,6 +1084,19 @@ torch = "*"
 torchvision = ">=0.5"
 
 [[package]]
+name = "ebcdic"
+version = "2.0.1"
+description = "Additional EBCDIC codecs"
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"tn3270\" or extra == \"mainframe\" or extra == \"all\""
+files = [
+    {file = "ebcdic-2.0.1-py3-none-any.whl", hash = "sha256:645034983a6f4837f0e46e4bfe59d67de0b19e7c4294d33beebe74565cdefae6"},
+    {file = "ebcdic-2.0.1.tar.gz", hash = "sha256:3a1bedfbeee76cab2d7e4de62409ac015cd7afb25d590fe1546105c32a065cf1"},
+]
+
+[[package]]
 name = "email-validator"
 version = "2.3.0"
 description = "A robust email address syntax and deliverability validation library."
@@ -5652,6 +5665,21 @@ xml = ["lxml"]
 zarr = ["fsspec", "kerchunk", "zarr (>=3.2.0)"]
 
 [[package]]
+name = "tnz"
+version = "0.6.8"
+description = "Telnet-3270 to Z tool and library"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"tn3270\" or extra == \"mainframe\" or extra == \"all\""
+files = [
+    {file = "tnz-0.6.8-py3-none-any.whl", hash = "sha256:5a87bef383e7bff2057df99c19cbf986021f60de72176ff9458ab6a17704b647"},
+]
+
+[package.extras]
+full = ["ebcdic"]
+
+[[package]]
 name = "tomli-w"
 version = "1.2.0"
 description = "A lil' TOML writer"
@@ -6417,7 +6445,7 @@ files = [
 h11 = ">=0.16.0,<1"
 
 [extras]
-all = ["airhand", "anthropic", "appium-python-client", "easyocr", "google-auth", "google-cloud-vision", "google-genai", "onnxruntime", "openai", "pillow", "playwright", "pyobjc-framework-vision", "pytesseract", "rapidocr", "selenium", "websockets"]
+all = ["airhand", "anthropic", "appium-python-client", "easyocr", "ebcdic", "google-auth", "google-cloud-vision", "google-genai", "onnxruntime", "openai", "pillow", "playwright", "pyobjc-framework-vision", "pytesseract", "rapidocr", "selenium", "tnz", "websockets"]
 anthropic = ["anthropic"]
 appium = ["appium-python-client"]
 apple-vision = ["pyobjc-framework-vision"]
@@ -6426,6 +6454,7 @@ easyocr = ["easyocr"]
 gemini = ["google-genai"]
 google-vision = ["google-auth", "google-cloud-vision"]
 llm = ["anthropic", "google-genai", "openai"]
+mainframe = ["ebcdic", "tnz"]
 mcp = ["fastmcp"]
 mobile = ["appium-python-client"]
 openai = ["openai"]
@@ -6433,10 +6462,11 @@ playwright = ["playwright", "websockets"]
 pytesseract = ["pillow", "pytesseract"]
 rapidocr = ["onnxruntime", "rapidocr"]
 selenium = ["selenium"]
+tn3270 = ["ebcdic", "tnz"]
 vision = ["easyocr", "google-auth", "google-cloud-vision", "onnxruntime", "pillow", "pyobjc-framework-vision", "pytesseract", "rapidocr"]
 web = ["playwright", "selenium", "websockets"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "d499c4574e03ec561f987ae23a88009b9efc76be1edccc155b38d66c24c727b7"
+content-hash = "5727650a1bb55041ffe1c572970b9c504cd21a6f1783761787544a1e4c3c1f89"
