@@ -90,4 +90,6 @@ def test_a_thread_never_sees_another_threads_read():
         t.start()
     for t in threads:
         t.join(10)
-    assert seen["a"] != seen["b"] and seen["a"] == seen["a again"] and seen["b"] == seen["b again"]
+    assert seen["a"] != seen["b"], "each thread read its own screen"
+    assert seen["a again"] == seen["a"], "a thread's second read is its own held read"
+    assert seen["b again"] == seen["b"], "a thread's second read is its own held read"

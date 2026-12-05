@@ -14,10 +14,12 @@ import re
 import numpy as np
 import pytest
 from appium import webdriver as appium_webdriver
+from selenium.common.exceptions import WebDriverException
 from PIL import Image
 
 from optics_framework.api.app_management import AppManagement
-from optics_framework.common import expose_api
+from optics_framework.common import events, expose_api
+from optics_framework.common.events import CommandType, EventStatus, EventSubscriber
 from optics_framework.helper import execute as execute_module
 from optics_framework.optics import Optics
 from tests.units.fake_appium import AppiumServer
@@ -203,6 +205,20 @@ def test_each_poll_round_reads_the_screen_again(phone):
     assert device.reads() == 3
 
 
+@pytest.mark.parametrize(("rules", "reads"), [
+    pytest.param([], 3, id="no popup rule"),
+    pytest.param([RATE_US], 4, id="a popup rule, whose guard looks again before the step's first look"),
+])
+def test_waiting_for_an_element_to_go_reads_the_screen_again_on_each_look(phone, rules, reads):
+    """A spinner that is gone on the third screen: each look of the wait reads the screen as it is then, so a read held
+    for the step's first look never keeps the spinner on screen until the timeout."""
+    device = Device(LOADING)
+    optics = phone(device, popup_rules=rules, captures=False)
+    device.answers["page_source"] = lambda: LOADING if device.reads() <= 2 else SHOP  # gone from the third read
+    optics.is_element("Loading", "invisible", "5")
+    assert device.reads() == reads
+
+
 def test_a_step_after_an_action_reads_the_screen_again(phone):
     device = Device(SHOP, SHOP)
     optics = phone(device, popup_rules=[RATE_US])
@@ -248,6 +264,48 @@ def test_a_failed_test_case_lists_and_saves_one_read_of_its_screen(monkeypatch, 
     # The failed step reads nothing; then one read for the failed screen's element list and page source, and the
     # end-of-run read before the suite would tear down.
     assert device.reads() == 2
+
+
+CHECKOUT = screen(node("Checkout", "[0,0][200,50]", "in.app:id/checkout"), node("Pay", "[0,100][200,150]", "in.app:id/pay"))
+
+
+class RetriesAFailedPress(EventSubscriber):
+    """A client of the run (as optics serve forwards one) that asks the run to retry a Press Element that failed."""
+
+    def __init__(self, manager):
+        self.manager = manager
+
+    async def on_event(self, event):
+        if event.entity_type == "keyword" and event.name.startswith("Press Element") and event.status == EventStatus.FAIL:
+            await self.manager.publish_command(CommandType.RETRY, event.entity_id)
+
+
+def test_a_step_retried_after_it_failed_keeps_the_screen_it_failed_on(monkeypatch, tmp_path, fake_appium_up):
+    """The tap on Buy fails once on the device; the client retries the step, the tap goes through and the app moves on to
+    checkout, where a later step fails. The failed press keeps the shop screen it failed on in failed_steps_elements.json,
+    not the checkout screen the later failure lists."""
+    taps = []
+
+    def tap(_bounds):
+        taps.append(1)
+        if len(taps) == 1:
+            raise WebDriverException("the tap did not reach the app")
+    device = Device(SHOP, CHECKOUT)
+    device.answers["click"] = tap
+    monkeypatch.setattr(appium_webdriver, "Remote", device.remote)
+    created = events.EventManagerRegistry.get_event_manager
+
+    def with_client(self, session_id):
+        manager = created(self, session_id)
+        manager.subscribe("retry-client", RetriesAFailedPress(manager))
+        return manager
+    monkeypatch.setattr(events.EventManagerRegistry, "get_event_manager", with_client)
+    output = tmp_path / "out"
+    project = _project(tmp_path / "project", ["Launch App", "Press Element,Buy", "Assert Equality,1,2"], output)
+    assert execute_module.run_project(project, use_printer=False) is False
+    records = json.loads((output / "failed_steps_elements.json").read_text(encoding="utf-8"))
+    listed = {" ".join(r["step"].split(" ")[:2]): [e["label"] for e in r["elements"]] for r in records}
+    assert (len(taps), listed) == (2, {"Press Element": ["Buy", "Basket", "Help"], "Assert Equality": ["Checkout", "Pay"]})
 
 
 def test_a_failed_test_case_after_the_session_died_saves_nothing_and_still_fails(monkeypatch, tmp_path, fake_appium_up):
