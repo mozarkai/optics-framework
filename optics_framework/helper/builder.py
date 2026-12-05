@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from optics_framework.common.agent_core import ELEMENT_SLOTS, HIDDEN_PARAMS, VALUE_PARAMS
 from optics_framework.common.error import OpticsError
 from optics_framework.helper.project_edit import (
-    AddElement, AddSteps, AddTestStep, Change, Project, Step, config_sources, edit_project, session_csv,
+    AddElement, AddSteps, AddTestStep, Change, Project, Step, config_devices, config_sources, edit_project, session_csv,
 )
 
 PAGE = Path(__file__).with_name("builder_page")
@@ -147,7 +147,8 @@ async def project_edits(request: Request):
         changed, project = await asyncio.to_thread(edit_project, body.files, [_change(change) for change in body.changes])
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    return {"files": changed, "project": _project_reply(project), "sources": config_sources(body.files)}
+    return {"files": changed, "project": _project_reply(project), "sources": config_sources(body.files),
+            "devices": config_devices(body.files) or []}
 
 
 @router.get("/v1/builder/params")
