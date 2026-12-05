@@ -3,7 +3,6 @@ from typing import Optional, Any, List, Tuple, Callable
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
-from lxml import etree # type: ignore
 from selenium.common.exceptions import NoSuchElementException
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
@@ -61,9 +60,8 @@ class AppiumFindElement(ElementSourceInterface):
         """
         # Fetch the current UI tree (page source) from the Appium driver.
         driver = self._require_driver()
-        page_source = driver.page_source
         timestamp = utils.get_timestamp()
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
+        self.tree, page_source = utils.masked_xml(driver.page_source)
         if self.tree is not None:
             self.root = self.tree.getroot()
         else:

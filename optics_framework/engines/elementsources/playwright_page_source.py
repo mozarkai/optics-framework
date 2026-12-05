@@ -249,29 +249,6 @@ SUGGEST_LOCATORS_JS = r"""
 }
 """
 
-# A framework that writes the typed value back to the attribute (React does for a controlled input) puts the
-# password in the HTML, so every web source reads a page through masked_page.
-_FILLED_PASSWORDS = "//input[translate(@type, 'PASWORD', 'pasword') = 'password'][@value != '']"
-MASKED_VALUE = "****"
-
-
-def masked_page(html: str) -> Tuple[Any, str]:
-    """``html`` parsed and as text, with the value of each filled password field replaced by ``****``.
-
-    A page that holds the word "password" anywhere is returned as the masked tree's HTML, never as it came: lxml
-    drops what is nested 255 levels deep, so a field it did not keep would otherwise come back with its value.
-    """
-    tree = etree.HTML(html.encode("utf-8"), parser=etree.HTMLParser(encoding="utf-8"))
-    if tree is None:
-        return tree, html
-    fields = tree.xpath(_FILLED_PASSWORDS)
-    for field in fields:
-        field.set("value", MASKED_VALUE)
-    if not fields and "password" not in html.casefold():
-        return tree, html
-    return tree, etree.tostring(tree.getroottree(), method="html", encoding="unicode")
-
-
 _WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "name")
 _WEB_PAIR_ATTRIBUTES = (*_WEB_UNIQUE_ATTRIBUTES, "aria-label", "placeholder", "title", "alt", "role", "type")
 _WEB_MAYBE_UNIQUE_ATTRIBUTES = ("aria-label", "placeholder", "title", "alt", "role", "type", "class")
@@ -1088,7 +1065,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)
         )
-        self.tree, html = masked_page(html)
+        self.tree, html = utils.masked_page(html)
         self.root = self.tree
         return html, str(timestamp)
 

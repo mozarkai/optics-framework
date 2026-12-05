@@ -6,7 +6,6 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code, pl
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
-from optics_framework.engines.elementsources.playwright_page_source import masked_page
 
 # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
 _RECT_SCRIPT = """els => {
@@ -55,7 +54,7 @@ class PlaywrightFindElement(ElementSourceInterface):
             Tuple[str, str]: (page_source, timestamp)
         """
         page = self._require_page()
-        _, html = masked_page(str(self.driver.run(page.content())))
+        _, html = utils.masked_page(str(self.driver.run(page.content())))
         timestamp = utils.get_timestamp()
         return html, str(timestamp)
 

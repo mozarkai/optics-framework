@@ -18,6 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
 from skimage.metrics import structural_similarity as ssim
+from lxml import etree  # type: ignore
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     register_marked_secret,
@@ -1630,3 +1631,46 @@ def server_address(server_url: str) -> str:
         local = host == "localhost"
     port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, "")
     return urlunsplit(parts._replace(netloc=f"{'localhost' if local else host}:{port}", path=parts.path.rstrip("/")))
+
+
+# A framework that writes the typed value back to the attribute (React does for a controlled input) puts the
+# password in the HTML, so every web source reads a page through masked_page.
+_FILLED_PASSWORDS = "//input[translate(@type, 'PASWORD', 'pasword') = 'password'][@value != '']"
+MASKED_VALUE = "****"
+
+
+def masked_page(html: str) -> Tuple[Any, str]:
+    """``html`` parsed and as text, with the value of each filled password field replaced by ``****``.
+
+    A page that holds the word "password" anywhere is returned as the masked tree's HTML, never as it came: lxml
+    drops what is nested 255 levels deep, so a field it did not keep would otherwise come back with its value.
+    """
+    tree = etree.HTML(html.encode("utf-8"), parser=etree.HTMLParser(encoding="utf-8"))
+    if tree is None:
+        return tree, html
+    fields = tree.xpath(_FILLED_PASSWORDS)
+    for field in fields:
+        field.set("value", MASKED_VALUE)
+    if not fields and "password" not in html.casefold():
+        return tree, html
+    return tree, etree.tostring(tree.getroottree(), method="html", encoding="unicode")
+
+
+# An Appium page source is XML: a web view's XHTML DOM, or a native tree that marks a password field secret. An
+# empty field shows its hint or placeholder in the value, so that value stays for a locator to find it by.
+_FILLED_XML_PASSWORDS = (
+    ("//*[local-name() = 'input'][translate(@type, 'PASWORD', 'pasword') = 'password'][@value != '']", "value"),
+    ("//*[@password = 'true'][@text != ''][not(@text = @hint)]", "text"),
+    ("//XCUIElementTypeSecureTextField[@value != ''][not(@value = @placeholderValue)]", "value"),
+)
+
+
+def masked_xml(xml: str) -> Tuple[Any, str]:
+    """``xml`` parsed and as text, with the value of each filled password field replaced by ``****``."""
+    tree = etree.ElementTree(etree.fromstring(xml.encode("utf-8")))
+    fields = [(field, attr) for path, attr in _FILLED_XML_PASSWORDS for field in tree.xpath(path)]
+    for field, attr in fields:
+        field.set(attr, MASKED_VALUE)
+    if not fields:
+        return tree, xml
+    return tree, etree.tostring(tree, encoding="unicode")
