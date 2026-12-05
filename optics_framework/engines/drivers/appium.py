@@ -461,11 +461,12 @@ class Appium(DriverInterface):
         return profile
 
     def _cleanup_existing_driver(self) -> None:
-        """Quit and clear current driver if present."""
+        """Quit and clear current driver if present, with the network Set Network changed put back first."""
         if self.driver is None:
             return
         old_session_id = self.driver.session_id
         internal_logger.info(f"Cleaning up old driver with session_id: {old_session_id}")
+        self._restore_network(self.driver)
         try:
             internal_logger.info("Cleaning up existing driver before starting new session")
             self.driver.quit()
@@ -1920,14 +1921,18 @@ class Appium(DriverInterface):
         return {"airplaneMode": False, "wifi": wifi, "data": data}
 
     def _restore_network(self, driver: WebDriver) -> None:
-        """Put Wi-Fi, mobile data and airplane mode back as they were before Set Network first changed them."""
-        before, self._network_before = self._network_before, None
+        """Put Wi-Fi, mobile data and airplane mode back as they were before Set Network first changed them.
+
+        A restore that fails, as on a session that died, keeps the saved state, so the next session puts it back."""
+        before = self._network_before
         if not before:
             return
         try:
             driver.execute_script("mobile: setConnectivity", before)
         except Exception as e:  # the session must still quit
             internal_logger.warning(f"Could not restore the device's network to {before}: {plain(e)}")
+            return
+        self._network_before = None
 
     @supported_on(*MOBILE)
     def get_clipboard_text(self) -> str:
