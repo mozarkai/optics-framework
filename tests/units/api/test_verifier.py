@@ -51,7 +51,13 @@ class TestAssertVisibility:
         assert keywords.flow_control.execute_module("check") == [found]
 
     @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
-    @pytest.mark.parametrize("elements", ["Option 47|button.png", "Submit|missing.png"])
+    @pytest.mark.parametrize("elements", [
+        "Option 47|button.png",
+        "Submit|missing.png",
+        # A list written with spaces around the | names the same two locators.
+        "Option 47 | button.png",
+        "button.png | Option 47",
+    ])
     def test_any_of_two_kinds_passes_on_the_kind_shown(self, verifier, check, elements):
         shown = verifier(Node("Submit", SUBMIT), Node("", (50, 60), image="button.png"), images=True)
         assert getattr(shown, check)(elements, "0") is True
@@ -67,6 +73,11 @@ class TestAssertPresence:
     ])
     def test_a_pipe_inside_a_locator_stays_in_it(self, verifier, locator):
         assert verifier(Node(locator, SUBMIT)).assert_presence(locator, "0") is True
+
+    def test_a_space_a_backslash_escapes_is_not_padding(self, verifier):
+        """css=#foo\\  names the id "foo "; trimming that space would leave a dangling escape."""
+        escaped = "css=#foo\\ "
+        assert verifier(Node(escaped, SUBMIT)).assert_presence(f"{escaped}|Missing", "0") is True
 
     @pytest.mark.parametrize("first", [
         pytest.param("Missing", id="after text"),
