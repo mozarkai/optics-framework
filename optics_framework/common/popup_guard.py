@@ -241,7 +241,7 @@ class PopupGuard:
         self._screen = None
         stop, described = rule.then == "stop_run", acted or self._describe(rule)
         seen = replace(seen, action=described)
-        if acted is None or not self._gone(rule):
+        if acted is None or not self._gone(rule, screen.popup_text()):
             return end(
                 Verdict.STOP, Code.E0408, f"Popup '{rule.name}' is still on screen after '{described}'", stop_run=stop,
                 evidence=replace(seen, images=[before, self._save(self._io.screenshot(), "after")], source=True, gone=False),
@@ -313,18 +313,25 @@ class PopupGuard:
         self._io.tap_at(*point)
         return True
 
-    def _gone(self, rule: PopupRule) -> bool:
-        """True once a readable screen no longer matches the rule; waits up to ``GONE_TIMEOUT`` for that."""
+    def _gone(self, rule: PopupRule, before_text: str = "") -> bool:
+        """True once a readable screen no longer matches the rule, or shows different popup text (chained prompts)."""
         deadline = self._clock() + GONE_TIMEOUT
         while True:
             self._screen = None
             screen = self._read()
-            if screen.readable and screen.matches(rule.detect) is None:
+            if screen.readable and self._dismissed(screen, rule, before_text):
                 self._screen = None
                 return True
             if self._clock() >= deadline:
                 return False
             self._sleep(GONE_POLL)
+
+    @staticmethod
+    def _dismissed(screen: PopupScreen, rule: PopupRule, before_text: str) -> bool:
+        if screen.matches(rule.detect) is None:
+            return True
+        after_text = screen.popup_text()
+        return bool(before_text and after_text and after_text != before_text)
 
     @staticmethod
     def _describe(rule: PopupRule) -> str:
