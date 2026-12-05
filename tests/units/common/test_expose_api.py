@@ -508,3 +508,5 @@ def test_a_misspelt_required_param_is_refused_with_e0403():
     with pytest.raises(OpticsError) as refused:
         _run_named(keyword, {"elemnt": "a"})
     assert refused.value.code is Code.E0403
+    assert "elemnt" in refused.value.message
+    assert "element" in refused.value.message
