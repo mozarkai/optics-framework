@@ -4,7 +4,7 @@ from typing import Optional, Any, List, Tuple
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
 from optics_framework.engines.drivers import playwright_locator
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames
@@ -97,8 +97,9 @@ class PlaywrightFindElement(ElementSourceInterface):
                 element,
                 index=int(index or 0),
                 exact=utils.strict_element_match(self.driver),
-                timeout_s=self._element_timeout_s(),
+                timeout_s=poll_wait.timeout(self._element_timeout_s()),
                 warn_if_ambiguous=True,
+                fallbacks=poll_wait.fallbacks(),
             )
         except Exception as e:
             internal_logger.error(f"Error locating element: {element}", exc_info=True)

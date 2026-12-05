@@ -122,6 +122,7 @@ class _Ladder:
         self.limit = min(self.total, MAX_ATTEMPTS)
         self.tried = 0
         self.stopped = False
+        self.waited: set[Any] = set()
         self.candidates = candidates
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
 
@@ -179,3 +180,23 @@ async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Comb
             except Exception as exc:
                 ladder.failed(combo, exc)
     raise ladder.exhausted()
+
+
+def waited_for(value: Any) -> bool:
+    """Whether an earlier try of the active step already waited its whole timeout for ``value`` and did not find it."""
+    ladder = _active_ladder.get()
+    return ladder is not None and value in ladder.waited
+
+
+def note_waited(values: Sequence[Any]) -> None:
+    """Record that one wait of the active step looked for each of ``values`` until its timeout and found none."""
+    ladder = _active_ladder.get()
+    if ladder is not None:
+        ladder.waited.update(values)
+
+
+def forget_waits() -> None:
+    """The screen changed (a popup was dismissed): every value of the active step waits again."""
+    ladder = _active_ladder.get()
+    if ladder is not None:
+        ladder.waited.clear()

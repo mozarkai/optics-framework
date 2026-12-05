@@ -457,7 +457,8 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path, cli, runner):
-    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
+    steps = ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"]
+    project = _project(tmp_path, steps, config=CONFIG + "fallbacks_while_waiting: false\n")
 
     assert cli("execute", project, "--runner", runner, "--output", "none").returncode == 1
     report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
@@ -468,9 +469,26 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
         # The pytest runner gives a step no elapsed. Elapsed has 2 decimals and each lookup 3, so allow for rounding.
         if kw.get("elapsed") is not None:
             assert sum(lookups.values()) <= float(kw.get("elapsed")) + 0.005 + 0.0005 * len(lookups)
-    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
+    # ${sign_in} names a stale id first; with fallbacks_while_waiting off it waits out element_timeout_ms before
+    # "Sign in" matches.
     assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+
+
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path):
+    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,${gone}"])
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("gone,#gone-first,#gone-second\n")
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    found, missing = [kw for kw in report.iter("kw") if kw.get("name") == "Press Element"]
+    # element_timeout_ms is 3000. "Sign in" is on the page from the start, so the stale id before it costs no wait;
+    # two locators that never appear share one wait instead of waiting one each.
+    assert found.get("status") == "PASS"
+    assert float(found.get("elapsed")) < 3.0
+    assert missing.get("status") == "FAIL"
+    assert 3.0 <= float(missing.get("elapsed")) < 6.0
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):

@@ -150,13 +150,17 @@ def find(
     visible_only: bool = True,
     on_screen: bool = False,
     warn_if_ambiguous: bool = False,
+    fallbacks: poll_wait.Fallbacks | None = None,
 ) -> Any | None:
-    """The ``index``-th (visible) match of ``element`` on the page in front, or ``None`` after ``timeout_s``."""
-    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
+    """The ``index``-th (visible) match of ``element`` on the page in front, or ``None`` after ``timeout_s``.
+
+    With ``fallbacks``, each look tries them after ``element``, in order, and the first one present wins."""
+    elements = poll_wait.in_order(element, fallbacks)
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s, fallbacks)
     while True:
         page = driver.page
         try:
-            match, count = _first_in_frames(page, element, exact, index, visible_only, on_screen, driver.run)
+            found, match, count = _first_present(page, elements, exact, index, visible_only, on_screen, driver.run)
         except PlaywrightError:
             if driver.page is page:
                 raise
@@ -166,10 +170,22 @@ def find(
             continue
         if match is not None:
             if warn_if_ambiguous:
-                utils.warn_if_ambiguous(element, count, index)
+                utils.warn_if_ambiguous(found, count, index)
+            poll_wait.found(element, found)
             return match
         if looks.over():
             return None
+
+
+def _first_present(
+    page: Any, elements: tuple[str, ...], exact: bool, index: int, visible_only: bool, on_screen: bool, run: Callable,
+) -> tuple[str, Any | None, int]:
+    """The first of ``elements`` with an ``index``-th match, that match and its count; the last one's miss otherwise."""
+    for element in elements:
+        match, count = _first_in_frames(page, element, exact, index, visible_only, on_screen, run)
+        if match is not None:
+            return element, match, count
+    return elements[-1], None, 0
 
 
 def count(driver: Playwright, element: str, *, exact: bool = False) -> int:

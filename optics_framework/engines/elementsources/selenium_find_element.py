@@ -1,7 +1,7 @@
 from typing import Any, Optional, List, Tuple
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.common.page_masking import masked_page
 
@@ -56,7 +56,10 @@ class SeleniumFindElement(ElementSourceInterface):
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)
-        return selenium_locator.find(self.driver, element, index or 0, timeout_s=self.driver.element_timeout_s)
+        return selenium_locator.find(
+            self.driver, element, index or 0, timeout_s=poll_wait.timeout(self.driver.element_timeout_s),
+            fallbacks=poll_wait.fallbacks(),
+        )
 
     def count(self, element: str) -> Optional[int]:
         return selenium_locator.count(self.driver, element)

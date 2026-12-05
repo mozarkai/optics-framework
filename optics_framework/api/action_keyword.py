@@ -5,7 +5,8 @@ import time
 import json
 import pathlib
 from functools import partial
-from typing import Callable, Optional, Any, Tuple, List, Dict
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional, Any, Tuple, List, Dict
 from optics_framework.common.network_capture import check_response_body, prepare_response_assertion
 from optics_framework.common.logging_config import (
     internal_logger,
@@ -547,7 +548,7 @@ class ActionKeyword:
         lookup_index = int(index)
 
         def attempt() -> Any:
-            with one_capture_per_source():
+            with one_capture_per_source(), _one_wait(self._config, element):
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
@@ -1799,3 +1800,45 @@ class ActionKeyword:
             result = self.driver.execute_script(script, event_name=event_name)
         internal_logger.debug(f'Script execution result: {result}')
         return result
+
+
+@contextmanager
+def _one_wait(config: Any, element: Any) -> Iterator[None]:
+    """Around one try of a locate step: a web lookup for ``element`` also looks for the locators after it in the step's
+    fallback list, so a stale first locator costs one look, not a whole timeout. A later try whose element that wait
+    already waited for looks once; a dismissed popup makes every locator wait again. A step that does neither (a
+    self-heal action inside this one, too) gets a plain lookup."""
+    later: poll_wait.Fallbacks | None = None
+    once = False
+    if config.fallbacks_while_waiting and isinstance(element, str):
+        once = fallback.waited_for(element)
+        locators = () if once else _later_locators(element)
+        later = poll_wait.Fallbacks(locators) if locators else None
+    dismissed = False
+    try:
+        with poll_wait.for_step(later, once=once):
+            yield
+    except OpticsError as e:
+        dismissed = e.code is Code.E0409
+        raise
+    finally:
+        if dismissed:
+            fallback.forget_waits()
+        elif later is not None and later.ran_out:
+            fallback.note_waited([element, *_later_values(element)])
+
+
+def _later_values(element: str) -> list[str]:
+    """The values after ``element`` in its step's fallback list that a web source can wait for."""
+    values = list(fallback.alternatives(element))
+    later = values[values.index(element) + 1:] if element in values else []
+    return [
+        value for value in later
+        if isinstance(value, str) and value != element and not utils.parse_text_only_prefix(value)[1]
+        and utils.determine_element_type(value) != "Image"
+    ]
+
+
+def _later_locators(element: str) -> tuple[str, ...]:
+    """``_later_values`` as the sources see them (an ``id:`` locator is resolved to its XPath, as ``StrategyManager.locate`` does)."""
+    return tuple(dict.fromkeys(utils.resolve_locator(value) for value in _later_values(element)))

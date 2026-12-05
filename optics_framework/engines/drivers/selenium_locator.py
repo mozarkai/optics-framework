@@ -14,18 +14,34 @@ _ON_SCREEN_FLAGS = f"return ({VISIBLE_FLAGS_JS})(arguments[0], true);"
 _POLL_INTERVAL_S = 0.25
 
 
-def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
-    """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
+def find(
+    driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0,
+    fallbacks: poll_wait.Fallbacks | None = None,
+) -> Any:
+    """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``.
+
+    With ``fallbacks``, each look tries them after ``element``, in order, and the first one present wins."""
     webdriver = driver.require_webdriver()
-    queries = _queries(element, utils.strict_element_match(driver))
-    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
+    strict = utils.strict_element_match(driver)
+    elements = poll_wait.in_order(element, fallbacks)
+    queries = [(each, query) for each in elements for query in _queries(each, strict)]
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s, fallbacks)
     while True:
-        for query in queries:
-            matches = _matches(webdriver, query, visible)
-            if len(matches) > index:
-                return matches[index]
+        found, match = _first_present(webdriver, queries, index, visible)
+        if match is not None:
+            poll_wait.found(element, found)
+            return match
         if looks.over():
             return None
+
+
+def _first_present(webdriver: Any, queries: list[tuple[str, tuple[str, str]]], index: int, visible: bool) -> tuple[str, Any]:
+    """The locator of the first query with an ``index``-th match, and that match; ``None`` for no match."""
+    for locator, query in queries:
+        matches = _matches(webdriver, query, visible)
+        if len(matches) > index:
+            return locator, matches[index]
+    return "", None
 
 
 def count(driver: Any, element: str) -> int:
