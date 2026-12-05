@@ -153,8 +153,9 @@ def test_a_session_that_reports_no_phone_restores_only_the_network_it_saved(monk
     assert sent(server) == [OFFLINE, CONNECTED, OFFLINE, wifi_only]
 
 
-def test_an_attached_session_never_gets_the_network_of_the_phone_its_configured_udid_names(monkeypatch):
-    driver, server = android(monkeypatch, capabilities={**ANDROID, "appium:udid": PHONE_A["deviceUDID"]})
+@pytest.mark.parametrize("configured", ["appium:udid", "deviceUDID"])
+def test_an_attached_session_never_gets_the_network_of_the_phone_its_configured_udid_names(monkeypatch, configured):
+    driver, server = android(monkeypatch, capabilities={**ANDROID, configured: PHONE_A["deviceUDID"]})
     driver.set_network("offline")
     server.answers["mobile: setConnectivity"] = InvalidSessionIdException("session-1 is gone")
     server.answers["getSession"] = {"value": {"capabilities": {"platformName": "Android"}}}
