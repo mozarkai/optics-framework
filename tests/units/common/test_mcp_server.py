@@ -253,3 +253,130 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert body["description"] == "tap did nothing; mail me at [email]"
     assert body["transport"] == "stdio"
     assert "Carry on with your task" in reply.content[0].text
+
+
+async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    class _FakeDriver:
+        def supports(self, _method: str) -> bool:
+            return True
+
+    fake_session = SimpleNamespace(
+        session_id=S1,
+        device="",
+        group=None,
+        keyword_lock=asyncio.Lock(),
+        on_device=lambda fn, *a: fn(*a),
+        driver=SimpleNamespace(instances=[_FakeDriver()]),
+        elements=ElementData(elements={"login_button": ["id:login"], "password": ["secret"]}),
+        optics=SimpleNamespace(
+            build=lambda _cls: SimpleNamespace(
+                strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b""),
+            )
+        ),
+    )
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(expose_api.session_manager, "sessions", {S1: fake_session})
+    monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: [])
+
+    async def fake_execute(_sid, request):
+        return expose_api.ExecutionResponse(execution_id="e1", status="SUCCESS", data={"result": "val"})
+
+    monkeypatch.setattr(expose_api, "execute_keyword", fake_execute)
+
+    slot = await mcp_server._new_slot(S1)
+    monkeypatch.setitem(mcp_server._STATES, S1, slot)
+
+    async with Client(mcp_server.build_server("core")) as core:
+        blocked = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "login_button"}, "session_id": S1},
+            raise_on_error=False,
+        )
+        blocked_var = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "${password}"}, "session_id": S1},
+            raise_on_error=False,
+        )
+        allowed = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "fresh_var"}, "session_id": S1},
+            raise_on_error=False,
+        )
+
+    assert blocked.is_error
+    assert "cannot overwrite the caller element" in _shown(blocked)
+    assert blocked_var.is_error
+    assert "cannot overwrite the caller element" in _shown(blocked_var)
+    assert not allowed.is_error
+
+
+async def test_mcp_start_session_keeps_every_device_session_header_when_screens_are_large(monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    s1, s2 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+    group = SimpleNamespace(session_id="group-1")
+
+    class _FakeDriver:
+        def supports(self, _method: str) -> bool:
+            return True
+
+    def _fake_session(sid: str, device: str):
+        return SimpleNamespace(
+            session_id=sid,
+            device=device,
+            group=group,
+            keyword_lock=asyncio.Lock(),
+            on_device=lambda fn, *a: fn(*a),
+            driver=SimpleNamespace(instances=[_FakeDriver()]),
+            elements=ElementData(),
+            optics=SimpleNamespace(
+                build=lambda _cls: SimpleNamespace(
+                    strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b""),
+                ),
+                get_element_source=lambda: SimpleNamespace(instances=[object()]),
+                get_text_detection=lambda: SimpleNamespace(instances=[object()]),
+            ),
+        )
+
+    sessions = {s1: _fake_session(s1, "PH1"), s2: _fake_session(s2, "PH2")}
+    big_rows = [_row(f"Row {i} " + ("x" * 200), "button") for i in range(80)]
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(expose_api.session_manager, "sessions", sessions)
+    monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: big_rows)
+
+    async def fake_start(_config, _idle_s):
+        return expose_api.SessionResponse(
+            session_id="group-1",
+            status="created",
+            driver_type="playwright",
+            devices={
+                "PH1": expose_api.StartedDevice(session_id=s1, driver_type="playwright"),
+                "PH2": expose_api.StartedDevice(session_id=s2, driver_type="playwright"),
+            },
+        )
+
+    monkeypatch.setattr(expose_api, "start_session", fake_start)
+
+    try:
+        async with Client(mcp_server.build_server("core")) as client:
+            reply = await client.call_tool(
+                "start_session",
+                {
+                    "devices": {
+                        "PH1": {"driver": "playwright"},
+                        "PH2": {"driver": "playwright"},
+                    }
+                },
+            )
+    finally:
+        for sid in (s1, s2):
+            mcp_server._STATES.pop(sid, None)
+
+    text = _shown(reply)
+    assert f"session {s1} (PH1, playwright)" in text
+    assert f"session {s2} (PH2, playwright)" in text
+    assert "more lines cut" in text

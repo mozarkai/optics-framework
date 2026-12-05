@@ -508,6 +508,12 @@ def _without_store_as(params: Mapping[str, Value]) -> tuple[Mapping[str, Value],
     return rest, {utils.STORE_AS: utils.store_name(written if isinstance(written, str) else "")}
 
 
+def _check_store_as(kept: Mapping[str, str], protected: Collection[str]) -> None:
+    target = kept.get(utils.STORE_AS)
+    if target and target in protected:
+        raise _invalid(f'store_as cannot overwrite the caller element "{target}"; choose another name')
+
+
 def _keyword_call(
     action: Action, refs: RefTable, keywords: Keywords, found: tuple[Row, Ladder] | None,
 ) -> tuple[Call, dict[str, tuple[Row, Ladder]]]:
@@ -809,9 +815,12 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, protected_elements: Collection[str] | None = None,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
+        self._initial_elements: frozenset[str] = frozenset(
+            elements if protected_elements is None else protected_elements
+        ) if (elements or protected_elements) else frozenset()
         self.loop_limit = loop_limit
         self.refs = RefTable()
         self.steps: list[Step] = []
@@ -888,7 +897,9 @@ class AgentSession:
     def expand_refs(self, keyword: str, params: Mapping[str, Value]) -> dict[str, Value]:
         """``params`` of a keyword called by its own name, each ref as its locator; a held ``${name}`` keeps to its slots."""
         expanded = _expand(params, self.refs)[0]
-        _check_var_slots([Call(keyword, _without_store_as(expanded)[0])], self.recorder.existing)
+        rest, kept = _without_store_as(expanded)
+        _check_store_as(kept, self._initial_elements)
+        _check_var_slots([Call(keyword, rest)], self.recorder.existing)
         return expanded
 
     def repeats(self, key: tuple[str, str, str] | None) -> int:
@@ -934,6 +945,8 @@ class AgentSession:
         """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
         before = self.refs.latest or await self._read()
         p = prepare(action, self.refs, self.keywords, self.elements)
+        for call in p.calls:
+            _check_store_as(_without_store_as(call.params)[1], self._initial_elements)
         key = self._guard_loop(p)
         named = None
         if p.tried:
