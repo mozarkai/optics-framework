@@ -281,6 +281,22 @@ class TestAssertions:
         assert phone.taps == []
         assert run.drain() == []
 
+    @pytest.mark.parametrize("state", ["visible", "invisible", "enabled", "disabled", "checked", "unchecked"])
+    def test_is_element_with_a_locator_that_is_not_valid(self, keywords, run, state):
+        phone = Phone(app(), rate_us())
+        verifier = keywords(phone, rule()).verifier
+        with pytest.raises(OpticsError) as caught:
+            verifier.is_element("id:", state, "0")
+        assert caught.value.code == Code.E0205
+        assert phone.taps == []
+        assert run.drain() == []
+
+    def test_validate_screen_with_a_locator_that_is_not_valid(self, keywords, run):
+        verifier = keywords(Phone(app(), rate_us()), rule()).verifier
+        with pytest.raises(OpticsError) as caught:
+            verifier.validate_screen("id:", "0")
+        assert caught.value.code == Code.E0205
+
     def test_no_rules(self, keywords, run):
         phone = Phone(app(), rate_us())
         verifier = keywords(phone).verifier

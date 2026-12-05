@@ -348,6 +348,38 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     assert "Cookie preferences" in report
 
 
+@pytest.mark.parametrize("step", [
+    "Assert Presence,text=,2",
+    "Assert Visibility,text= ,2",
+    "Is Element,text=,visible,2",
+    "Is Element,text=,invisible,2",
+    "Validate Screen,text=,2",
+    "Press Element,text=",
+    "Enter Text,text=,abc",
+])
+def test_a_text_locator_that_names_no_text_fails_the_run(tmp_path, step):
+    """The empty text matches every element, so these steps used to pass on any page."""
+    project = _project(tmp_path, [step])
+    assert run_project(project, use_printer=False) is False
+
+
+@pytest.mark.parametrize("step", ["Assert Presence,${pair},2", "Is Element,${pair},enabled,2"])
+@pytest.mark.parametrize("first", ["text=", "id:"])
+def test_a_blank_value_in_a_fallback_list_is_not_skipped(tmp_path, first, step):
+    """A later value must not hide a blank one: the suite has a mistake the author should see."""
+    project = _project(tmp_path, [step])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        f"Element_Name,Element_ID,Element_ID_2\npair,{first},Sign in\n", encoding="utf-8")
+    assert run_project(project, use_printer=False) is False
+
+
+def test_a_missing_value_in_a_fallback_list_still_tries_the_next(tmp_path):
+    project = _project(tmp_path, ["Assert Presence,${pair},2"])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\npair,text=Nothing like this,Sign in\n", encoding="utf-8")
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     project = _project(tmp_path, ["Press Element,#not-on-the-page"])
 

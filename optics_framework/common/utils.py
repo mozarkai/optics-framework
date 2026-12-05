@@ -27,6 +27,7 @@ from optics_framework.common.error import OpticsError, Code
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
+TEXT_PREFIX = "text="
 ID_PREFIX = "id:"
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
@@ -430,6 +431,9 @@ def xpath_problem(xpath: str) -> Optional[str]:
 def resolve_locator(element: str) -> str:
     """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
     stripped = element.strip()
+    if stripped.lower().startswith(TEXT_PREFIX) and not stripped[len(TEXT_PREFIX):].strip():
+        # A web text lookup for "" matches every element, so the step would pass on any page.
+        raise OpticsError(Code.E0205, message=f"'{element}' names no text; write it as text=<text>.")
     if not stripped.lower().startswith(ID_PREFIX):
         return element
     element_id = stripped[len(ID_PREFIX):].strip()

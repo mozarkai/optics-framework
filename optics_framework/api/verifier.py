@@ -115,7 +115,7 @@ class Verifier:
             return self._popup_step("is_element", element, lambda: self._assert_common(
                 element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or e.code == Code.E0205 or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
                 raise
             return False
 
@@ -158,6 +158,8 @@ class Verifier:
         try:
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
+            if e.code == Code.E0205:
+                raise
             result, missed = None, e
         else:
             missed = None
@@ -234,7 +236,7 @@ class Verifier:
             self.strategy_manager.assert_presence([element], utils.determine_element_type(element), timeout=timeout)
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
-            if not is_element_not_found(e.code):
+            if e.code == Code.E0205 or not is_element_not_found(e.code):
                 raise
             return None, None, e
         if result is None:
@@ -430,10 +432,14 @@ class Verifier:
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         try:
             seconds, rule = int(timeout), checked_rule(rule)
+        except (ValueError, OpticsError) as e:
+            internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
+            return False
+        try:
             found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or e.code == Code.E0205 or (_is_miss(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
