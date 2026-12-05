@@ -559,7 +559,7 @@ class ActionKeyword:
             # Self-heal waits for that retry when a later locator answered (``_StepWait.run``), so it runs once.
             return self._act_until_success(
                 wait.scoped(results), act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered,
-                value=value, heal=not wait.answered,
+                value=value, heal=lambda: not wait.answered,
             )
 
         return self._popup_step(func_name, element, attempt)
@@ -679,10 +679,11 @@ class ActionKeyword:
         screenshot_np: Any,
         allow_covered: bool = False,
         value: str | None = None,
-        heal: bool = True,
+        heal: bool | Callable[[], bool] = True,
     ) -> Any:
         """Run ``act`` on each locate result until one succeeds; heal/wrap on failure. ``heal=False`` is for a
-        keyword that self-heal cannot redo, so a heal never reports it done."""
+        keyword that self-heal cannot redo, so a heal never reports it done; a callable is asked once every result
+        has been tried."""
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -716,6 +717,7 @@ class ActionKeyword:
             return ret
         if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
             raise locate_error
+        heal = _decided(heal)
         if result_count == 0:
             self._popup_before_self_heal()
             if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
@@ -1836,8 +1838,8 @@ class _StepWait:
 
     @property
     def answered(self) -> bool:
-        """Whether a later locator, not the element, ended the wait."""
-        return self.later is not None and self.later.answered
+        """Whether a later locator ended a wait and no lookup found the element itself: it never had its own wait."""
+        return self.later is not None and self.later.answered and not self.later.own_found
 
     @contextmanager
     def lookups(self) -> Iterator[None]:
@@ -1858,9 +1860,23 @@ class _StepWait:
                 item = next(items, _DONE)
             if item is _DONE:
                 return
+            frames = held_frames()
             yield item
-            # Back here only when the act on ``item`` failed, which may have changed the screen the waits looked at.
-            fallback.forget_waits()
+            # Back here only when the act on ``item`` failed. An act that reached the driver drops the held frames
+            # (``changing_screen``) and may have changed the screen the waits looked at; a refused one did not.
+            if read_again(frames):
+                self._screen_changed()
+
+    def _screen_changed(self) -> None:
+        """Forget what the waits so far saw: the step's notes, and this try's own look-once and run-out state."""
+        fallback.forget_waits()
+        if self.once:
+            self.once = False
+            locators = _later_locators(self.element)
+            self.later = poll_wait.Fallbacks(locators) if locators else None
+        self._noted = False
+        if self.later is not None:
+            self.later.ran_out = False
 
     def run(self, try_once: Callable[["_StepWait"], Any]) -> Any:
         """``try_once`` with this wait. When a later locator ended it and every act on what it found failed (a node
@@ -1923,3 +1939,7 @@ def _later_values(element: str) -> list[str]:
 def _later_locators(element: str) -> tuple[str, ...]:
     """``_later_values`` as the web sources see them."""
     return tuple(dict.fromkeys(_as_sources_see(value) or value for value in _later_values(element)))
+
+
+def _decided(choice: bool | Callable[[], bool]) -> bool:
+    return choice() if callable(choice) else choice

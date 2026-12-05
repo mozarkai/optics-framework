@@ -24,7 +24,8 @@ class Fallbacks:
 
     locators: tuple[str, ...]
     ran_out: bool = False  # the lookup waited out its whole timeout and found none of them
-    answered: bool = False  # one of them, not the element, ended the lookup
+    answered: bool = False  # one of them, not the element, ended a lookup
+    own_found: bool = False  # a lookup found the element itself
 
 
 @dataclass(frozen=True)
@@ -135,7 +136,11 @@ class Looks:
 
 
 def found(element: str, locator: str, fallbacks: Fallbacks | None) -> None:
-    """Note and log a lookup for ``element`` that a later locator of its step answered."""
-    if fallbacks is not None and locator != element:
+    """Note which locator answered a lookup for ``element``, and log it when a later locator of its step did."""
+    if fallbacks is None:
+        return
+    if locator == element:
+        fallbacks.own_found = True
+    else:
         fallbacks.answered = True
         internal_logger.info("Found the fallback locator '%s' while waiting for '%s'.", locator, element)
