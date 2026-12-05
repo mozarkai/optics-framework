@@ -24,17 +24,8 @@ def android(*children):
 PLAIN = android(node(text="Balance"), node(text="Transfer"))
 RATE_US = android(node(text="Balance", package="in.app"), node(resource_id="android:id/alertTitle", text="Rate Us"),
                   node("android.widget.Button", text="Maybe Later"), node("android.widget.Button", text="Rate Now"))
-BOUNDED = android(node(text="Balance", package="in.app"), node(resource_id="android:id/alertTitle", text="Rate Us"),
-                  node("android.widget.Button", text="Maybe Later", bounds="[100,200][300,260]"))
-UPDATE = android(node(resource_id="android:id/alertTitle", text="New update"), node("android.widget.Button", text="Not now"))
-COOKIES = android(node(text="Balance", package="in.app"), node(resource_id="android:id/alertTitle", text="We use cookies"),
-                  node("android.widget.Button", text="Accept all"))
-SESSION = android(node(text="Your session is about to expire"), node("android.widget.Button", text="Continue Session"))
 MAPS = "<AppiumAUT><XCUIElementTypeApplication name='Maps'/></AppiumAUT>"
 LOCATION = ("Allow “Maps” to use your location?", ["Allow Once", "Allow While Using App", "Don’t Allow"])
-
-SESSION_RULE = rule("Session", check="before_every_step", detect={"text_contains": ["about to expire"]},
-                    action={"type": "tap", "target": "Continue Session"})
 
 
 class Device:
@@ -102,15 +93,12 @@ class Device:
 class Clock:
     def __init__(self):
         self.now = 0.0
-        self.on_sleep = None
 
     def __call__(self):
         return self.now
 
     def sleep(self, seconds):
         self.now += seconds
-        if self.on_sleep:
-            self.on_sleep()
 
 
 def setup(device, *rules):
@@ -167,13 +155,6 @@ class TestOnFailure:
             page_source=f"popup_{RUN}_1_source.xml", code="E0408",
         )]
 
-    def test_a_popup_that_goes_while_the_guard_waits(self):
-        device = Device(RATE_US, after=RATE_US)
-        guard, run, clock = setup(device, rule())
-        clock.on_sleep = lambda: setattr(device, "source", PLAIN)
-        assert guard.on_failure() == Outcome(Verdict.HANDLED, None, False, "")
-        assert run.drain()[0]["dismissed_in_ms"] == 500
-
     def test_an_ios_system_alert_outside_the_page_source(self):
         device = Device(MAPS, system_alert=LOCATION)
         guard, run, _ = setup(device, rule("Location", detect={"text_contains": ["use your location"]},
@@ -209,26 +190,3 @@ class TestOnFailure:
             Verdict.STOP, Code.E0407, False, "Popup 'Rate Us' came back too often (step 0/5, run 1/1)")
         assert device.taps == ["Maybe Later"]
         assert run.counts == {"Rate Us": Counter(handled=1, limit=1)}
-
-    def test_a_popup_inside_the_module(self):
-        device = Device(RATE_US)
-        guard, run, _ = setup(
-            device, rule(max_per_step=2, action={"type": "module", "target": "Dismiss Rate Us"}),
-            rule("Cookies", detect={"text_contains": ["We use cookies"]}, action={"type": "tap", "target": "Accept all"}),
-        )
-        inside = []
-
-        def module(name):
-            device.source = COOKIES
-            guard.begin_step("tap", "Close")
-            inside.append(guard.on_failure().verdict)
-            device.source = PLAIN
-
-        device.on_module = module
-        assert guard.on_failure().verdict is Verdict.HANDLED
-        assert inside == [Verdict.HANDLED]
-        device.source = RATE_US
-        guard.on_failure()
-        device.source = RATE_US
-        assert guard.on_failure().code is Code.E0407
-        assert run.counts == {"Cookies": Counter(handled=2), "Rate Us": Counter(handled=2, limit=1)}

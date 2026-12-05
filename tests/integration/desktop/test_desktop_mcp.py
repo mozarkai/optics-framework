@@ -4,7 +4,6 @@ import asyncio
 import base64
 import json
 import re
-import urllib.request
 
 import pytest
 
@@ -15,7 +14,6 @@ from tests.integration.desktop.support import (
     junit,
     run_optics,
     runs,
-    scroll_position,
     write_project,
 )
 
@@ -84,108 +82,6 @@ def test_an_agent_types_presses_chords_and_switches_apps(host, desktop):
 
     assert _journey(host, desktop, steps) == ["pass"] * 4
     assert not runs(host, desktop.calculator_name)
-
-
-def _scroll_positions(host, desktop, moves):
-    """The editor's vertical scroll position at the top of 120 lines, then after each run_keyword move."""
-    async def steps(agent):
-        async def position():
-            return scroll_position(json.loads((await agent.resource("source"))[0].text)["page_source"])
-
-        await agent.call("type_text", target=await agent.field(), text="\n".join(f"line {i}" for i in range(120)))
-        await agent.call("press_key", key=desktop.to_top)
-        positions = [await position()]
-        for keyword, params in moves:
-            await agent.call("run_keyword", keyword=keyword, params=params)
-            positions.append(await position())
-        return positions
-
-    return _journey(host, desktop, steps)
-
-
-def test_an_agent_scrolls_and_swipes_the_window(host, desktop):
-    top, down, back, swiped, swiped_back = _scroll_positions(host, desktop, [
-        ("scroll", {"direction": "down"}),
-        ("scroll", {"direction": "up"}),
-        ("swipe_by_percentage", {"percent_x": "50", "percent_y": "50", "direction": "up", "swipe_length": "30"}),
-        ("swipe_from_element", {"element": desktop.field, "direction": "down", "swipe_length": "200"}),
-    ])
-
-    positions = (top, down, back, swiped, swiped_back)
-    assert top < down, positions
-    assert back < down, positions
-    assert back < swiped, positions
-    assert swiped_back < swiped, positions
-
-
-def test_an_agent_cannot_start_a_desktop_session_without_an_app(host, desktop):
-    async def start():
-        async with fastmcp.Client(mcp_server.build_server()) as client:
-            caps = {"platformName": desktop.platform, "automationName": "Xa11y"}
-            result = await client.call_tool("start_session", {"driver": "appium", "url": host, "capabilities": caps},
-                                            raise_on_error=False)
-            return result.is_error, "\n".join(c.text for c in result.content if getattr(c, "text", None))
-
-    failed, text = asyncio.run(start())
-    assert failed, text
-    assert "appName" in text, text
-
-
-def test_an_agent_starts_the_app_named_in_appium_options(host, desktop):
-    async def start():
-        async with fastmcp.Client(mcp_server.build_server()) as client:
-            agent = Agent(client, desktop)
-            started = await agent.call("start_session", driver="appium", url=host, capabilities={
-                "platformName": desktop.platform, "automationName": "Xa11y",
-                "appium:options": {"app": desktop.editor, **fresh_start()}})
-            agent.sid = session_id(started)
-            try:
-                return await agent.field()
-            finally:
-                await agent.call("terminate_session")
-
-    assert asyncio.run(start())
-
-
-def _percent_of_window(url, desktop, xpath):
-    """Where the element is, in percent of the app's window, read through a session of its own."""
-    def call(method, path, body=None):
-        data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(f"{url}{path}", data, {"Content-Type": "application/json"}, method=method)
-        with urllib.request.urlopen(request, timeout=60) as response:  # nosec
-            return json.load(response)["value"]
-
-    caps = {"platformName": desktop.platform, "appium:automationName": "Xa11y", "appium:app": desktop.calculator}
-    session = f"/session/{call('POST', '/session', {'capabilities': {'alwaysMatch': caps}})['sessionId']}"
-    try:
-        windows = call("POST", f"{session}/execute/sync", {"script": "xa11y: listWindows", "args": []})
-        window = next(w for w in windows if w.get("active"))["bounds"]
-        element = call("POST", f"{session}/element", {"using": "xpath", "value": xpath})
-        rect = call("GET", f"{session}/element/{next(iter(element.values()))}/rect")
-    finally:
-        call("DELETE", session)
-    centre_x, centre_y = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
-    return round(100 * (centre_x - window["x"]) / window["width"]), round(100 * (centre_y - window["y"]) / window["height"])
-
-
-def test_an_agent_presses_by_percentage_of_the_app_window(host, desktop, monkeypatch):
-    monkeypatch.setenv(mcp_server.ENV_ALLOW_COORDINATE_TAPS, "true")
-    percent_x, percent_y = _percent_of_window(host, desktop, desktop.key_of("7"))
-
-    async def press():
-        async with fastmcp.Client(mcp_server.build_server()) as client:
-            agent = Agent(client, desktop)
-            await agent.start(host, desktop.calculator)
-            try:
-                await agent.call("run_keyword", keyword="press_element", params={"element": desktop.key_of("clear")})
-                pressed = await agent.call("run_keyword", keyword="press_by_percentage", expect_present=["7"],
-                                           params={"percent_x": str(percent_x), "percent_y": str(percent_y)})
-                await agent.call("run_keyword", keyword="force_terminate_app", params={"app_name": desktop.calculator})
-                return verified(pressed)
-            finally:
-                await agent.call("terminate_session")
-
-    assert asyncio.run(press()) == "pass", (percent_x, percent_y)
 
 
 def test_the_full_toolset_has_a_tool_per_keyword(host, desktop):

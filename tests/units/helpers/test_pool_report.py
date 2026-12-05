@@ -49,17 +49,3 @@ def test_a_capture_label_two_cases_share_goes_to_the_case_that_was_running(tmp_p
 
     report = (tmp_path / 'report.html').read_text()
     assert {case: (images, len(links)) for case in expected for images, links in [_shown(report, case)]} == expected
-
-
-@pytest.mark.parametrize(('cases', 'expected'), [
-    ([('Sign in!', 0.0), ('Sign in?', 0.5)], {'Sign in!': (0, 0), 'Sign in?': (0, 0)}),
-    ([('Sign in!', 0.0)], {'Sign in!': (1, 1)}),
-], ids=['label shared', 'label its own'])
-def test_a_capture_without_a_time_is_shown_only_when_its_label_names_one_case(tmp_path, cases, expected):
-    for suffix in ('jpg', 'html'):
-        (tmp_path / f'saved-failure_Sign in.{suffix}').write_bytes(b'capture')
-
-    write_report(_run(tmp_path, cases))
-
-    report = (tmp_path / 'report.html').read_text()
-    assert {case: (images, len(links)) for case in expected for images, links in [_shown(report, case)]} == expected

@@ -71,13 +71,6 @@ def _project(tmp_path, server_url, steps):
     return str(tmp_path)
 
 
-SIGN_IN_TO_ORDERS = [
-    "Enter Text,${password_field},secret",
-    "Press Element,Sign in",
-    "Press Element,${orders_link}",
-]
-
-
 def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         "Enter Text,${password_field},secret",

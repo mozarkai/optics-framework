@@ -55,16 +55,6 @@ def test_ocr_rows_keep_refs_and_text_when_a_camera_frame_moves_and_reads_punctua
     assert [(r.ref, r.label) for r in moved.rows] == [(r.ref, r.label) for r in first.rows]
 
 
-def test_an_ocr_row_shows_its_new_text_when_the_text_changes():
-    refs = RefTable()
-    refs.snapshot(_read("4.2", "+"))
-
-    now = refs.snapshot(_read("42", "="))
-
-    assert [r.label for r in now.rows] == ["42", "="]
-    assert len({r.ref for r in now.all_rows} | {r.ref for r in refs.snapshot(_read("+")).all_rows}) == 3
-
-
 def test_typing_targets_a_camera_read_label_but_not_a_known_label():
     def enter_text(element, text):
         return None

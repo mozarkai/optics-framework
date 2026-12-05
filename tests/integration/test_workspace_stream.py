@@ -2,22 +2,13 @@
 
 import contextlib
 import json
-import pathlib
 import threading
 import time
 
 import httpx
-import pytest
 import uvicorn
-from fastapi.testclient import TestClient
 
-from optics_framework.common import expose_api
-
-pytestmark = pytest.mark.black_box
-
-FORM = (pathlib.Path(__file__).parent / "web_fixture" / "state.html").as_uri()
 FRAME_WAIT_S = 6  # a heartbeat, the only other thing a quiet stream sends, comes every 15 s
-QUIET_S = 3  # six polls of an unchanged screen
 
 
 @contextlib.contextmanager
@@ -38,21 +29,17 @@ def serving(app):
         thread.join(timeout=10)
 
 
-def screens(url, session_id, seconds, opened=None, first_frame=None):
+def screens(url, session_id, seconds):
     """The screens the session's workspace stream sends one new subscriber in its first ``seconds``."""
     sent = []
     deadline = time.monotonic() + seconds
     try:
         with httpx.stream("GET", f"{url}/v1/sessions/{session_id}/workspace/stream", params={"interval_ms": 500},
                           timeout=httpx.Timeout(10, read=seconds)) as reply:
-            if opened is not None:
-                opened.set()
             for line in reply.iter_lines():
                 event = json.loads(line.removeprefix("data:")) if line.startswith("data:") else {}
                 if "elements" in event:
                     sent.append(event)
-                    if first_frame is not None and len(sent) == 1:
-                        first_frame.set()
                 if time.monotonic() >= deadline:
                     break
     except httpx.ReadTimeout:
