@@ -92,6 +92,29 @@ def load_modules(module_files: List[str]) -> ModuleData:
     return modules_data
 
 
+def load_test_cases(test_case_files: List[str]) -> Dict[str, Any]:
+    """Every test case the files define; a later file's test case of the same name wins."""
+    readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
+    test_cases: Dict[str, Any] = {}
+    for file_path in test_case_files:
+        test_cases = merge_dicts(test_cases, readers[file_path.endswith(".csv")].read_test_cases(file_path), "test_cases")
+    return test_cases
+
+
+def load_elements(element_files: List[str]) -> ElementData:
+    """Every element the files define, the locators of one name in several files merged in file order without repeats."""
+    readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
+    elements_data = ElementData()
+    for file_path in element_files:
+        for name, values in readers[file_path.endswith(".csv")].read_elements(file_path).items():
+            merged = elements_data.get_element(name)
+            if merged:
+                merged.extend(value for value in values if value not in merged)
+            else:
+                elements_data.elements[name] = list(values)
+    return elements_data
+
+
 def discover_templates(project_path: str) -> TemplateData:
     """
     Discover all image templates in the project directory.
@@ -913,48 +936,16 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
-        self.test_cases_data: Dict[str, Any] = {}
-        for file_path in test_case_files:
-            reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
-            try:
-                test_cases = reader.read_test_cases(file_path)
-            except OpticsError as e:
-                abort_with_panel([e.message], e.code.value)
-            self.test_cases_data = merge_dicts(
-                self.test_cases_data, test_cases, "test_cases"
-            )
+        try:
+            self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
+        except OpticsError as e:
+            abort_with_panel([e.message], e.code.value)
 
     def _load_modules(self, module_files):
         self.modules_data: ModuleData = load_modules(module_files)
 
     def _load_elements(self, element_files):
-        """
-        Load element data from the provided element files (CSV or YAML).
-
-        :param element_files: List of element file paths.
-        :type element_files: list
-        :return: Populates self.elements_data with Dict[str, List[str]] for fallback support.
-        """
-        self.elements_data: ElementData = ElementData()
-        for file_path in element_files:
-            reader = self.csv_reader if file_path.endswith(".csv") else self.yaml_reader
-            elements = reader.read_elements(file_path)
-            for name, values in elements.items():
-                self._add_or_merge_element(name, values)
-
-    def _add_or_merge_element(self, name, values):
-        """Helper to add or merge element values into self.elements_data."""
-        # values is a list of element IDs (for fallback)
-        if not isinstance(values, list):
-            values = [values]
-        if self.elements_data.get_element(name):
-            # Merge lists, avoid duplicates
-            existing = self.elements_data.get_element(name) or []
-            for v in values:
-                if v not in existing:
-                    self.elements_data.elements[name].append(v)
-        else:
-            self.elements_data.elements[name] = list(values)
+        self.elements_data: ElementData = load_elements(element_files)
 
     def _load_api_data(self, api_files):
         self.api_data: ApiData = ApiData()
