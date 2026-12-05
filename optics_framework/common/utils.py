@@ -1632,3 +1632,8 @@ def server_address(server_url: str) -> str:
         local = host == "localhost"
     port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, "")
     return urlunsplit(parts._replace(netloc=f"{'localhost' if local else host}:{port}", path=parts.path.rstrip("/")))
+
+
+def is_password_field(attrs: Any) -> bool:
+    """A web input's attributes name a password: its type, or the autocomplete a "show password" toggle keeps."""
+    return str(attrs.get("type") or "").lower() == "password" or "password" in str(attrs.get("autocomplete") or "").lower()
