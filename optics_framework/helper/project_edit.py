@@ -528,10 +528,7 @@ class _YamlEdit:
                     break
             else:
                 raise refuse(f"{self.name}: the value {token!r} cannot be written in a YAML step so that it reads back as written")
-        step = " ".join([keyword, *written])
-        if parse_module_step(step, modules) != (keyword, list(tokens)):
-            raise refuse(f"{self.name}: the step {step!r} would not read back as {keyword} with its params")
-        return step
+        return " ".join([keyword, *written])
 
     @staticmethod
     def _named_forms(token: str) -> list[str]:
@@ -590,8 +587,9 @@ class _Expected:
               {name: [_slug_step(step) for step in steps] for name, steps in new.modules.items()}, "module")
         added: dict[str, int] = {}
         for module, steps in reversed(self.written):
-            end = len(new.modules[module]) - added.get(module, 0)
-            _same_values(module, steps, new.modules[module][end - len(steps):end])
+            read = new.modules.get(module, [])
+            end = len(read) - added.get(module, 0)
+            _same_values(module, steps, read[end - len(steps):end])
             added[module] = added.get(module, 0) + len(steps)
 
 
@@ -605,7 +603,7 @@ def _slug_step(step: tuple[str, list[str]]) -> tuple[str, list[str]]:
 
 
 def _same(expected: Mapping[str, Any], read: Mapping[str, Any], label: str) -> None:
-    for name in sorted(set(expected) | set(read)):
+    for name in [*sorted(expected), *sorted(set(read) - set(expected))]:
         if expected.get(name) != read.get(name):
             raise refuse(
                 f"The edited files would read back with the {label} {name!r} as {read.get(name)!r} "

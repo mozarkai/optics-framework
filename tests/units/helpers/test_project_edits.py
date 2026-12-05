@@ -198,6 +198,8 @@ TYPED = [
     "back\\slash \\n",
     "it's",
     "it's a \"test\"",
+    "key: value #note",
+    "#tag",
 ]
 MODULE_FILES = {
     "csv": {"modules.csv": "module_name,module_step,param_1,param_2\nType,Launch App\n"},
@@ -239,13 +241,18 @@ def test_a_param_left_out_keeps_its_default(tmp_path):
      ["@:"]),
     ({"add": "element", "name": "token", "locators": ["@:abc123"]}, ["@:"]),
     ({"add": "steps", "module": "Type", "steps": [{"keyword": "Fly Away", "params": {}}]}, ["Fly Away"]),
-    ({"add": "steps", "module": "Type", "steps": [{"keyword": "Press Element", "params": {"elemnt": "${x}"}}]}, ["elemnt"]),
+    ({"add": "steps", "module": "Type", "steps": [{"keyword": "Press Element", "params": {"elemnt": "${x}"}}]}, ["Press Element has no param elemnt"]),
     ({"add": "steps", "module": "Type", "steps": [{"keyword": "Enter Text", "params": {"element": "${x}", "text": "  padded"}}]},
      ["padded"]),
-    ({"add": "steps", "module": "Type", "file": "../outside.csv", "steps": [{"keyword": "Launch App"}]}, ["../outside.csv"]),
-    ({"add": "steps", "module": "Type", "file": "/etc/modules.csv", "steps": [{"keyword": "Launch App"}]}, ["/etc/modules.csv"]),
-    ({"add": "steps", "module": "Type", "file": "C:modules.csv", "steps": [{"keyword": "Launch App"}]}, ["C:modules.csv"]),
-    ({"add": "steps", "module": "Type", "file": "modules.txt", "steps": [{"keyword": "Launch App"}]}, ["modules.txt"]),
+    ({"add": "steps", "module": "Fresh", "file": "../outside.csv", "steps": [{"keyword": "Launch App"}]}, ["../outside.csv"]),
+    ({"add": "steps", "module": "Fresh", "file": "/etc/modules.csv", "steps": [{"keyword": "Launch App"}]}, ["/etc/modules.csv"]),
+    ({"add": "steps", "module": "Fresh", "file": "C:modules.csv", "steps": [{"keyword": "Launch App"}]}, ["C:modules.csv"]),
+    ({"add": "steps", "module": "Fresh", "file": "modules.txt", "steps": [{"keyword": "Launch App"}]}, ["modules.txt"]),
+    ({"add": "steps", "module": "Type", "file": "other.csv", "steps": [{"keyword": "Launch App"}]}, ["modules.csv", "other.csv"]),
+    ({"add": "element", "name": "user", "locators": ["css=#u"], "file": "modules.csv"}, ["modules.csv"]),
+    # The reader strips a name, so one written with spaces around it would read back as another name.
+    ({"add": "steps", "module": "Fresh ", "file": "modules.csv", "steps": [{"keyword": "Launch App"}]}, ["module 'Fresh '"]),
+    ({"add": "test_step", "test_case": "Smoke ", "module": "Type", "file": "cases.csv"}, ["test case 'Smoke '"]),
 ])
 def test_a_change_that_cannot_be_saved_as_asked_changes_nothing(change, names):
     """A secret, a keyword or param that does not exist, a value the runner would read back otherwise, and a file
@@ -267,6 +274,26 @@ def test_a_change_that_cannot_be_saved_as_asked_changes_nothing(change, names):
      ["Type"]),
 ])
 def test_a_file_that_cannot_take_the_change_in_place_is_left_alone(files, change, names):
+    assert_refused(edits(files, [change]), *names)
+
+
+@pytest.mark.parametrize("files, change, names", [
+    ({"../modules.csv": "module_name,module_step,param_1\nType,Launch App\n"},
+     {"add": "steps", "module": "Type", "steps": [{"keyword": "Launch App"}]}, ["../modules.csv"]),
+    ({**MODULE_FILES["csv"], "elements.csv": "Element_Name,Element_ID\nuser,css=#u\n"},
+     {"add": "element", "name": "user", "locators": ["css=#user"]}, ["user", "elements.csv"]),
+    # The header's last column is not a locator column, so a second locator has nowhere the reader would find it.
+    ({"elements.csv": "Element_Name,Element_ID,comment\nuser,css=#u,\n"},
+     {"add": "element", "name": "pay", "locators": ["css=#pay", "text=Pay"]}, ["element 'pay'"]),
+    ({**MODULE_FILES["csv"], "elements.csv": "Element_Name,Element_ID\nsecret_shop_password,x\n"},
+     {"add": "steps", "module": "Type", "steps": [{"keyword": "Enter Text", "params": {"element": "${pw}"}, "secrets": {"text": "SHOP_PASSWORD"}}]},
+     ["secret_shop_password"]),
+    # YAML keeps the spaces a quoted value holds, but the runner strips a param before the keyword gets it.
+    (MODULE_FILES["yaml"],
+     {"add": "steps", "module": "Type", "steps": [{"keyword": "Enter Text", "params": {"element": "${u}", "text": "  padded"}}]},
+     ["Enter Text in 'Type' would get"]),
+])
+def test_what_the_project_already_holds_or_would_read_back_otherwise_is_refused(files, change, names):
     assert_refused(edits(files, [change]), *names)
 
 
