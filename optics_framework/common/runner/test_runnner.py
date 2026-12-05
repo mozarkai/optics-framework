@@ -692,6 +692,16 @@ class TestRunner(Runner):
         self._update_status(keyword_result, "FAIL", time.time() - start_time, test_case_result.name)
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name, screen)
 
+    def _save_failure_elements(self, test_case: str, step: str, elements: Optional[list]) -> None:
+        """Keep the screen's compact element list for failed_steps_elements.json, to fix a failed step's locators."""
+        if elements is None or not self.config.capture_dir:
+            return
+        try:
+            record = {"test_case": test_case, "step": step, "elements": elements}
+            self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
+        except Exception as e:
+            internal_logger.warning("Element list for the failed step skipped: %s", e)
+
     def _failure_elements(self, exc: BaseException) -> Optional[list]:
         """The screen's compact element list after a failed step, read once for failed_steps_elements.json and for
         the text closest to a missed text locator, or None when neither needs it or the screen cannot be read."""
@@ -701,15 +711,8 @@ class TestRunner(Runner):
         try:
             return get_elements(compact=True)
         except Exception as e:
-            internal_logger.warning("Element list for the failed step skipped: %s", e)
+            internal_logger.warning("Screen's element list after the failed step not read: %s", e)
             return None
-
-    def _save_failure_elements(self, test_case: str, step: str, elements: Optional[list]) -> None:
-        """Keep the screen's compact element list for failed_steps_elements.json, to fix a failed step's locators."""
-        if elements is None or not self.config.capture_dir:
-            return
-        record = {"test_case": test_case, "step": step, "elements": elements}
-        self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
 
     def _write_failed_steps_elements(self) -> None:
         """Write the run's failed-step element lists once, as one JSON array."""
