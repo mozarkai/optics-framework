@@ -60,13 +60,26 @@ def parse_yaml(source: Any, name: str) -> Any:
     """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
     loader = yaml.SafeLoader(source)
     try:
-        node = loader.get_single_node()
-        if node is None:
-            return None
-        _ExpandedSize(name).count(node)
-        return loader.construct_document(node)
+        node = _checked_node(loader, name)
+        return None if node is None else loader.construct_document(node)
     finally:
         loader.dispose()
+
+
+def compose_yaml(source: Any, name: str) -> yaml.Node | None:
+    """The node tree of YAML text, each node marked with where it starts and ends, under the alias limit of ``parse_yaml``."""
+    loader = yaml.SafeLoader(source)
+    try:
+        return _checked_node(loader, name)
+    finally:
+        loader.dispose()
+
+
+def _checked_node(loader: yaml.SafeLoader, name: str) -> yaml.Node | None:
+    node = loader.get_single_node()
+    if node is not None:
+        _ExpandedSize(name).count(node)
+    return node
 
 
 class _ExpandedSize:
