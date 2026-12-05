@@ -29,8 +29,12 @@ def bind_params(name: str, method: Callable, positional: List[Any], keywords: Di
     try:
         signature.bind(*positional, **keywords)
     except TypeError as e:
+        params = signature.parameters.values()
+        unknown = [] if any(p.kind is p.VAR_KEYWORD for p in params) else [k for k in keywords if k not in signature.parameters]
+        # bind reports a missing argument before an unknown one, so a misspelt name would go unnamed.
+        detail = f"{e}; unknown: {', '.join(unknown)}" if unknown else str(e)
         raise OpticsError(
-            Code.E0403, message=f"{name} cannot take these params: {e}", hint=f"Run 'optics list {name}' to see its params."
+            Code.E0403, message=f"{name} cannot take these params: {detail}", hint=f"Run 'optics list {name}' to see its params."
         ) from e
 
 
