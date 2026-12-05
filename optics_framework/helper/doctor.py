@@ -33,6 +33,7 @@ from rich.text import Text
 
 from optics_framework.common.config_handler import (
     config_from,
+    expand_env,
     is_devices_block,
     load_project_yaml,
     resolve_config_file,
@@ -547,7 +548,11 @@ def _electron_problems(app: Any, folder: str) -> list[str]:
 
 
 def _tn3270_problems(cfg: dict, folder: str) -> list[str]:
-    from optics_framework.engines.drivers.tn3270 import Tn3270Capabilities, _parse_endpoint
+    from optics_framework.engines.drivers.tn3270 import (
+        Tn3270Capabilities,
+        _parse_endpoint,
+        resolve_tn3270_cert_path,
+    )
 
     raw_caps = cfg.get("capabilities") or {}
     if not isinstance(raw_caps, dict):
@@ -555,7 +560,8 @@ def _tn3270_problems(cfg: dict, folder: str) -> list[str]:
     problems: list[str] = []
     try:
         caps = Tn3270Capabilities.model_validate(raw_caps)
-        _parse_endpoint(cfg.get("url"), caps)
+        raw_url = cfg.get("url")
+        _parse_endpoint(expand_env(raw_url) if isinstance(raw_url, str) else raw_url, caps)
     except ValidationError as exc:
         return [f"{'.'.join(map(str, err['loc'])) or 'capabilities'}: {err['msg']}" for err in exc.errors()]
     except OpticsError as exc:
@@ -563,7 +569,7 @@ def _tn3270_problems(cfg: dict, folder: str) -> list[str]:
     for cert_field in ("ca_cert", "client_cert", "client_key"):
         raw_path = getattr(caps, cert_field)
         if raw_path:
-            resolved = Path(raw_path) if os.path.isabs(raw_path) else Path(folder) / raw_path
+            resolved = Path(resolve_tn3270_cert_path(raw_path, folder) or raw_path)
             if not resolved.is_file():
                 problems.append(f"capabilities.{cert_field} not found at {resolved}")
     return problems
@@ -578,7 +584,8 @@ def check_mainframe(cfg: dict) -> list[Check]:
 
     try:
         caps = Tn3270Capabilities.model_validate(cfg.get("capabilities") or {})
-        host, port, _ = _parse_endpoint(cfg.get("url"), caps)
+        raw_url = cfg.get("url")
+        host, port, _ = _parse_endpoint(expand_env(raw_url) if isinstance(raw_url, str) else raw_url, caps)
     except (ValidationError, OpticsError) as exc:
         return [Check(_TN3270_HOST, "fail", str(exc), "Edit url/capabilities for tn3270 in config.yaml.")]
     try:
@@ -752,6 +759,7 @@ _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
     "playwright": (_PLAYWRIGHT_BROWSER,),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
+    "tn3270": (_TN3270_HOST,),
 }
 
 

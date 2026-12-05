@@ -152,10 +152,9 @@ the environment.
           enabled: true
           url: "wss://<grid>/<path>?<provider options>"
           capabilities:
-            capabilities:
-              protocol: cdp
-              headers:
-                Authorization: Bearer ${GRID_TOKEN}
+            protocol: cdp
+            headers:
+              Authorization: Bearer ${GRID_TOKEN}
 
 ## Mainframe (TN3270)
 Mainframe 3270 terminals use `driver_sources: tn3270` and `elements_sources: tn3270_screen` (`url: "tn3270://host:port"` or `"tn3270s://host:port"`, with `capabilities: {model, codepage, lu_name}`).
