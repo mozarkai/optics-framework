@@ -387,8 +387,8 @@ class Appium(DriverInterface):
         self._attached_tabs: list[str] = []
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
-        # The device's Wi-Fi, mobile data and airplane mode before Set Network first changed them; terminate restores them.
-        self._network_before: dict[str, bool] | None = None
+        # Wi-Fi, mobile data and airplane mode before Set Network first changed them, by device serial; terminate restores.
+        self._network_before: dict[str | None, dict[str, bool]] = {}
 
     def _require_driver(self) -> WebDriver:
         """Helper to ensure self.driver is initialized, else raise error."""
@@ -1898,23 +1898,24 @@ class Appium(DriverInterface):
         were on before the first change, or both when neither was. A device that adb reaches over Wi-Fi loses the
         session when Wi-Fi goes off, so drive it over USB."""
         driver = self._require_driver()
+        device = self._get_android_device_serial()
         try:
-            if self._network_before is None:
-                self._network_before = {
+            if device not in self._network_before:
+                self._network_before[device] = {
                     name: bool(on) for name, on in driver.execute_script("mobile: getConnectivity", {}).items()
                     if name in _CONNECTIVITY
                 }
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            driver.execute_script("mobile: setConnectivity", self._connectivity_for(state))
+            driver.execute_script("mobile: setConnectivity", self._connectivity_for(state, self._network_before[device]))
         except WebDriverException as e:
             raise_if_session_dead(e)
             raise OpticsError(Code.E0401, message=f"Could not set the network {state}: {plain(e)}", cause=e) from e
 
-    def _connectivity_for(self, state: str) -> dict[str, bool]:
+    @staticmethod
+    def _connectivity_for(state: str, before: dict[str, bool]) -> dict[str, bool]:
         if state == "offline":
             return {"wifi": False, "data": False}
-        before = self._network_before or {}
         wifi, data = before.get("wifi", False), before.get("data", False)
         if not (wifi or data):
             wifi = data = True
@@ -1923,8 +1924,10 @@ class Appium(DriverInterface):
     def _restore_network(self, driver: WebDriver) -> None:
         """Put Wi-Fi, mobile data and airplane mode back as they were before Set Network first changed them.
 
-        A restore that fails, as on a session that died, keeps the saved state, so the next session puts it back."""
-        before = self._network_before
+        A restore that fails, as on a session that died, keeps the saved state, so the next session on that device
+        puts it back; a session on another device leaves it alone."""
+        device = self._get_android_device_serial()
+        before = self._network_before.get(device)
         if not before:
             return
         try:
@@ -1932,7 +1935,7 @@ class Appium(DriverInterface):
         except Exception as e:  # the session must still quit
             internal_logger.warning(f"Could not restore the device's network to {before}: {plain(e)}")
             return
-        self._network_before = None
+        del self._network_before[device]
 
     @supported_on(*MOBILE)
     def get_clipboard_text(self) -> str:
