@@ -54,10 +54,15 @@
       if (dragged && onto && onto !== dragged) onto.before(dragged);
       showOrder();
     });
-    // A phone's browser starts no HTML5 drag from a touch, so a finger moves a task with pointer events.
+    // A phone's browser starts no HTML5 drag from a touch, so a finger moves a task with pointer events, and only
+    // once it has held the task for 500 ms: as on a phone's sortable list, a finger that moves sooner scrolls.
     let touched = null;
+    let touchedAt = 0;
     tasks.addEventListener("pointerdown", (event) => {
-      if (event.pointerType === "touch") touched = event.target.closest("li");
+      if (event.pointerType === "touch") [touched, touchedAt] = [event.target.closest("li"), event.timeStamp];
+    });
+    document.addEventListener("pointermove", (event) => {
+      if (touched && event.timeStamp - touchedAt < 500) touched = null;
     });
     document.addEventListener("pointerup", (event) => {
       const onto = touched && document.elementFromPoint(event.clientX, event.clientY)?.closest("li");

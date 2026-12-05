@@ -64,6 +64,8 @@ _NEARBY_FIELD_JS = """(el, selector) => {
 }"""
 # The mouse moves of a drag between its ends: some browsers fire an HTML5 dragover only on a second move.
 _DRAG_STEPS = 10
+# A phone page lifts a list row only after a long press, so a touch drag holds before it moves, as Appium's does.
+_TOUCH_DRAG_HOLD_S = 1.0
 
 
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
@@ -873,18 +875,20 @@ class Playwright(DriverInterface):
         # Playwright's tap misses on a page zoomed out to fit a phone, so tap the centre where the screen shows it,
         # after a trial tap has waited for the element to be visible, enabled and not covered.
         await locator.tap(trial=True, timeout=timeout_ms)
-        await self._press_at(*await self._screen_centre(locator, timeout_ms))
+        left, top, right, bottom = await self._screen_box(locator, timeout_ms)
+        await self._press_at((left + right) / 2, (top + bottom) / 2)
 
-    async def _screen_centre(self, locator, timeout_ms) -> Optional[tuple[float, float]]:
-        """The centre of an element where the screen shows it, also on a page zoomed out to fit a phone; ``None``
-        when the element shows nowhere."""
+    async def _screen_box(self, locator, timeout_ms) -> Optional[tuple[float, float, float, float]]:
+        """An element's left, top, right and bottom where the screen shows them, also on a page zoomed out to fit a
+        phone; ``None`` when the element has no box."""
         box = await locator.bounding_box(timeout=timeout_ms)
         if box is None:
             return None
         zoom, left, top = await self.page.evaluate(
             "[visualViewport.scale, visualViewport.offsetLeft, visualViewport.offsetTop]"
         )
-        return (box["x"] + box["width"] / 2 - left) * zoom, (box["y"] + box["height"] / 2 - top) * zoom
+        x, y = (box["x"] - left) * zoom, (box["y"] - top) * zoom
+        return x, y, x + box["width"] * zoom, y + box["height"] * zoom
 
     async def _tap_on_zoomed_webkit(self, locator, timeout_ms):
         # WebKit's trial tap hit-tests the wrong point at this zoom. Hit-test in layout pixels before sending a screen tap.
@@ -1143,7 +1147,10 @@ class Playwright(DriverInterface):
 
     def drag(self, source: Any, target: Any, event_name=None):
         self._refuse_touch("drag")
-        self.run(self._drag_async(source, target), timeout_s=self._call_budget_s(self.element_timeout_s()))
+        self.run(
+            self._drag_async(source, target),
+            timeout_s=self._call_budget_s(self.element_timeout_s() + _TOUCH_DRAG_HOLD_S),
+        )
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
 
@@ -1177,11 +1184,13 @@ class Playwright(DriverInterface):
         raise OpticsError(Code.E0401, message="The element is outside the page's view, so the drag cannot reach it.")
 
     async def _touch_drag(self, source: Any, target: Any):
-        # A finger cannot scroll the page as it moves, so only the source scrolls into view; the target is touched
-        # where it is now.
+        # A finger cannot scroll the page as it moves, and a point is where a screenshot showed it: only a source
+        # dragged onto an element scrolls into view, and each end is touched where it is now.
         page = self.page
-        (x, y), (to_x, to_y) = await self._finger_point(source, scroll=True), await self._finger_point(target, scroll=False)
+        x, y = await self._finger_point(source, scroll=not isinstance(target, tuple))
+        to_x, to_y = await self._finger_point(target, scroll=False)
         async with self._finger(page, (x, y)) as move:
+            await page.wait_for_timeout(_TOUCH_DRAG_HOLD_S * 1000)
             for step in range(1, _DRAG_STEPS + 1):
                 await move(x + (to_x - x) * step / _DRAG_STEPS, y + (to_y - y) * step / _DRAG_STEPS)
 
@@ -1195,12 +1204,13 @@ class Playwright(DriverInterface):
             if scroll:
                 # A trial tap waits until the element is visible, enabled and not covered, and scrolls it into view.
                 await locator.tap(trial=True, timeout=timeout_ms)
-            point, view = await self._screen_centre(locator, timeout_ms), await self._viewport()
-            if point is None or not (0 <= point[0] < view["width"] and 0 <= point[1] < view["height"]):
-                raise OpticsError(
-                    Code.E0401, message="The element is outside the page's view, so the drag cannot reach it."
-                )
-            x, y = point
+            box, view = await self._screen_box(locator, timeout_ms), await self._viewport()
+            left, top, right, bottom = box or (0, 0, 0, 0)
+            # The middle of the part the screen shows, as Playwright taps an element wider than the screen.
+            left, top, right, bottom = max(left, 0), max(top, 0), min(right, view["width"]), min(bottom, view["height"])
+            if right <= left or bottom <= top:
+                raise OpticsError(Code.E0401, message="The element is outside the page's view, so a finger cannot reach it.")
+            x, y = (left + right) / 2, (top + bottom) / 2
         zoom = await self._zoom()
         return x / zoom, y / zoom
 
@@ -1216,12 +1226,15 @@ class Playwright(DriverInterface):
         async def move(x: float, y: float):
             await touch("touchMove", (x, y))
 
-        await touch("touchStart", point)
         try:
-            yield move
+            await touch("touchStart", point)
+            try:
+                yield move
+            finally:
+                if not page.is_closed():
+                    await touch("touchEnd")
         finally:
             if not page.is_closed():
-                await touch("touchEnd")
                 await cdp.detach()
 
     def supports(self, capability: str) -> bool:

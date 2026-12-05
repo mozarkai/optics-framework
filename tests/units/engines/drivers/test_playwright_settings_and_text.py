@@ -67,15 +67,13 @@ class Page:
 
 
 class InterruptedTouches:
-    """A CDP session that records each touch, where a moving finger is interrupted."""
+    """A CDP session that records each touch."""
 
     def __init__(self, log):
         self.log = log
 
     async def send(self, method, params):
         self.log.append((params["type"], *(value for point in params["touchPoints"] for value in (point["x"], point["y"]))))
-        if params["type"] == "touchMove":
-            raise pw_driver.PlaywrightError("The drag was interrupted")
 
     async def detach(self):
         pass
@@ -83,7 +81,7 @@ class InterruptedTouches:
 
 class InterruptedPage:
     """A page whose mouse and touch screen record each move, press and release, and where a gesture is interrupted
-    midway: the hold of a long press and the dragging move each raise."""
+    midway: a hold and the mouse's dragging move each raise."""
 
     def __init__(self):
         self.log = []
@@ -207,8 +205,8 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
                  [("move", 10, 20), "down", ("move", 30, 40), "up"], id="a drag"),
     pytest.param(True, lambda driver: driver.long_press((10, 20), 1), [("touchStart", 10, 20), ("touchEnd",)],
                  id="a touch hold"),
-    pytest.param(True, lambda driver: driver.drag((10, 20), (30, 40)),
-                 [("touchStart", 10, 20), ("touchMove", 12, 22), ("touchEnd",)], id="a touch drag"),
+    pytest.param(True, lambda driver: driver.drag((10, 20), (30, 40)), [("touchStart", 10, 20), ("touchEnd",)],
+                 id="a touch drag, which holds before it moves"),
 ])
 def test_an_interrupted_gesture_still_releases_the_button_or_finger(touch, gesture, pressed):
     driver = Playwright({})
