@@ -2,6 +2,7 @@
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
+from optics_framework.common import keyword_outcome
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
@@ -28,6 +29,13 @@ class TestLocate:
         screen = phone_screen(phone, sources=[built["NoSourceFile"](phone, PhoneDriver(phone))])
         assert [r.value.text for r in screen.locate("Submit")] == ["Submit"]
 
+    @pytest.mark.parametrize("element", ["Submit", "submit.png"])
+    def test_a_miss_records_no_time_for_a_vision_strategy_with_no_engine(self, element):
+        results = phone_screen(Phone([])).locate(element)
+        with keyword_outcome.capture() as outcome, pytest.raises(OpticsError):
+            list(results)
+        assert not {"OCR", "Image"} & set(outcome.lookup_s)
+
 
 class TestAssertVisibility:
     def test_a_text_only_element_is_read_by_ocr(self, fake_time):
@@ -51,6 +59,13 @@ class TestAssertPresence:
             screen.assert_presence(["Submit"], "Text", timeout=0, rule="any")
         assert (caught.value.code, caught.value.summary) == (Code.E0201, "'Submit' is not on the screen.")
         assert "OCR is off" in caught.value.hint
+
+    def test_a_presence_assertion_records_time_for_each_strategy_it_tries(self, fake_time):
+        screen = phone_screen(Phone([Node("Submit", (50, 50), ocr=True)]), ocr=True)
+        with keyword_outcome.capture() as outcome:
+            screen.assert_presence(["Submit"], "Text", timeout=1, rule="any")
+        assert set(outcome.lookup_s) == {"Text", "OCR"}
+        assert all(seconds > 0 for seconds in outcome.lookup_s.values())
 
 
 class WaitOnly(PhoneSource):

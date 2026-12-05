@@ -260,11 +260,35 @@ class TestDryRunAll:
             return element
 
         shared_elements = cards(1)
+        a_stored = asyncio.Event()
+        b_read_done = asyncio.Event()
+
+        class _SyncedEventsA(RecordingEvents):
+            async def publish_event(self, event):
+                await super().publish_event(event)
+                if event.entity_type == "keyword" and event.status == PASS:
+                    a_stored.set()
+                    await b_read_done.wait()
+
+        class _SyncedEventsB(RecordingEvents):
+            async def publish_event(self, event):
+                if event.entity_type == "test_case" and event.status == RUNNING:
+                    await a_stored.wait()
+                await super().publish_event(event)
+                if event.entity_type == "keyword" and event.status == FAIL:
+                    b_read_done.set()
+
+        events_a = _SyncedEventsA()
+        events_b = _SyncedEventsB()
         runner_a = _TestRunner(
-            FakeSession({"T": ["MA"]}, {"MA": [("Read Value", ["${card}", "store_as=only_a"])]}, shared_elements),
+            FakeSession(
+                {"T": ["MA"]},
+                {"MA": [("Read Value", ["${card}", "store_as=only_a"]), ("Read Value", ["${only_a}"])]},
+                shared_elements,
+            ),
             {"read_value": read_value},
             NullResultPrinter(),
-            RecordingEvents(),
+            events_a,
         )
         runner_b = _TestRunner(
             FakeSession(
@@ -274,7 +298,7 @@ class TestDryRunAll:
             ),
             {"read_value": read_value},
             NullResultPrinter(),
-            RecordingEvents(),
+            events_b,
         )
 
         res_a, res_b = await asyncio.gather(runner_a.dry_run_all(), runner_b.dry_run_all())
@@ -282,6 +306,7 @@ class TestDryRunAll:
         assert res_b is None
         assert runner_a.result_printer.test_state["T"].status == "PASS"
         assert runner_b.result_printer.test_state["T"].status == "FAIL"
+        assert b_read_done.is_set()
         assert shared_elements.get_element("only_a") is None
         assert shared_elements.get_element("only_b") is None
 
@@ -430,21 +455,24 @@ class TestPytestRunnerParity:
             {"M": [("Failing Step", [])]},
             {"failing_step": failing_step},
         )
-        real_emit = runner._emit
+        popup_attempts = []
 
-        def flaky_emit(event):
-            if event.entity_type == "popup":
-                raise RuntimeError("popup subscriber failed")
-            real_emit(event)
+        class _FlakyPopupSubscriber:
+            async def on_event(self, event):
+                if event.entity_type == "popup":
+                    popup_attempts.append(event)
+                    raise ValueError("popup subscriber failed")
 
-        monkeypatch.setattr(runner, "_emit", flaky_emit)
+        events.subscribers["flaky"] = _FlakyPopupSubscriber()
         with pytest.raises(pytest.fail.Exception, match="Popup stopped step"):
             runner.execute_test_case_sync("T")
+        assert len(popup_attempts) == 1
         assert [(r["entity_type"], r["status"], r["code"]) for r in events.records()] == [
             ("test_case", RUNNING, None),
             ("module", RUNNING, None),
             ("keyword", RUNNING, None),
             ("keyword", FAIL, "E0407"),
+            ("popup", FAIL, "E0407"),
             ("module", FAIL, "E0407"),
             ("test_case", FAIL, "E0407"),
         ]

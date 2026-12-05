@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, NoReturn, Optional
@@ -53,10 +54,13 @@ from optics_framework.common.events import (
     Event,
     redact_event,
 )
-from optics_framework.common.runner.step_params import bind_params, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import (
+    bind_params, defined_variables, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
+    step_arguments, step_candidates,
+)
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, utils
+from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -69,10 +73,11 @@ from optics_framework.common.error_detection import (
 
 @dataclass(frozen=True)
 class _StepOutcome:
-    """Stored values and self-heal metadata produced by one keyword execution."""
+    """Stored values, self-heal metadata, and lookup timings from one keyword execution."""
 
     stored: dict[str, str] | None
     healed: dict[str, str] | None
+    lookups: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +124,7 @@ class Runner:
         self.event_manager = event_manager
         self._clear_failure()
         self.popup_run = PopupRun()
+        self._project_names: Counter[str] | None = None
 
     def _clear_failure(self) -> None:
         self._last_failure_reason: Optional[str] = None
@@ -217,20 +223,28 @@ class Runner:
             if outer is None:
                 self._dry_run_elements = None
 
+    def _names_the_project_may_define(self) -> Counter[str]:
+        """Count names any module step may define, once per dry run."""
+        if self._project_names is None:
+            steps = self.modules.modules.values() if isinstance(self.modules, ModuleData) else ()
+            self._project_names = Counter(
+                name
+                for module in steps
+                for keyword, params in module
+                for name in names_a_step_may_define(self._lookup_keyword(keyword), params)
+            )
+        return self._project_names
+
     def _publish_dry_run_placeholders(
         self,
         method: Callable[..., Any],
-        params: List[Any],
-        store_as: Optional[str],
+        raw_params: List[Any],
+        checked_defines: list[str],
         elements: ElementData,
     ) -> None:
-        """Define placeholder values for ``store_as`` and ``@defines_variable`` steps after validation succeeds."""
-        if store_as is not None:
-            elements.store(store_as, f"<{store_as}>")
-        if getattr(method, "_defines_variable", False) and params:
-            defined = utils.whole_var_name(str(params[0])) or str(params[0]).strip()
-            elements.remove_element(defined)
-            elements.add_element(defined, f"<{defined}>")
+        """Define placeholder values for ``store_as``, ``defines_variables``, and checked checks."""
+        for defined_name in (*defined_variables(method, raw_params), *checked_defines):
+            elements.store(defined_name, dry_run_placeholder(defined_name))
 
     def _validate_keyword_dry_run(
         self,
@@ -260,18 +274,22 @@ class Runner:
             utils.require_store_name(store_as)
         positional, keywords = step_arguments(method, first_combo, elements)
         bind_params(name, method, positional, keywords)
-        self._publish_dry_run_placeholders(method, first_combo, store_as, elements)
+        checked_value = dry_run_value(method, raw_params, elements, self._names_the_project_may_define())
+        checked_defines = dry_run_names(method, checked_value)
+        self._publish_dry_run_placeholders(method, raw_params, checked_defines, elements)
 
-    def _steps_with_refs(self, heal: dict[str, Any], params: List[str]) -> list[dict[str, Any]]:
-        """The heal's steps with each value of the keyword's ``${name}`` params written back as ``${name}``."""
+    def _steps_with_refs(self, heal: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:
+        """Restore suite element references in positional and named arguments of the suggested steps."""
         refs: dict[str, str] = {}
-        for name in filter(None, map(utils.whole_var_name, params)):
-            for value in self.elements.get_element(name) or []:
-                refs.setdefault(utils.without_prefix(value, SENSITIVE_PREFIX), f"${{{name}}}")
-        return [
-            {**step, "params": [refs.get(param, param) for param in step.get("params", [])]}
-            for step in heal.get("suggested_steps", [])
-        ]
+        for value, name in names.items():
+            refs.setdefault(utils.without_prefix(value, SENSITIVE_PREFIX), f"${{{name}}}")
+        steps = []
+        for step in heal.get("suggested_steps", []):
+            params = step.get("params", [])
+            _, named = split_params_by_signature(self.keyword_map.get(step["keyword"]), params)
+            named_refs = {f"{key}={value}": f"{key}={refs[value]}" for key, value in named.items() if value in refs}
+            steps.append({**step, "params": [refs.get(p, named_refs.get(p, p)) for p in params]})
+        return steps
 
     def _prepare_step_candidates(
         self, method: Callable[..., Any], raw_params: List[Any]
@@ -285,7 +303,6 @@ class Runner:
         keyword_name: str,
         method: Callable[..., Any],
         param_candidates: List[List[Any]],
-        raw_params: List[Any],
         store_as: Optional[str] = None,
     ) -> _StepOutcome:
         """Run a keyword across parameter candidates and return stored outputs and heal metadata."""
@@ -294,13 +311,14 @@ class Runner:
             bind_params(keyword_name, method, positional, keywords)
             return utils.call_and_store(self.elements, method, positional, keywords, store_as)[1]
 
+        names = test_context.element_names.get({})
         pop_heal(self.keyword_map)
         heal: dict[str, Any] | None = None
         try:
             stored = fallback.run(param_candidates, attempt, f"keyword '{keyword_name}'")
         finally:
             heal = pop_heal(self.keyword_map)
-        healed = heal_extra(heal, self._steps_with_refs(heal, raw_params)) if heal else None
+        healed = heal_extra(heal, self._steps_with_refs(heal, names)) if heal else None
         return _StepOutcome(stored=stored, healed=healed)
 
     def _record_step_failure(
@@ -475,6 +493,15 @@ class SetupGuard:
             self._blocked.update(dict.fromkeys((CaseKind.SETUP, CaseKind.TEST, CaseKind.TEARDOWN), reason))
         elif kind is CaseKind.SETUP:
             self._blocked[CaseKind.TEST] = f"Setup failed: {failure}"
+
+
+def run_step(name: str, method: Callable, candidates: list[list[Any]], elements: ElementData, store_as: str | None) -> dict[str, str]:
+    def attempt(combo: fallback.Combo) -> dict[str, str]:
+        positional, keywords = step_arguments(method, combo, elements)
+        bind_params(name, method, positional, keywords)
+        return utils.call_and_store(elements, method, positional, keywords, store_as)[1]
+
+    return fallback.run(candidates, attempt, f"keyword '{name}'")
 
 
 def pop_heal(keyword_map: Dict[str, Callable[..., Any]]) -> dict[str, Any] | None:
@@ -654,6 +681,7 @@ class TestRunner(Runner):
         stored: dict[str, str] | None = None,
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
+        lookups: dict[str, float] | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -670,6 +698,8 @@ class TestRunner(Runner):
             node_extra["stored"] = json.dumps(stored)
         if healed:
             node_extra.update(healed)
+        if lookups:
+            node_extra["lookup_times"] = json.dumps(lookups)
         event = Event(
             entity_type=entity_type,
             entity_id=node.id,
@@ -809,6 +839,7 @@ class TestRunner(Runner):
             logs=logs,
             stored=outcome.stored if outcome is not None else None,
             healed=outcome.healed if outcome is not None else None,
+            lookups=outcome.lookups if outcome is not None else None,
         )
         elapsed = end_time - ctx.start_time if status_elapsed is None else status_elapsed
         self._update_status(ctx.result, "PASS", elapsed, ctx.test_case_name)
@@ -822,6 +853,7 @@ class TestRunner(Runner):
         status: EventStatus = EventStatus.FAIL,
         logs: Optional[List[logging.LogRecord]] = None,
         status_elapsed: Optional[float] = None,
+        lookups: Optional[dict[str, float]] = None,
     ) -> None:
         ctx.node.state = State.COMPLETED_FAILED
         ctx.result.reason = reason
@@ -838,6 +870,7 @@ class TestRunner(Runner):
             end_time=end_time,
             elapsed=end_time - ctx.start_time,
             logs=logs,
+            lookups=lookups,
         )
         elapsed = end_time - ctx.start_time if status_elapsed is None else status_elapsed
         self._update_status(ctx.result, "FAIL", elapsed, ctx.test_case_name)
@@ -865,14 +898,25 @@ class TestRunner(Runner):
         store_as: Optional[str] = None,
     ) -> Optional[bool]:
         try:
-            outcome = self._run_keyword_fallback(
-                ctx.node.name, method, param_candidates, ctx.node.params, store_as=store_as
-            )
+            with keyword_outcome.capture() as lookup_outcome:
+                step_outcome = self._run_keyword_fallback(
+                    ctx.node.name, method, param_candidates, store_as=store_as
+                )
         except Exception as exc:
-            await self._handle_keyword_failure(ctx, exc, capture_handler)
+            await self._handle_keyword_failure(
+                ctx, exc, capture_handler, lookups=lookup_outcome.lookup_s
+            )
             return None if isinstance(exc, fallback.FallbackExhausted) else False
 
-        await self._pass_step(ctx, outcome=outcome, logs=capture_handler.records)
+        await self._pass_step(
+            ctx,
+            outcome=_StepOutcome(
+                stored=step_outcome.stored,
+                healed=step_outcome.healed,
+                lookups=lookup_outcome.lookup_s,
+            ),
+            logs=capture_handler.records,
+        )
         return True
 
     async def _handle_keyword_failure(
@@ -880,10 +924,13 @@ class TestRunner(Runner):
         ctx: _StepCtx,
         exc: BaseException,
         capture_handler: LogCaptureBuffer,
+        lookups: Optional[dict[str, float]] = None,
     ) -> None:
         reason, code, status, detail = self._record_step_failure(exc, default_code=Code.X0401)
         execution_logger.debug("Failure detail for %s: %s", ctx.node.name, " <- ".join(detail))
-        await self._fail_step(ctx, reason, code, status=status, logs=capture_handler.records)
+        await self._fail_step(
+            ctx, reason, code, status=status, logs=capture_handler.records, lookups=lookups
+        )
         self._save_failure_elements(ctx.test_case_name, ctx.result.resolved_name)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
@@ -1391,12 +1438,20 @@ class PytestRunner(Runner):
         )
         failure: BaseException = RuntimeError("Keyword execution failed")
         outcome: Optional[_StepOutcome] = None
+        lookups: dict[str, float] | None = None
         try:
-            outcome = self._run_keyword_fallback(
-                keyword, method, param_candidates, params, store_as=store_as
+            with keyword_outcome.capture() as lookup_outcome:
+                step_outcome = self._run_keyword_fallback(
+                    keyword, method, param_candidates, store_as=store_as
+                )
+            outcome = _StepOutcome(
+                stored=step_outcome.stored,
+                healed=step_outcome.healed,
+                lookups=lookup_outcome.lookup_s,
             )
         except Exception as exc:
             failure = exc
+            lookups = lookup_outcome.lookup_s
         except _STOPS:
             self._emit_popups(
                 keyword, keyword_id, module_id, module_name, step_index, swallow_errors=True
@@ -1404,12 +1459,12 @@ class PytestRunner(Runner):
             raise
         if outcome is not None:
             self._queue_keyword_pass_event(
-                keyword, keyword_id, module_id, outcome.stored, outcome.healed
+                keyword, keyword_id, module_id, outcome.stored, outcome.healed, outcome.lookups
             )
             self._emit_popups(keyword, keyword_id, module_id, module_name, step_index)
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        summary = self._emit_keyword_fail(keyword, keyword_id, module_id, failure)
+        summary = self._emit_keyword_fail(keyword, keyword_id, module_id, failure, lookups=lookups)
         self._emit_popups(
             keyword, keyword_id, module_id, module_name, step_index, swallow_errors=True
         )
@@ -1455,12 +1510,15 @@ class PytestRunner(Runner):
         module_id: str,
         stored: dict[str, str] | None = None,
         healed: dict[str, str] | None = None,
+        lookups: dict[str, float] | None = None,
     ) -> None:
         extra: dict[str, str] = {}
         if stored:
             extra["stored"] = json.dumps(stored)
         if healed:
             extra.update(healed)
+        if lookups:
+            extra["lookup_times"] = json.dumps(lookups)
         self._emit(
             self._build_event(
                 EntityType.KEYWORD,
@@ -1494,11 +1552,18 @@ class PytestRunner(Runner):
                 internal_logger.warning("Popup event delivery failed: %s", exc)
 
     def _emit_keyword_fail(
-        self, keyword: str, keyword_id: str, module_id: str, error: BaseException
+        self,
+        keyword: str,
+        keyword_id: str,
+        module_id: str,
+        error: BaseException,
+        *,
+        lookups: dict[str, float] | None = None,
     ) -> str:
         summary, code, status, _ = self._record_step_failure(
             error, unwrap_cause=True, force_fail_status=True
         )
+        extra = {"lookup_times": json.dumps(lookups)} if lookups else None
         self._emit(
             self._build_event(
                 EntityType.KEYWORD,
@@ -1508,6 +1573,7 @@ class PytestRunner(Runner):
                 reason=summary,
                 code=code,
                 parent_id=module_id,
+                extra=extra,
             )
         )
         return summary
@@ -1720,6 +1786,7 @@ def runner():
             result = pytest.main(
                 [
                     temp_dir,
+                    f"--confcutdir={temp_dir}",
                     "-q",
                     "--capture=sys",
                     "--disable-warnings",

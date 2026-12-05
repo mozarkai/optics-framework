@@ -15,7 +15,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("kernel", (
         "common.error", "common.logging_config", "common.async_utils", "common.safe_fs", "common.image_decode",
         "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
-        "common.xpath_index", "helper.version", "helper.abort", "helper.environment",
+        "common.xpath_index", "common.poll_wait", "helper.version", "helper.abort", "helper.environment",
     )),
     ("utils", ("common.utils",)),
     ("project model", (
@@ -27,9 +27,12 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
         "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream",
     )),
-    ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen")),
+    ("drivers", (
+        "engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen",
+        "common.session_logs", "common.network_capture",
+    )),
     ("locator pipeline", (
-        "common.strategies", "common.text_match", "common.elementsource_interface", "common.image_interface",
+        "common.strategies", "common.ocr_probe", "common.text_match", "common.elementsource_interface", "common.image_interface",
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",
     )),
     ("agent kernel", (
@@ -41,7 +44,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("keyword API", ("api.", "common.runner.keyword_register")),
     ("project reader", ("common.runner.data_reader",)),
     ("execution engine", ("common.execution", "common.runner.test_runnner", "helper.execute")),
-    ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "")),
+    ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "common.server_metrics", "common.server_ops", "")),
 )
 
 

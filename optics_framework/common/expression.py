@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pandas as pd
+from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -268,6 +269,30 @@ def _numeric(value: Any) -> bool:
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
     """Evaluate ``expression`` over ``names``; anything beyond literals, arithmetic, comparisons and the given calls raises E0406."""
     return _Evaluator(expression, names, functions or {}).run()
+
+
+def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
+    """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
+    matches = jsonpath_parse(path).find(data)
+    return (True, matches[0].value) if matches else (False, None)
+
+
+def validate_condition(condition: str) -> None:
+    """Check the assertion grammar before a response is claimed."""
+    source, _ = _rewrite(condition, {"$": _VALUE})
+    evaluator = _Evaluator(condition, {_VALUE: None}, _CONDITION_FUNCTIONS, source)
+    tree = evaluator._parse()
+    # The evaluator permits positional calls to these builtins only.
+    arities = {"len": (1, 1), "str": (0, 3), "int": (0, 2), "float": (0, 1), "bool": (0, 1)}
+    calls = set()
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        calls.add(call.func)
+        minimum, maximum = arities[call.func.id]
+        if not minimum <= len(call.args) <= maximum:
+            raise OpticsError(Code.E0403, message=f"Invalid argument count for {call.func.id}")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node not in calls:
+            evaluator.name(node.id)
 
 
 def check_condition(condition: str, value: Any) -> Any:
