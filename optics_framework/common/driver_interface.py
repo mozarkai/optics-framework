@@ -31,6 +31,15 @@ def _only_refuses(method: Callable[..., Any]) -> bool:
     return len(body) == 1 and ast.unparse(body[0]).startswith(("raise NotImplementedError", "self._unsupported("))
 
 
+class ScreenChange(StrEnum):
+    """A change to how the screen shows the app that leaves the app's own state alone, except ``RELOAD``."""
+
+    SCROLL = "scroll"
+    VIEWPORT = "viewport"
+    COLOR_SCHEME = "color_scheme"
+    RELOAD = "reload"
+
+
 class DriverInterface(ABC):
     """
     Abstract base class for application drivers.
