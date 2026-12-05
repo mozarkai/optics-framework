@@ -68,6 +68,7 @@ def test_android_recording_is_retained_only_on_failure(tmp_path, emulator, enabl
         assert recording.suffix == ".mp4"
         video = recording.read_bytes()
         assert video[4:8] == b"ftyp"
-        assert b"moov" in video and b"mdat" in video
+        assert b"moov" in video
+        assert b"mdat" in video
     else:
         assert not recordings
