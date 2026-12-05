@@ -50,6 +50,8 @@ class _Account:
     """Entries whose devices count against one plan: they start in turn, and wait for a free device together."""
     next_ask: float = 0.0
     tries: int = 0
+    # Why the last count of free devices could not be read, as a plan API that failed; None once one is read.
+    unavailable: Optional[str] = None
 
 
 @dataclass
@@ -108,18 +110,19 @@ class Broker:
             except OpticsError as error:
                 refused.update(self._refuse(name, error))
                 continue
+            account.unavailable = entry.provider.unavailable
             if free >= 1:
                 starting.extend(self._grant(entry, waiting, free))
                 account.tries, account.next_ask = 0, now + entry.provider.ramp_s
             else:
-                self._none_free(account, waiting, now)
+                self._none_free(account, now)
         return starting, refused
 
-    def _none_free(self, account: _Account, waiting: list[_Lease], now: float) -> None:
-        """No device is free: each waiting lease's wait starts now if it had not, and the account asks again after a
-        random pause that doubles each time (full jitter)."""
-        for lease in waiting:
-            if lease.refused_at is None:
+    def _none_free(self, account: _Account, now: float) -> None:
+        """No device is free: each waiting lease on this account starts waiting now if it had not, and the account
+        asks again after a random pause that doubles each time (full jitter)."""
+        for lease in self.leases.values():
+            if lease.state is State.WAITING and self.entries[lease.entry].account is account and lease.refused_at is None:
                 lease.refused_at = now
         account.tries += 1
         account.next_ask = now + self.jitter() * min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** min(account.tries, 4))
@@ -139,7 +142,7 @@ class Broker:
         for lease in waiting:
             if lease.refused_at is not None and now - lease.refused_at >= entry.wait_s:
                 lease.state = State.REFUSED
-                failure = entry.provider.unavailable
+                failure = entry.account.unavailable
                 refused[lease.device] = OpticsError(Code.E0102, message=(
                     f"{entry.provider.name} did not say how many devices are free for {entry.wait_s:g} s (lease.wait_s):"
                     f" {failure}.")) if failure else Busy(
@@ -147,6 +150,21 @@ class Broker:
 
     def waiting(self) -> bool:
         return any(lease.state is State.WAITING for lease in self.leases.values())
+
+    def waiting_names(self) -> set[str]:
+        return {lease.device for lease in self.leases.values() if lease.state is State.WAITING}
+
+    def blocked(self) -> bool:
+        return any(
+            lease.state is State.REFUSED or (lease.state is State.WAITING and lease.refused_at is not None)
+            for lease in self.leases.values()
+        )
+
+    def pause(self) -> None:
+        """Clear capacity wait timestamps while the pool has no queued cases to hand to a waiting lease."""
+        for lease in self.leases.values():
+            if lease.state is State.WAITING:
+                lease.refused_at = None
 
     def cancel(self) -> list[str]:
         """Start no device that still waits: the run stops, or has no work left for it."""

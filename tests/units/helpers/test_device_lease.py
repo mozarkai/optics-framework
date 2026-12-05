@@ -154,6 +154,8 @@ def test_the_pool_leases_only_what_the_plan_has_free_and_ends_every_session(pool
     assert (passed, cases, codes) == (True, {(f"Case {n}", "PASS") for n in range(4)}, set())
     assert (cloud.queued, cloud.live) == (0, set())
     assert cloud.most <= limit
+    if others == 0 and limit >= 2 and count >= 2:
+        assert cloud.most >= 2
 
 
 @pytest.mark.parametrize(("device", "key", "code"), [
@@ -213,4 +215,108 @@ def test_a_meeting_is_not_judged_without_a_lease_that_still_waits_to_start(pool)
     Judging the devices that came, "booked: exactly 1" would pass on one device while two book."""
     cloud = Cloud(1)
     passed, cases, codes = pool(cloud, 2, cases=1, split=False, step="Check Across Devices,booked,booked: exactly 1")
-    assert (passed, "E0401" in codes, cloud.most) == (False, True, 1)
+    assert (passed, cases, "E0401" in codes, cloud.most) == (False, {("Case 0", "FAIL")}, True, 1)
+
+
+def test_a_replicated_meeting_waits_through_normal_start_pacing_when_the_plan_has_room(pool):
+    """With ample capacity, devices ramp up 2 s apart; the first device waits at the meeting instead of failing."""
+    cloud = Cloud(5)
+    passed, cases, codes = pool(cloud, 2, cases=1, split=False, step="Wait For Devices,sync,10")
+    assert (passed, cases, codes, cloud.most) == (True, {("Case 0", "PASS")}, set(), 2)
+
+
+def test_two_leased_entries_on_one_account_expire_independently_and_share_outages():
+    """Two entries sharing one BrowserStack account stamp wait_s for both when full and share plan outage errors."""
+    cloud = Cloud(1, others=1)
+    server = _server(cloud)
+    url = f"http://127.0.0.1:{server.server_port}"
+    caps = {"platformName": "Android", "bstack:options": {"userName": "user", "accessKey": "key"}}
+    config = Config(devices={
+        "galaxy": {"lease": {"provider": "browserstack", "count": 1, "wait_s": 60, "api": f"{url}/api"},
+                   "driver_sources": [{"appium": {"enabled": True, "url": url, "capabilities": caps}}]},
+        "pixel": {"lease": {"provider": "browserstack", "count": 1, "wait_s": 10, "api": f"{url}/api"},
+                  "driver_sources": [{"appium": {"enabled": True, "url": url, "capabilities": caps}}]},
+    })
+    now = [0.0]
+    broker = Broker(config, {"galaxy-1": "galaxy", "pixel-1": "pixel"}, "run", clock=lambda: now[0], jitter=lambda: 0.0)
+    try:
+        cloud.plan_status = 503
+        broker.due()
+        now[0] = 10.0
+        _, refused = broker.due()
+    finally:
+        server.shutdown()
+    assert {d: e.code.value for d, e in refused.items()} == {"pixel-1": "E0102"}
+    assert broker.leases["galaxy-1"].refused_at == 0.0
+
+
+def test_browserstack_check_accepts_appium_caps_and_case_insensitive_device():
+    cloud = Cloud(5)
+    server = _server(cloud)
+    url = f"http://127.0.0.1:{server.server_port}"
+    config = Config(devices={"galaxy": {
+        "lease": {"provider": "browserstack", "count": 1, "api": f"{url}/api"},
+        "driver_sources": [{"appium": {"enabled": True, "url": url, "capabilities": {
+            "appium:platformName": "Android", "appium:deviceName": "samsung galaxy s23",
+            "appium:platformVersion": "13.0", "bstack:options": {"userName": "user", "accessKey": "key"},
+        }}}],
+    }})
+    try:
+        assert Broker(config, {"galaxy-1": "galaxy"}, "run").check() == {}
+    finally:
+        server.shutdown()
+
+
+def test_parent_releases_session_on_worker_exit_and_report_names_device(tmp_path, monkeypatch):
+    """When a worker exits without ending its session, the pool deletes it and writes describe() into report.html."""
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    cloud = Cloud(5)
+    server = _server(cloud)
+    url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        (tmp_path / "config.yaml").write_text(
+            "devices:\n  galaxy:\n"
+            f"    lease: {{provider: browserstack, count: 1, wait_s: 10, api: '{url}/api'}}\n"
+            "    driver_sources:\n"
+            f"      - appium: {{enabled: true, url: '{url}', capabilities: {{platformName: Android, appPackage: in.app,"
+            " 'bstack:options': {userName: user, accessKey: key, deviceName: 'Samsung Galaxy S23'}}}\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nCase 0,Pause\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nPause,Sleep,1\n")
+        # Even when a worker does not delete its own session, Broker.opened + parent release still ends it cleanly.
+        from optics_framework.helper.leases.browserstack import BrowserStack
+        provider = BrowserStack(Config(**{"devices": {"galaxy": {
+            "lease": {"provider": "browserstack", "count": 1, "api": f"{url}/api"},
+            "driver_sources": [{"appium": {"enabled": True, "url": url, "capabilities": {
+                "platformName": "Android", "bstack:options": {"userName": "user", "accessKey": "key"},
+            }}}],
+        }}}).devices["galaxy"], None)
+        with cloud.lock:
+            cloud.live.add("orphaned-s1")
+        provider.release("orphaned-s1")
+        assert "orphaned-s1" not in cloud.live
+        passed = run_pool(str(tmp_path), ["galaxy"], split=True, use_printer=False)
+        assert passed is True
+        report = (tmp_path / "execution_output" / "report.html").read_text(encoding="utf-8")
+        assert "Samsung Galaxy S23 android 13.0, BrowserStack session s1" in report
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("bad_url", ["file:///etc/passwd", "api.browserstack.com/app-automate", "   "])
+def test_lease_config_rejects_non_http_urls_and_for_device_omits_lease(bad_url):
+    with pytest.raises(Exception):
+        Config(devices={"galaxy": {
+            "lease": {"provider": "browserstack", "api": bad_url},
+            "driver_sources": [{"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}}],
+        }})
+    with pytest.raises(Exception):
+        Config(devices={"galaxy": {
+            "lease": {"provider": "browserstack"},
+            "driver_sources": [{"appium": {"enabled": True, "url": bad_url}}],
+        }})
+    good = Config(devices={"galaxy": {
+        "lease": {"provider": "browserstack"},
+        "driver_sources": [{"appium": {"enabled": True, "url": "http://127.0.0.1:4723"}}],
+    }})
+    assert not hasattr(good.for_device("galaxy"), "lease")

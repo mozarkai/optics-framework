@@ -53,9 +53,10 @@ class Assignment(NamedTuple):
     exclude: Optional[list[str]]
     split: bool
     # The entry of the devices block the device comes from, and the capabilities its provider granted; None when the
-    # entry names the device itself.
+    # entry names the device itself or the provider keeps the entry's own capabilities.
     entry: str = ""
     capabilities: Optional[dict] = None
+    leased: bool = False
 
 
 class _Link:
@@ -247,13 +248,12 @@ def work(pipe: Connection, meeting: Connection, stop_link: Connection, assignmen
     """The body of a device's process."""
     silence_console_logs()
     link = _Link(pipe)
-    leased = assignment.capabilities is not None
-    if leased:
+    if assignment.leased:
         test_context.driver_session_opened.set(_session_opened(link))
     args = RunnerArgs(
         folder_path=assignment.folder_path, output=OutputMode.NONE,
         include=assignment.include, exclude=assignment.exclude, device=assignment.device,
-        leased_from=assignment.entry if leased else None, leased_capabilities=assignment.capabilities,
+        leased_from=assignment.entry if assignment.leased else None, leased_capabilities=assignment.capabilities,
     )
     try:
         runner = _DeviceRun(args)
