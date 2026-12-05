@@ -39,14 +39,20 @@ CSV_HEADERS = {
     ELEMENTS: ["Element_Name", "Element_ID"],
     TEST_CASES: ["test_case", "test_step"],
 }
+_ENV_NAME = re.compile(r"[A-Za-z_]\w*")
+# A stored value whose name holds "secret" is masked in every log line (logging_config.SECRET_NAME_WORDS).
+MASKED_STORE_PREFIX = "secret_"
+READ_DATA = "Read Data"
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r|$)")
 _NEWLINE = re.compile(r"\r\n|\n|\r")
 
 
 @dataclass(frozen=True)
 class Step:
+    """A keyword and its params by name; ``secrets`` names, for a param, the environment variable a run reads it from."""
     keyword: str
     params: Mapping[str, str] = field(default_factory=dict)
+    secrets: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -170,9 +176,10 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
         edit = (_CsvEdit(text, newline, kind if created else None) if target.lower().endswith(".csv")
                 else _YamlEdit(text, target, newline))
         if isinstance(change, AddSteps):
-            tokens = [(step.keyword, _tokens_of(step, old, changes)) for step in change.steps]
+            steps = [written for step in change.steps for written in _written_steps(step, old)]
+            tokens = [(step.keyword, _tokens_of(step, old, changes)) for step in steps]
             texts[target] = edit.add_steps(change.module, tokens, _module_names(old, changes))
-            expected.add_steps(change.module, tokens)
+            expected.add_steps(change.module, tokens, steps)
         elif isinstance(change, AddElement):
             texts[target] = edit.add_element(change.name, list(change.locators))
             expected.elements[change.name] = list(change.locators)
@@ -180,13 +187,13 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
             texts[target] = edit.add_test_step(change.test_case, change.module, change.device)
             expected.add_test_step(change.test_case, change.module, change.device)
     new = read_project(texts)
-    expected.check(new, changes)
+    expected.check(new)
     return {name: text for name, text in texts.items() if files.get(name) != text}, new
 
 
 def _refuse_secret_marks(change: Change) -> None:
     """A value marked ``@:`` is a secret typed while building; the file gets a step that reads it instead."""
-    values = [*change.params.values()] if isinstance(change, Step) else []
+    values: list[str] = []
     if isinstance(change, AddSteps):
         values = [value for step in change.steps for value in step.params.values()]
     elif isinstance(change, AddElement):
@@ -196,6 +203,22 @@ def _refuse_secret_marks(change: Change) -> None:
             f"A value marked {SENSITIVE_PREFIX} is a secret and is never written to a project file",
             hint="Save a Read Data step with ENV:NAME and store_as, and type the stored value instead.",
         )
+
+
+def _written_steps(step: Step, project: Project) -> list[Step]:
+    """The steps a step is saved as: each secret param read from its environment variable first, then used by name."""
+    if not step.secrets:
+        return [step]
+    reads, params = [], dict(step.params)
+    for param, variable in step.secrets.items():
+        if not _ENV_NAME.fullmatch(variable):
+            raise refuse(f"{variable!r} is not an environment variable name")
+        stored = f"{MASKED_STORE_PREFIX}{variable.lower()}"
+        if stored in project.elements:
+            raise refuse(f"The project already has an element named {stored!r}, which the secret would overwrite")
+        reads.append(Step(READ_DATA, {"file_path": f"ENV:{variable}", "store_as": stored}))
+        params[param] = "${" + stored + "}"
+    return [*reads, Step(step.keyword, params)]
 
 
 def _kind_of(change: Change) -> tuple[str, str]:
@@ -549,23 +572,27 @@ class _Expected:
         self.test_cases = {name: list(steps) for name, steps in old.test_cases.items()}
         self.modules = {name: list(steps) for name, steps in old.modules.items()}
         self.elements = {name: list(values) for name, values in old.elements.items()}
+        self.written: list[tuple[str, list[Step]]] = []
 
-    def add_steps(self, module: str, steps: Sequence[tuple[str, list[str]]]) -> None:
+    def add_steps(self, module: str, steps: Sequence[tuple[str, list[str]]], written: Sequence[Step]) -> None:
         self.modules.setdefault(module, []).extend((keyword, list(tokens)) for keyword, tokens in steps)
+        self.written.append((module, list(written)))
 
     def add_test_step(self, test_case: str, module: str, device: str) -> None:
         self.test_cases.setdefault(test_case, []).append(DeviceStep(module, device) if device else module)
 
-    def check(self, new: Project, changes: Sequence[Change]) -> None:
+    def check(self, new: Project) -> None:
         """Refuse new text whose project differs from the expected one, naming the first difference."""
         _same(self.elements, new.elements, "element")
         _same({name: [_step_key(step) for step in steps] for name, steps in self.test_cases.items()},
               {name: [_step_key(step) for step in steps] for name, steps in new.test_cases.items()}, "test case")
         _same({name: [_slug_step(step) for step in steps] for name, steps in self.modules.items()},
               {name: [_slug_step(step) for step in steps] for name, steps in new.modules.items()}, "module")
-        for change in changes:
-            if isinstance(change, AddSteps):
-                _same_values(change, new.modules[change.module][-len(change.steps):])
+        added: dict[str, int] = {}
+        for module, steps in reversed(self.written):
+            end = len(new.modules[module]) - added.get(module, 0)
+            _same_values(module, steps, new.modules[module][end - len(steps):end])
+            added[module] = added.get(module, 0) + len(steps)
 
 
 def _step_key(step: str) -> tuple[str, str]:
@@ -586,16 +613,33 @@ def _same(expected: Mapping[str, Any], read: Mapping[str, Any], label: str) -> N
             )
 
 
-def _same_values(change: AddSteps, read: Sequence[tuple[str, list[str]]]) -> None:
+def _same_values(module: str, steps: Sequence[Step], read: Sequence[tuple[str, list[str]]]) -> None:
     """Each added step must hand its keyword exactly the values asked, as the runner binds the params it reads."""
-    for step, (_, params) in zip(change.steps, read):
+    for step, (_, params) in zip(steps, read):
         if not step.params:
             continue
         function = keyword_function(step.keyword)
         positional, named = split_params_by_signature(function, params)
         bound = {**dict(zip([param.name for param in keyword_params(function)], positional)), **named}
         if bound != dict(step.params):
-            raise refuse(f"{step.keyword} in {change.module!r} would get {bound!r} instead of {dict(step.params)!r}, so nothing was changed")
+            raise refuse(f"{step.keyword} in {module!r} would get {bound!r} instead of {dict(step.params)!r}, so nothing was changed")
+
+
+SOURCE_KEYS = ("driver_sources", "elements_sources", "text_detection", "image_detection")
+
+
+def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
+    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
+    it is, so ``optics serve`` refuses it as it refuses any caller's."""
+    for name in sorted(files):
+        if name.lower().endswith(PROJECT_SUFFIXES[1:]):
+            try:
+                data = parse_yaml(files[name], name)
+            except yaml.YAMLError:
+                continue
+            if isinstance(data, dict) and "driver_sources" in data:
+                return {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
+    return {}
 
 
 def session_csv(project: Project) -> tuple[str, str]:

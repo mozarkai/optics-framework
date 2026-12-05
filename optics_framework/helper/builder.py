@@ -12,9 +12,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from optics_framework.common.agent_core import ELEMENT_SLOTS, HIDDEN_PARAMS, VALUE_PARAMS
 from optics_framework.common.error import OpticsError
 from optics_framework.helper.project_edit import (
-    AddElement, AddSteps, AddTestStep, Change, Project, Step, edit_project, session_csv,
+    AddElement, AddSteps, AddTestStep, Change, Project, Step, config_sources, edit_project, session_csv,
 )
 
 PAGE = Path(__file__).with_name("builder_page")
@@ -31,6 +32,7 @@ class StepBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     keyword: str
     params: dict[str, str] = {}
+    secrets: dict[str, str] = {}  # param -> the environment variable a run reads its value from; never the value
 
 
 class AddStepsBody(BaseModel):
@@ -70,7 +72,7 @@ class ProjectEdits(BaseModel):
 
 def _change(body: AddStepsBody | AddElementBody | AddTestStepBody) -> Change:
     if isinstance(body, AddStepsBody):
-        return AddSteps(body.module, [Step(step.keyword, step.params) for step in body.steps], body.file)
+        return AddSteps(body.module, [Step(step.keyword, step.params, step.secrets) for step in body.steps], body.file)
     if isinstance(body, AddElementBody):
         return AddElement(body.name, body.locators, body.file)
     return AddTestStep(body.test_case, body.module, body.device, body.file)
@@ -106,7 +108,14 @@ async def project_edits(body: ProjectEdits):
         changed, project = await asyncio.to_thread(edit_project, body.files, [_change(change) for change in body.changes])
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    return {"files": changed, "project": _project_reply(project)}
+    return {"files": changed, "project": _project_reply(project), "sources": config_sources(body.files)}
+
+
+@router.get("/v1/builder/params")
+async def builder_params():
+    """How the page fills a keyword's form, from the tables the agent session uses: the params that take an
+    element, the param each typing keyword types into (a secret field's value goes there), and the params left out."""
+    return {"element": list(ELEMENT_SLOTS), "typed_value": VALUE_PARAMS, "hidden": list(HIDDEN_PARAMS)}
 
 
 @router.get("/builder", include_in_schema=False)

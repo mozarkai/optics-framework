@@ -284,3 +284,23 @@ def test_a_project_with_no_file_of_a_kind_gets_a_new_one_where_asked(tmp_path):
     }
     test_cases, _, elements = saved(tmp_path, files, reply)
     assert (test_cases, elements) == ({"Smoke": ["Type"]}, {"user": ["css=#user"]})
+
+
+def test_a_secret_is_saved_as_a_read_of_its_environment_variable(tmp_path):
+    """#865: a secret step saved the typed password. The page sends only the variable's name; the file reads it."""
+    files = MODULE_FILES["yaml"]
+    reply = edits(files, [{"add": "steps", "module": "Type", "steps": [
+        {"keyword": "Enter Text", "params": {"element": "${password_field}"}, "secrets": {"text": "SHOP_PASSWORD"}}]}])
+    assert reply.status_code == 200, reply.text
+    assert only_added(files["modules.yaml"], reply.json()["files"]["modules.yaml"]) == [
+        "    - Read Data ENV:SHOP_PASSWORD store_as=secret_shop_password\n",
+        "    - Enter Text ${password_field} ${secret_shop_password}\n",
+    ]
+    _, modules, _ = saved(tmp_path, files, reply)
+    read, typed = modules["Type"][-2:]
+    assert split_params_by_signature(keyword_shapes()["read_data"], read[1]) == (["ENV:SHOP_PASSWORD"], {"store_as": "secret_shop_password"})
+    assert typed == ("Enter Text", ["${password_field}", "${secret_shop_password}"])
+
+    for secrets in ({"text": "SHOP PASSWORD"}, {"text": "$(id)"}):
+        assert_refused(edits(files, [{"add": "steps", "module": "Type", "steps": [
+            {"keyword": "Enter Text", "params": {"element": "${password_field}"}, "secrets": secrets}]}]), secrets["text"])
