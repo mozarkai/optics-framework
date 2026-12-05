@@ -5,6 +5,8 @@ import cv2
 
 
 class PytesseractHelper(TextInterface):
+    _prefer_confidence = True
+
     def __init__(self, config=None):
         self.pytesseract_config = "--oem 3 --psm 6"
 

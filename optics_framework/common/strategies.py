@@ -341,7 +341,7 @@ class TextDetectionStrategy(_VisionLocatorStrategy):
     def read(self, screenshot: Any, element: str, index: int = 0) -> ScreenHit | None:
         """Where OCR finds ``element`` in ``screenshot``. Only the engine runs (on its own fallback copy), so a worker
         thread may call it without changing the caller's ``current_instance``."""
-        engines = self.text_detection.model_copy() if isinstance(self.text_detection, InstanceFallback) else self.text_detection
+        engines = self._ocr_engines()
         found = engines.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
         if found is None:
             return None
@@ -357,13 +357,24 @@ class TextDetectionStrategy(_VisionLocatorStrategy):
         annotated_frame = utils.annotate(hit.frame.copy(), [hit.box]) if hit.drawn else None
         return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, hit.frame, hit.point), annotated_frame)
 
+    def _ocr_engines(self):
+        return self.text_detection.model_copy() if isinstance(self.text_detection, InstanceFallback) else self.text_detection
+
+    @staticmethod
+    def _matcher(detector):
+        if isinstance(detector, InstanceFallback):
+            detector = detector.active_instance
+        return getattr(detector, "find_matches", find_text)
+
     def screen_elements(self) -> List[dict]:
         """Every text OCR reads on the screen, in window coordinates and reading order, as tappable rows."""
         if self.text_detection is None:
             return []
         screenshot = screen_of(self.element_source)
-        _, results = self.text_detection.detect_text(screenshot)
+        engines = self._ocr_engines()
+        _, results = engines.detect_text(screenshot)
         results = results or []
+        matcher = self._matcher(engines)
         strict = self._strict()
         rows = []
         for box, text, confidence in results:
@@ -371,7 +382,7 @@ class TextDetectionStrategy(_VisionLocatorStrategy):
             if not text.strip() or (confidence is not None and confidence < OCR_ROW_MIN_CONFIDENCE):
                 continue
             xs, ys = [p[0] for p in box], [p[1] for p in box]
-            index = _match_index(find_text(results, text, strict), (min(xs), min(ys), max(xs), max(ys)))
+            index = _match_index(matcher(results, text, strict), (min(xs), min(ys), max(xs), max(ys)))
             if index is None:
                 continue
             x1, y1 = utils.screenshot_point_to_window(self.element_source, screenshot, (min(xs), min(ys)))
@@ -398,8 +409,11 @@ class TextDetectionStrategy(_VisionLocatorStrategy):
         if not ocr_texts:
             return [False] * len(elements), None
         found = dict.fromkeys(ocr_texts, False)
-        _, ocr_results = self.text_detection.detect_text(frame.copy())
-        annotated_frame = match_and_annotate(ocr_results, ocr_texts, found, frame.copy(), self._strict())
+        engines = self._ocr_engines()
+        _, ocr_results = engines.detect_text(frame.copy())
+        annotated_frame = match_and_annotate(
+            ocr_results, ocr_texts, found, frame.copy(), self._strict(), matcher=self._matcher(engines),
+        )
         return [found[t] if t is not None else False for t in texts], annotated_frame
 
     @staticmethod
