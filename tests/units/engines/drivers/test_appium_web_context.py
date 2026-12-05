@@ -81,3 +81,39 @@ def test_one_look_answers_each_element_in_one_visit_to_the_page(monkeypatch):
     web = AppiumWeb(driver=started_driver(monkeypatch, server, ANDROID))
     assert web.check_elements(["css=#q", "css=#missing"]) == [True, False]
     assert server.commands("context") == [("context", "CHROMIUM"), ("context", NATIVE)]
+
+
+def test_web_interactive_elements_mask_typed_passwords(monkeypatch):
+    html = '<html><body><input id="e" type="email" value="a@b.com"><input id="p" type="password" value="Hunter2"></body></html>'
+    native = '<hierarchy><w class="XCUIElementTypeWebView" bounds="[0,62][402,776]"/></hierarchy>'
+    state = {"native": native}
+
+    def on_context(requested):
+        server.page = html if requested == "WEBVIEW_100.1" else state["native"]
+
+    def page(script, *args):
+        if len(args) == 2:
+            xpaths, _locate = args
+            rects = [{"x": 10, "y": 10 + i * 50, "width": 200, "height": 40} for i in range(len(xpaths))]
+            return rects, [None] * len(xpaths)
+        if not args:
+            return True
+        label = args[0]
+        if label and f"name='{label}'" not in state["native"]:
+            state["native"] = state["native"].replace("</hierarchy>", f'<p name="{label}" bounds="[0,62][402,776]"/></hierarchy>')
+            server.page = state["native"]
+        return [0, 0, 402, 714]
+
+    server = AppiumServer({
+        "mobile: activeAppInfo": {"pid": 100, "bundleId": "in.app"},
+        "mobile: getContexts": [{"id": NATIVE}, {"id": "WEBVIEW_100.1", "bundleId": "process-App"}],
+        "context": on_context,
+        "page script": page,
+    }, page=native)
+    web = AppiumWeb(driver=started_driver(monkeypatch, server, IOS))
+    rows = web.get_interactive_elements()
+
+    by_id = {row["extra"]["id"]: row for row in rows if isinstance(row.get("extra"), dict) and row["extra"].get("id")}
+    assert by_id["e"]["extra"]["value"] == "a@b.com"
+    assert by_id["p"]["extra"]["value"] == "****"
+    assert "Hunter2" not in str(rows)

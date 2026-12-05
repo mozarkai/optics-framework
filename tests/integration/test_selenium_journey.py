@@ -8,8 +8,6 @@ import pytest
 
 pytest.importorskip("selenium")
 
-from selenium.webdriver.common.selenium_manager import SeleniumManager  # noqa: E402
-
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -51,31 +49,6 @@ Element_Name,Element_ID
 password_field,css=#password
 orders_link,css=#welcome a
 """
-
-
-@pytest.fixture(scope="module")
-def server_url():
-    try:
-        chromedriver = SeleniumManager().binary_paths(["--browser", "chrome", "--offline"])["driver_path"]
-    except Exception as e:
-        pytest.skip(f"chromedriver is not installed: {e}")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = subprocess.Popen(
-        [chromedriver, f"--port={port}", "--url-base=/wd/hub"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        for _ in range(50):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
-                    break
-            time.sleep(0.2)
-        yield f"http://127.0.0.1:{port}/wd/hub"
-    finally:
-        server.kill()
-        server.wait()
 
 
 def _project(tmp_path, server_url, steps):
