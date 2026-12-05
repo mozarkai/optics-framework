@@ -8,7 +8,7 @@ from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, 
 import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common.page_reads import drop_page_reads, fresh_page_reads
+from optics_framework.common.page_reads import drop_page_reads, fresh_page_reads, one_page_read
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import keyword_outcome, poll_wait, utils
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
@@ -1142,7 +1142,17 @@ class StrategyManager:
         return [s for s in usable if not _is_vision(s)] + list(vision.values())
 
     def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None] | None:
-        """Give each strategy one look at the elements still pending; the result once the rule is met."""
+        """Give each strategy one look at the elements still pending; the result once the rule is met.
+
+        A round reads each page once, for every strategy's look and for the boxes drawn around its hits. A later round
+        is a poll, so it reads the screen as it is now; the first may use a read the step took just before it.
+        """
+        with one_page_read():
+            if not state.first_round:
+                drop_page_reads()
+            return self._look_round(state)
+
+    def _look_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None] | None:
         state.frame = None
         state.vision_due = self._vision_due(state)
         checked = False
