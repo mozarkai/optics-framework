@@ -292,6 +292,17 @@ def _names_set_by(keyword: str, params: list[str]) -> frozenset[str]:
     return frozenset(defined_variables(_runner_keyword("_".join(keyword.lower().split())), params))
 
 
+_RUNS_MODULES = frozenset({"run_loop", "condition"})
+
+
+def _modules_run_by(keyword: str, params: list[str]) -> list[str]:
+    """The modules a Run Loop or Condition step may run: each param that names one, a condition's leading ``!`` aside."""
+    if "_".join(keyword.lower().split()) not in _RUNS_MODULES:
+        return []
+    written, _ = split_store_as(params)
+    return [str(param).removeprefix("target=").strip().lstrip("!").strip() for param in written]
+
+
 @dataclass(frozen=True)
 class _RunTimeNames:
     """The names steps set while the suite runs: those set before each step the tests reach, and every name any step sets."""
@@ -304,37 +315,52 @@ class _RunTimeNames:
         return self.before.get((module, index), self.everything)
 
 
+class _NameWalk:
+    """Walks modules as the runner runs them, recording the names set before each step it reaches."""
+
+    def __init__(self, modules: "Modules") -> None:
+        self.steps_of = {name: [(keyword, params) for keyword, params in steps] for name, steps in modules.items()}
+        self.before: dict[tuple[str, int], frozenset[str]] = {}
+
+    def run(self, name: str, current: frozenset[str], reached: bool, running: frozenset[str] = frozenset()) -> frozenset[str]:
+        """The names set once module ``name`` has run after ``current`` was set; a module already running is skipped."""
+        if name not in self.steps_of or name in running:
+            return current
+        return self._steps(name, current, running | {name}, reached)
+
+    def _steps(self, name: str, current: frozenset[str], running: frozenset[str], reached: bool) -> frozenset[str]:
+        # A module that only a popup rule, Run Loop or Condition runs adds its names without marking its steps reached.
+        for index, (keyword, params) in enumerate(self.steps_of[name]):
+            if reached:
+                self.before[(name, index)] = self.before.get((name, index), frozenset()) | current
+            if keyword in self.steps_of:
+                current = self.run(keyword, current, reached, running)
+                continue
+            current |= _names_set_by(keyword, params)
+            for target in _modules_run_by(keyword, params):
+                current = self.run(target, current, False, running)
+        return current
+
+
 def _run_time_names(test_cases: "TestCases", modules: "Modules", config: "Config") -> _RunTimeNames:
     """Walk the test cases in order, as the runner does, so a name counts only after a step it reaches sets it.
 
     The runner keeps one session for every test case, so a name set by an earlier test counts in a later one. A module
     that several paths reach counts the names of any of them, and a popup rule's module may run before any step."""
-    steps_of = {name: [(keyword, params) for keyword, params in steps] for name, steps in modules.items()}
+    walk = _NameWalk(modules)
     everything = frozenset(
-        name for steps in steps_of.values() for keyword, params in steps if keyword not in modules
+        name for steps in walk.steps_of.values() for keyword, params in steps if keyword not in modules
         for name in _names_set_by(keyword, params)
     )
-    before: dict[tuple[str, int], frozenset[str]] = {}
-
-    def walk(module: str, current: frozenset[str], running: frozenset[str]) -> frozenset[str]:
-        for index, (keyword, params) in enumerate(steps_of[module]):
-            before[(module, index)] = before.get((module, index), frozenset()) | current
-            if keyword not in modules:
-                current |= _names_set_by(keyword, params)
-            elif keyword not in running:
-                current = walk(keyword, current, running | {keyword})
-        return current
-
-    popup_modules = [(rule.get("action") or {}).get("module") for rule in config.get("popup_rules") or []]
-    current = frozenset(
-        name for module in popup_modules if module in steps_of for keyword, params in steps_of[module]
-        if keyword not in modules for name in _names_set_by(keyword, params)
-    )
+    current: frozenset[str] = frozenset()
+    for rule in config.get("popup_rules") or []:
+        action = rule.get("action") or {}
+        if action.get("type") == "module":
+            current = walk.run(str(action.get("target")), current, reached=False)
     for module_names in test_cases.values():
         for module in module_names:
-            if module in steps_of:
-                current = walk(module, current, frozenset({module}))
-    return _RunTimeNames(before, everything)
+            current = walk.run(module, current, reached=True)
+    return _RunTimeNames(walk.before, everything)
 
 
 @lru_cache(maxsize=None)

@@ -220,6 +220,29 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'late' not found in elements"):
             generate_test_file(folder, framework=framework)
 
+    @pytest.mark.parametrize("framework,extension,read", [
+        ("pytest", "py", "optics.get_element_value('late')"), ("robot", "robot", "Get Element Value    late"),
+    ])
+    @pytest.mark.parametrize("runner,popup", [
+        ("Login Module,Run Loop,Setter,1", False), ("Login Module,Condition,1 == 1,Setter", False),
+        ("Outer,Setter,", True),
+    ], ids=["run loop", "condition", "popup rule"])
+    def test_a_name_a_module_run_by_another_sets_is_read_at_run_time(
+        self, csv_project, framework, extension, read, runner, popup
+    ):
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "late,0\n")
+        if popup:
+            _write(csv_project, "config.yaml", CONFIG_YAML + "popup_rules:\n  - name: Rate us\n"
+                   "    detect: {text_contains: [Rate us]}\n    action: {type: module, target: Outer}\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               f"{runner}\n"
+               "Login Module,Enter Text,${username_field},${late}\n"
+               "Setter,Evaluate,${late},1\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        generate_test_file(str(csv_project), framework=framework)
+        generated = csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}"
+        assert read in generated.read_text()
+
     def test_generation_rejects_a_name_with_no_definition(self, csv_project):
         _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
         folder = str(csv_project)
