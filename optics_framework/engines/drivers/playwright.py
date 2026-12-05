@@ -113,6 +113,8 @@ class Playwright(DriverInterface):
     DEFAULT_SETTLE_TIMEOUT_MS = 3000
     DEFAULT_ACTION_TIMEOUT_MS = 15000
     DEFAULT_CONNECT_TIMEOUT_MS = 90000
+    # Asked to stop, Playwright's driver exits at most this long after, killing a browser it launched that has not closed.
+    DRIVER_EXIT_S = 30
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
@@ -1415,7 +1417,25 @@ class Playwright(DriverInterface):
         self._unsupported("force_terminate_app")
 
     def terminate(self):
-        self.run(self._terminate_async())
+        # _end_session caps clipboard clear and browser close at half of action_timeout_ms each, so
+        # _call_budget_s(DRIVER_EXIT_S) leaves Playwright's full DRIVER_EXIT_S for pw.stop().
+        self.run(self._terminate_async(), timeout_s=self._call_budget_s(self.DRIVER_EXIT_S))
+
+    async def _close_browser(self, browser) -> None:
+        if browser is None:
+            return
+        # WebKit on Linux at times never answers a close; capping close at half of action_timeout_ms
+        # (alongside _end_session's clipboard-clear cap) leaves terminate() the full DRIVER_EXIT_S for pw.stop().
+        close_budget_s = self._action_timeout_s() / 2
+        try:
+            await asyncio.wait_for(browser.close(), close_budget_s)
+        except TimeoutError:
+            internal_logger.warning(
+                "[Playwright] The browser did not close within %gs; stopping Playwright ends it if launched here, else disconnects",
+                close_budget_s,
+            )
+        except Exception as e:
+            internal_logger.warning("[Playwright] Error closing the browser: %s", e)
 
     async def _cleanup_resources(self):
         """Close the browser, ending any remote session but leaving an adopted context's tabs open, then stop Playwright."""
@@ -1426,16 +1446,8 @@ class Playwright(DriverInterface):
         self._started.clear()
         self._clipboard_origins = set()
         self._clipboard_used = False
-        # WebKit on Linux at times never answers a close; stopping at half the action timeout leaves
-        # terminate time for pw.stop() to end it.
-        close_budget_s = self._action_timeout_s() / 2
         try:
-            if browser is not None:
-                await asyncio.wait_for(browser.close(), close_budget_s)
-        except TimeoutError:
-            internal_logger.warning("[Playwright] The browser did not close within %gs; stopping Playwright ends it", close_budget_s)
-        except Exception as e:
-            internal_logger.warning("[Playwright] Error closing the browser: %s", e)
+            await self._close_browser(browser)
         finally:
             if copy is not None:
                 shutil.rmtree(copy, ignore_errors=True)
