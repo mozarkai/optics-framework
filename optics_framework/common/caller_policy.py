@@ -1,5 +1,6 @@
 """What a remote caller (``Config.remote_caller``: ``optics serve``, HTTP MCP) may make the server touch."""
 from collections.abc import Iterator
+import fnmatch
 import ipaddress
 import os
 import socket
@@ -306,3 +307,50 @@ def open_api_session(config: Any, addresses: tuple[str, ...], cookies: requests.
         session.mount("http://", adapter)
         session.mount("https://", adapter)
     return session
+
+
+ENV_TN3270_ALLOWED_HOSTS = "OPTICS_TN3270_ALLOWED_HOSTS"
+ENV_TN3270_REQUIRE_TLS = "OPTICS_TN3270_REQUIRE_TLS"
+
+
+def _pattern_matches_host(host: str, pattern: str) -> bool:
+    pat = pattern.strip()
+    if not pat:
+        return False
+    if pat.startswith("[") and "]" in pat:
+        pat = pat[1 : pat.index("]")]
+    elif pat.count(":") == 1 and pat.rsplit(":", 1)[1].isdigit():
+        pat = pat.rsplit(":", 1)[0]
+    try:
+        return ipaddress.ip_address(host) in ipaddress.ip_network(pat, strict=False)
+    except ValueError:
+        return fnmatch.fnmatchcase(host.casefold(), pat.casefold())
+
+
+def _tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[str, bool]:
+    use_tls = bool(capabilities.get("use_tls", False))
+    host = str(capabilities.get("host") or "").strip()
+    if url:
+        parts = urlsplit(url.strip())
+        scheme = parts.scheme.lower()
+        if scheme not in ("tn3270", "tn3270s"):
+            raise OpticsError(Code.E0501, f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.")
+        host = parts.hostname or host
+        use_tls = scheme == "tn3270s" or use_tls
+    if not host:
+        raise OpticsError(Code.E0501, "tn3270: remote session requires a target host")
+    return host, use_tls
+
+
+def refuse_tn3270_remote_target(url: str | None, capabilities: dict[str, Any]) -> None:
+    """Enforce TN3270 host allowlist and optional verified-TLS requirement for remote callers."""
+    raw_allowed = os.environ.get(ENV_TN3270_ALLOWED_HOSTS, "")
+    patterns = [tok.strip() for tok in raw_allowed.split(",") if tok.strip()]
+    if not patterns:
+        raise OpticsError(Code.E0501, f"tn3270: remote sessions require {ENV_TN3270_ALLOWED_HOSTS} to allow target hosts")
+    host, use_tls = _tn3270_target(url, capabilities)
+    require_tls = os.environ.get(ENV_TN3270_REQUIRE_TLS, "").strip().lower() in ("1", "true", "yes", "on")
+    if require_tls and (not use_tls or capabilities.get("verify_tls", True) is False):
+        raise OpticsError(Code.E0501, f"tn3270: remote sessions require verified TLS ({ENV_TN3270_REQUIRE_TLS})")
+    if not any(_pattern_matches_host(host, pat) for pat in patterns):
+        raise OpticsError(Code.E0501, f"tn3270: host '{host}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}")

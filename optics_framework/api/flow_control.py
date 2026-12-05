@@ -1124,7 +1124,9 @@ class FlowControl:
             url, headers, body = self._prepare_request_details(collection, api_def)
         finally:
             self._forget_extracts(api_def)
-        internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
+        internal_logger.debug(
+            f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
+        )
         response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
@@ -1609,6 +1611,13 @@ def _next_redirect_request(
     return next_method, next_headers, next_body, cross_origin
 
 
+def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
+    """How the request carries ``body``: text with a Content-Type that is not JSON goes as written, anything else as JSON."""
+    if _is_raw_text_request(body, headers):
+        return {"data": body.encode("utf-8")}
+    return {"json": body}
+
+
 def _send_api_request(
     config: Any, method: str, url: str, headers: dict, body: Any, timeout: int,
 ) -> requests.Response:
@@ -1627,9 +1636,9 @@ def _send_api_request(
                 current_method,
                 current_url,
                 headers=current_headers,
-                json=current_body,
                 timeout=hop_timeout,
                 allow_redirects=False,
+                **_sent_body(current_body, current_headers),
             )
             cookies = session.cookies
         location = _redirect_location(response)
