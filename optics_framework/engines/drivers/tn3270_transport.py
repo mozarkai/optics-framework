@@ -106,7 +106,7 @@ class Transport(Protocol):
     def is_connected(self) -> bool: ...
     def read_planes(self) -> RawPlanes: ...
     def set_cursor(self, row: int, col: int) -> None: ...
-    def write_text(self, text: str) -> None: ...
+    def write_text(self, text: str, *, strict_overflow: bool = True) -> None: ...
     def erase_eof(self) -> None: ...
     def send_local_key(self, name: str) -> None: ...
     def send_aid(self, name: str) -> None: ...
@@ -168,8 +168,6 @@ def _field_capacity(client: Any, addr0: int, faddr: int) -> int:
     if faddr < 0:
         return client.maxcol - (addr0 % client.maxcol)
     next_fa, _ = client.next_field(addr0)
-    if next_fa < 0:
-        return max(0, client.buffer_size - 1)
     if addr0 < next_fa:
         return next_fa - addr0
     return client.buffer_size + next_fa - addr0
@@ -189,23 +187,21 @@ def _erase_eof_in_worker(client: Any) -> None:
 
 def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
     addr0, faddr = _assert_writable_cursor(client)
-    cap = _field_capacity(client, addr0, faddr)
-    if len(text) > cap:
-        if strict_overflow:
+    if strict_overflow:
+        cap = _field_capacity(client, addr0, faddr)
+        if len(text) > cap:
             raise OpticsError(Code.E0403, message=f"Text length {len(text)} exceeds field capacity ({cap}).")
-        text = text[:cap]
     if not text:
         return
     try:
-        written = client.key_data(text)
+        text.encode(client.encoding)
     except UnicodeEncodeError as exc:
         raise OpticsError(
             Code.E0403,
             message="Input contains characters not encodable in terminal codepage.",
             cause=exc,
         ) from exc
-    if written == 0:
-        raise OpticsError(Code.E0405, message="Target 3270 position rejected input (protected field).")
+    client.key_data(text)
 
 
 class TnzTransport:
@@ -347,6 +343,8 @@ class TnzTransport:
         self._closed = True
         try:
             self._run(self.close_in_worker)
+        except RuntimeError:
+            internal_logger.debug("TN3270 executor already shut down during close.")
         finally:
             self._executor.shutdown(wait=True)
 
@@ -397,11 +395,11 @@ class TnzTransport:
 
         self._run(_do)
 
-    def write_text(self, text: str) -> None:
+    def write_text(self, text: str, *, strict_overflow: bool = True) -> None:
         def _do() -> None:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
-            _write_text_in_worker(client, text)
+            _write_text_in_worker(client, text, strict_overflow=strict_overflow)
 
         self._run(_do)
 
