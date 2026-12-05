@@ -208,6 +208,9 @@ _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 # The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
 _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
+_ZOOMS = ("in", "out")
+# The fingers never meet at the middle, so a pinch shorter than this barely moves them.
+_MIN_PINCH_PERCENT = 20
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -533,6 +536,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        heal: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -546,6 +550,7 @@ class ActionKeyword:
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
         ``value`` is the text the keyword types: self-heal may choose where it goes, but never sees it.
         A covered point is skipped like a failed action; a keyword that only reads it sets ``allow_covered``.
+        ``heal=False`` skips self-heal, for a keyword that no heal step can redo.
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
@@ -562,7 +567,8 @@ class ActionKeyword:
             with one_capture_per_source():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value,
+                    heal=heal,
                 )
 
         return self._popup_step(func_name, element, attempt)
@@ -890,6 +896,41 @@ class ActionKeyword:
         self._locate_and_act(
             element, "long_press_element", act, (duration,),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def pinch_element(
+        self, element: str, zoom: str = "in", percent: str = "50", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
+        aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Put two fingers on an element and spread them apart or bring them together, as a person zooms a map, a photo
+        or a document. The fingers stay in the largest square centred on the part of the element on the screen, so on
+        a tall full-screen map they keep off the bars at its top and bottom. Phones and tablets only (Appium on Android
+        and iOS). AI self-heal does not redo a pinch: a failed pinch fails the step.
+
+        :param element: The element to pinch (text, xpath or image).
+        :param zoom: ``in`` spreads the fingers apart, which zooms in; ``out`` brings them together. Default: in.
+        :param percent: How far from the square's centre the fingers are when spread, as a percentage of the way to
+            its left and right sides, from 20 to 100. When together, they are a tenth of the way out. Default: 50.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        """
+        wanted = str(zoom).strip().lower()
+        if wanted not in _ZOOMS:
+            raise OpticsError(Code.E0403, message=f"'zoom' must be in or out, got '{str(zoom)[:20]}'")
+        reach = _bounded(percent, "percent", _MIN_PINCH_PERCENT, 100, float)
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"Pinching '{element}' to zoom {wanted}")
+            self.driver.pinch(located, wanted, reach, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (zoom, percent),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), heal=False,
         )
 
     def upload_file(self, element: str, paths: str, index: str = "0", event_name: Optional[str] = None) -> None:
