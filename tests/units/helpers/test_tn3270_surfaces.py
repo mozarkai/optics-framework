@@ -15,7 +15,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.tn3270 import Tn3270
 from optics_framework.helper import doctor, generate, initialize, live, mcp_server, project_config, quickstart
-from tests.integration.tn3270_mock_server import MockTn3270Server
+from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
 
 
 def _write_tn3270_project(folder: Path, url: str, extra_caps: str = "") -> Path:

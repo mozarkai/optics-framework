@@ -1,7 +1,8 @@
-"""In-process dual-mode RFC 2355 (TN3270E) / RFC 1576 (TN3270) mock banking server for tests."""
+"""Standalone dual-mode RFC 2355 (TN3270E) / RFC 1576 (TN3270) mock banking server."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import threading
 from typing import Optional
@@ -77,58 +78,72 @@ class _ScreenBuilder:
         return rec
 
 
-def _logon_screen(error: str = "") -> _ScreenBuilder:
-    scr = (
-        _ScreenBuilder()
-        .label(1, 24, "FIRST NATIONAL BANK", ATTR_PROT_BRIGHT)
-        .label(2, 22, "MAINFRAME BANKING SYSTEM", ATTR_PROT)
-        .label(8, 10, "USERID   ===>", ATTR_PROT)
-        .field("userid", 8, 24, 8, ATTR_UNPROT)
-        .label(10, 10, "PASSWORD ===>", ATTR_PROT)
-        .field("password", 10, 24, 8, ATTR_HIDDEN)
-    )
+def _build_screen(
+    labels: list[tuple[int, int, str, int]],
+    fields: list[tuple[str, int, int, int, int]] = (),  # type: ignore[assignment]
+    error: str = "",
+) -> _ScreenBuilder:
+    scr = _ScreenBuilder()
+    for row, col, text, attr in labels:
+        scr.label(row, col, text, attr)
+    for name, row, col, length, attr in fields:
+        scr.field(name, row, col, length, attr)
     if error:
         scr.label(20, 10, error, ATTR_PROT_BRIGHT)
     return scr
+
+
+def _logon_screen(error: str = "") -> _ScreenBuilder:
+    return _build_screen(
+        [
+            (1, 24, "FIRST NATIONAL BANK", ATTR_PROT_BRIGHT),
+            (2, 22, "MAINFRAME BANKING SYSTEM", ATTR_PROT),
+            (8, 10, "USERID   ===>", ATTR_PROT),
+            (10, 10, "PASSWORD ===>", ATTR_PROT),
+        ],
+        [("userid", 8, 24, 8, ATTR_UNPROT), ("password", 10, 24, 8, ATTR_HIDDEN)],
+        error=error,
+    )
 
 
 def _menu_screen(error: str = "") -> _ScreenBuilder:
-    scr = (
-        _ScreenBuilder()
-        .label(1, 28, "SIMBANK MAIN MENU", ATTR_PROT_BRIGHT)
-        .label(5, 12, "1.  ACCOUNT INQUIRY", ATTR_PROT)
-        .label(10, 10, "OPTION ===>", ATTR_PROT)
-        .field("option", 10, 22, 8, ATTR_UNPROT)
-        .label(24, 10, "F1=Inquiry  F3=Exit  PF7=Back  PF8=Fwd", ATTR_PROT)
+    return _build_screen(
+        [
+            (1, 28, "SIMBANK MAIN MENU", ATTR_PROT_BRIGHT),
+            (5, 12, "1.  ACCOUNT INQUIRY", ATTR_PROT),
+            (10, 10, "OPTION ===>", ATTR_PROT),
+            (24, 10, "F1=Inquiry  F3=Exit  PF7=Back  PF8=Fwd", ATTR_PROT),
+        ],
+        [("option", 10, 22, 8, ATTR_UNPROT)],
+        error=error,
     )
-    if error:
-        scr.label(20, 10, error, ATTR_PROT_BRIGHT)
-    return scr
 
 
 def _broadcast_screen() -> _ScreenBuilder:
-    return (
-        _ScreenBuilder()
-        .label(6, 10, "BROADCAST MESSAGE - SCHEDULED MAINTENANCE", ATTR_PROT_BRIGHT)
-        .label(10, 10, "PRESS ENTER TO CONTINUE", ATTR_PROT)
-        .label(22, 10, "***", ATTR_PROT)
-    )
+    return _build_screen([
+        (6, 10, "BROADCAST MESSAGE - SCHEDULED MAINTENANCE", ATTR_PROT_BRIGHT),
+        (10, 10, "PRESS ENTER TO CONTINUE", ATTR_PROT),
+        (22, 10, "***", ATTR_PROT),
+    ])
 
 
 def _inquiry_screen(account: str = "", balance: str = "", error: str = "") -> _ScreenBuilder:
-    scr = (
-        _ScreenBuilder()
-        .label(1, 26, "ACCOUNT BALANCE INQUIRY", ATTR_PROT_BRIGHT)
-        .label(5, 10, "ACCOUNT NUMBER ===>", ATTR_PROT)
-        .field("account", 5, 30, 8, ATTR_UNPROT)
-        .label(24, 10, "ENTER=Inquire   PF3=Main Menu", ATTR_PROT)
-    )
+    labels = [
+        (1, 26, "ACCOUNT BALANCE INQUIRY", ATTR_PROT_BRIGHT),
+        (5, 10, "ACCOUNT NUMBER ===>", ATTR_PROT),
+        (24, 10, "ENTER=Inquire   PF3=Main Menu", ATTR_PROT),
+    ]
     if account:
-        scr.label(8, 10, "ACCOUNT:", ATTR_PROT).label(8, 26, account, ATTR_PROT_BRIGHT)
-        scr.label(9, 10, "BALANCE:", ATTR_PROT).label(9, 26, balance, ATTR_PROT_BRIGHT)
-    if error:
-        scr.label(20, 10, error, ATTR_PROT_BRIGHT)
-    return scr
+        labels.extend([
+            (8, 10, "ACCOUNT:", ATTR_PROT),
+            (8, 26, account, ATTR_PROT_BRIGHT),
+            (9, 10, "BALANCE:", ATTR_PROT),
+            (9, 26, balance, ATTR_PROT_BRIGHT),
+        ])
+    return _build_screen(labels, [("account", 5, 30, 8, ATTR_UNPROT)], error=error)
+
+
+_DEMO_LOGONS = {"IBMUSER": "SYS1"}
 
 
 class _MockClientSession:
@@ -172,6 +187,15 @@ class _MockClientSession:
         self.writer.write(payload + bytes([IAC, EOR]))
         await self.writer.drain()
 
+    @staticmethod
+    def _consume_subneg(data: bytes, i: int, events: list[tuple]) -> Optional[int]:
+        end = data.find(bytes([IAC, SE]), i + 2)
+        if end == -1:
+            return None
+        if end > i + 2:
+            events.append(("sb", data[i + 2], bytes(data[i + 3 : end])))
+        return end + 2
+
     def _consume_iac(self, data: bytes, i: int, events: list[tuple]) -> Optional[int]:
         if i + 1 >= len(data):
             return None
@@ -188,14 +212,7 @@ class _MockClientSession:
                 return None
             events.append((cmd, data[i + 2]))
             return i + 3
-        if cmd != SB:
-            return i + 2
-        end = data.find(bytes([IAC, SE]), i + 2)
-        if end == -1:
-            return None
-        if end > i + 2:
-            events.append(("sb", data[i + 2], bytes(data[i + 3 : end])))
-        return end + 2
+        return self._consume_subneg(data, i, events) if cmd == SB else i + 2
 
     def _next_events(self, chunk: bytes) -> list[tuple]:
         events: list[tuple] = []
@@ -245,13 +262,7 @@ class _MockClientSession:
         elif opt == OPT_TTYPE and not self.tn3270e:
             await self._send_iac(IAC, SB, OPT_TTYPE, TTYPE_SEND, IAC, SE)
 
-    async def _handle_sb(self, opt: int, payload: bytes) -> None:
-        if opt == OPT_TTYPE and not self.screen_sent:
-            await self._send_screen(_logon_screen())
-            return
-        if opt != OPT_TN3270E or len(payload) < 2:
-            return
-        op, sub = payload[0], payload[1]
+    async def _handle_tn3270e_sb(self, op: int, sub: int) -> None:
         if op == TN3270E_DEVICE_TYPE and sub == TN3270E_REQUEST:
             resp = bytes([IAC, SB, OPT_TN3270E, TN3270E_DEVICE_TYPE, TN3270E_IS]) + b"IBM-3278-2-E" + bytes([0x01]) + b"SIMLU01" + bytes([IAC, SE])
             await self._send_iac(*resp)
@@ -259,29 +270,41 @@ class _MockClientSession:
             await self._send_iac(IAC, SB, OPT_TN3270E, TN3270E_FUNCTIONS, TN3270E_IS, 0x02, IAC, SE)
             await self._send_screen(_logon_screen())
 
+    async def _handle_sb(self, opt: int, payload: bytes) -> None:
+        if opt == OPT_TTYPE and not self.screen_sent:
+            await self._send_screen(_logon_screen())
+            return
+        if opt == OPT_TN3270E and len(payload) >= 2:
+            await self._handle_tn3270e_sb(payload[0], payload[1])
+
+    @staticmethod
+    def _read_field_run(body: bytes, pos: int) -> tuple[str, int]:
+        run = bytearray()
+        while pos < len(body) and body[pos] not in ORDER_BYTES:
+            run.append(body[pos])
+            pos += 1
+        return bytes(b for b in run if b != 0).decode("cp037", "replace").strip(), pos
+
     def _parse_record(self, rec: bytes) -> tuple[int, dict[str, str]]:
         body = rec[5:] if (self.tn3270e and len(rec) >= 5) else rec
         if not body:
             return 0, {}
-        aid = body[0]
         fields: dict[str, str] = {}
         i = 3
         while i < len(body):
             if body[i] == ORDER_SBA and i + 2 < len(body):
                 addr = _decode_addr(body[i + 1], body[i + 2])
-                i += 3
-                run = bytearray()
-                while i < len(body) and body[i] not in ORDER_BYTES:
-                    run.append(body[i])
-                    i += 1
+                text, i = self._read_field_run(body, i + 3)
                 if name := self.inputs.get(addr):
-                    fields[name] = bytes(b for b in run if b != 0).decode("cp037", "replace").strip()
+                    fields[name] = text
             else:
                 i += 1
-        return aid, fields
+        return body[0], fields
 
     async def _handle_logon(self, fields: dict[str, str]) -> None:
-        if fields.get("userid", "").upper() == "IBMUSER" and fields.get("password", "").upper() == "SYS1":
+        uid = fields.get("userid", "").upper()
+        entry = fields.get("password", "").upper()
+        if entry and _DEMO_LOGONS.get(uid) == entry:
             if self.broadcast_on_logon:
                 self.state = "BROADCAST"
                 await self._send_screen(_broadcast_screen())
@@ -334,13 +357,20 @@ class _MockClientSession:
 
 
 class MockTn3270Server:
-    """Thread-hosted loopback TN3270/TN3270E server for integration tests."""
+    """Thread-hosted loopback TN3270/TN3270E server for integration tests and demos."""
 
-    def __init__(self, *, tn3270e: bool = True, broadcast_on_logon: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        tn3270e: bool = True,
+        broadcast_on_logon: bool = False,
+    ) -> None:
         self.tn3270e = tn3270e
         self.broadcast_on_logon = broadcast_on_logon
-        self.host = "127.0.0.1"
-        self.port = 0
+        self.host = host
+        self.port = port
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._server: Optional[asyncio.AbstractServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -380,7 +410,7 @@ class MockTn3270Server:
             ).run()
 
         async def _start() -> None:
-            self._server = await asyncio.start_server(_client, self.host, 0)
+            self._server = await asyncio.start_server(_client, self.host, self.port)
             self.port = self._server.sockets[0].getsockname()[1]
             self._ready.set()
 
@@ -394,3 +424,33 @@ class MockTn3270Server:
             if pending:
                 loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             loop.close()
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the SimBank TN3270E mock mainframe demo host.")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=3270, help="TCP listen port (default: 3270)")
+    parser.add_argument("--basic", action="store_true", help="Disable TN3270E and speak basic RFC 1576 TN3270")
+    parser.add_argument("--no-broadcast", action="store_true", help="Skip the post-logon broadcast interstitial")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None, *, stop_event: threading.Event | None = None) -> None:
+    args = _parse_args(argv)
+    waiter = stop_event or threading.Event()
+    with MockTn3270Server(
+        host=args.host,
+        port=args.port,
+        tn3270e=not args.basic,
+        broadcast_on_logon=not args.no_broadcast,
+    ) as server:
+        proto = "TN3270" if args.basic else "TN3270E"
+        print(f"SimBank {proto} listening at {server.url} (demo creds: IBMUSER / SYS1)", flush=True)
+        try:
+            waiter.wait()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
