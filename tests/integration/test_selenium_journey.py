@@ -468,14 +468,22 @@ def _sdk(tmp_path, url, capabilities):
     return sdk
 
 
-@pytest.fixture
-def orders_sdk(tmp_path, browser_server, shop):
-    sdk = _sdk(tmp_path, *browser_server)
+@pytest.fixture(scope="module")
+def _browser_sdk(tmp_path_factory, browser_server):
+    """One session per browser for the SDK rows: each row opens its own shop page, which moves the cut-off."""
+    sdk = _sdk(tmp_path_factory.mktemp("sdk"), *browser_server)
     try:
-        sdk.launch_app(f"{shop}/network.html")
+        sdk.launch_app("about:blank")
         yield sdk
     finally:
         sdk.quit()
+
+
+@pytest.fixture
+def orders_sdk(_browser_sdk, shop):
+    # Launch App on a running session reloads its first URL, so each row opens its page as another app.
+    _browser_sdk.launch_other_app(f"{shop}/network.html")
+    return _browser_sdk
 
 
 def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
