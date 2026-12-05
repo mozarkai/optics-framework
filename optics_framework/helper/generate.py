@@ -321,6 +321,10 @@ class _NameWalk:
     def __init__(self, modules: "Modules") -> None:
         self.steps_of = {name: [(keyword, params) for keyword, params in steps] for name, steps in modules.items()}
         self.before: dict[tuple[str, int], frozenset[str]] = {}
+        self.everything = frozenset(
+            name for steps in self.steps_of.values() for keyword, params in steps if keyword not in self.steps_of
+            for name in _names_set_by(keyword, params)
+        )
 
     def run(self, name: str, current: frozenset[str], reached: bool, running: frozenset[str] = frozenset()) -> frozenset[str]:
         """The names set once module ``name`` has run after ``current`` was set; a module already running is skipped."""
@@ -338,29 +342,29 @@ class _NameWalk:
                 continue
             current |= _names_set_by(keyword, params)
             for target in _modules_run_by(keyword, params):
-                current = self.run(target, current, False, running)
+                # A target named by a variable is known only at run time, so it may be any module.
+                current = current | self.everything if whole_var_name(target) else self.run(target, current, False, running)
         return current
 
 
-def _run_time_names(test_cases: "TestCases", modules: "Modules", config: "Config") -> _RunTimeNames:
+def _run_time_names(test_cases: "TestCases", modules: "Modules", config: "Config", one_session: bool) -> _RunTimeNames:
     """Walk the test cases in order, as the runner does, so a name counts only after a step it reaches sets it.
 
-    The runner keeps one session for every test case, so a name set by an earlier test counts in a later one. A module
-    that several paths reach counts the names of any of them, and a popup rule's module may run before any step."""
+    With ``one_session``, as in the runner and a generated pytest module, a name set by an earlier test counts in a
+    later one; a generated Robot suite opens a session per test, so there each test starts again. A module that several
+    paths reach counts the names of any of them, and a popup rule's module may run before any step."""
     walk = _NameWalk(modules)
-    everything = frozenset(
-        name for steps in walk.steps_of.values() for keyword, params in steps if keyword not in modules
-        for name in _names_set_by(keyword, params)
-    )
-    current: frozenset[str] = frozenset()
+    popups: frozenset[str] = frozenset()
     for rule in config.get("popup_rules") or []:
         action = rule.get("action") or {}
         if action.get("type") == "module":
-            current = walk.run(str(action.get("target")), current, reached=False)
+            popups = walk.run(str(action.get("target")), popups, reached=False)
+    current = popups
     for module_names in test_cases.values():
+        current = current if one_session else popups
         for module in module_names:
             current = walk.run(module, current, reached=True)
-    return _RunTimeNames(walk.before, everything)
+    return _RunTimeNames(walk.before, walk.everything)
 
 
 @lru_cache(maxsize=None)
@@ -497,7 +501,7 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        runtime_names = _run_time_names(test_cases, modules, config)
+        runtime_names = _run_time_names(test_cases, modules, config, one_session=True)
         session = _session_data(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
@@ -613,7 +617,7 @@ class RobotGenerator(TestFrameworkGenerator):
     ) -> str:
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
-        runtime_names = _run_time_names(test_cases, modules, config)
+        runtime_names = _run_time_names(test_cases, modules, config, one_session=False)
         session = _session_data(modules, elements, config)
         code_parts = [
             self._generate_header(),

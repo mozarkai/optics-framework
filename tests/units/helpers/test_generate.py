@@ -226,7 +226,8 @@ class TestGenerateTestFile:
     @pytest.mark.parametrize("runner,popup", [
         ("Login Module,Run Loop,Setter,1", False), ("Login Module,Condition,1 == 1,Setter", False),
         ("Outer,Setter,", True),
-    ], ids=["run loop", "condition", "popup rule"])
+        ("Login Module,Evaluate,${target},'Setter'\nLogin Module,Run Loop,${target},1", False),
+    ], ids=["run loop", "condition", "popup rule", "run loop of a module a variable names"])
     def test_a_name_a_module_run_by_another_sets_is_read_at_run_time(
         self, csv_project, framework, extension, read, runner, popup
     ):
@@ -242,6 +243,16 @@ class TestGenerateTestFile:
         generate_test_file(str(csv_project), framework=framework)
         generated = csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}"
         assert read in generated.read_text()
+
+    def test_a_name_an_earlier_test_sets_counts_only_where_the_session_outlives_the_test(self, csv_project):
+        # A generated pytest module keeps one session for every test, as the runner does; Robot opens one per test.
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nRead,Login Module\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Setter,Evaluate,${late},1\nLogin Module,Enter Text,${username_field},${late}\n")
+        folder = str(csv_project)
+        generate_test_file(folder, framework="pytest")
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework="robot")
 
     def test_generation_rejects_a_name_with_no_definition(self, csv_project):
         _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
