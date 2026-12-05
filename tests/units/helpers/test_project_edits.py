@@ -303,6 +303,11 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     assert pool_reply.status_code == 200, pool_reply.text
     assert pool_reply.json()["files"]["cases.csv"].endswith("Smoke,Type\n")
     assert_refused(edits(pool, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH1"}]), "--on")
+    # With no steps yet, the first step of a request sets the suite's kind for the steps after it.
+    empty = {**MODULE_FILES["csv"], "cases.csv": "test_case,test_step,device\n", "config.yaml": devices}
+    mixed = [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH1"},
+             {"add": "test_step", "test_case": "Smoke", "module": "Type"}]
+    assert_refused(edits(empty, mixed), "name their devices")
     test_cases, _, _ = saved(tmp_path, csv_files, csv_reply)
     assert [(str(s), s.device) for s in test_cases["Smoke"]] == [("Type", "PH1"), ("Type", "PH2")]
 
