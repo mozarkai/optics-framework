@@ -5,7 +5,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from optics_framework.common import expose_api, session_owners
+from optics_framework.common import session_owners
 from optics_framework.common.server_ops import (
     ENV_DRAIN_TIMEOUT_S,
     ENV_MAX_SESSIONS,
