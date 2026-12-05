@@ -2039,3 +2039,33 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("suffix", [".tif", ".TIFF"])
+def test_a_suite_can_press_a_tiff_template(tmp_path, engine, suffix):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (50, 40), "white")
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(4, 34), (27, 3), (43, 29)], fill="black")
+    draw.rectangle((13, 21, 20, 27), fill="white")
+
+    template = f"marker{suffix}"
+    image.save(tmp_path / template)
+    image.save(tmp_path / "marker.png")
+    page = tmp_path / "marker.html"
+    page.write_text(
+        '<button onclick="this.textContent=\'Marker pressed\'"><img src="marker.png"></button>'
+        '<button class="tiff" onclick="this.textContent=\'CSS pressed\'">CSS target</button>',
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [
+        f"Launch App,{page.as_uri()}",
+        f"Press Element,{template}",
+        "Assert Presence,text=Marker pressed,2",
+        "Press Element,css=button.tiff",
+        "Assert Presence,text=CSS pressed,2",
+    ], config=_browser_config(engine) + "image_detection:\n  - templatematch: {enabled: true}\n")
+
+    assert run_project(project, use_printer=False) is True

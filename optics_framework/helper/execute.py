@@ -43,6 +43,7 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
+from optics_framework.common.utils import IMAGE_EXTENSIONS
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 
@@ -100,12 +101,9 @@ def discover_templates(project_path: str) -> TemplateData:
     template_data = TemplateData()
     project_dir = Path(project_path)
 
-    # Common image extensions
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
-
     # Recursively find all image files
     for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions:
+        if image_file.is_file() and image_file.suffix.lower() in IMAGE_EXTENSIONS:
             template_data.add_template(image_file.name, str(image_file))
     return template_data
 

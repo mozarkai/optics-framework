@@ -304,12 +304,9 @@ class Optics:
         project_dir = Path(project_path)
         template_data = TemplateData()
 
-        # Common image extensions
-        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"}
-
         # Recursively find all image files
         for image_file in project_dir.rglob("*"):
-            if image_file.is_file() and image_file.suffix.lower() in image_extensions:
+            if image_file.is_file() and image_file.suffix.lower() in utils.IMAGE_EXTENSIONS:
                 template_data.add_template(image_file.name, str(image_file))
         return template_data
 
