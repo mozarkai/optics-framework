@@ -1455,10 +1455,12 @@ class Appium(DriverInterface):
         start = (part["x"] + part["width"] // 2, part["y"] + part["height"] // 2)
         end = self._inside_app(start[0] + ux * swipe_length, start[1] + uy * swipe_length)
         if end == start:
-            internal_logger.error(
-                f"No room to swipe {direction} from the element: it already reaches that edge of the app."
+            # Outside _run_touch_swipe, which swallows a W3C failure on purpose: a swipe that cannot
+            # travel is the caller's mistake, and reporting it as done would hide the step that follows.
+            raise OpticsError(
+                Code.E0401,
+                message=f"No room to swipe {direction} from the element: it already reaches that edge of the app.",
             )
-            return
         self._run_touch_swipe(start, end, hold_s=0.2, release_s=0.2, event_name=event_name)
 
     @supported_on(*POINTER)
