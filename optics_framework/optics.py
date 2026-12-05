@@ -16,7 +16,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import internal_logger, mask_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
@@ -65,11 +65,11 @@ except ImportError:
         _ = name
         return decorator
 
-    def library(scope: Optional[str] = None) -> Callable[[T], T]:
+    def library(scope: Optional[str] = None, listener: Any = None) -> Callable[[T], T]:
         def decorator(cls: T) -> T:
             return cls
 
-        _ = scope
+        _ = scope, listener
         return decorator
 
 
@@ -136,7 +136,24 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
-@library(scope="GLOBAL")
+class _MaskSecretsInRobot:
+    """Masks the secrets Optics knows in Robot's own records (output.xml, log.html, report.html), as its logs are.
+
+    Robot writes a variable's value when a step assigns it and, at TRACE level, every argument and return value."""
+
+    ROBOT_LISTENER_API_VERSION = 3
+
+    def log_message(self, message: Any) -> None:
+        message.message = mask_secrets(message.message)
+
+    def end_keyword(self, _data: Any, result: Any) -> None:
+        result.message = mask_secrets(result.message)
+
+    def end_test(self, _data: Any, result: Any) -> None:
+        result.message = mask_secrets(result.message)
+
+
+@library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
     A lightweight interface to interact with the Optics Framework.

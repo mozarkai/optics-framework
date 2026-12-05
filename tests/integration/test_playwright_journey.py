@@ -677,6 +677,9 @@ def test_a_generated_suite_keeps_what_a_step_stores(tmp_path, framework):
         "Execute Script,() => 'orange-' + 'kite-' + (6 * 7 - 1),store_as=api_token",
         "Evaluate,${live},'kite' in api_token",
         "Assert Equality,${live},True",
+        # Robot assigns a whole-value read to a variable of its own, which it writes to output.xml and log.html.
+        "Evaluate,${expected},'orange-kite-' + '4' + '1'",
+        "Assert Equality,${api_token},${expected}",
     ]
     files = {
         "config.yaml": "driver_sources:\n  - playwright:\n      enabled: true\n      capabilities:\n        headless: true\n"
@@ -706,7 +709,7 @@ def test_a_generated_suite_keeps_what_a_step_stores(tmp_path, framework):
     assert ran.returncode == 0, ran.stdout + ran.stderr
     internal = (out / "internal_logs.log").read_text(encoding="utf-8")
     assert "Script execution result: ****" in internal
-    written = [internal, ran.stdout, ran.stderr, *(path.read_text(errors="replace") for path in out.glob("*.xml"))]
+    written = [internal, ran.stdout, ran.stderr, *(path.read_text(errors="replace") for path in [*out.glob("*.xml"), *out.glob("*.html")])]
     assert not [text for text in written if GENERATED_TOKEN in text]
 
 
