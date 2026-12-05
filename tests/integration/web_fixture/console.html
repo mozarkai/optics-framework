@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout</title></head>
+<body>
+  <h1>Checkout</h1>
+  <p id="state">Loading</p>
+  <label for="password">Password</label> <input id="password" type="password">
+  <button onclick="console.log('signing in with ' + document.getElementById('password').value)">Sign in</button>
+  <button onclick="console.log('.'.repeat(1990) + document.getElementById('password').value)">Save draft</button>
+  <button onclick="window.open('console_popup.html')">Open popup</button>
+  <iframe title="Offers" srcdoc="<script>console.error('frame says hi')</script><p>Offers</p>"
+          onload="setTimeout(() => { throw new Error('late failure'); }); setTimeout(() => { document.getElementById('state').textContent = 'Console ready'; }, 50);"></iframe>
+  <script>
+    console.log("page ready");
+    console.warn("cart is almost full");
+    console.error("checkout failed");
+  </script>
+</body>
+</html>

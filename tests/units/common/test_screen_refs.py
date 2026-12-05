@@ -2,6 +2,7 @@ import pytest
 
 from optics_framework.common.agent_core import Action, Fail, Recorder, prepare
 from optics_framework.common.screen_snapshot import RefTable
+from tests.units.fakes import Phone, phone_keywords
 
 
 def _native(label: str, cls: str, act: list[str], rid: str = "", y: int = 0) -> dict:
@@ -93,6 +94,54 @@ def test_a_recording_of_camera_taps_names_glyphs_and_flags_text_that_holds_a_num
     assert [line.split(",")[0] for line in elements.splitlines()[1:]] == [
         "back_text", "menu_text", "see_all_properties_text", "bhk_text"]
     assert [note.split()[0] for note in recorder.notes] == ["see_all_properties_text", "bhk_text"]
+
+
+
+DRAGS = [
+    pytest.param(lambda element, drop: Action("keyword", keyword="drag_element", params={"element": element, "target": drop}),
+                 id="both refs by name"),
+    pytest.param(lambda element, drop: Action("keyword", keyword="drag_element", target=element, params=[drop]),
+                 id="the element as the target and the drop by position"),
+]
+
+
+@pytest.mark.parametrize("asked", DRAGS)
+def test_a_drag_from_one_ref_onto_another_acts_on_both_rows_and_records_both_as_elements(tmp_path, asked):
+    keywords = {"drag_element": phone_keywords(Phone([]), tmp_path).keyword_map["drag_element"]}
+    refs = RefTable()
+    groceries, done = refs.snapshot([_native("Groceries", "list_item", ["tap"], rid="groceries"),
+                                     _native("Done", "list_item", ["tap"], rid="done", y=40)]).rows
+    recorder = Recorder(keywords)
+    dragged = prepare(asked(groceries.ref, done.ref), refs, keywords)
+    recorder.add(1, dragged)
+
+    assert [call.params["target"][0] for call in dragged.calls] == ['//list_item[@id="done"]']
+    assert recorder.csv()[0].splitlines()[1] == "recorded,Drag Element,${groceries_list_item},${done_list_item}"
+
+
+def test_a_drag_onto_a_row_only_ocr_reads_is_refused_so_it_never_lands_on_another_row_with_that_text(tmp_path):
+    keywords = {"drag_element": phone_keywords(Phone([]), tmp_path).keyword_map["drag_element"]}
+    refs = RefTable()
+    rows = refs.snapshot([_native("Groceries", "list_item", ["tap"], rid="groceries", y=200), *_read("Done", "Done")]).rows
+    groceries, second_done = next(r for r in rows if r.label == "Groceries"), [r for r in rows if r.label == "Done"][1]
+    action = Action("keyword", keyword="drag_element", params={"element": groceries.ref, "target": second_done.ref})
+    with pytest.raises(Fail) as refused:
+        prepare(action, refs, keywords)
+    assert (refused.value.kind, str(refused.value).split()[0]) == ("no_locator", second_done.ref)
+
+
+@pytest.mark.parametrize("given", [
+    pytest.param(lambda target: {"target": target}, id="by name"), pytest.param(lambda target: [target], id="by position"),
+])
+def test_run_loop_takes_its_target_as_a_module_name_not_as_an_element(tmp_path, given):
+    keywords = {"run_loop": phone_keywords(Phone([]), tmp_path).keyword_map["run_loop"]}
+    refs = RefTable()
+    row, = refs.snapshot([_native("Groceries", "list_item", ["tap"], rid="groceries")]).rows
+    looped = prepare(Action("keyword", keyword="run_loop", params=given(row.ref)), refs, keywords)
+    assert [call.params["target"] for call in looped.calls] == [row.ref]
+    secret = Action("keyword", keyword="run_loop", params=given("${checkout}"))
+    with pytest.raises(Fail, match="cannot take a"):
+        prepare(secret, refs, keywords)
 
 
 def test_a_label_names_the_open_menu_item_before_list_cells_with_the_same_text():
