@@ -50,6 +50,7 @@ from optics_framework.common.screen_snapshot import (
     REDACTED, RefTable, Row, Snapshot, element_name, read_screen, render_rows,
 )
 from optics_framework.common.logging_config import (
+    SENSITIVE_PREFIX,
     TextLogFormatter,
     internal_logger,
     initialize_handlers,
@@ -309,6 +310,19 @@ def _mask_typed(param: str, secret: str) -> str:
     if param == secret:
         return trajectory.MASK
     return param[: -len(secret)] + trajectory.MASK if param.endswith("=" + secret) else param
+
+
+def _marked_value(param: str) -> str:
+    """The ``@:`` value ``param`` gives, alone or as ``name=value``, without its prefix; empty when it gives none."""
+    name, sep, value = param.partition("=")
+    value = value if sep and name.isidentifier() else param
+    return value[len(SENSITIVE_PREFIX):] if value.startswith(SENSITIVE_PREFIX) else ""
+
+
+def _mask_marked(param: str) -> str:
+    """``param`` with its whole ``@:`` value masked: the log masking stops at a space and skips a short value."""
+    value = _marked_value(param)
+    return param[: -len(value)] + trajectory.MASK if value else param
 
 
 def _undefined_element(name: str) -> OpticsError:
@@ -1412,11 +1426,13 @@ class LiveController:
         A value typed into a secret field is masked everywhere whatever its length, since only longer ones reach the
         log masking, and the screen the keyword left is read once it ran. A value ``hidden`` is masked in this step
         only: the keyword never ran on a screen it could read, so no one can tell whether that value is secret. A
-        keyword that never ran has no tool call.
+        marked ``@:`` value is masked whole in this step, since the log masking stops at a space and skips a short
+        one. A keyword that never ran has no tool call.
         """
         mask = secret or hidden
-        if mask:
-            params = [_mask_typed(param, mask) for param in params]
+        marked = [value for value in map(_marked_value, params) if value]
+        if mask or marked:
+            params = [_mask_marked(_mask_typed(param, mask) if mask else param) for param in params]
             raw = " ".join([keyword, *params])
         ok = result.status is ActionStatus.PASS
         lines = ["ok" if ok else "FAIL"]
@@ -1426,8 +1442,8 @@ class LiveController:
             lines.append(f"error: {result.message}")
         if ok and result.value is not None:
             lines.append(f"result: {result.value}")
-        if mask:
-            lines = [line.replace(mask, trajectory.MASK) for line in lines]
+        for value in sorted(filter(None, (mask, *marked)), key=len, reverse=True):
+            lines = [line.replace(value, trajectory.MASK) for line in lines]
         if ran:
             lines.append(self._screen_rows())
         self.trace.user(raw, start)

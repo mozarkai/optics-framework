@@ -120,11 +120,14 @@ def test_a_marked_value_a_secret_element_and_a_typed_secret_never_reach_the_expo
     ctrl.run_keyword("enter_text //input[@type='password'] zq9")
     ctrl.run_keyword("enter_text //input[@type='password'] k7w ${undefined}")
     ctrl.run_keyword("enter_text //input[@type='password'] act")
+    ctrl.run_keyword("enter_text //note '@:q7 z8'")
 
     written = Path(ctrl.export()).read_text()
     messages = [step["message"] for step in json.loads(written)["steps"]]
 
     assert "pa55-word-x" not in written
+    assert ("q7" in written, "z8" in written) == (False, False)
+    assert "enter_text //note @:<redacted>" in messages
     assert "hunter2-secret" not in written
     assert "zq9" not in written
     assert "k7w" not in written
