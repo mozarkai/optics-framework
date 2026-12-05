@@ -16,7 +16,9 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
 from optics_framework.common.models import invalid_fields
-from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, Field3270, Screen3270
+from optics_framework.common.popup_screen import PopupScreen
+from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, Field3270, PFKey, Screen3270
+from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
 from optics_framework.engines.drivers.tn3270_transport import (
     ConnectionSpec,
     Tn3270SessionLost,
@@ -281,6 +283,9 @@ class Tn3270(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     def press_element(self, element: Any, repeat: int = 1, event_name: Optional[str] = None) -> None:  # noqa: ARG002
+        if isinstance(element, PFKey):
+            self.press_keycode(element.key, event_name=event_name)
+            return
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
         screen = self.snapshot(drain=False)
@@ -300,13 +305,18 @@ class Tn3270(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
 
-    def enter_text_element(self, element: Any, text: str | utils.SpecialKey, event_name: Optional[str] = None) -> None:
+    def _resolve_writable_field(self, element: Any) -> Field3270:
+        if isinstance(element, PFKey):
+            raise OpticsError(Code.E0405, message=f"Cannot modify PF key '{element.key}'.")
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
-        screen = self.snapshot(drain=False)
-        target = screen.resolve_input_field(element)
+        target = self.snapshot(drain=False).resolve_input_field(element)
         if target is None:
             raise OpticsError(Code.E0405, message=f"Field '{element.id}' is protected and has no paired input field.")
+        return target
+
+    def enter_text_element(self, element: Any, text: str | utils.SpecialKey, event_name: Optional[str] = None) -> None:
+        target = self._resolve_writable_field(element)
         if isinstance(text, utils.SpecialKey):
             self._require_transport().set_cursor(target.row, target.col)
             self._bump()
@@ -346,12 +356,7 @@ class Tn3270(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     def clear_text_element(self, element: Any, event_name: Optional[str] = None) -> None:
-        if not isinstance(element, Field3270):
-            raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
-        screen = self.snapshot(drain=False)
-        target = screen.resolve_input_field(element)
-        if target is None:
-            raise OpticsError(Code.E0405, message=f"Field '{element.id}' is protected and cannot be cleared.")
+        target = self._resolve_writable_field(element)
         transport = self._require_transport()
         transport.set_cursor(target.row, target.col)
         transport.erase_eof()
@@ -360,6 +365,8 @@ class Tn3270(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     def get_text_element(self, element: Any) -> str:
+        if isinstance(element, PFKey):
+            return element.label
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
         if element.non_display:
@@ -388,9 +395,14 @@ class Tn3270(DriverInterface):
         self.press_keycode(key, event_name=event_name)
 
     def is_element_enabled(self, element: Any) -> bool:
+        if isinstance(element, PFKey):
+            return True
         if isinstance(element, Field3270):
             return not element.protected
         return super().is_element_enabled(element)
+
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        return Tn3270PopupScreen(source)
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:

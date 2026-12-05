@@ -286,6 +286,8 @@ class TextDetectionStrategy(LocatorStrategy):
         return self._element_source
 
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
+        if _is_structured_locator(element):
+            return None
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         hit = self.read(screen_of(self.element_source), element, index)
@@ -323,6 +325,8 @@ class TextDetectionStrategy(LocatorStrategy):
         :param aoi_height: Height percentage of AOI (0-100)
         :return: Coordinates in the driver's window space
         """
+        if _is_structured_locator(element):
+            return None
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         # Capture full screenshot
@@ -398,19 +402,22 @@ class TextDetectionStrategy(LocatorStrategy):
             return False
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for a selector.
-        return utils.determine_element_type(element) != "CSS"
+        # The Verifier groups css= with text; OCR must not search the screen for selectors or structured 3270 prefixes.
+        return utils.determine_element_type(element) != "CSS" and not _is_structured_locator(element)
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        texts = [_ocr_text(element) for element in elements]
-        found = dict.fromkeys(texts, False)
+        texts = [None if _is_structured_locator(el) else _ocr_text(el) for el in elements]
+        ocr_texts = [t for t in texts if t is not None]
+        if not ocr_texts:
+            return [False] * len(elements), None
+        found = dict.fromkeys(ocr_texts, False)
         _, ocr_results = self.text_detection.detect_text(frame.copy())
-        annotated_frame = match_and_annotate(ocr_results, texts, found, frame.copy(), self._strict())
-        return [found[text] for text in texts], annotated_frame
+        annotated_frame = match_and_annotate(ocr_results, ocr_texts, found, frame.copy(), self._strict())
+        return [found[t] if t is not None else False for t in texts], annotated_frame
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
@@ -1396,6 +1403,13 @@ class StrategyManager:
         raise OpticsError(
             Code.E0202, message="Could not list the elements on the screen", cause=last_error
         )
+
+
+_STRUCTURED_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
+
+
+def _is_structured_locator(element: str) -> bool:
+    return element.strip().lower().startswith(_STRUCTURED_LOCATOR_PREFIXES)
 
 
 def boxed_frame(
