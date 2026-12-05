@@ -1,0 +1,27 @@
+driver_sources:
+  - tn3270:
+      enabled: true
+      url: "tn3270://${MAINFRAME_HOST:-127.0.0.1}:${MAINFRAME_PORT:-3270}"
+      capabilities:
+        model: IBM-3278-2-E
+        codepage: cp037
+        use_tn3270e: true
+        settle_quiet_ms: 40
+
+elements_sources:
+  - tn3270_screen:
+      enabled: true
+
+popup_rules:
+  - name: Broadcast
+    detect:
+      text_contains:
+        - BROADCAST MESSAGE
+    action:
+      type: key
+      target: ENTER
+    then: retry_step
+
+log_level: INFO
+json_log: true
+file_log: true
