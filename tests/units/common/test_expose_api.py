@@ -178,9 +178,28 @@ def test_a_named_call_leaves_the_params_it_omits_unset(monkeypatch, params, acti
     assert server.commands("activate_app") == [("activate_app", activated)]
 
 
-@pytest.mark.parametrize("key", ["api", "apis", "API"])
-def test_add_session_api_reads_every_key_an_api_file_is_found_by(client, session, key):
-    resp = client.post(f"/v1/sessions/{session.session_id}/api", json={key: {"collections": {"c1": {"name": "C1", "base_url": "http://x"}}}})
+_API_C1 = {"collections": {"c1": {"name": "C1", "base_url": "http://x"}}}
+_API_C2 = {"collections": {"c2": {"name": "C2", "base_url": "http://y"}}}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"apis": []}, {"api": _API_C1, "apis": _API_C2}, {"apis": ["users"], "other": 1}],
+    ids=["api_section_not_a_mapping", "definitions_under_two_keys", "an_api_key_holding_data_only"],
+)
+def test_add_session_api_invalid_data_returns_400(client, session, body):
+    resp = client.post(f"/v1/sessions/{session.session_id}/api", json=body)
+    assert resp.status_code == 400
+    assert expose_api.MSG_INVALID_API_DATA in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"api": _API_C1}, {"apis": _API_C1}, {"apis": ["users"], "api": _API_C1}, {**_API_C1, "apis": ["users"]}],
+    ids=["api", "apis", "a_list_under_apis_beside_the_api_key", "a_list_under_apis_beside_top_level_collections"],
+)
+def test_add_session_api_reads_every_key_an_api_file_is_found_by(client, session, body):
+    resp = client.post(f"/v1/sessions/{session.session_id}/api", json=body)
     assert (resp.status_code, set(session.apis.collections)) == (204, {"c1"})
 
 
