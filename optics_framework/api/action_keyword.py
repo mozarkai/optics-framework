@@ -652,7 +652,7 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0405, Code.E0106):
+            if e.code in (Code.E0403, Code.E0405, Code.E0106):
                 raise  # the action ran, or the device is gone: another result cannot do better
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
@@ -764,6 +764,7 @@ class ActionKeyword:
             screenshot=self._fresh_screenshot,
             save_image=lambda image, name: utils.save_capture_image(image, name, self.capture_output_dir),
             save_text=lambda text, name: utils.save_capture_text(text, name, self.capture_output_dir),
+            key=lambda key: self._popup_driver_call("press_keycode", key),
         )
 
     def _popup_screen(self, source: Optional[str]) -> PopupScreen:

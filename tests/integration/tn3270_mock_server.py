@@ -99,11 +99,20 @@ def _menu_screen(error: str = "") -> _ScreenBuilder:
         .label(5, 12, "1.  ACCOUNT INQUIRY", ATTR_PROT)
         .label(10, 10, "OPTION ===>", ATTR_PROT)
         .field("option", 10, 22, 8, ATTR_UNPROT)
-        .label(24, 10, "PF1=Account   PF3=Exit", ATTR_PROT)
+        .label(24, 10, "F1=Inquiry  F3=Exit  PF7=Back  PF8=Fwd", ATTR_PROT)
     )
     if error:
         scr.label(20, 10, error, ATTR_PROT_BRIGHT)
     return scr
+
+
+def _broadcast_screen() -> _ScreenBuilder:
+    return (
+        _ScreenBuilder()
+        .label(6, 10, "BROADCAST MESSAGE - SCHEDULED MAINTENANCE", ATTR_PROT_BRIGHT)
+        .label(10, 10, "PRESS ENTER TO CONTINUE", ATTR_PROT)
+        .label(22, 10, "***", ATTR_PROT)
+    )
 
 
 def _inquiry_screen(account: str = "", balance: str = "", error: str = "") -> _ScreenBuilder:
@@ -123,10 +132,18 @@ def _inquiry_screen(account: str = "", balance: str = "", error: str = "") -> _S
 
 
 class _MockClientSession:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, tn3270e: bool) -> None:
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        tn3270e: bool,
+        *,
+        broadcast_on_logon: bool = False,
+    ) -> None:
         self.reader = reader
         self.writer = writer
         self.tn3270e = tn3270e
+        self.broadcast_on_logon = broadcast_on_logon
         self.state = "LOGON"
         self.inputs: dict[int, str] = {}
         self.screen_sent = False
@@ -265,6 +282,10 @@ class _MockClientSession:
 
     async def _handle_logon(self, fields: dict[str, str]) -> None:
         if fields.get("userid", "").upper() == "IBMUSER" and fields.get("password", "").upper() == "SYS1":
+            if self.broadcast_on_logon:
+                self.state = "BROADCAST"
+                await self._send_screen(_broadcast_screen())
+                return
             self.state = "MENU"
             await self._send_screen(_menu_screen())
             return
@@ -303,6 +324,9 @@ class _MockClientSession:
             await self._send_screen(_menu_screen())
         elif self.state == "LOGON":
             await self._handle_logon(fields)
+        elif self.state == "BROADCAST":
+            self.state = "MENU"
+            await self._send_screen(_menu_screen())
         elif self.state == "MENU":
             await self._handle_menu(aid, fields)
         elif self.state == "INQUIRY":
@@ -312,8 +336,9 @@ class _MockClientSession:
 class MockTn3270Server:
     """Thread-hosted loopback TN3270/TN3270E server for integration tests."""
 
-    def __init__(self, *, tn3270e: bool = True) -> None:
+    def __init__(self, *, tn3270e: bool = True, broadcast_on_logon: bool = False) -> None:
         self.tn3270e = tn3270e
+        self.broadcast_on_logon = broadcast_on_logon
         self.host = "127.0.0.1"
         self.port = 0
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -350,7 +375,9 @@ class MockTn3270Server:
         asyncio.set_event_loop(loop)
 
         async def _client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            await _MockClientSession(reader, writer, self.tn3270e).run()
+            await _MockClientSession(
+                reader, writer, self.tn3270e, broadcast_on_logon=self.broadcast_on_logon
+            ).run()
 
         async def _start() -> None:
             self._server = await asyncio.start_server(_client, self.host, 0)
