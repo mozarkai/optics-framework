@@ -1564,10 +1564,12 @@ class Appium(DriverInterface):
             return
         end_x, end_y = self._inside_app(end_x, end_y)
         if (end_x, end_y) == (start_x, start_y):
-            internal_logger.error(
-                f"No room to swipe {dir_lower} from the element: it already reaches that edge of the app."
+            # Outside the gesture's own handlers below, which swallow a W3C failure on purpose: a swipe that
+            # cannot travel is the caller's mistake, and reporting it as done would hide the step that follows.
+            raise OpticsError(
+                Code.E0401,
+                message=f"No room to swipe {dir_lower} from the element: it already reaches that edge of the app.",
             )
-            return
         timestamp = self.event_sdk.get_current_time_for_events()
         try:
             internal_logger.debug(
