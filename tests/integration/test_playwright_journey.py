@@ -1440,6 +1440,61 @@ def test_a_refused_get_logs_leaves_its_lines_for_the_next_read(tmp_path, option,
     assert "checkout failed" in [r["message"] for r in unread]
 
 
+CONSOLE_URL = (FIXTURE / "console.html").as_uri()
+# The second read finds nothing only when both its level and its contains reached Get Logs.
+LOG_STEPS = [
+    f"Launch App,{CONSOLE_URL}",
+    "Assert Presence,Console ready",
+    "Get Logs,level=error,contains=checkout,store_as=errors",
+    "Evaluate,${hit},'checkout failed' in errors",
+    "Assert Equality,${hit},True",
+    "Get Logs,level=error,contains=cart,store_as=quiet",
+    "Assert Equality,${quiet},[]",
+]
+LOG_SUITE_YAML = {
+    "test_cases.yaml": "Test Cases:\n  - Read Logs:\n      - Read\n",
+    "modules.yaml": f"""\
+Modules:
+  - Read:
+      - Launch App {CONSOLE_URL}
+      - Assert Presence "Console ready"
+      - Get Logs level=error contains=checkout store_as=errors
+      - Evaluate ${{hit}} "'checkout failed' in errors"
+      - Assert Equality ${{hit}} True
+      - Get Logs level=error contains=cart store_as=quiet
+      - Assert Equality ${{quiet}} []
+      - Close And Terminate App
+""",
+    "elements.yaml": 'Elements:\n  state: "#state"\n',
+    "config.yaml": CONFIG,
+}
+
+
+def _log_suite(tmp_path, suite_format):
+    if suite_format == "csv":
+        return _project(tmp_path, LOG_STEPS)
+    for name, content in LOG_SUITE_YAML.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize(("suite_format", "surface"), [
+    pytest.param("csv", "execute", id="execute-csv"),
+    pytest.param("yaml", "execute", id="execute-yaml"),
+    pytest.param("csv", "dry_run", id="dry_run"),
+])
+def test_get_logs_runs_in_every_suite_format(tmp_path, cli, suite_format, surface):
+    project = _log_suite(tmp_path, suite_format)
+
+    if surface == "execute":
+        passed, output = run_project(project, use_printer=False), ""
+    else:
+        checked = cli("dry_run", project, "--no-use-printer")
+        passed, output = checked.returncode == 0, checked.stdout + checked.stderr
+
+    assert passed is True, output
+
+
 async def test_mcp_reads_the_session_logs_without_the_typed_password():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
@@ -1451,9 +1506,13 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
             await client.call_tool("tap", {"target": "Sign in"})
             signing_in = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"contains": "signing in"}})
             resource = json.loads((await client.read_resource(f"optics://session/{session_id}/logs"))[0].text)
+            steps = json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
+    recorded = [row.split(",")[1] for row in steps["modules_csv"].splitlines()[1:]]
+    assert "Get Logs" not in recorded
+    assert {"Enter Text", "Press Element"} <= set(recorded)
     assert "signing in with ****" in signing_in.content[0].text
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
@@ -2039,3 +2098,47 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+def test_serve_reads_a_sessions_logs_over_rest(fixture_site):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    def act(keyword, params):
+        ran = client.post(f"/v1/sessions/{session_id}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
+        assert ran.status_code == 200, ran.text
+        return ran.json()["data"]["result"]
+
+    def logs(**query):
+        read = client.get(f"/v1/sessions/{session_id}/logs", params=query)
+        return read.status_code, read.json()
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
+            "elements_sources": ["playwright_find_element"],
+        })
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+        try:
+            act("Launch App", [f"{fixture_site}/console.html"])
+            act("Assert Presence", ["Console ready"])
+            _, errors = logs(level="error")
+            _, none_text = logs(contains="None")
+            _, first = logs(level="all", since_last_call="true")
+            act("Press Element", ["Open popup"])
+            act("Assert Presence", ["Popup ready"])
+            _, later = logs(level="all", since_last_call="true")
+            refused, _ = logs(max_lines=0)
+            by_action = act("Get Logs", {"level": "warning"})
+        finally:
+            client.delete(f"/v1/sessions/{session_id}/stop")
+
+    error_lines = errors["data"]["result"]
+    assert {"checkout failed", "frame says hi"} <= {r["message"] for r in error_lines}
+    assert all(r["level"] == "error" for r in error_lines)
+    assert none_text["data"]["result"] == []
+    assert "page ready" in [r["message"] for r in first["data"]["result"]]
+    assert [r["message"] for r in later["data"]["result"]] == ["popup says hi"]
+    assert refused == 422
+    assert {("warning", "cart is almost full"), ("error", "checkout failed")} <= {(r["level"], r["message"]) for r in by_action}

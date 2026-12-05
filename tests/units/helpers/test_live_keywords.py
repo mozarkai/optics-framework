@@ -1,14 +1,20 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
+from prompt_toolkit.keys import Keys
 
+from optics_framework.api.app_management import AppManagement
 from optics_framework.api.flow_control import raw_params
 from optics_framework.common import test_context
 from optics_framework.common.agent_core import Focus
 from optics_framework.common.error import Code
 from optics_framework.common.models import ElementData
+from optics_framework.common.nl_agent import NaturalLanguageAgent
+from optics_framework.common.session_logs import log_record
 from optics_framework.helper import live_tui
 from optics_framework.helper.live import ActionStatus, LiveController
+from tests.units.fakes import ScriptedModel
 
 pytestmark = [pytest.mark.white_box, pytest.mark.usefixtures("pt_app_session")]
 
@@ -105,12 +111,16 @@ class _FakeApp:
         self.output = SimpleNamespace(
             get_size=lambda: SimpleNamespace(rows=rows, columns=columns)
         )
+        self.tasks = []
 
     def exit(self):
         self.exited = True
 
     def invalidate(self):
         pass
+
+    def create_background_task(self, coro):
+        self.tasks.append(asyncio.create_task(coro))
 
 
 def _tui_with_stubbed_app(monkeypatch, rows=40, columns=100):
@@ -132,6 +142,36 @@ def test_bare_quit_and_exit_behave_like_slash_quit(monkeypatch, word):
 
     assert app.exited is True
     assert messages == []
+
+
+@pytest.mark.parametrize("ai", [False, True], ids=["typed", "agent"])
+def test_get_logs_shows_the_lines_it_read_under_its_entry(monkeypatch, ai):
+    keywords = AppManagement.__new__(AppManagement)
+    keywords.driver = SimpleNamespace(read_logs=lambda since_last_call: [
+        log_record("console", "info", "cart loaded"), log_record("console", "error", "checkout failed"),
+    ])
+    ctrl = _controller({"get_logs": keywords.get_logs})
+    ctrl._action_keyword = SimpleNamespace(ai_self_heal_enabled=False, _start_popup_run=lambda: None)
+    ctrl._nl_available = True
+    ctrl._nl_agent = NaturalLanguageAgent(
+        ScriptedModel({"action": "keyword", "keyword": "get_logs"}, {"action": "fail"}),
+        lambda: b"", lambda png: [], ctrl._agent_call, ctrl.keyword_map,
+    )
+    tui = live_tui.LiveTUI(ctrl)
+    app = _FakeApp()
+    monkeypatch.setattr(live_tui, "get_app", lambda: app)
+
+    async def run():
+        if ai:
+            tui.app.key_bindings.get_bindings_for_keys((Keys.ControlN,))[-1].handler(SimpleNamespace())
+        tui._submit("why did checkout fail" if ai else "Get Logs")
+        while app.tasks:
+            await asyncio.wait_for(app.tasks.pop(0), 5)
+    asyncio.run(run())
+
+    lines = [line.strip() for line in "".join(text for _style, text in tui._render_history()).splitlines()]
+    shown = lines.index("2 log lines, oldest first")
+    assert lines[shown:shown + 3] == ["2 log lines, oldest first", "info console: cart loaded", "error console: checkout failed"]
 
 
 def _popup_text(tui) -> str:

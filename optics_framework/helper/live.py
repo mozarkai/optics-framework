@@ -1259,6 +1259,7 @@ class LiveController:
             elapsed=ex.elapsed if ex else 0.0,
             strategy=ex.strategy if ex else None,
             message=message,
+            value=step.ran.result if step.ran is not None else None,
         )
 
     def _emit_nl_step(self, step: AgentStep, on_step: Callable[[NLStep], None]) -> None:

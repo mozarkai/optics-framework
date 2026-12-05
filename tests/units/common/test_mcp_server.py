@@ -54,6 +54,19 @@ def test_readonly_observers_excluded_from_tools():
         assert observer not in names
 
 
+@pytest.mark.parametrize(
+    ("tool", "read_only", "idempotent"),
+    [("get_text", True, True), ("get_logs", True, False), ("press_element", False, False)],
+    ids=["read", "read_that_moves_a_cursor", "action"],
+)
+def test_full_toolset_hints_whether_a_keyword_tool_reads_and_repeats(tool, read_only, idempotent):
+    async def hints():
+        async with Client(mcp_server.build_server("full")) as client:
+            return {t.name: t.annotations for t in await client.list_tools()}[tool]
+    annotations = _run(hints())
+    assert (annotations.read_only_hint, annotations.idempotent_hint) == (read_only, idempotent)
+
+
 def test_http_error_translates_to_tool_error(owned):
     owned("missing")
     server = mcp_server.build_server("full")

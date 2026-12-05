@@ -656,7 +656,7 @@ class Optics:
 
     @keyword("Get Logs")
     def get_logs(
-        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",
+        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str | int = 100,
     ) -> list[dict[str, str]]:
         """Get the app's or browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
         if not self.app_management:

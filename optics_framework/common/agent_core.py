@@ -56,6 +56,9 @@ HIDDEN_KEYWORDS = RESOURCE_KEYWORDS | {
     "start_appium_session", "initialise_setup", "get_driver_session_id", "get_interactive_elements",
     "execute_main_script",
 }
+# Reads for debugging: they change nothing on the screen, and a second call can return other lines because
+# since_last_call moves a cursor, so they are not idempotent; a replayed suite does not need them.
+DIAGNOSTIC_KEYWORDS = frozenset({"get_logs"})
 COORDINATE_TAPS = frozenset({"press_by_coordinates", "press_by_percentage"})
 COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
 TYPED_VALUE_PARAMS = {
@@ -269,6 +272,10 @@ def _invalid(hint: str) -> Fail:
 
 def is_read_only(keyword: str) -> bool:
     return keyword.startswith(_READ_ONLY_PREFIXES) or keyword == "is_element"
+
+
+def is_idempotent(keyword: str) -> bool:
+    return is_read_only(keyword) and keyword not in DIAGNOSTIC_KEYWORDS
 
 
 def _waits_for_change(p: "Prepared") -> bool:
@@ -714,8 +721,10 @@ class Recorder:
         return name
 
     def add(self, n: int, p: Prepared, secret: bool = False, hint: str = "") -> None:
-        """Record the calls of step ``n``; with ``secret``, the value they write goes into a secret element."""
+        """Record the calls of step ``n``, except diagnostic reads; with ``secret``, the value they write goes into a secret element."""
         for call in p.calls:
+            if call.keyword in DIAGNOSTIC_KEYWORDS:
+                continue
             values: dict[str, str] = {}
             for name, value in call.params.items():
                 if name in p.targets:

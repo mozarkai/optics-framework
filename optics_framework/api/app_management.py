@@ -176,7 +176,7 @@ class AppManagement:
             self.session.event_sdk.capture_event(event_name)
 
     def get_logs(
-        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",
+        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str | int = 100,
     ) -> list[LogRecord]:
         """
         Gets the app's or browser's log lines from this session: logcat on Android and Android TV and the system
