@@ -731,6 +731,8 @@ class Playwright(DriverInterface):
         return self._dialog_message
 
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        if electron := self._electron:
+            self._logs.drain(electron.read_main_logs)
         return self._logs.read(since_last_call)
 
     @network_action
