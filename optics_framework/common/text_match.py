@@ -36,12 +36,16 @@ _PLAIN_PUNCTUATION = str.maketrans("‘’‚‛“”„‟‐‑‒–—―�
 _APOSTROPHES = "'’"
 
 
+def plain_punctuation(text: str) -> str:
+    return text.translate(_PLAIN_PUNCTUATION)
+
+
 def _unfolded(text: str) -> str:
     return unicodedata.normalize("NFKC", text).strip()
 
 
 def _normalized(text: str) -> str:
-    return _unfolded(text).translate(_PLAIN_PUNCTUATION)
+    return plain_punctuation(_unfolded(text))
 
 
 def _in_word(char: str) -> bool:
@@ -144,7 +148,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].translate(_PLAIN_PUNCTUATION).casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
+        tokens.append(_Token(plain_punctuation(text[start:end]).casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
     return tokens
 
 

@@ -8,6 +8,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
+from optics_framework.common.text_match import plain_punctuation
 from optics_framework.common.xpath_index import XPathIndex
 ## Removed import of get_appium_driver (no longer needed)
 
@@ -570,11 +571,12 @@ class UIHelper:
         self, element: str, strategies: List[str], time_stamp: str
     ) -> Optional[Dict]:
         """First pass: return match dict for exact or suffix match, or None."""
+        wanted = plain_punctuation(element)
         for strategy_name in strategies:
             for elem, value in strategy_values(self.tree, strategy_name):
                 if not value:
                     continue
-                if value == element:
+                if plain_punctuation(value) == wanted:
                     internal_logger.debug("Exact match found.")
                     internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
@@ -760,7 +762,7 @@ class UIHelper:
                 "position": elem["position"],
                 "node": elem["node"],
             }
-            if val == element or _suffix_match(elem["strategy"], val, element):
+            if plain_punctuation(val) == plain_punctuation(element) or _suffix_match(elem["strategy"], val, element):
                 exact_matches.append(match)
             elif not strict and utils.compare_text(val, element):
                 fuzzy_matches.append(match)
