@@ -5,6 +5,8 @@ import time
 
 import pytest
 
+from tests.integration.network_shop import serve_shop
+
 
 @pytest.fixture(scope="module")
 def server_url():
@@ -51,3 +53,10 @@ def servers(monkeypatch):
         return servers[options.to_capabilities()["appium:udid"]].remote(server_url, options=options, **rest)
     monkeypatch.setattr(appium_webdriver, "Remote", remote)
     return servers
+
+
+@pytest.fixture
+def shop():
+    """The local HTTP shop for the network journeys, fresh for each test."""
+    with serve_shop() as url:
+        yield url
