@@ -295,6 +295,11 @@ class FlowControl:
     def _loop_with_variables(self, target: str, args: Tuple[str, ...]) -> List[Any]:
         """Runs a loop with variable-iterable pairs."""
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, args={args}")
+        if not args:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Run Loop needs a count or at least one variable-iterable pair, such as 'Run Loop,{target},${{user}},a|b|c'.",
+            )
         if len(args) % 2 != 0:
             internal_logger.error(f"[_LOOP_WITH_VARIABLES] Uneven number of arguments for variable-iterable pairs: {args}")
             raise OpticsError(Code.E0403, message="Expected an even number of arguments for variable-iterable pairs.")
