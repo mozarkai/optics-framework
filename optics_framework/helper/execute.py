@@ -7,7 +7,7 @@ import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
@@ -817,7 +817,7 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
         if asked:
             _stop_run(asked[0], None)
 
-    with stops(hold):
+    with stops(hold), runner.connecting(asked):
         try:
             runner.manager.sessions[runner.session_id].connect(stop_if_asked)
         except BaseException as error:
@@ -1191,6 +1191,10 @@ class BaseRunner:
 
     def observe_repeats(self, target: TraceTarget) -> None:
         self.repeat_recorder = RepeatRecorder(target, self.manager.get_session(self.session_id))
+
+    def connecting(self, asked: list[int]) -> AbstractContextManager[None]:  # NOSONAR - a pool's device reads it
+        """The block in which the run's devices connect; ``asked`` holds the stops the connect has held."""
+        return nullcontext()
 
     def report_no_start(self, problem: StartProblem | None = None) -> None:
         """Report every queued test case of a run that ends before its first step: as an error when the run could not
