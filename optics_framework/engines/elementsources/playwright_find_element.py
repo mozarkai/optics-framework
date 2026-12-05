@@ -102,9 +102,9 @@ class PlaywrightFindElement(ElementSourceInterface):
                 element,
                 index=int(index or 0),
                 exact=self._strict_element_match(),
-                timeout_s=poll_wait.timeout(self._element_timeout_s()),
+                timeout_s=poll_wait.timeout(element, self._element_timeout_s()),
                 warn_if_ambiguous=True,
-                fallbacks=poll_wait.fallbacks(),
+                fallbacks=poll_wait.fallbacks(element),
             )
         except Exception as e:
             internal_logger.error(f"Error locating element: {element}", exc_info=True)
