@@ -797,9 +797,11 @@ class ActionKeyword:
                 self.driver.press_element(located, 1)
 
         try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
+            # Its own lookup, even when the target is written as the failed step's element.
+            with poll_wait.for_step():
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
         except OpticsError as e:
             internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
@@ -1842,8 +1844,13 @@ def _as_sources_see(value: str) -> str | None:
 
 
 def _later_values(element: str) -> list[str]:
-    """The values after ``element`` in its step's fallback list that a web source can wait for."""
-    values = list(fallback.alternatives(element))
+    """The values after ``element`` in its step's fallback list that a web source can wait for. When one of them cannot
+    be resolved (an undefined ``${name}`` inside it), this try looks only for ``element``; that value fails on its own
+    try, as it did before."""
+    try:
+        values = list(fallback.alternatives(element))
+    except OpticsError:
+        return []
     later = values[values.index(element) + 1:] if element in values else []
     return [value for value in later if isinstance(value, str) and value != element and _as_sources_see(value) is not None]
 

@@ -491,6 +491,20 @@ def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path):
     assert 3.0 <= float(missing.get("elapsed")) < 6.0
 
 
+def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
+    reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
+    unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])
+    for project, values in ((reached, "Sign in,css=#row-${missing}"), (unreached, "#gone,css=#row-${missing}")):
+        with open(pathlib.Path(project) / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+            elements.write(f"row_button,{values}\n")
+
+    assert run_project(reached, use_printer=False) is True
+    assert run_project(unreached, use_printer=False) is False
+    report = ElementTree.parse(pathlib.Path(unreached) / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert (press.get("status"), press.get("code")) == ("FAIL", "E0403")
+
+
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
