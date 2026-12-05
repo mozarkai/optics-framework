@@ -1,0 +1,374 @@
+"""Capture policy for sources that report request starts and completed responses."""
+
+import asyncio
+from contextlib import suppress
+import json
+import re
+from collections.abc import Awaitable, Callable, Hashable
+from dataclasses import dataclass
+from functools import wraps
+from threading import Lock
+from typing import Any
+from urllib.parse import urlsplit
+
+from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
+
+from optics_framework.common import expression
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import mask_secret_values, mask_secrets
+
+BODY_LIMIT = 1_000_000
+_BUFFER_BYTES = 20_000_000
+_BUFFER_COUNT = 200
+_TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
+_CHARSET = re.compile(r'charset="?([\w.:-]+)')
+_SHOWN_CHARS = 200
+
+
+def network_action(method):
+    """Signal a request-triggering action before handing control to the source."""
+
+    @wraps(method)
+    def marked(self, *args, **kwargs):
+        self._network.action_started()
+        return method(self, *args, **kwargs)
+
+    return marked
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class RequestStart:
+    scope: Hashable
+    sequence: int
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class RawResponse:
+    url: str
+    method: str
+    status: int
+    headers: dict[str, str]
+    read_body: Callable[[], Awaitable[bytes | None]]
+    redirected: bool = False
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class _CapturedResponse:
+    start: RequestStart
+    result: dict[str, Any]
+    size: int
+
+    def fits(self, url: str, method: str | None, status: int | None) -> bool:
+        return (
+            (method is None or self.result["method"] == method)
+            and (status is None or self.result["status"] == status)
+            and url_matches(url, self.result["url"])
+        )
+
+    def summary(self) -> str:
+        return f"{self.result['method']} {self.result['status']} {_safe_url(self.result['url'])}"
+
+
+def url_matches(pattern: str, url: str) -> bool:
+    """Whether ``url`` fits ``pattern``.
+
+    A pattern with ``*`` is a glob over the whole URL, query string included: ``**`` matches anything,
+    ``*`` anything but ``/``, and every other character itself. Any other pattern is a part of the URL.
+    """
+    if "*" not in pattern:
+        return pattern in url
+    ends = {0}
+    for part in re.split(r"(\*\*|\*)", pattern):
+        ends = _glob_ends(part, ends, url)
+        if not ends:
+            return False
+    return len(url) in ends
+
+
+def _glob_ends(part: str, ends: set[int], url: str) -> set[int]:
+    """Where in ``url`` a glob's ``part`` can end, given where what comes before it can end.
+
+    The places are tracked as a set, never backtracked into, so a pattern with many stars costs
+    polynomial time, which a regular expression built from it would not.
+    """
+    if part == "**":
+        return set(range(min(ends), len(url) + 1))
+    if part == "*":
+        reach: dict[int, int] = {}
+        for start in sorted(ends):
+            slash = url.find("/", start)
+            reach.setdefault(len(url) if slash < 0 else slash, start)
+        return {
+            end for slash, start in reach.items() for end in range(start, slash + 1)
+        }
+    return {end + len(part) for end in ends if url.startswith(part, end)}
+
+
+def _safe_url(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid URL>"
+    return parts._replace(
+        netloc=parts.netloc.rpartition("@")[2], query="", fragment=""
+    ).geturl()
+
+
+def _media_type(header: str) -> str:
+    return header.partition(";")[0].strip().lower()
+
+
+def _body_skip_reason(response: RawResponse) -> str | None:
+    if response.redirected:
+        return "redirect"
+    headers = response.headers
+    length = headers.get("content-length", "").strip()
+    if length.isascii() and length.isdecimal():
+        length = length.lstrip("0") or "0"
+        if len(length) > len(str(BODY_LIMIT)) or int(length) > BODY_LIMIT:
+            return "too large"
+        if length == "0":
+            return "empty"
+    content_type = _media_type(headers.get("content-type", ""))
+    if content_type and not any(kind in content_type for kind in _TEXT_TYPES):
+        return "binary"
+    return None
+
+
+def _decode(raw: bytes, content_type: str) -> Any:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        named = _CHARSET.search(content_type)
+        try:
+            text = raw.decode(named[1] if named else "utf-8", errors="replace")
+        except (LookupError, ValueError):
+            text = raw.decode("utf-8", errors="replace")
+    if "json" in _media_type(content_type):
+        with suppress(ValueError, RecursionError):
+            return json.loads(text)
+    return text
+
+
+async def _read_body(response: RawResponse) -> tuple[Any, str | None, int]:
+    if reason := _body_skip_reason(response):
+        return None, reason, 0
+    raw = await response.read_body()
+    if raw is None:
+        return None, "unavailable", 0
+    if not raw:
+        return None, "empty", 0
+    if len(raw) > BODY_LIMIT:
+        return None, "too large", 0
+    return (
+        _decode(raw, response.headers.get("content-type", "").lower()),
+        None,
+        len(raw),
+    )
+
+
+class NetworkCapture:
+    """Event sink for a session's source.
+
+    A source opens a scope for each page or web context, retains the token from
+    request_started, and calls request_finished in completion order on its event
+    loop. Its body reader returns the decoded body; a declared Content-Length
+    is checked before the read and the decoded size after it. Only
+    action_started may be called from a different thread.
+    """
+
+    def __init__(self) -> None:
+        self._scopes: set[Hashable] = set()
+        self._responses: list[_CapturedResponse] = []
+        self._bytes = 0
+        self._sequence = self._boundary = 0
+        self._sequence_lock = Lock()
+        self._completion_lock = asyncio.Lock()
+
+    def open_scope(self, scope: Hashable) -> None:
+        self._scopes.add(scope)
+
+    def close_scope(self, scope: Hashable) -> None:
+        self._scopes.discard(scope)
+        self._responses = [r for r in self._responses if r.start.scope != scope]
+        self._bytes = sum(r.size for r in self._responses)
+
+    def clear(self) -> None:
+        self._scopes.clear()
+        self._responses.clear()
+        self._bytes = 0
+
+    def action_started(self) -> None:
+        with self._sequence_lock:
+            self._boundary = self._sequence
+
+    def request_started(self, scope: Hashable) -> RequestStart:
+        with self._sequence_lock:
+            self._sequence += 1
+            return RequestStart(scope, self._sequence)
+
+    async def request_finished(
+        self,
+        start: RequestStart,
+        describe: Callable[[], Awaitable[RawResponse | None]],
+    ) -> None:
+        # Serialise transfers so a later completion cannot overtake an earlier one
+        # during browser I/O or allocate another body while it is being decoded.
+        async with self._completion_lock:
+            if start.scope not in self._scopes or (raw := await describe()) is None:
+                return
+            await self._capture(start, raw)
+
+    async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
+        if start.scope not in self._scopes:
+            return
+        body, reason, size = await _read_body(raw)
+        if start.scope not in self._scopes:
+            return
+        headers = {
+            key: "***" if key.lower() == "set-cookie" else value
+            for key, value in raw.headers.items()
+        }
+        result = {
+            "url": raw.url,
+            "method": raw.method,
+            "status": raw.status,
+            "headers": headers,
+            "body": body,
+        }
+        if reason is not None:
+            result["reason"] = reason
+        self._responses.append(_CapturedResponse(start, result, size))
+        self._bytes += size
+        while len(self._responses) > _BUFFER_COUNT or self._bytes > _BUFFER_BYTES:
+            self._bytes -= self._responses.pop(0).size
+
+    async def wait(
+        self,
+        scope: Hashable,
+        url: str,
+        method: str | None,
+        status: int | None,
+        timeout_s: float,
+    ) -> dict[str, Any]:
+        method = method.upper() if method else None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        while (found := self._claim(scope, url, method, status)) is None:
+            remaining = deadline - loop.time()
+            if remaining <= 0 or scope not in self._scopes:
+                raise self._timeout(scope, url, method, status, timeout_s)
+            await asyncio.sleep(min(0.1, remaining))
+        return found
+
+    def _claim(
+        self, scope: Hashable, url: str, method: str | None, status: int | None
+    ) -> dict[str, Any] | None:
+        with self._sequence_lock:
+            boundary = self._boundary
+        for index, response in enumerate(self._responses):
+            if (
+                response.start.scope == scope
+                and response.start.sequence > boundary
+                and response.fits(url, method, status)
+            ):
+                self._bytes -= self._responses.pop(index).size
+                return response.result
+        return None
+
+    def _timeout(
+        self,
+        scope: Hashable,
+        url: str,
+        method: str | None,
+        status: int | None,
+        timeout_s: float,
+    ) -> OpticsError:
+        wanted = " ".join(
+            filter(None, (method, str(status) if status else None, "response"))
+        )
+        same_page = [r for r in self._responses if r.start.scope == scope]
+        seen = ", ".join(r.summary() for r in same_page[-10:]) or "none"
+        return OpticsError(
+            Code.E0401,
+            message=mask_secrets(
+                f"No {wanted} to '{_safe_url(url)}' came within {timeout_s:g}s; other responses: {seen}. "
+                "Only a request that started after the last action counts, and a streaming response "
+                "(server-sent events) is never delivered."
+            ),
+        )
+
+
+def _diagnostic_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            mask_secrets(str(key)): _diagnostic_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_diagnostic_value(item) for item in value]
+    return mask_secret_values(value)
+
+
+def prepare_response_assertion(path: str, condition: str | None):
+    with suppress(JsonPathLexerError, JsonPathParserError):
+        parsed = expression.jsonpath_parse(path)
+        if condition is None:
+            return parsed
+        try:
+            expression.validate_condition(condition)
+            return parsed
+        except OpticsError as error:
+            code = error.code
+        raise OpticsError(
+            code, message=mask_secrets(f"Invalid response condition '{condition}'")
+        )
+    raise OpticsError(
+        Code.E0403, message=mask_secrets(f"'{path}' is not a valid JSONPath")
+    )
+
+
+def _response_value(response: dict[str, Any], path: str, parsed) -> Any:
+    if "reason" in response:
+        raise OpticsError(
+            Code.E0401,
+            message=mask_secrets(
+                f"Cannot check JSONPath '{path}'; its body is not kept: {response['reason']}"
+            ),
+        )
+    matches = parsed.find(response["body"])
+    if matches:
+        return matches[0].value
+    raise OpticsError(
+        Code.E0401,
+        message=mask_secrets(f"JSONPath '{path}' found no match in the response body"),
+    )
+
+
+def _condition_matches(condition: str, value: Any) -> bool:
+    try:
+        return bool(expression.check_condition(condition, value))
+    except OpticsError as error:
+        code = error.code
+    # Conversion errors can quote the matched value. Keep them out of the SDK exception chain.
+    raise OpticsError(
+        code,
+        message=mask_secrets(f"Could not evaluate response condition '{condition}'"),
+    )
+
+
+def check_response_body(
+    response: dict[str, Any], path: str, condition: str | None, parsed
+) -> None:
+    value = _response_value(response, path, parsed)
+    if condition and not _condition_matches(condition, value):
+        shown = mask_secrets(
+            json.dumps(_diagnostic_value(value), default=str, ensure_ascii=False)
+        )
+        message = mask_secrets(
+            f"The response failed '{condition}' at JSONPath '{path}': the value is "
+        )
+        raise OpticsError(
+            Code.E0401,
+            message=f"{message}{shown[:_SHOWN_CHARS]}{'…' if len(shown) > _SHOWN_CHARS else ''}",
+        )

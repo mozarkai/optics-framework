@@ -42,9 +42,55 @@ WEB_INLINE_TAGS = frozenset({
 WEB_TEST_ATTRS = ("data-testid", "data-test", "data-test-id", "data-qa", "data-cy")
 WEB_COMPACT_LABEL_MAX_CHARS = 120
 
+# What page.content() returns, with each open shadow root written into its host as a
+# <template shadowrootmode>, since Playwright's css locators reach into them.
+PAGE_HTML_JS = r"""
+() => {
+    const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '';
+    const html = document.documentElement;
+    if (!html) return doctype;
+    const roots = [];
+    const collect = (root) => {
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+                roots.push(el.shadowRoot);
+                collect(el.shadowRoot);
+            }
+        }
+    };
+    collect(document);
+    if (!roots.length || typeof html.getHTML !== 'function') return doctype + html.outerHTML;
+    const quote = (value) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    const attrs = Array.from(html.attributes, (a) => ` ${a.name}="${quote(a.value)}"`).join('');
+    return `${doctype}<html${attrs}>${html.getHTML({ shadowRoots: roots })}</html>`;
+}
+"""
+
+# The element at a path of the parsed page. document.evaluate cannot enter a shadow root, so a path through
+# one is walked step by step, the root taking its <template> place as the first child of its host. up() is a
+# node's parent, or its host at the top of a shadow root.
+NODE_AT_JS = r"""
+    const up = (node) => node.parentElement || node.getRootNode().host || null;
+    const nodeAt = (xp) => {
+        // Only a path from the root can cross into a shadow root; '//' ones are attribute xpaths.
+        if (xp.startsWith('//') || !/\/template(\[\d+\])?\//.test(xp)) {
+            return document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+        }
+        let node = document;
+        for (const step of xp.split('/').slice(1)) {
+            const [, tag, nth] = step.match(/^([^[\]]+)(?:\[(\d+)\])?$/) || [];
+            if (!tag || !node) return null;
+            const kids = [...(node.shadowRoot ? [node.shadowRoot] : []), ...node.children];
+            const named = (kid) => (kid instanceof ShadowRoot ? 'template' : kid.localName.toLowerCase()) === tag;
+            node = kids.filter(named)[(Number(nth) || 1) - 1];
+        }
+        return node instanceof Element ? node : null;
+    };
+"""
+
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
 BOUNDS_JS = r"""
-(xpaths) => {
+(xpaths) => {""" + NODE_AT_JS + r"""
     const vv = window.visualViewport;
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
@@ -52,7 +98,8 @@ BOUNDS_JS = r"""
     // [left, top, right, bottom] of the part inside every clipping ancestor and the viewport, or null.
     const shownPart = (el, rect) => {
         let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-        for (let node = el.parentElement; node; node = node.parentElement) {
+        // A slotted node is laid out inside its slot, so the clip walk starts there.
+        for (let node = el.assignedSlot || up(el); node; node = node.assignedSlot || up(node)) {
             if (window.getComputedStyle(node).overflow === 'visible') continue;
             const clip = node.getBoundingClientRect();
             [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
@@ -78,9 +125,7 @@ BOUNDS_JS = r"""
     return xpaths.map((xp) => {
         if (!xp) return null;
         try {
-            const el = document.evaluate(
-                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-            ).singleNodeValue;
+            const el = nodeAt(xp);
             if (!el) return null;
             const rect = el.getBoundingClientRect();
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
@@ -103,7 +148,7 @@ BOUNDS_JS = r"""
 
 # Per xpath: a locator matching only that node, or null. Rungs run most durable first.
 SUGGEST_LOCATORS_JS = r"""
-(xpaths) => {
+(xpaths) => {""" + NODE_AT_JS + r"""
     const TEST_ATTRS = ['data-testid', 'data-test', 'data-test-id', 'data-qa', 'data-cy'];
     const NAMING_ATTRS = ['name', 'placeholder', 'aria-label', 'title', 'alt'];
     const TEXT_ATTRS = new Set(['aria-label', 'title', 'alt']);
@@ -177,9 +222,13 @@ SUGGEST_LOCATORS_JS = r"""
     const render = (cssParts, xpParts) => cssParts.every((part) => part !== null)
         ? 'css=' + cssParts.join(' ')
         : 'xpath=//' + xpParts.join('//');
-    const unique = (cssParts, xpParts, el) => cssParts.every((part) => part !== null)
-        ? only(cssMatches(cssParts.join(' ')), el)
-        : only(xpMatches('//' + xpParts.join('//')), el);
+    // Playwright's css also matches inside open shadow roots, so with any on the page a css candidate
+    // must be unique across all of them.
+    const unique = (cssParts, xpParts, el) => {
+        if (!cssParts.every((part) => part !== null)) return only(xpMatches('//' + xpParts.join('//')), el);
+        if (allScopes().length === 1) return only(cssMatches(cssParts.join(' ')), el);
+        return deepOnly(cssParts.at(-1), el, cssParts.length > 1 ? inside(cssParts[0]) : undefined);
+    };
     // Text leaves inside an ancestor that can tell it apart: headings first, in page order.
     const landmarks = (ancestor, el) => {
         const leaves = [];
@@ -202,7 +251,7 @@ SUGGEST_LOCATORS_JS = r"""
     const structural = (el) => {
         const parts = [];
         for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
-            if (node !== el && node.id && !generatedName(node.id) && only(cssMatches('#' + node.id), node)) {
+            if (node !== el && node.id && !generatedName(node.id) && unique(['#' + node.id], [null], node)) {
                 parts.unshift('#' + node.id);
             } else {
                 const tag = node.tagName.toLowerCase();
@@ -211,7 +260,9 @@ SUGGEST_LOCATORS_JS = r"""
                 parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(node) + 1})` : tag);
             }
             const sel = parts.join(' > ');
-            if (only(cssMatches(sel), el)) return 'css=' + sel;
+            if (allScopes().length === 1 ? only(cssMatches(sel), el) : deepOnly(parts.at(-1), el, childOf(parts))) {
+                return 'css=' + sel;
+            }
         }
         return null;
     };
@@ -239,13 +290,60 @@ SUGGEST_LOCATORS_JS = r"""
         }
         return structural(el);
     };
+    // Playwright's css pierces open shadow roots and its xpath does not, so an element in a shadow root
+    // gets css only, unique across every root; a descendant or child step may cross into a host's root.
+    let scopes = null;
+    const allScopes = () => {
+        if (scopes) return scopes;
+        scopes = [document];
+        for (let i = 0; i < scopes.length; i++) {
+            for (const node of scopes[i].querySelectorAll('*')) if (node.shadowRoot) scopes.push(node.shadowRoot);
+        }
+        return scopes;
+    };
+    const deepOnly = (sel, el, fits = () => true) => {
+        const hits = allScopes().flatMap((scope) => Array.from(cssMatches(sel, scope))).filter(fits);
+        return hits.length === 1 && hits[0] === el;
+    };
+    const inside = (sel) => (node) => {
+        for (let a = up(node); a; a = up(a)) if (a.matches(sel)) return true;
+        return false;
+    };
+    const childOf = (parts) => (node) => parts.slice(0, -1).reverse().every((part) => (node = up(node)) && node.matches(part));
+    const shadowStructural = (el) => {
+        const parts = [];
+        for (let node = el; node; node = up(node)) {
+            if (node !== el && node.id && !generatedName(node.id) && deepOnly('#' + node.id, node)) {
+                parts.unshift('#' + node.id);
+            } else {
+                const same = Array.from((node.parentElement || node.parentNode).children).filter((c) => c.tagName === node.tagName);
+                parts.unshift(same.length > 1 ? `${node.localName}:nth-of-type(${same.indexOf(node) + 1})` : node.localName);
+            }
+            if (deepOnly(parts.at(-1), el, childOf(parts))) return 'css=' + parts.join(' > ');
+        }
+        return null;
+    };
+    const suggestInShadow = (el) => {
+        const own = steps(el, false).concat({ css: el.localName, digits: false }).filter((step) => step.css);
+        for (const digits of [false, true]) {
+            for (const step of own) if (step.digits === digits && deepOnly(step.css, el)) return 'css=' + step.css;
+            for (let host = el.getRootNode().host; host; host = host.getRootNode().host) {
+                for (const anchor of [...steps(host, false), { css: host.localName, digits: false }]) {
+                    if (anchor.digits > digits || !deepOnly(anchor.css, host)) continue;
+                    for (const step of own) {
+                        if (step.digits <= digits && deepOnly(step.css, el, inside(anchor.css))) return `css=${anchor.css} ${step.css}`;
+                    }
+                }
+            }
+        }
+        return shadowStructural(el);
+    };
     return xpaths.map((xp) => {
         if (!xp) return null;
         try {
-            const el = document.evaluate(
-                xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-            ).singleNodeValue;
-            return el && el.nodeType === 1 ? suggest(el) : null;
+            const el = nodeAt(xp);
+            if (!el) return null;
+            return el.getRootNode() instanceof ShadowRoot ? suggestInShadow(el) : suggest(el);
         } catch (e) {
             return null;
         }
@@ -334,8 +432,20 @@ def _class_tokens(node: etree.Element) -> List[str]:
     return [token for token in _XML_SPACE.split(node.get("class") or "") if token]
 
 
+def _light_text(node: etree.Element) -> str:
+    """``node``'s text as a browser xpath reads it: what the open shadow roots inside it hold is left out."""
+    if not node.xpath(".//template[@shadowrootmode]"):
+        return "".join(node.itertext())
+    text = node.text or ""
+    for child in node:
+        if isinstance(child.tag, str) and not _is_shadow_root(child):
+            text += _light_text(child)
+        text += child.tail or ""
+    return text
+
+
 def _normalized_text(node: etree.Element) -> Tuple[str]:
-    return (node.xpath("normalize-space()"),)
+    return (_XML_SPACE.sub(" ", _light_text(node)).strip(" \t\r\n"),)
 
 
 def _has_word(text: str) -> bool:
@@ -345,6 +455,23 @@ def _has_word(text: str) -> bool:
 
 def _own_text(node: etree.Element) -> str:
     return (node.text or "") + "".join(child.tail or "" for child in node)
+
+
+def _is_shadow_root(node: etree.Element) -> bool:
+    return node.tag == "template" and node.get("shadowrootmode") is not None
+
+
+def _tree_of(node: etree.Element) -> Optional[etree.Element]:
+    """The <template> of the shadow root that holds ``node``, or None in the document."""
+    return next((parent for parent in node.iterancestors() if _is_shadow_root(parent)), None)
+
+
+def _in_tree(node: etree.Element):
+    """``node``'s ancestors in its own tree: the shadow root's <template> ends them."""
+    for parent in node.iterancestors():
+        if _is_shadow_root(parent):
+            return
+        yield parent
 
 
 class WebDomInspector:
@@ -395,7 +522,8 @@ class WebDomInspector:
             # If no text-like attribute, use tag name
             text, used_key = node.tag, None
 
-        xpath = self.get_xpath(node)
+        # An xpath cannot enter a shadow root, so a shadow element's only locator is its css one.
+        xpath = (locator or "") if _tree_of(node) is not None else self.get_xpath(node)
         extra = self._build_extra_metadata(node.attrib, used_key, node.tag)
 
         entry = {"text": text, "bounds": bounds, "xpath": xpath, "extra": extra}
@@ -429,7 +557,9 @@ class WebDomInspector:
         root = node.getroottree().getroot()
         cache = getattr(self, "_xpath_index_cache", None)
         if cache is None or cache[0] is not root:
-            cache = self._xpath_index_cache = (root, XPathIndex(root, _WEB_PAIR_ATTRIBUTES))
+            # Light-DOM xpaths are numbered among light-DOM nodes: document.evaluate cannot see shadow ones.
+            shadow = {node for root_ in root.iter("template") if _is_shadow_root(root_) for node in root_.iter()}
+            cache = self._xpath_index_cache = (root, XPathIndex(root, _WEB_PAIR_ATTRIBUTES, skip=shadow))
         return cache[1]
 
     def _build_hierarchical_xpath(self, node: etree.Element) -> str:
@@ -451,6 +581,8 @@ class WebDomInspector:
         """XPath the browser measures bounds with: a unique id, data-testid or name, else the node's path."""
         if node is None or not hasattr(node, "tag"):
             return None
+        if _tree_of(node) is not None:
+            return self._build_hierarchical_xpath(node)  # an attribute xpath cannot reach into a shadow root
         index = self._xpath_index(node)
         for attr in _SIMPLE_XPATH_ATTRIBUTES:
             value = node.attrib.get(attr)
@@ -627,22 +759,23 @@ class WebDomInspector:
                 return val
         return self._label_for(node)
 
-    def _labels_by_target(self) -> dict[str, str]:
+    def _labels_by_target(self) -> dict[tuple[Any, str], str]:
+        """Label text by its tree and ``for`` id: an id names a field only in its own document or shadow root."""
         cache = getattr(self, "_label_cache", None)
         if cache is None or cache[0] is not self.tree:
-            labels: dict[str, str] = {}
+            labels: dict[tuple[Any, str], str] = {}
             for label in self.tree.iter("label") if self.tree is not None else ():
                 target = label.attrib.get("for")
-                if target and target not in labels:
-                    labels[target] = " ".join("".join(label.itertext()).split())
+                if target and (_tree_of(label), target) not in labels:
+                    labels[(_tree_of(label), target)] = " ".join("".join(label.itertext()).split())
             cache = self._label_cache = (self.tree, labels)
         return cache[1]
 
     def _label_for(self, node: etree.Element) -> str:
-        named = self._labels_by_target().get(node.attrib.get("id") or "", "")
+        named = self._labels_by_target().get((_tree_of(node), node.attrib.get("id") or ""), "")
         if named or (node.tag or "").lower() not in ("input", "select", "textarea"):
             return named
-        wrapper = next(node.iterancestors("label"), None)
+        wrapper = next((parent for parent in _in_tree(node) if parent.tag == "label"), None)
         if wrapper is not None:
             return " ".join("".join(wrapper.itertext()).split())
         # A bare checkbox or radio button is named by the text right after it.
@@ -680,7 +813,7 @@ class WebDomInspector:
         return bool(self._web_element_actions(node))
 
     def _has_web_folding_ancestor(self, node: etree.Element) -> bool:
-        return any(self._web_folds_text(parent) for parent in node.iterancestors())
+        return any(self._web_folds_text(parent) for parent in _in_tree(node))
 
     def _has_actionable_web_descendant(self, node: etree.Element) -> bool:
         return any(self._web_element_actions(child) for child in node.iterdescendants(etree.Element))
@@ -769,7 +902,7 @@ class WebDomInspector:
         return " ".join(parts)
 
     def _has_web_line_ancestor(self, node: etree.Element) -> bool:
-        return any(self._is_web_line(parent) for parent in node.iterancestors())
+        return any(self._is_web_line(parent) for parent in _in_tree(node))
 
     def _has_web_content_descendant(self, node: etree.Element) -> bool:
         for child in node.iterdescendants(etree.Element):
@@ -997,7 +1130,7 @@ class WebDomInspector:
         return self._probe(node, xpath, lambda index: index.matches(tag, ((a1, v1), (a2, v2))))
 
     def _text_xpath(self, node: etree.Element) -> Optional[str]:
-        raw = "".join(node.itertext()).strip()
+        raw = _light_text(node).strip()
         # Long or multi-line text makes a noisy selector.
         if not raw or len(raw) > 80 or "\n" in raw:
             return None
@@ -1132,7 +1265,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.driver.wait_for_page_settled()
         timestamp = utils.get_timestamp()
 
-        html: str = self.driver.run(page.content())
+        html: str = self.driver.run(page.evaluate(PAGE_HTML_JS))
         internal_logger.debug(
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)
@@ -1268,6 +1401,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         :param node: Element node
         :return: Tuple of (text_value, attribute_used) or (None, None)
         """
+        if _tree_of(node) is not None:
+            return super()._try_inner_text(node)  # Playwright's xpath cannot enter a shadow root
         document = self._shown.frame if self._shown else self._require_page()
         try:
             xpath = self._build_simple_xpath(node)
