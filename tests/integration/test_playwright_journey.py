@@ -2039,3 +2039,17 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_keycodes_move_focus_forward_and_backward_between_fields(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Press Element,css=#email",
+        "Assert Presence,css=#email:focus,2",
+        "Press Keycode,Tab",
+        "Assert Presence,css=#password:focus,2",
+        "Press Keycode,Shift+Tab",
+        "Assert Presence,css=#email:focus,2",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
