@@ -1456,7 +1456,7 @@ class Optics:
         self.verifier.is_element(
             element=cast(str, element),
             element_state=cast(str, element_state),
-            timeout=int(cast(str, timeout)),
+            timeout=cast(str, timeout),
             event_name=cast(Optional[str], event_name),
         )
 
