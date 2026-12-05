@@ -5,6 +5,7 @@ import pathlib
 import threading
 
 import cv2
+import httpx
 import numpy as np
 import pytest
 from appium import webdriver as appium_webdriver
@@ -75,6 +76,27 @@ def test_a_session_whose_app_does_not_close_is_still_stopped(client):
     resp = client.delete(f"/v1/sessions/{session_id}/stop")
     assert (resp.status_code, resp.json()["status"]) == (200, "terminated")
     assert expose_api.session_manager.get_session(session_id) is None
+
+
+async def test_liveness_responds_while_a_session_releases_its_sources(session, monkeypatch):
+    closing, release = threading.Event(), threading.Event()
+
+    def close_sources():
+        closing.set()
+        release.wait(5)
+
+    monkeypatch.setattr(session.optics, "close_element_sources", close_sources)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=expose_api.app), base_url="http://localhost") as client:
+        stop = asyncio.create_task(client.delete(f"/v1/sessions/{session.session_id}/stop"))
+        try:
+            assert await asyncio.to_thread(closing.wait, 5)
+            assert (await client.get("/livez")).json() == {"status": "alive"}
+            assert not stop.done()
+        finally:
+            release.set()
+            response = await stop
+
+    assert (response.status_code, response.json()["status"]) == (200, "terminated")
 
 
 @pytest.mark.parametrize(
