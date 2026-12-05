@@ -19,7 +19,7 @@ from optics_framework.common.strategies import (
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import fallback, keyword_outcome, test_context, utils
+from optics_framework.common import fallback, keyword_outcome, test_context, trajectory, utils
 from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
@@ -393,10 +393,13 @@ class ActionKeyword:
                 guide=HEAL_GUIDE,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
+        started = time.time()
         with changing_screen():
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
+        if trajectory.collecting():
+            trajectory.report_heal(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
         stop, self._heal_popup_stop = self._heal_popup_stop, None
         if stop is not None:
             raise stop

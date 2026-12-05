@@ -2,6 +2,7 @@ import types
 from unittest.mock import MagicMock
 
 
+from optics_framework.common import trajectory
 from optics_framework.common.nl_agent import AgentStep, AgentResult, ExecResult
 from optics_framework.helper.live import LiveController
 from optics_framework.common.error import OpticsError, Code
@@ -13,6 +14,7 @@ def _bare_controller():
     ctrl = LiveController.__new__(LiveController)
     ctrl.recorded = []
     ctrl.saved = True
+    ctrl.trace = trajectory.Builder()
     ctrl._nl_available = None
     ctrl._action_keyword = MagicMock()
     ctrl._nl_new_elements = {}

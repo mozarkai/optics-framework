@@ -16,7 +16,7 @@ import fastmcp
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from optics_framework.common import expose_api, http_guard
+from optics_framework.common import expose_api, http_guard, trajectory
 from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
@@ -407,6 +407,59 @@ def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variabl
     assert "password_value,<redacted>" in steps["elements_csv"]
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
+
+
+def _trajectory_of(sid):
+    async def go():
+        async with Client(mcp_server.build_server("core")) as client:
+            return json.loads((await client.read_resource(f"optics://session/{sid}/trajectory"))[0].text)
+
+    return _run(go())
+
+
+def test_the_trajectory_holds_every_step_and_its_heals_and_outlives_the_session(desktop):
+    def heals():
+        trajectory.report_heal(trajectory.heal_document("press_element Add Event", True, "Healed.", [], 1.0))
+
+    def not_found():
+        raise OpticsError(Code.E0201, message="Element not found: Add Event")
+
+    def gone():
+        raise OpticsError(Code.E0106, message="The browser closed")
+
+    desktop.effect = heals
+    _calls(("tap", {"target": "Add Event"}))
+    desktop.effect = not_found
+    _calls(("tap", {"target": "Add Event"}))
+    desktop.effect = gone
+    _calls(("tap", {"target": "Add Event"}))
+    document = _trajectory_of(S1)
+    healed, failed, lost = (step["observation"]["results"][0] for step in document["steps"])
+
+    assert document["agent"]["extra"] == {"surface": "mcp"}
+    assert healed["content"].startswith("ok")
+    assert 'button "Add Event"' in healed["content"]
+    assert healed["subagent_trajectory_ref"] == [{"trajectory_id": document["subagent_trajectories"][0]["trajectory_id"]}]
+    assert failed["content"].startswith("FAIL")
+    assert "E0201" in failed["content"]
+    assert lost["content"].startswith("FAIL")
+    assert "E0106" in lost["content"]
+
+
+def test_a_session_that_ran_no_steps_has_no_trajectory_to_read(desktop):
+    with pytest.raises(Exception, match="has run no steps"):
+        _trajectory_of(S1)
+
+
+def test_a_session_ended_before_a_restart_names_what_was_kept(desktop, monkeypatch):
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "")
+    monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
+    _calls(("tap", {"target": "Add Event"}))
+    mcp_server._STATES.clear()
+    mcp_server._ENDED.clear()
+
+    with pytest.raises(Exception, match="only its steps were kept"):
+        _trajectory_of(S1)
 
 
 def test_a_reply_that_nests_a_long_screen_keeps_the_rows_that_fit():

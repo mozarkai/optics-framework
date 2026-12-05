@@ -471,6 +471,20 @@ class NaturalLanguageAgent:
         state.failures = 0 if met else state.failures
         state.add(step)
 
+    @staticmethod
+    def _lost(step: AgentStep, state: _RunState, action: Action, lost: Fail, start: float) -> None:
+        """Keep the turn whose action lost the session, with the step ``act`` recorded before it raised."""
+        recorded = state.session.steps[-1] if state.session.steps else None
+        if recorded is None or recorded.action is not action or recorded.prepared is None:
+            return
+        step.ran = recorded
+        tried = recorded.prepared.calls[-1].params.values()
+        step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in tried]
+        step.exec_result = ExecResult(False, recorded.strategy, lost.message, time.time() - start)
+        step.observation = f"FAIL: {lost.message}"
+        step.outcome, step.verdict = f"FAIL[{lost.kind}]: {clean_label(lost.message, 40)}", "fail"
+        state.add(step)
+
     def _act(self, p: Prepared, step: AgentStep, state: _RunState) -> AgentResult | None:
         session, last = state.session, p.calls[-1]
         step.keyword = last.keyword
@@ -481,7 +495,11 @@ class NaturalLanguageAgent:
             state.add(step)
             return self._result("failed", state, _BLIND_ADVICE)
         start = time.time()
-        step.ran = ran = asyncio.run(session.act(p.action))
+        try:
+            step.ran = ran = asyncio.run(session.act(p.action))
+        except Fail as lost:
+            self._lost(step, state, p.action, lost, start)
+            raise
         message = ran.error.message if ran.error is not None else None
         step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in last.params.values()]
         step.exec_result = ExecResult(ran.ok, ran.strategy, message, time.time() - start)

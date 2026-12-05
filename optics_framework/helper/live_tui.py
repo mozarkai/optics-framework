@@ -85,6 +85,11 @@ Slash commands (work in both modes)
                  Save recorded actions as <module_name> in modules/modules.csv and a
                  <test_case> row in test_cases/test_cases.csv (appends if they exist;
                  clears the buffer so the next actions form the next module)
+  /export [folder]
+                 Write every keyword and instruction of the session so far, passed or
+                 failed, as trajectory.json (ATIF agent trace) in [folder], by default
+                 traces/session_<time>/. Screens are text rows; secrets are masked.
+                 Nothing is written until you run it.
   /device [id]   List/switch connected Android + iOS devices (Appium sessions only)
   /elements      Show named elements and their locators (read-only)
   /screenshot    Capture the device screen to a file
@@ -891,6 +896,7 @@ class LiveTUI:
         arg = parts[1].strip() if len(parts) > 1 else ""
         handlers: Dict[str, Callable[[str], None]] = {
             "/save": self._cmd_save,
+            "/export": self._cmd_export,
             "/device": self._cmd_device,
             "/elements": self._cmd_elements,
             "/screenshot": self._cmd_screenshot,
@@ -940,6 +946,27 @@ class LiveTUI:
         if result.artifacts_path:
             count = len(os.listdir(result.artifacts_path))
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
+
+    def _cmd_export(self, arg: str) -> None:
+        self._busy = True
+        app = get_app()
+        pending = ActionResult(raw=f"/export {arg}".strip(), status=ActionStatus.RUNNING)
+        self.entries.append(pending)
+
+        async def task() -> None:
+            loop = asyncio.get_event_loop()
+            try:
+                path = await loop.run_in_executor(None, self.controller.export, arg)
+                pending.status = ActionStatus.INFO
+                pending.message = f"Exported {len(self.controller.trace.steps)} trajectory step(s) → {path}"
+            except Exception as exc:  # noqa: BLE001 - a failed export never ends the session
+                pending.status = ActionStatus.FAIL
+                pending.message = f"Export failed: {exc}"
+            finally:
+                self._finish_command(pending.status == ActionStatus.FAIL)
+
+        app.create_background_task(task())
+        app.invalidate()
 
     def _pause_for_save(self) -> None:
         if not self._commands:
