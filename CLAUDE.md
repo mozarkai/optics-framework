@@ -67,7 +67,7 @@ A keyword declares that check with `checked_in_dry_run` (`common/runner/step_par
 
 `--include` / `--exclude` (`_add_selection_arguments`, `cli.py:414`; `nargs="+"` + `action="extend"`) reach `BaseRunner.__init__`, which, when **either** is given, replaces **both** `config.include` and `config.exclude` (never merged). Python callers pass the same keyword args to `run_project`/`execute_main`/`dryrun_main`, where `None` means "use config.yaml".
 
-Matching lives in `helper/case_selection.py` (`select_test_cases`, `:68`). `filter_test_cases` (`execute.py:381`) selects only regular cases; setup/teardown are always kept.
+Matching lives in `helper/case_selection.py` (`select_test_cases`, `:68`). `filter_test_cases` (`execute.py:421`) selects only regular cases; setup/teardown are always kept.
 - Names compare after `" ".join(name.split()).casefold()`. `*` and `?` are the only wildcards; every other character, `[` and `.` included, is literal (not fnmatch).
 - Include narrows first, then exclude removes.
 - **Strict validation.** Every pattern must match a selectable case, else `OpticsError(E0702)` lists the bad patterns with "Did you mean" suggestions (a pattern that only hits setup/teardown is called out). An empty selection also raises `E0702`; a blank name raises `E0503`. The same rules apply to config.yaml, because a typo there used to silently run only the fixtures. `BaseRunner._exit_invalid_selection` shows the error (exit 3) before any session exists.
