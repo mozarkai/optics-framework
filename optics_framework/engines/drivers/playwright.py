@@ -10,12 +10,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 from playwright.async_api import (
     async_playwright,
     ConsoleMessage,
     Dialog,
     Download,
     Page,
+    Request,
     WebError,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
@@ -25,6 +27,7 @@ from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.session_liveness import raise_if_session_dead
@@ -113,6 +116,7 @@ class Playwright(DriverInterface):
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
+    _CAPTURED_RESOURCES = ("fetch", "xhr")
     _CAN_GO_BACK_SCRIPT = "() => window.navigation && 'canGoBack' in navigation ? navigation.canGoBack : history.length > 1"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
@@ -191,6 +195,8 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._network = NetworkCapture()
+        self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._logs = SessionLog()
@@ -269,6 +275,7 @@ class Playwright(DriverInterface):
     # APP / SESSION
     # =====================================================
 
+    @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
         """Open the browser, or navigate the one already open."""
         return self.run(
@@ -361,9 +368,43 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        self._network.open_scope(page)
+        page.on("request", lambda request: self._on_request(page, request))
+        page.on("requestfinished", self._on_request_finished)
+        page.on("requestfailed", lambda request: self._started.pop(request, None))
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
+
+    def _on_request(self, page: Page, request: Request):
+        if request.resource_type in self._CAPTURED_RESOURCES:
+            self._started[request] = self._network.request_started(page)
+
+    async def _on_request_finished(self, request: Request):
+        start = self._started.pop(request, None)
+        if start is None:
+            return
+
+        async def describe() -> RawResponse | None:
+            response = await request.response()
+            if response is None:
+                return None
+
+            async def read() -> bytes | None:
+                try:
+                    return await response.body()
+                except PlaywrightError:
+                    return None
+
+            return RawResponse(
+                response.url, request.method, response.status,
+                await response.all_headers(), read, request.redirected_to is not None,
+            )
+
+        try:
+            await self._network.request_finished(start, describe)
+        except PlaywrightError:
+            internal_logger.debug("[Playwright] A completed response was unavailable")
 
     def _on_console(self, message: ConsoleMessage):
         self._logs.add([log_record("console", _CONSOLE_LEVELS.get(message.type, "info"), message.text)])
@@ -383,6 +424,10 @@ class Playwright(DriverInterface):
             internal_logger.debug("[Playwright] The dialog closed before it was answered: %s", e)
 
     async def _on_page_closed(self, page: Page):
+        self._network.close_scope(page)
+        for request, start in list(self._started.items()):
+            if start.scope is page:
+                self._started.pop(request, None)
         if page is not self.page or self._context is None:
             return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
@@ -600,6 +645,7 @@ class Playwright(DriverInterface):
             internal_logger.debug("[Playwright] Failed to launch other app: %s", e, exc_info=True)
             raise OpticsError(Code.E0102, str(e), cause=e)
 
+    @network_action
     def launch_other_app(self, app_name: str, event_name=None):
         return self.run(
             self._launch_other_app_async(app_name, event_name=event_name),
@@ -634,9 +680,11 @@ class Playwright(DriverInterface):
     def window_titles(self) -> list[str]:
         return [title for _, title in self.run(self._titled_pages())]
 
+    @network_action
     def switch_window(self, title: str) -> None:
         self.run(self._switch_window_async(title))
 
+    @network_action
     def close_window(self, title: Optional[str] = None) -> None:
         self.run(self._close_window_async(title))
 
@@ -672,6 +720,7 @@ class Playwright(DriverInterface):
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
         return self._logs.read(since_last_call)
 
+    @network_action
     def upload_files(self, element: Any, paths: list[str]) -> None:
         self.run(self._upload_files_async(element, paths), timeout_s=self._call_budget_s(self.element_timeout_s()))
 
@@ -715,6 +764,12 @@ class Playwright(DriverInterface):
         self._downloads.remove(found)
         return str(target)
 
+    def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        if self.page is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        return self.run(self._network.wait(self.page, url, method, status, timeout_s), timeout_s=self._call_budget_s(timeout_s))
+
+    @network_action
     def execute_main_script(self, script: str) -> Any:
         if self._electron is None:
             self._unsupported("execute_main_script")
@@ -755,6 +810,7 @@ class Playwright(DriverInterface):
     # PRESS / CLICK
     # =====================================================
 
+    @network_action
     def press_element(self, element: str, repeat: int = 1, event_name=None):
         timeout_s = self.element_timeout_s()
         self.run(
@@ -762,6 +818,7 @@ class Playwright(DriverInterface):
             timeout_s=self._call_budget_s(timeout_s * (int(repeat) + 1)),
         )
 
+    @network_action
     def select_option(self, element: Any, option: str, event_name: Optional[str] = None) -> bool:
         return self.run(
             self._select_option_async(element, option, event_name),
@@ -902,9 +959,11 @@ class Playwright(DriverInterface):
             return self.page.evaluate("([x, y]) => window.scrollBy(x, y)", [delta_x, delta_y])
         return self.page.mouse.wheel(delta_x, delta_y)
 
+    @network_action
     def press_coordinates(self, x: int, y: int, event_name=None):
         self.run(self._press_at(x, y))
 
+    @network_action
     def press_percentage_coordinates(self, px, py, repeat=1, event_name=None):
         self.run(self._press_percentage_async(px, py, repeat))
 
@@ -921,6 +980,7 @@ class Playwright(DriverInterface):
         for _ in range(repeat):
             await self._press_at(x, y)
 
+    @network_action
     def press_keycode(self, keycode: str, event_name=None):
         """Press a key by its web name, such as Escape, Enter, ArrowDown or Control+A."""
         self.run(self._press_key(self._web_key(keycode)))
@@ -932,12 +992,15 @@ class Playwright(DriverInterface):
     # TEXT INPUT
     # =====================================================
 
+    @network_action
     def enter_text(self, text, event_name=None):
         self.run(self._type(self.page.keyboard, text))
 
+    @network_action
     def enter_text_using_keyboard(self, text, event_name=None):
         self.run(self._type(self.page.keyboard, text))
 
+    @network_action
     def enter_text_element(self, element: str, text, event_name=None):
         self.run(
             self._enter_text_async(self._as_locator(element), text),
@@ -1010,10 +1073,12 @@ class Playwright(DriverInterface):
             self._unsupported(f"<{key.value}>")
         return self._SPECIAL_KEYS[key]
 
+    @network_action
     def clear_text(self, event_name=None):
         self.run(self.page.keyboard.press("ControlOrMeta+A"))
         self.run(self.page.keyboard.press("Backspace"))
 
+    @network_action
     def clear_text_element(self, element: str, event_name=None):
         self.run(self._clear_async(self._as_locator(element)), timeout_s=self._call_budget_s(self.element_timeout_s()))
 
@@ -1131,6 +1196,7 @@ class Playwright(DriverInterface):
     # SCROLL / SWIPE
     # =====================================================
 
+    @network_action
     def swipe(self, x, y, direction, swipe_length, event_name=None):
         self.run(self._swipe_async(x, y, direction, swipe_length))
 
@@ -1139,6 +1205,7 @@ class Playwright(DriverInterface):
         await self.page.mouse.move(x, y)
         await self._scroll_by(delta_y, delta_x)
 
+    @network_action
     def swipe_percentage(self, x_per: int, y_per: int, direction: str, swipe_length_percentage: int, event_name=None):
         self.run(self._swipe_percentage_async(x_per, y_per, direction, swipe_length_percentage))
 
@@ -1148,6 +1215,7 @@ class Playwright(DriverInterface):
         length = int(vp[axis] * swipe_length_percentage / 100)
         await self._swipe_async(vp["width"] * x_per / 100, vp["height"] * y_per / 100, direction, length)
 
+    @network_action
     def swipe_element(self, element: str, direction: str, swipe_length: int, event_name=None):
         """
         Playwright-safe swipe_element:
@@ -1210,6 +1278,7 @@ class Playwright(DriverInterface):
         """The horizontal and vertical movement of a scroll: down and right are positive, and anything else is up."""
         return {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(direction, (0, -pixels))
 
+    @network_action
     def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
         delta_x, delta_y = self._scroll_delta(direction, pixels)
         for _ in range(2):
@@ -1221,6 +1290,7 @@ class Playwright(DriverInterface):
     # GETTERS / TERMINATION
     # =====================================================
 
+    @network_action
     def go_back(self, event_name=None):
         self.run(
             self._go_back_async(),
@@ -1352,6 +1422,8 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._network.clear()
+        self._started.clear()
         self._clipboard_origins = set()
         self._clipboard_used = False
         try:
@@ -1399,6 +1471,7 @@ class Playwright(DriverInterface):
     def get_driver_session_id(self):
         return None
 
+    @network_action
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript in the current browser context.

@@ -219,6 +219,15 @@ def is_secret_value(text: str) -> bool:
 def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
     ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
+    # Report fields such as a stored response can already be JSON strings.
+    if "\\" in text:
+        escaped = {
+            json.dumps(secret, ensure_ascii=ascii_only)[1:-1]
+            for secret in ordered
+            for ascii_only in (True, False)
+        }.difference(ordered)
+        for secret in sorted(escaped, key=len, reverse=True):
+            text = text.replace(secret, "****")
     for secret in ordered:
         text = text.replace(secret, "****")
     text = _URL_PASSWORD.sub(r"\1****@", text)

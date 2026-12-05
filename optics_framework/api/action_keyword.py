@@ -6,6 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
+from optics_framework.common.network_capture import check_response_body, prepare_response_assertion
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
@@ -202,6 +203,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
 MAX_REPEAT = 100
 MAX_HOLD_S = 60
 _MAX_SCREEN_PX = 16_384
+_MAX_WAIT_S = 3600
 _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 # The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
 _MAX_BACKGROUND_S = 60
@@ -938,6 +940,42 @@ class ActionKeyword:
         """
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
         return self.driver.wait_for_download(file_name, float(timeout), str(folder))
+
+    def wait_for_response(
+        self, url: str, method: Optional[str] = None, status: Optional[str] = None,
+        path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
+    ) -> dict[str, Any]:
+        """
+        Claim the first completed matching fetch or XHR response from the active page.
+
+        The request must start after the latest action, including Enter Text, Scroll, Execute Script
+        and Execute Main Script. Consecutive waits consume one response each in completion order.
+        Server-sent-event streams are never delivered. The ``set-cookie`` header value is hidden.
+        Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
+        Redirects and empty, binary, oversized or unavailable bodies return metadata with
+        ``body=None`` and a ``reason``.
+
+        :param url: A substring if it has no asterisk (e.g. /api/orders also finds /api/orders/123).
+            With an asterisk, match the whole URL including its query. ``*`` stops at ``/`` and ``**`` can cross it.
+        :param method: The request's method; any when left out.
+        :param status: The response's status; any when left out.
+        :param path: A JSONPath that the response body must match.
+        :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
+        :param timeout: Seconds to wait.
+        :return: The response as ``url``, ``method``, ``status``, ``headers`` and ``body``: parsed JSON, or text, or None with the ``reason`` it is not kept.
+        """
+        if not url or not url.strip():
+            raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
+        if condition is not None and not path:
+            raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
+        parsed = prepare_response_assertion(path, condition) if path is not None else None
+        code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
+        response = self.driver.wait_for_response(
+            url, (method or "").strip() or None, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
+        )
+        if parsed is not None:
+            check_response_body(response, path, condition, parsed)
+        return response
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """
