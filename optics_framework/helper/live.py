@@ -10,6 +10,7 @@ The full-screen terminal UI lives in :mod:`optics_framework.helper.live_tui`.
 """
 
 import os
+import io
 import re
 import csv
 import sys
@@ -59,6 +60,7 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     DataReader,
     csv_rows,
+    is_element_id_column,
     test_steps,
 )
 from optics_framework.common.runner.step_params import step_arguments, step_candidates
@@ -950,10 +952,9 @@ class LiveController:
     def _append_new_elements(self, path: str, only: Optional[set[str]] = None) -> None:
         """Append session element rows missing from ``path`` (never duplicates).
 
-        Dedupe is case-insensitive on element name; rows are appended verbatim
-        so the file's existing content, column layout, and line endings stay
-        intact. A missing trailing newline on the last row is repaired before
-        appending so the first new row doesn't glue onto it.
+        Dedupe is case-insensitive on element name. New rows use the existing
+        name and locator columns. If the last row lacks a newline, add one
+        before appending.
         """
         elements = self.session.elements
         if elements is None or not elements.elements:
@@ -964,11 +965,15 @@ class LiveController:
             return
         with open(path, "r", encoding="utf-8", newline="") as fh:
             raw = fh.read()
+        header = next(csv.reader(io.StringIO(raw.removeprefix("\ufeff"), newline="")))
+        name_column = next(column for column in header if column.strip().lower() == "element_name")
+        locator_column = next(column for column in header if is_element_id_column(column))
         terminator = "\r\n" if raw.endswith("\r\n") else "\n"
         with open(path, "a", encoding="utf-8", newline="") as fh:
             if raw and not raw.endswith(("\r", "\n")):
                 fh.write(terminator)
-            csv.writer(fh, lineterminator=terminator).writerows(rows)
+            writer = csv.DictWriter(fh, fieldnames=header, lineterminator=terminator)
+            writer.writerows({name_column: name, locator_column: locator} for name, locator in rows)
 
     # -- Devices ------------------------------------------------------------------
 
