@@ -520,11 +520,7 @@ def load_api_data(file_path: str) -> ApiData:
         raise OpticsError(Code.E0503, message=f"Invalid API data structure: {e}", details={"exception": str(e)})
 
 
-def _repeat_queue(
-    queue: list[tuple[str, Any, CaseKind]], repeat: int,
-) -> tuple[list[tuple[str, Any, CaseKind]], dict[str, tuple[int, str]]]:
-    scheduled = [row for row in queue if row[2] is CaseKind.SUITE_SETUP]
-    cases = [row for row in queue if row[2] not in (CaseKind.SUITE_SETUP, CaseKind.SUITE_TEARDOWN)]
+def _tag_case_owners(cases: list[tuple[str, Any, CaseKind]]) -> list[tuple[tuple[str, Any, CaseKind], str]]:
     owners = iter(name for name, _, kind in cases if kind is CaseKind.TEST)
     owner = ""
     named_cases = []
@@ -535,6 +531,16 @@ def _repeat_queue(
         elif kind is CaseKind.TEST:
             owner = name
         named_cases.append((row, owner))
+    return named_cases
+
+
+def _repeat_queue(
+    queue: list[tuple[str, Any, CaseKind]], repeat: int,
+) -> tuple[list[tuple[str, Any, CaseKind]], dict[str, tuple[int, str]]]:
+    scheduled = [row for row in queue if row[2] is CaseKind.SUITE_SETUP]
+    named_cases = _tag_case_owners(
+        [row for row in queue if row[2] not in (CaseKind.SUITE_SETUP, CaseKind.SUITE_TEARDOWN)]
+    )
     aliases: dict[str, tuple[int, str]] = {}
     used = {name for name, _, _ in queue}
     for index in range(1, repeat + 1):
@@ -1245,21 +1251,28 @@ def run_project(
 def _trace_project(runner: ExecuteRunner):
     handler = get_junit_handler_registry().get_handler(runner.session_id)
     if handler is None:
+        runner.cleanup()
         raise OpticsError(Code.E0701, message="Repeated runs require an execution output directory.")
     trace = RepeatTrace(handler.output_path.parent)
     try:
         runner.observe_repeats(trace.target())
+    except BaseException:
+        trace.close()
+        runner.cleanup()
+        raise
+    try:
         yield
     finally:
-        try:
-            flaky = trace.publish(handler.testsuites)
-            elapsed = sum(float(suite.get('time', '0')) for suite in handler.testsuites.iter('testsuite'))
-            write_report(PoolRun(project=handler.suite_name or Path(runner.folder_path).name, devices=[], split=False,
-                                 elapsed=elapsed, suites=handler.testsuites, notes={}, output_dir=trace.output,
-                                 repeat=runner.repeat, flaky=flaky, solo=True))
-            emit_flaky_cases(flaky, runner.output)
-        finally:
-            trace.close()
+        with stops(signal.SIG_IGN):
+            try:
+                flaky = trace.publish(handler.testsuites)
+                elapsed = sum(float(suite.get('time', '0')) for suite in handler.testsuites.iter('testsuite'))
+                write_report(PoolRun(project=handler.suite_name or Path(runner.folder_path).name, devices=[], split=False,
+                                     elapsed=elapsed, suites=handler.testsuites, notes={}, output_dir=trace.output,
+                                     repeat=runner.repeat, flaky=flaky, solo=True))
+                emit_flaky_cases(flaky, runner.output)
+            finally:
+                trace.close()
 
 
 def _run_project(runner_instance: ExecuteRunner, folder_path: str) -> bool:

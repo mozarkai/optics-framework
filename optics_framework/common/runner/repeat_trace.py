@@ -50,27 +50,34 @@ class RepeatTrace:
 
     def publish(self, suites: Element) -> list[dict]:
         destination = Path(self.parts.name) / 'runs.jsonl'
+        reported = {case.get('id') for case in suites.iter('testcase') if case.get('id')}
         with destination.open('w', encoding='utf-8') as stream:
-            reported = {case.get('id') for case in suites.iter('testcase') if case.get('id')}
-            aliases = {}
-            for target in self._targets:
-                for row in _read_part(target.path):
-                    if row['record'] == 'step':
-                        stream.write(_jsonl(row))
-                    elif row['execution_id'] in reported:
-                        aliases[row['execution_id']] = row
-                    elif row['status'] != 'NOT_RUN':
-                        stream.write(_jsonl({**row, 'reported': False}))
-            for suite in suites.iter('testsuite'):
-                for case in suite.iterfind('testcase'):
-                    row = aliases.get(case.get('id')) or _reported_case(suite, case, self.invocation, self._key)
-                    if row is not None:
-                        stream.write(_jsonl({**row, 'reported': True}))
+            aliases = self._write_part_rows(stream, reported)
+            self._write_reported_cases(stream, suites, aliases)
         analysis = destination.with_name('flaky.json')
         flaky = write_flaky_runs(destination, analysis)
         destination.replace(self.output / destination.name)
         analysis.replace(self.output / analysis.name)
         return flaky
+
+    def _write_part_rows(self, stream, reported: set[str]) -> dict[str, dict]:
+        aliases = {}
+        for target in self._targets:
+            for row in _read_part(target.path):
+                if row['record'] == 'step':
+                    stream.write(_jsonl(row))
+                elif row['execution_id'] in reported:
+                    aliases[row['execution_id']] = row
+                elif row['status'] != 'NOT_RUN':
+                    stream.write(_jsonl({**row, 'reported': False}))
+        return aliases
+
+    def _write_reported_cases(self, stream, suites: Element, aliases: dict[str, dict]) -> None:
+        for suite in suites.iter('testsuite'):
+            for case in suite.iterfind('testcase'):
+                row = aliases.get(case.get('id')) or _reported_case(suite, case, self.invocation, self._key)
+                if row is not None:
+                    stream.write(_jsonl({**row, 'reported': True}))
 
     def close(self) -> None:
         self.parts.cleanup()
@@ -91,6 +98,8 @@ def _reported_case(suite: Element, case: Element, invocation: str, key: bytes) -
     if kind is None:
         return None
     problem = case.find('error')
+    if problem is None:
+        problem = case.find('failure')
     name = case.get('logical_case') or case.get('name', '')
     return {
         'record': 'case', 'schema_version': 1, 'invocation': invocation,
@@ -114,11 +123,16 @@ _IGNORED_HTML = frozenset({'script', 'style', 'noscript'})
 _IGNORED_NATIVE_ATTRS = frozenset({'bounds', 'index', 'height', 'width', 'x', 'y', 'drawing-order'})
 
 
-def _source_tree(node, *, web: bool) -> tuple:
-    private = node.get('type', '').lower() in {'password', 'file'} or node.get('password', '').lower() == 'true'
-    attrs = tuple(sorted((key, mask_secrets(value)) for key, value in node.attrib.items()
-                         if (web or key not in _IGNORED_NATIVE_ATTRS) and (not private or key not in {'value', 'text', 'label'})))
-    text = '' if private else node.text or ''
+def _is_private_node(node) -> bool:
+    return node.get('type', '').lower() in {'password', 'file'} or node.get('password', '').lower() == 'true'
+
+
+def _keep_attr(key: str, *, web: bool, private: bool) -> bool:
+    return (web or key not in _IGNORED_NATIVE_ATTRS) and (not private or key not in {'value', 'text', 'label'})
+
+
+def _child_content(node, initial_text: str, *, web: bool) -> tuple:
+    text = initial_text
     content = []
     for child in node:
         if not isinstance(child.tag, str) or (web and child.tag in _IGNORED_HTML):
@@ -126,7 +140,15 @@ def _source_tree(node, *, web: bool) -> tuple:
         else:
             content.extend((_normal_text(text), _source_tree(child, web=web)))
             text = child.tail or ''
-    return node.tag, attrs, (*content, _normal_text(text))
+    return (*content, _normal_text(text))
+
+
+def _source_tree(node, *, web: bool) -> tuple:
+    private = _is_private_node(node)
+    attrs = tuple(sorted((key, mask_secrets(value)) for key, value in node.attrib.items()
+                         if _keep_attr(key, web=web, private=private)))
+    text = '' if private else node.text or ''
+    return node.tag, attrs, _child_content(node, text, web=web)
 
 
 def _normal_text(text: str | None) -> str:

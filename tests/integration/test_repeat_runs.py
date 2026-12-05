@@ -1,7 +1,9 @@
 """Repeat a real project with the same Chrome channel used for the CLI proof."""
 
 import csv
+import io
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -75,6 +77,8 @@ def _chrome_available():
         try:
             browser = playwright.chromium.launch(channel='chrome', headless=True)
         except sync.Error as error:
+            if os.environ.get('CI'):
+                raise
             pytest.skip(f'Chrome channel unavailable: {error}')
         browser.close()
 
@@ -574,3 +578,72 @@ def test_repeat_does_not_blame_a_branch_for_the_time_of_the_branch_it_took(tmp_p
                  and item['path'][-1]['keyword'] == 'Condition']
     assert condition == []
     assert [item for item in case['causes'] if item.get('path', [{}])[-1].get('keyword') == 'Condition'] == []
+
+
+def test_repeat_treats_infrastructure_failures_as_unscored(tmp_path):
+    from optics_framework.common.runner.flaky_runs import write_flaky_runs
+
+    rows = [
+        {'record': 'case', 'schema_version': 1, 'invocation': 'i', 'case': 'Pay', 'case_key': 'k',
+         'kind': 'test', 'repeat_index': 1, 'execution_id': 'e1', 'assigned_device': 'd1',
+         'code': None, 'status': 'PASS', 'elapsed': 1.0, 'reported': True},
+        {'record': 'case', 'schema_version': 1, 'invocation': 'i', 'case': 'Pay', 'case_key': 'k',
+         'kind': 'test', 'repeat_index': 2, 'execution_id': 'e2', 'assigned_device': 'd1',
+         'code': 'E0201', 'status': 'FAIL', 'elapsed': 1.0, 'reported': True},
+        {'record': 'case', 'schema_version': 1, 'invocation': 'i', 'case': 'Pay', 'case_key': 'k',
+         'kind': 'test', 'repeat_index': 3, 'execution_id': 'e3', 'assigned_device': 'd1',
+         'code': 'E0102', 'status': 'FAIL', 'elapsed': 1.0, 'reported': True},
+        {'record': 'case', 'schema_version': 1, 'invocation': 'i', 'case': 'Pay', 'case_key': 'k',
+         'kind': 'test', 'repeat_index': 4, 'execution_id': 'e4', 'assigned_device': 'd1',
+         'code': 'E0106', 'status': 'FAIL', 'elapsed': 1.0, 'reported': True},
+    ]
+    trace = tmp_path / 'runs.jsonl'
+    trace.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+
+    flaky = write_flaky_runs(trace, tmp_path / 'flaky.json')
+
+    case, = flaky
+    assert (case['passed'], case['failed'], case['unscored']) == (1, 1, 2)
+    assert (case['passing_runs'], case['failing_runs']) == ([1], [2])
+
+
+def test_repeat_emit_flaky_cases_survives_non_utf8_stdout(monkeypatch):
+    from optics_framework.common.runner.event_stream import OutputMode
+    from optics_framework.common.runner.flaky_runs import emit_flaky_cases
+
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(raw, encoding='ascii'))
+    emit_flaky_cases([{
+        'case': 'Quote',
+        'passed': 2,
+        'failed': 2,
+        'unscored': 0,
+        'split': {'kind': 'screen', 'phase': 'after',
+                  'path': [{'module': 'Review', 'occurrence': 1, 'keyword': 'Press Element', 'index': 2}]},
+        'causes': [{'kind': 'timing', 'summary': 'slower on fail'}],
+    }], OutputMode.PLAIN)
+
+    rendered = raw.getvalue().decode('ascii')
+    assert 'Flaky Quote' in rendered
+    assert '2/4 failed' in rendered
+    assert 'Review' in rendered
+
+
+def test_repeat_pool_handles_suite_setup_give_back_and_skipped_test_setup(tmp_path):
+    out = _project(tmp_path, 'pool', [
+        ('Suite Setup', 'CheckEnv'), ('Test Setup', 'BadSetup'), ('Pay', 'NeverRuns'),
+    ], [
+        ('CheckEnv', 'Launch App', FIXTURE.as_uri()),
+        ('CheckEnv', 'Execute Script', "return window.innerWidth < 600 ? 'small' : 'big'", 'store_as=size'),
+        ('CheckEnv', 'Condition', '${size} == "small"', 'Missing', 'Ok'),
+        ('Ok', 'Assert Presence', 'css=#city', '0'),
+        ('Missing', 'Assert Presence', 'css=#missing', '0'),
+        ('BadSetup', 'Assert Presence', 'css=#missing', '0'),
+        ('NeverRuns', 'Assert Presence', 'css=#city', '0'),
+    ])
+    assert _launch(tmp_path, 'pool', 2) is False
+
+    rows = [row for row in _rows(out) if row['record'] == 'case' and row['kind'] == 'test']
+    assert any(row['status'] == 'NOT_RUN' and row['repeat_index'] in (1, 2) for row in rows)
+    report = (out / 'report.html').read_text(encoding='utf-8')
+    assert 'gave' in report
