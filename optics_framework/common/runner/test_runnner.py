@@ -1587,14 +1587,15 @@ class PytestRunner(Runner):
         self.popup_run = PopupRun()
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
-        test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
-        conftest_path = f"{temp_dir}/conftest.py"
-        extra = {"test_cases": ", ".join(test_cases)}
+        try:
+            test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
+            conftest_path = f"{temp_dir}/conftest.py"
+            extra = {"test_cases": ", ".join(test_cases)}
 
-        internal_logger.debug(f"Generating test file: {test_file_path}", extra=extra)
+            internal_logger.debug(f"Generating test file: {test_file_path}", extra=extra)
 
-        with open(conftest_path, "w") as f:
-            f.write("""
+            with open(conftest_path, "w") as f:
+                f.write("""
 import pytest
 from optics_framework.common.runner.test_runnner import PytestRunner
 
@@ -1603,36 +1604,37 @@ def runner():
     return PytestRunner.instance
 """)
 
-        test_code = "import pytest\n\n" + "".join(
-            f"def test_{i}_{re.sub(r'\W', '_', tc)}(runner):\n"
-            f"    result = runner.execute_test_case_sync({tc!r}, dry_run={dry_run})\n"
-            f"    assert result.status == 'PASS', 'Test case failed with status: ' + result.status\n"
-            for i, tc in enumerate(test_cases)
-        )
-        internal_logger.debug(f"Generated test code:\n{test_code}", extra=extra)
-        with open(test_file_path, "w") as f:
-            f.write(test_code)
-
-        for module_name in list(sys.modules):  # NOSONAR the loop deletes from sys.modules
-            if module_name.startswith("test_generated"):
-                del sys.modules[module_name]
-
-        junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
-        # stdout carries the run's progress lines, bound before pytest starts: pytest
-        # reports on stderr and captures at sys level, so neither one lands in it.
-        with contextlib.redirect_stdout(sys.stderr):
-            result = pytest.main(
-                [
-                    temp_dir,
-                    f"--confcutdir={temp_dir}",
-                    "-q",
-                    "--capture=sys",
-                    "--disable-warnings",
-                    f"--junitxml={junit_path}",
-                    "--no-cov",
-                ]
+            test_code = "import pytest\n\n" + "".join(
+                f"def test_{i}_{re.sub(r'\W', '_', tc)}(runner):\n"
+                f"    result = runner.execute_test_case_sync({tc!r}, dry_run={dry_run})\n"
+                f"    assert result.status == 'PASS', 'Test case failed with status: ' + result.status\n"
+                for i, tc in enumerate(test_cases)
             )
-        shutil.rmtree(temp_dir)
+            internal_logger.debug(f"Generated test code:\n{test_code}", extra=extra)
+            with open(test_file_path, "w") as f:
+                f.write(test_code)
+
+            for module_name in list(sys.modules):  # NOSONAR the loop deletes from sys.modules
+                if module_name.startswith("test_generated"):
+                    del sys.modules[module_name]
+
+            junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
+            # stdout carries the run's progress lines, bound before pytest starts: pytest
+            # reports on stderr and captures at sys level, so neither one lands in it.
+            with contextlib.redirect_stdout(sys.stderr):
+                result = pytest.main(
+                    [
+                        temp_dir,
+                        f"--confcutdir={temp_dir}",
+                        "-q",
+                        "--capture=sys",
+                        "--disable-warnings",
+                        f"--junitxml={junit_path}",
+                        "--no-cov",
+                    ]
+                )
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
         for line in self.popup_run.summary_lines():
             execution_logger.info(line)
         if self._stop is not None:
