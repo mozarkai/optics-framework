@@ -761,7 +761,8 @@ async def _timed_act(slot: _Slot, action: Action) -> tuple[Step, dict[str, float
 def _step_notes(step: Step, keyword: str, lookup_s: dict[str, float]) -> list[str]:
     """Check lines and notes on how the step found its target."""
     verdict, row, cur = step.verdict, step.prepared.row, step.after
-    lines = [f'check {c.expect} "{c.text}": {"met" if c.met else "not met"}' for c in verdict.checks]
+    lines = [f"lookup: {keyword_outcome.lookup_text(lookup_s)}"] if lookup_s else []
+    lines += [f'check {c.expect} "{c.text}": {"met" if c.met else "not met"}' for c in verdict.checks]
     lines += [f'check {c.expect} "{c.text}": not checked, a typed value is not in the rows' for c in verdict.untested]
     if cur is None:
         lines.append(f"{UNREADABLE} Expectations were not checked.")
@@ -771,8 +772,6 @@ def _step_notes(step: Step, keyword: str, lookup_s: dict[str, float]) -> list[st
     if verdict.vision:
         named = step.action.target or step.action.until or next(iter(step.prepared.tried), "")
         lines.append(f'note: "{named}" was found by {step.strategy}, not by an exact locator')
-    if lookup_s:
-        lines.append(f"lookup: {keyword_outcome.lookup_text(lookup_s)}")
     if step.result is not None and step.ok and step.action.verb == "keyword":
         lines += _result_lines(step.result, keyword)
     return lines
