@@ -52,10 +52,19 @@ def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def _is_json_content_type(headers: Mapping[str, str]) -> bool:
-    ct = next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+def _explicit_content_type(headers: Mapping[str, str]) -> str:
+    return next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+
+
+def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
+    """True when string ``body`` has an explicit non-JSON ``Content-Type`` header."""
+    if not isinstance(body, str):
+        return False
+    ct = _explicit_content_type(headers)
+    if not ct:
+        return False
     mime = ct.split(";", 1)[0].strip().lower()
-    return mime == "application/json" or mime.endswith("+json")
+    return mime != "application/json" and not mime.endswith("+json")
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1408,12 +1417,9 @@ class FlowControl:
         post_data = None
         request_body_size = 0
         if body:
-            if isinstance(body, str) and not _is_json_content_type(headers):
+            if _is_raw_text_request(body, headers):
                 request_body_text = body
-                mime_type = next(
-                    (v for k, v in headers.items() if k.lower() == "content-type"),
-                    "text/plain",
-                )
+                mime_type = _explicit_content_type(headers) or "text/plain"
             else:
                 request_body_text = json.dumps(body)
                 mime_type = "application/json"

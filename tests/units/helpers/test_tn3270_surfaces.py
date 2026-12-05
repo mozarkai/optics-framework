@@ -204,6 +204,8 @@ def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> Non
 def test_mcp_server_mainframe_session_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     fastmcp = pytest.importorskip("fastmcp")
     assert mcp_server._default_sources_for_driver("tn3270") == ["tn3270_screen"]
+    assert mcp_server._default_app("tn3270", "", "", {"host": "zos.corp", "use_tls": "false"}) == "tn3270://zos.corp"
+    assert mcp_server._default_app("tn3270", "", "", {"host": "zos.corp", "use_tls": "true"}) == "tn3270s://zos.corp"
     monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1")
     monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
 

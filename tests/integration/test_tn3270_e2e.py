@@ -178,6 +178,7 @@ def test_protected_field_overflow_and_disconnect_error_codes() -> None:
             with pytest.raises(OpticsError) as exc_bad_char:
                 driver.enter_text_element(userid_field, "BAD🚀")
             assert exc_bad_char.value.code == Code.E0403
+            assert driver.get_text_element(screen_src.locate("label=USERID")) == ""
 
             pw_field = screen_src.locate("label=PASSWORD")
             driver.enter_text_element(userid_field, "IBMUSER")
@@ -387,33 +388,61 @@ def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Pat
                 tnz_client.plane_dc[:] = saved_dc
                 driver._bump()
 
-            # Numeric field rejects alphabetic input with E0403.
-            orig_snapshot = driver.snapshot
-            num_scr = Screen3270.from_planes(
-                2, 40, 2, False,
-                bytes([0xE0, *([0] * 7), 0xD0, *([0] * 7), 0xE0, *([0] * 63)]),
-                bytes([0, *b"NUM:  ".decode().encode("cp037"), *([0] * 73)]),
-                bytes(80), bytes(80), bytes(80),
-            )
-            driver.snapshot = lambda **_kw: num_scr  # type: ignore[method-assign]
-            try:
-                num_field = num_scr.locate("label=NUM")[0]
-                with pytest.raises(OpticsError) as num_exc:
-                    driver.enter_text_element(num_field, "ABC")
-                assert num_exc.value.code == Code.E0403
-            finally:
-                driver.snapshot = orig_snapshot  # type: ignore[method-assign]
-
-            # strict_overflow=False truncates cleanly at capacity instead of spilling into adjacent protected bytes.
+            # Numeric-flagged field allows slashes/punctuation (host validates; no spurious E0403).
             trunc_driver, trunc_src = _new_driver(server.url, extra_caps={"strict_overflow": False})
             try:
                 trunc_driver.launch_app()
-                uid = trunc_src.locate("label=USERID")
-                assert uid is not None
-                trunc_driver.enter_text_element(uid, "12345678SPILL")
-                assert trunc_src.locate("label=USERID").text.strip() == "12345678"
+                tnz_auto = trunc_driver._transport._tnz  # type: ignore[union-attr]
+                split_fa = bytearray(tnz_auto.buffer_size)
+                split_dc = bytearray(tnz_auto.buffer_size)
+                split_fa[0] = 0xE0  # row 1 col 1 protected label
+                split_dc[1:6] = "DATE:".encode("cp037")
+                split_fa[6] = 0xD0  # col 7 unprot+num MM (len 2 at cols 8..9)
+                split_fa[9] = 0xD0  # col 10 unprot+num DD (len 2 at cols 11..12)
+                split_fa[12] = 0xE0  # col 13 protected barrier
+                split_dc[13:17] = "STOP".encode("cp037")
+                tnz_auto.plane_fa[:] = split_fa
+                tnz_auto.plane_dc[:] = split_dc
+                trunc_driver._bump()
+
+                mm_field = trunc_src.locate("id:r1c8")
+                dd_field = trunc_src.locate("id:r1c11")
+                assert mm_field is not None
+                assert mm_field.numeric is True
+                assert dd_field is not None
+
+                # Item 3: ATTRB=(UNPROT,NUM) accepts "/" without client-side E0403 rejection.
+                trunc_driver.enter_text_element(mm_field, "1/")
+                assert trunc_src.locate("id:r1c8").text.strip() == "1/"
+
+                # Item 1: strict_overflow=False flows across split auto-skip fields via enter_text_element,
+                # and stops cleanly at the protected STOP field.
+                trunc_driver.enter_text_element(mm_field, "120599")
+                assert trunc_src.locate("id:r1c8").text.strip() == "12"
+                assert trunc_src.locate("id:r1c11").text.strip() == "05"
+                assert trunc_src.locate("STOP") is not None
+
+                # Item 2: keyboard enter_text also honors strict_overflow=False.
+                trunc_driver.press_element(mm_field)
+                trunc_driver.clear_text()
+                trunc_driver.press_element(dd_field)
+                trunc_driver.clear_text()
+                trunc_driver.press_element(mm_field)
+                trunc_driver.enter_text("0704")
+                assert trunc_src.locate("id:r1c8").text.strip() == "07"
+                assert trunc_src.locate("id:r1c11").text.strip() == "04"
             finally:
                 trunc_driver.terminate()
+
+            # Item 5: DNS-pinned transport connects via connect_host even when host does not resolve.
+            pinned_transport = TnzTransport(
+                ConnectionSpec(host="pinned.invalid", connect_host="127.0.0.1", port=server.port, settle_quiet_s=0.03)
+            )
+            try:
+                pinned_transport.connect()
+                assert pinned_transport.is_connected() is True
+            finally:
+                pinned_transport.close()
         finally:
             driver.terminate()
 
@@ -527,3 +556,24 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             good_src.assert_elements(["FIRST NATIONAL BANK"], timeout=5, rule="any")
         finally:
             good_driver.terminate()
+
+        # TLS DNS pinning connects TCP to connect_host while verifying server_hostname against cert SAN.
+        tls_pinned = TnzTransport(
+            ConnectionSpec(
+                host="localhost",
+                connect_host="127.0.0.1",
+                port=server.port,
+                use_tls=True,
+                verify_tls=True,
+                ca_cert=str(ca_path),
+                client_cert=str(cli_cert_path),
+                client_key=str(cli_key_path),
+                client_key_password=key_pass,
+                settle_quiet_s=0.03,
+            )
+        )
+        try:
+            tls_pinned.connect()
+            assert tls_pinned.is_connected() is True
+        finally:
+            tls_pinned.close()
