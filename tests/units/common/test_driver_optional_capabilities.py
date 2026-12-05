@@ -31,20 +31,23 @@ async def test_remote_session_skips_artifacts_and_one_broken_finalizer_preserves
             assert output_dir == str(tmp_path)
             return lambda failed: [tmp_path / "trace.zip"] if failed else []
 
-    session = SimpleNamespace(
-        config=SimpleNamespace(execution_output_path=str(tmp_path), remote_caller=True),
-        driver=SimpleNamespace(instances=[_BareDriver(), RecordingDriver()]),
-    )
+    session = object.__new__(Session)
+    session.config = SimpleNamespace(execution_output_path=str(tmp_path), remote_caller=True)
+    session.driver = SimpleNamespace(instances=[_BareDriver(), RecordingDriver()])
     callbacks = []
-    await Session.start_run_artifacts(session, callbacks)
+    await session.start_run_artifacts(callbacks)
+    session.start_run_artifacts_sync(callbacks)
     assert callbacks == []
     session.config.remote_caller = False
-    await Session.start_run_artifacts(session, callbacks)
+    await session.start_run_artifacts(callbacks)
 
     def broken(failed):
         raise OSError("could not save")
 
     assert await Session.finish_run_artifacts([broken, *callbacks], True) == [tmp_path / "trace.zip"]
+    callbacks.clear()
+    session.start_run_artifacts_sync(callbacks)
+    assert Session.finish_run_artifacts_sync([broken, *callbacks], True) == [tmp_path / "trace.zip"]
 
 
 def test_invalid_trace_setting_names_the_configuration_error():

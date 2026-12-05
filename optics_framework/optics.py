@@ -28,7 +28,7 @@ from optics_framework.common.config_handler import (
     resolve_config_file,
 )
 from optics_framework.common.popup_guard import PopupRun
-from optics_framework.common.session_manager import SessionManager
+from optics_framework.common.session_manager import Session, SessionManager
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
@@ -152,6 +152,8 @@ class Optics:
         self.verifier = None
         self.session_id = None
         self.flow_control = None
+        self._artifact_finalizers: list[Callable[[bool], list[Path]]] = []
+        self.run_artifact_paths: list[Path] = []
         if config is not None:
             self.setup(config)
 
@@ -322,6 +324,7 @@ class Optics:
                 "Optics config is not set. Call setup() with a valid config before creating a session."
             )
         self.quit()
+        self.run_artifact_paths = []
         try:
             self.session_id = self.session_manager.create_session(
                 self.config,
@@ -343,6 +346,10 @@ class Optics:
         self.app_management = keywords.app_management
         self.verifier = keywords.verifier
         self.flow_control = keywords.flow_control
+        try:
+            session.start_run_artifacts_sync(self._artifact_finalizers)
+        except Exception as exc:
+            internal_logger.warning("Could not start run artifacts: %s", exc)
 
     @keyword("Setup From File")
     def setup_from_file(self, config_file_path: str) -> None:
@@ -1572,11 +1579,17 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.flow_control.date_evaluate(param1, param2, param3, param4)
 
+    def _finish_run_artifacts(self, failed: bool) -> None:
+        if self._artifact_finalizers:
+            finalizers, self._artifact_finalizers = self._artifact_finalizers, []
+            self.run_artifact_paths = Session.finish_run_artifacts_sync(finalizers, failed)
+
     @keyword("Quit")
     def quit(self) -> None:
         """Clean up session resources and terminate the session."""
         if self.session_id:
             try:
+                self._finish_run_artifacts(failed=False)
                 self.session_manager.terminate_session(self.session_id)
                 self.session_id = None
                 self.app_management = None
@@ -1598,5 +1611,8 @@ class Optics:
         exc_value: Optional[Exception],
         traceback: Optional[object],
     ) -> None:
-        """Clean up on context exit."""
-        self.quit()
+        """Retain opted-in artifacts on failure and clean up the session."""
+        try:
+            self._finish_run_artifacts(failed=exc_type is not None)
+        finally:
+            self.quit()
