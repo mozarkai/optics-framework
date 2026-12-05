@@ -207,9 +207,23 @@ def test_a_browser_that_never_answers_close_still_ends_the_run(tmp_path, monkeyp
     async def never_answers(*args, **kwargs):
         await asyncio.Event().wait()
 
+    real_new_page = playwright_api.BrowserContext.new_page
+
+    async def stalled_cleanup_page(self, *args, **kwargs):
+        # Stall clipboard clearing on teardown so both it and browser.close() consume half of
+        # action_timeout_ms each, proving terminate() still leaves DRIVER_EXIT_S for pw.stop().
+        if self.pages:
+            await asyncio.Event().wait()
+        return await real_new_page(self, *args, **kwargs)
+
     monkeypatch.setattr(playwright_api.Browser, "close", never_answers)
+    monkeypatch.setattr(playwright_api.BrowserContext, "new_page", stalled_cleanup_page)
     config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 3000\n        action_timeout_ms: 2000")
-    project = _project(tmp_path, ["Assert Presence,Sign in,2"], config=config)
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'clipboard.html').as_uri()}",
+        "Press Element,Copy code",
+        "Get Clipboard Text,store_as=copied",
+    ], config=config)
     assert run_project(project, use_printer=False) is True
 
 
