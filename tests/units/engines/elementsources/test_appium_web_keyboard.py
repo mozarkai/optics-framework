@@ -1,113 +1,161 @@
-"""After typing on Android, a web element at the end of the page is measured only once the field gives up focus.
+"""On Android, a web element is measured after Android has raised its keyboard, once per interaction with the field.
 
-Android raises the on-screen keyboard seconds after typing ends, and Chrome's autofill bar covers the bottom of the
-page until then, so a target measured while the field still has focus is tapped where the keyboard lands.
+Android raises the on-screen keyboard seconds after typing ends, with no sign that it is on its way, so a target
+measured meanwhile is tapped where the keyboard lands. The page scripts run in Chromium with a stand-in visual viewport,
+whose height drops as a keyboard's would; Chromium on a desktop raises no keyboard of its own.
 """
-import pathlib
-
 import pytest
 from playwright import sync_api
+from selenium.common.exceptions import WebDriverException
 
 from optics_framework.engines.drivers.appium import _PROBE_JS, _WEB_RECT_JS
 from optics_framework.engines.elementsources.appium_web import (
-    _CENTER_IN_VIEWPORT_JS, _CLOSE_KEYBOARD_JS, _KEYBOARD_TO_COME_JS, _SCROLL_INTO_VIEW_JS, _TEXT_REACH_AND_STATE_JS,
-    AppiumWeb,
+    _ANDROID_KEYBOARD_DUE_JS, _ANDROID_KEYBOARD_SETTLE_JS, _CENTER_IN_VIEWPORT_JS, _TEXT_REACH_AND_STATE_JS, AppiumWeb,
 )
 from tests.units.fake_appium import AppiumServer, started_driver
 
-SHOP = pathlib.Path(__file__).parents[3] / "integration" / "mobile_web_fixture" / "index.html"
 ANDROID = {"platformName": "Android", "appium:automationName": "UiAutomator2", "appium:appPackage": "com.android.chrome"}
-NATIVE = "NATIVE_APP"
-PHONE = {"viewport": {"width": 412, "height": 915}, "is_mobile": True, "has_touch": True}
+FORM = """<input id="field"><input id="other"><input id="agree" type="checkbox">
+<button id="target" style="position: fixed; top: 300px; left: 10px; width: 100px; height: 30px">Target</button>
+<script>
+  window.viewport = {width: 400, height: 900, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, scale: 1};
+  Object.defineProperty(window, 'visualViewport', {configurable: true, get: () => window.viewport});
+</script>"""
+KEYBOARD_UP = "window.viewport.height = 500"
 
 
 @pytest.fixture(scope="module")
-def phone_page():
-    """The journeys' shop page on a phone-sized Chromium: a sign-in form at the end of a tall page."""
+def browser():
     with sync_api.sync_playwright() as playwright:
         try:
             browser = playwright.chromium.launch(headless=True)
         except Exception as error:
             pytest.skip(f"Chromium is not installed for Playwright: {error}")
-        page = browser.new_page(**PHONE)
-        page.goto(SHOP.as_uri())
-        yield page
+        yield browser
         browser.close()
 
 
-def run(page, script, selector):
-    """``script`` as a WebDriver client runs it, with the element ``selector`` finds as ``arguments[0]``."""
-    return page.evaluate("([script, element]) => new Function(script).call(null, element)",
-                         [script, page.query_selector(selector)])
+@pytest.fixture
+def page(browser):
+    """A 400 x 900 page whose field has focus and no keyboard yet."""
+    page = browser.new_page(viewport={"width": 400, "height": 900})
+    page.set_content(FORM)
+    page.focus("#field")
+    yield page
+    page.close()
 
 
-def test_a_focused_field_will_raise_the_keyboard_over_a_button_at_the_end_of_the_page(phone_page):
-    phone_page.focus("#email")
-    run(phone_page, _SCROLL_INTO_VIEW_JS, "button[type=submit]")
-    assert run(phone_page, _CENTER_IN_VIEWPORT_JS, "button[type=submit]") is True
-    assert run(phone_page, _KEYBOARD_TO_COME_JS, "button[type=submit]") is True
-    run(phone_page, _CLOSE_KEYBOARD_JS, "button[type=submit]")
-    assert run(phone_page, _KEYBOARD_TO_COME_JS, "button[type=submit]") is False
+def due(page, selector="#target"):
+    return page.evaluate("([script, target]) => new Function(script).call(null, target)",
+                         [_ANDROID_KEYBOARD_DUE_JS, page.query_selector(selector)])
 
 
-def test_the_field_itself_and_a_target_above_the_keyboard_keep_the_focus(phone_page):
-    phone_page.focus("#email")
-    run(phone_page, _SCROLL_INTO_VIEW_JS, "#email")
-    assert run(phone_page, _KEYBOARD_TO_COME_JS, "#email") is False
-    run(phone_page, _SCROLL_INTO_VIEW_JS, "h1")
-    assert run(phone_page, _KEYBOARD_TO_COME_JS, "h1") is False
+def settle(page, cap_ms=3000, quiet_ms=500):
+    """The wait as WebDriver's executeAsync runs it, its callback last."""
+    return page.evaluate(
+        "([script, target, cap, quiet]) => new Promise(done => new Function(script).call(null, target, cap, quiet, done))",
+        [_ANDROID_KEYBOARD_SETTLE_JS, page.query_selector("#target"), cap_ms, quiet_ms],
+    )
 
 
-SUGGESTION = """<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>body { margin: 0; height: 2400px; } #search { position: fixed; top: 55vh; } #choice { position: fixed; top: 65vh; }</style>
-<input id="search"><button id="choice">Choice</button>
-<script>document.querySelector("#search").onblur = () => document.querySelector("#choice").remove();</script>"""
+def test_a_late_keyboard_is_waited_for_then_the_page_must_hold_still(page):
+    page.evaluate(f"setTimeout(() => {{ {KEYBOARD_UP} }}, 300)")
+    result = settle(page)
+    assert result["reason"] == "settled"
+    assert result["ms"] >= 300 + 500
 
 
-def test_a_suggestion_low_on_a_page_that_scrolls_on_keeps_its_field_focused(phone_page):
-    page = phone_page.context.browser.new_page(**PHONE)
-    try:
-        page.set_content(SUGGESTION)
-        page.focus("#search")
-        run(page, _SCROLL_INTO_VIEW_JS, "#choice")
-        assert run(page, _CENTER_IN_VIEWPORT_JS, "#choice") is True
-        assert run(page, _KEYBOARD_TO_COME_JS, "#choice") is False
-    finally:
-        page.close()
+def test_no_keyboard_ends_the_wait_as_a_timeout_not_as_settled(page):
+    result = settle(page, cap_ms=600)
+    assert result["reason"] == "timeout"
+    assert result["ms"] >= 600
 
 
-def chrome_with_form(keyboard_to_come):
-    """Chrome on a 1080 x 2400 phone, its page in a web view below the toolbar, the sign-in button low on the page."""
+def test_a_keyboard_already_up_still_waits_for_the_target_s_size_to_hold_still(page):
+    page.evaluate(KEYBOARD_UP)
+    page.evaluate("""() => { let steps = 0; const grow = setInterval(() => {
+        const t = document.querySelector('#target'); t.style.width = (parseFloat(t.style.width) + 10) + 'px';
+        if (++steps === 12) clearInterval(grow); }, 50); }""")
+    result = settle(page)
+    assert result["reason"] == "settled"
+    assert page.locator("#target").bounding_box()["width"] == 220
+
+
+def test_each_interaction_with_the_field_is_waited_for_once(page):
+    page.evaluate(KEYBOARD_UP)
+    assert due(page) is True
+    settle(page)
+    assert due(page) is False, "a repeated lookup must not spend the wait again"
+    page.focus("#other")
+    page.focus("#field")
+    assert due(page) is True, "focusing the field again can raise the keyboard again"
+    settle(page)
+    page.evaluate("document.querySelector('#field').dispatchEvent(new Event('input', {bubbles: true}))")
+    assert due(page) is True, "typing again can raise the keyboard again"
+
+
+def test_typing_during_a_wait_arms_another(page):
+    page.evaluate(KEYBOARD_UP)
+    assert due(page) is True
+    page.evaluate("setTimeout(() => document.querySelector('#field').dispatchEvent(new Event('input', {bubbles: true})), 100)")
+    assert settle(page)["reason"] == "settled"
+    assert due(page) is True
+
+
+def test_no_wait_for_the_field_itself_or_without_a_typing_field_in_focus(page):
+    assert due(page, "#field") is False
+    page.focus("#agree")
+    assert due(page) is False
+    page.evaluate("document.activeElement.blur()")
+    assert due(page) is False
+
+
+def chrome_with_form(**answers):
+    """Chrome on a 1080 x 2400 phone, its page in a web view below the toolbar, a field focused above a button."""
     def probe(label):
         server.page = server.page.replace("</hierarchy>", f'<p content-desc="{label}" bounds="[0,275][1080,2274]"/></hierarchy>')
         return [0, 0, 411, 761]
 
     server = AppiumServer({
-        "current_package": "com.android.chrome", "current_context": "CHROMIUM", "contexts": [NATIVE],
+        "current_package": "com.android.chrome", "current_context": "CHROMIUM", "contexts": ["NATIVE_APP"],
         "window_handles": ["tab"], "current_window_handle": "tab", "context": None,
         "mobile: getContexts": [{"webviewName": "CHROMIUM", "pages": [{"url": "https://shop.test"}],
                                  "info": {"Android-Package": "com.android.chrome"}}],
-        _CENTER_IN_VIEWPORT_JS: True, _KEYBOARD_TO_COME_JS: keyboard_to_come, _CLOSE_KEYBOARD_JS: None, _PROBE_JS: probe,
-        _WEB_RECT_JS: [24, 690, 363, 46], _TEXT_REACH_AND_STATE_JS: ["Sign in", True, True, False],
+        _CENTER_IN_VIEWPORT_JS: True, _PROBE_JS: probe, _WEB_RECT_JS: [24, 690, 363, 46],
+        _TEXT_REACH_AND_STATE_JS: ["Sign in", True, True, False], _ANDROID_KEYBOARD_DUE_JS: True,
+        _ANDROID_KEYBOARD_SETTLE_JS: {"reason": "settled", "ms": 1500}, "getTimeouts": {"value": {"script": 5000}},
+        **answers,
     }, page='<hierarchy><html><input id="email"/><button id="go"/></html>'
             '<w class="android.webkit.WebView" bounds="[0,275][1080,2274]"/></hierarchy>')
     return server
 
 
-def page_scripts(server):
-    return [entry[0] for entry in server.log if entry[0] in (_CLOSE_KEYBOARD_JS, _WEB_RECT_JS)]
+def steps(server):
+    names = {_ANDROID_KEYBOARD_SETTLE_JS: "wait", _WEB_RECT_JS: "measure"}
+    return [names.get(entry[0], entry[0]) + (f" {entry[1]['script']}" if entry[0] == "setTimeouts" else "")
+            for entry in server.log if entry[0] in ("getTimeouts", "setTimeouts", *names)]
 
 
-def test_android_blurs_the_field_before_it_measures_a_target_the_keyboard_will_cover(monkeypatch):
-    server = chrome_with_form(keyboard_to_come=True)
-    point = AppiumWeb(driver=started_driver(monkeypatch, server, ANDROID)).locate("css=#go")
-    assert point is not None
-    assert not point.covered
-    assert page_scripts(server)[:2] == [_CLOSE_KEYBOARD_JS, _WEB_RECT_JS]
+def test_android_measures_the_target_after_the_wait_and_restores_a_short_script_timeout(monkeypatch):
+    server = chrome_with_form()
+    assert AppiumWeb(driver=started_driver(monkeypatch, server, ANDROID)).locate("css=#go") is not None
+    assert steps(server)[:5] == ["getTimeouts", "setTimeouts 16000", "wait", "setTimeouts 5000", "measure"]
 
 
-def test_android_leaves_the_field_focused_when_no_keyboard_will_cover_the_target(monkeypatch):
-    server = chrome_with_form(keyboard_to_come=False)
+def test_a_failed_wait_restores_the_script_timeout_and_the_target_is_still_measured(monkeypatch):
+    server = chrome_with_form(**{_ANDROID_KEYBOARD_SETTLE_JS: WebDriverException("javascript error: document unloaded")})
+    assert AppiumWeb(driver=started_driver(monkeypatch, server, ANDROID)).locate("css=#go") is not None
+    assert steps(server)[:5] == ["getTimeouts", "setTimeouts 16000", "wait", "setTimeouts 5000", "measure"]
+
+
+@pytest.mark.parametrize("script_timeout", [30000, None])
+def test_a_script_timeout_long_enough_or_unlimited_is_left_alone(monkeypatch, script_timeout):
+    server = chrome_with_form(getTimeouts={"value": {"script": script_timeout}})
     AppiumWeb(driver=started_driver(monkeypatch, server, ANDROID)).locate("css=#go")
-    assert _CLOSE_KEYBOARD_JS not in page_scripts(server)
-    assert _WEB_RECT_JS in page_scripts(server)
+    assert steps(server)[:3] == ["getTimeouts", "wait", "measure"]
+
+
+def test_no_wait_when_none_is_due(monkeypatch):
+    server = chrome_with_form(**{_ANDROID_KEYBOARD_DUE_JS: False})
+    AppiumWeb(driver=started_driver(monkeypatch, server, ANDROID)).locate("css=#go")
+    assert steps(server)[:1] == ["measure"]

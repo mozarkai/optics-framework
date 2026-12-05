@@ -132,6 +132,11 @@ class AppiumServer:
                     return server.received(script, *args)
                 return server.received("page script", script, *args)
 
+            def execute_async_script(self, script, *args):
+                if script in server.answers:
+                    return server.received(script, *args)
+                return server.received("page script", script, *args)
+
             current_package = property(lambda self: server.received("current_package"))
             current_context = property(lambda self: server.received("current_context"))
             contexts = property(lambda self: server.received("contexts"))

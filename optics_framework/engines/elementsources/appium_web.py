@@ -1,8 +1,10 @@
+import contextlib
 import time
-from typing import Any
+from typing import Any, Iterator
 from appium.webdriver.common.appiumby import AppiumBy
 from lxml import etree  # type: ignore
 from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.remote.command import Command
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
@@ -34,13 +36,35 @@ _KEYBOARD_PENDING_JS = (
     "const a = document.activeElement, v = window.visualViewport;"
     f"return !!v && !!a && a !== arguments[0] && v.height > innerHeight * 0.8 && a.matches('{_TYPING_FIELD}');"
 )
-# Android raises it seconds after typing ends, and Chrome's autofill bar covers the bottom of the page meanwhile, so
-# once the page can scroll no further, a field that keeps focus will raise it over a target left in the lower half.
-_KEYBOARD_TO_COME_JS = (
-    "const a = document.activeElement, v = window.visualViewport, r = arguments[0].getBoundingClientRect();"
-    f"return !!v && !!a && a !== arguments[0] && a.matches('{_TYPING_FIELD}')"
-    " && r.top + r.height / 2 > v.offsetTop + v.height / 2"
-    " && v.pageTop + v.height >= document.documentElement.scrollHeight - 1;"
+# Android raises it seconds after typing ends, with no sign that it is on its way, over a target measured meanwhile.
+# Focusing a field or typing starts an interaction; while a typing field other than the target keeps focus, the first
+# lookup of each interaction waits for the keyboard.
+_ANDROID_KEYBOARD_DUE_JS = (
+    "if (!window.__opticsInteraction) { window.__opticsInteraction = 1;"
+    " const next = () => { window.__opticsInteraction += 1; };"
+    " document.addEventListener('focusin', next, true); document.addEventListener('input', next, true); }"
+    "const a = document.activeElement, waited = window.__opticsWaited;"
+    f"return !!window.visualViewport && !!a && a !== arguments[0] && a.matches('{_TYPING_FIELD}')"
+    " && !(waited && waited.field === a && waited.interaction === window.__opticsInteraction);"
+)
+# Until a keyboard is up and the viewport and the target's rect have held still for the quiet time, or for the cap. The
+# field keeps focus. The interaction counts as waited for as it was when the wait began, so typing meanwhile arms another.
+_ANDROID_KEYBOARD_SETTLE_JS = (
+    "const target = arguments[0], capMs = arguments[1], quietMs = arguments[2], done = arguments[arguments.length - 1];"
+    "const field = document.activeElement, interaction = window.__opticsInteraction, v = window.visualViewport;"
+    "const start = performance.now(), geometry = () => { const r = target.getBoundingClientRect();"
+    " return [v.width, v.height, v.offsetLeft, v.offsetTop, v.pageLeft, v.pageTop, r.left, r.top, r.width, r.height]"
+    ".map(Math.round).join(' '); };"
+    "let last = geometry(), still = start;"
+    "(function look() {"
+    " const now = performance.now(), seen = geometry();"
+    " if (seen !== last) { last = seen; still = now; }"
+    " const up = v.height < innerHeight * 0.8;"
+    " const reason = up && now - still >= quietMs ? 'settled' : now - start >= capMs ? 'timeout' : '';"
+    " if (!reason) { setTimeout(look, 50); return; }"
+    " window.__opticsWaited = {field, interaction};"
+    " done({reason, ms: Math.round(now - start)});"
+    "})();"
 )
 # One round trip: the rects and the locators.
 _INSPECT_JS = (
@@ -58,6 +82,24 @@ _TEXT_REACH_AND_STATE_JS = (
 )
 _SETTLE_TIMEOUT_S = 2.0
 _SETTLE_INTERVAL_S = 0.15
+# A bound, not a measured limit: the latest keyboard seen on a GitHub-hosted emulator came 5 s after typing.
+_ANDROID_KEYBOARD_WAIT_MS = 6000
+_ANDROID_KEYBOARD_QUIET_MS = 500
+_SCRIPT_TIMEOUT_MARGIN_MS = 10000
+
+
+@contextlib.contextmanager
+def _script_timeout_at_least(driver: Any, ms: int) -> Iterator[None]:
+    """The session's script timeout raised to ``ms`` for the block when it is lower, and restored after, even on error."""
+    previous = driver.execute(Command.GET_TIMEOUTS)["value"].get("script")
+    raised = previous is not None and previous < ms
+    if raised:
+        driver.execute(Command.SET_TIMEOUTS, {"script": ms})
+    try:
+        yield
+    finally:
+        if raised:
+            driver.execute(Command.SET_TIMEOUTS, {"script": previous})
 
 
 class AppiumWeb(ElementSourceInterface, WebDomInspector):
@@ -126,8 +168,10 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             platform = self.driver.native_ui_platform()
             if platform == "ios":
                 self._await_keyboard(driver, target)
+            elif platform == "android":
+                self._await_android_keyboard(driver, target)
             driver.execute_script(_SCROLL_INTO_VIEW_JS, target)
-            self._uncover(driver, target, keyboard_to_come=platform == "android")
+            self._uncover(driver, target)
             rect = self._settled_rect(target)
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)
         return ScreenPoint(
@@ -142,11 +186,26 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             time.sleep(_SETTLE_INTERVAL_S)
 
     @staticmethod
-    def _uncover(driver: Any, target: Any, keyboard_to_come: bool = False) -> None:
-        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot,
-        or with ``keyboard_to_come``, when a field that keeps focus is still to raise it over ``target``."""
-        if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target) and not (
-                keyboard_to_come and driver.execute_script(_KEYBOARD_TO_COME_JS, target)):
+    def _await_android_keyboard(driver: Any, target: Any) -> None:
+        """Wait, once per interaction with the focused field, for a keyboard Android may still raise over ``target``."""
+        if not driver.execute_script(_ANDROID_KEYBOARD_DUE_JS, target):
+            return
+        try:
+            with _script_timeout_at_least(driver, _ANDROID_KEYBOARD_WAIT_MS + _SCRIPT_TIMEOUT_MARGIN_MS):
+                result = driver.execute_async_script(
+                    _ANDROID_KEYBOARD_SETTLE_JS, target, _ANDROID_KEYBOARD_WAIT_MS, _ANDROID_KEYBOARD_QUIET_MS
+                )
+        except WebDriverException as e:
+            # A page that navigates away ends the wait; the target is measured, or found gone, next.
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: the wait for Android's keyboard ended early: {e.msg}")
+            return
+        internal_logger.debug(f"AppiumWeb: waited for Android's keyboard: {result}")
+
+    @staticmethod
+    def _uncover(driver: Any, target: Any) -> None:
+        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot."""
+        if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
             return
         driver.execute_script(_CLOSE_KEYBOARD_JS)
         deadline = time.monotonic() + _SETTLE_TIMEOUT_S
