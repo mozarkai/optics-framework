@@ -3,21 +3,22 @@
 <head><meta charset="utf-8"><title>Map</title></head>
 <body>
   <h1>Map</h1>
-  <svg role="button" aria-label="Close map" width="40" height="40" onclick="said('Map closed')">
+  <svg id="close" role="img" aria-label="Close map" width="40" height="40" style="cursor: pointer">
     <circle cx="20" cy="20" r="18" fill="crimson"/>
   </svg>
-  <svg width="240" height="48">
+  <svg aria-label="Zoom controls" width="240" height="48">
     <foreignObject width="240" height="48">
       <button type="button" onclick="said('Zoomed in')">Zoom in</button>
     </foreignObject>
   </svg>
-  <svg width="240" height="40">
+  <svg aria-label="Map key" width="240" height="40">
     <a href="#legend" onclick="said('Legend open')"><text x="4" y="24">Legend</text></a>
   </svg>
   <map-pin></map-pin>
   <p id="result"></p>
   <script>
     const said = (text) => { document.querySelector('#result').textContent = text; };
+    document.querySelector('#close').addEventListener('click', () => said('Map closed'));
     customElements.define('map-pin', class extends HTMLElement {
       connectedCallback() {
         this.attachShadow({ mode: 'open' }).innerHTML =
