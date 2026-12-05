@@ -2039,3 +2039,16 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_press_element_toggles_a_checkbox_in_both_directions(tmp_path, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'state.html').as_uri()}",
+        "Assert Presence,css=#terms:not(:checked),2",
+        "Press Element,css=#terms",
+        "Assert Presence,css=#terms:checked,2",
+        "Press Element,css=#terms",
+        "Assert Presence,css=#terms:not(:checked),2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
