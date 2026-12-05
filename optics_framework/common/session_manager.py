@@ -4,6 +4,8 @@ import tempfile
 import threading
 import uuid
 import asyncio
+from collections.abc import Callable
+from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
 from pathlib import Path
@@ -127,6 +129,26 @@ class Session:
         except BaseException:
             _release(session_id, self._session_dir)
             raise
+
+    async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+        output_dir = self.config.execution_output_path
+        if self.config.remote_caller or not output_dir or self.driver is None:
+            return
+        for driver in self.driver.instances:
+            if isinstance(driver, DriverInterface):
+                finish = await asyncio.to_thread(driver.start_run_artifacts, output_dir)
+                if finish is not None:
+                    finalizers.append(finish)
+
+    @staticmethod
+    async def finish_run_artifacts(finalizers: list[Callable[[bool], list[Path]]], failed: bool) -> list[Path]:
+        paths = []
+        for finish in finalizers:
+            try:
+                paths.extend(await asyncio.to_thread(finish, failed))
+            except Exception as exc:
+                internal_logger.warning("Could not finalize run artifacts: %s", exc)
+        return paths
 
     def _open(self, config: Config,
               test_cases: Optional[TestCaseNode],

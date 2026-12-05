@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urlsplit
@@ -113,6 +114,7 @@ class Playwright(DriverInterface):
     DEFAULT_SETTLE_TIMEOUT_MS = 3000
     DEFAULT_ACTION_TIMEOUT_MS = 15000
     DEFAULT_CONNECT_TIMEOUT_MS = 90000
+    TRACE_EXPORT_TIMEOUT_S = 5.0
     # Asked to stop, Playwright's driver exits at most this long after, killing a browser it launched that has not closed.
     DRIVER_EXIT_S = 30
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
@@ -149,7 +151,7 @@ class Playwright(DriverInterface):
     _CAPABILITIES = frozenset({
         "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
         "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until", "profile",
-        "protocol", "settle_timeout_ms", "storage_state", "user_data_dir", "viewport",
+        "protocol", "settle_timeout_ms", "storage_state", "trace_on_failure", "user_data_dir", "viewport",
     })
 
     # Playwright's device profiles by name, read from its driver the first time one is needed before a launch.
@@ -186,6 +188,8 @@ class Playwright(DriverInterface):
     def __init__(self, config: dict, event_sdk: Optional[EventSDK] = None):
         self.config = config or {}
         self.event_sdk = event_sdk
+        if not isinstance(self._setting("trace_on_failure", False), bool):
+            raise OpticsError(Code.E0501, message="trace_on_failure must be true or false.")
 
         self._pw = None
         self._browser = None
@@ -197,6 +201,9 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._trace_output: pathlib.Path | None = None
+        self._trace_dir: pathlib.Path | None = None
+        self._tracing = False
         self._network = NetworkCapture()
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
@@ -280,9 +287,12 @@ class Playwright(DriverInterface):
     @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
         """Open the browser, or navigate the one already open."""
+        timeout_s = self._launch_budget_s()
+        if self._trace_output is not None:
+            timeout_s += self.TRACE_EXPORT_TIMEOUT_S
         return self.run(
             self._launch_app_async(app_identifier, event_name=event_name),
-            timeout_s=self._launch_budget_s(),
+            timeout_s=timeout_s,
         )
 
     async def _launch_app_async(self, app_identifier, event_name):
@@ -338,6 +348,7 @@ class Playwright(DriverInterface):
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         await self._allow_page_copies()
         self._follow_pages()
+        await self._start_failure_trace()
 
     async def _allow_page_copies(self):
         """Headless Chromium refuses the copy a page makes on a click; grant write only there.
@@ -1417,9 +1428,85 @@ class Playwright(DriverInterface):
         self._unsupported("force_terminate_app")
 
     def terminate(self):
-        # _end_session caps clipboard clear and browser close at half of action_timeout_ms each, so
-        # _call_budget_s(DRIVER_EXIT_S) leaves Playwright's full DRIVER_EXIT_S for pw.stop().
-        self.run(self._terminate_async(), timeout_s=self._call_budget_s(self.DRIVER_EXIT_S))
+        extra = self.DRIVER_EXIT_S
+        if self._tracing:
+            extra += self.TRACE_EXPORT_TIMEOUT_S
+        self.run(self._terminate_async(), timeout_s=self._call_budget_s(extra))
+
+    def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[pathlib.Path]] | None:
+        if self._setting("trace_on_failure", False) is not True:
+            return None
+        self._trace_output = pathlib.Path(output_dir).expanduser()
+        if self._context is not None:
+            try:
+                self.run(self._start_failure_trace())
+            except OpticsError:
+                internal_logger.warning("[Playwright] Could not start the browser trace")
+        return self._finish_failure_trace
+
+    async def _start_failure_trace(self) -> None:
+        if self._trace_output is None or self._tracing:
+            return
+        try:
+            await self._context.tracing.start(screenshots=True, snapshots=True)
+        except PlaywrightError:
+            internal_logger.warning("[Playwright] Could not start the browser trace")
+        else:
+            self._tracing = True
+
+    async def _stop_failure_trace(self, keep: bool) -> None:
+        if not self._tracing:
+            return
+        self._tracing = False
+        staged = None
+        try:
+            if keep and self._trace_output is not None:
+                if self._trace_dir is None:
+                    self._trace_output.mkdir(parents=True, exist_ok=True)
+                    self._trace_dir = pathlib.Path(tempfile.mkdtemp(prefix="playwright-traces-", dir=self._trace_output))
+                staged = _unused_path(self._trace_dir / "trace.zip").with_suffix(".partial")
+        except OSError:
+            internal_logger.warning("[Playwright] Could not create the browser trace output path")
+        try:
+            async with asyncio.timeout(self.TRACE_EXPORT_TIMEOUT_S):
+                await self._context.tracing.stop(path=staged)
+            if staged is not None:
+                staged.replace(staged.with_suffix(".zip"))
+        except TimeoutError:
+            internal_logger.warning("[Playwright] Timed out exporting the browser trace")
+        except (OSError, PlaywrightError):
+            internal_logger.warning("[Playwright] Could not export the browser trace")
+        finally:
+            if staged is not None:
+                try:
+                    staged.unlink(missing_ok=True)
+                except OSError:
+                    internal_logger.warning("[Playwright] Could not remove an incomplete browser trace")
+
+    def _finish_failure_trace(self, failed: bool) -> list[pathlib.Path]:
+        paths = []
+        try:
+            if self._tracing:
+                self.run(
+                    self._stop_failure_trace(keep=failed),
+                    timeout_s=self._call_budget_s(self.TRACE_EXPORT_TIMEOUT_S),
+                )
+        except OpticsError:
+            internal_logger.warning("[Playwright] Timed out finalizing the browser trace")
+        finally:
+            trace_dir = self._trace_dir
+            self._trace_output = self._trace_dir = None
+            if trace_dir is not None:
+                paths = sorted(trace_dir.glob("trace*.zip")) if failed else []
+                if paths:
+                    internal_logger.info("[Playwright] Failure traces saved in %s", trace_dir)
+                else:
+                    try:
+                        shutil.rmtree(trace_dir)
+                    except OSError:
+                        internal_logger.warning("[Playwright] Could not clean up staged browser traces in %s", trace_dir)
+
+        return paths
 
     async def _close_browser(self, browser) -> None:
         if browser is None:
@@ -1439,6 +1526,13 @@ class Playwright(DriverInterface):
 
     async def _cleanup_resources(self):
         """Close the browser, ending any remote session but leaving an adopted context's tabs open, then stop Playwright."""
+        # Teardown can close a context before the batch outcome is known.
+        try:
+            await self._stop_failure_trace(keep=True)
+        finally:
+            await self._release_resources()
+
+    async def _release_resources(self):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []

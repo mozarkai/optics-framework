@@ -4,6 +4,7 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
@@ -406,6 +407,10 @@ class DriverInterface(ABC):
             Code.E0105,
             message=f"'{capability}' is not supported by the {type(self).__name__} driver.",
         )
+
+    def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[Path]] | None:
+        """Optionally start collecting artifacts and return their finalizer."""
+        return None
 
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         """Hands the driver a reader of the session's screen rows, or None when nothing reads the screen."""
