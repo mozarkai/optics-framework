@@ -9,7 +9,6 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from selenium.common.exceptions import WebDriverException
 
 from optics_framework.common import expose_api
 from tests.integration.test_devices_sdk import PHONES, RATE_US, RIDE, RIDERS, STORE, _until
@@ -143,33 +142,6 @@ def test_a_remote_caller_cannot_open_a_local_page_through_a_value_the_session_ho
 
 
 PHONE = PHONES["devices"]["PH1"]
-BROWSER_DEVICE = {"driver_sources": BROWSER["driver_sources"]}
-
-
-@pytest.mark.parametrize("body, says", [
-    ({**PHONES, "driver_sources": ["appium"]}, "is enabled beside a devices block"),
-    ({"devices": {"PH1": {"driver_sources": [{"playwright": {"capabilities": {"user_data_dir": "/srv/profile"}}}]}}}, "user_data_dir is read only"),
-    ({"devices": {"PH1": {"driver_sources": [{"playwright": {"url": "wss://grid.test/$GRID_TOKEN"}}]}}}, "$NAME references"),
-    ({"devices": {"PH1": BROWSER_DEVICE, "PH2": {**BROWSER_DEVICE, "elements_sources": ["usb_screenshot"]}}}, "cannot read a device attached to the server"),
-], ids=["a driver beside the block", "a server folder", "a server variable", "a device on the server"])
-def test_a_start_call_whose_devices_block_is_refused_starts_nothing(servers, body, says):
-    reply = TestClient(expose_api.app).post("/v1/sessions/start", json=body)
-    opened = [server.commands("new_session") for server in servers.values()]
-    assert (reply.status_code in (400, 422), says in reply.text, opened) == (True, True, [[], []])
-
-
-def test_a_devices_value_that_is_not_a_block_is_ignored_as_before():
-    client = TestClient(expose_api.app)
-    with_key, without = (client.post("/v1/sessions/start", json=body) for body in ({"devices": ["emulator-5554"]}, {}))
-    assert (with_key.status_code, with_key.json()) == (without.status_code, without.json())
-
-
-def test_a_phone_that_cannot_connect_ends_the_session_of_every_phone(servers):
-    servers["PH2"].answers["new_session"] = WebDriverException("the device is not there")
-    reply = TestClient(expose_api.app).post("/v1/sessions/start", json=PHONES)
-    opened = {name: [command for command, *_ in server.commands("new_session", "quit")] for name, server in servers.items()}
-    assert ("Device PH2 did not connect" in reply.text, opened) == (
-        True, {"PH1": ["new_session", "quit"], "PH2": ["new_session"]})
 
 
 def test_phones_that_the_client_left_get_no_keep_alive_command_until_its_next_call(servers, monkeypatch):

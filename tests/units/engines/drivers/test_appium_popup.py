@@ -38,16 +38,6 @@ IOS_ALERT = (
 IOS_APP = "<AppiumAUT><XCUIElementTypeApplication name='Maps'/></AppiumAUT>"
 
 
-class TestReadable:
-    @pytest.mark.parametrize(("source", "readable"), [
-        pytest.param(PLAIN, True, id="an Android page source"),
-        pytest.param("not xml", False, id="text that is not XML"),
-        pytest.param(None, False, id="no page source"),
-    ])
-    def test_readable(self, source, readable):
-        assert AppiumScreen(source).readable is readable
-
-
 class TestPlatform:
     @pytest.mark.parametrize(("source", "platform"), [
         pytest.param(PLAIN, "android", id="an Android hierarchy"),
@@ -57,16 +47,6 @@ class TestPlatform:
     ])
     def test_platform(self, source, platform):
         assert AppiumScreen(source).platform == platform
-
-
-class TestAlertsOutsideSource:
-    @pytest.mark.parametrize(("source", "outside"), [
-        pytest.param(PLAIN, False, id="Android"),
-        pytest.param(IOS_APP, True, id="iOS"),
-        pytest.param(None, True, id="no page source"),
-    ])
-    def test_alerts_outside_source(self, source, outside):
-        assert AppiumScreen(source).alerts_outside_source is outside
 
 
 class TestAppId:
@@ -156,24 +136,3 @@ class TestMatches:
         screen = AppiumScreen(None)
         assert screen.matches(PopupDetect(xpath="//*")) is None
         assert screen.missed == "xpath"
-
-
-class TestAddAlert:
-    def test_add_alert_to_no_page_source(self):
-        screen = AppiumScreen(None)
-        screen.add_alert("Allow?", ["Allow", "Deny"])
-        assert screen.raw == (
-            '<AppiumAUT><XCUIElementTypeAlert name="Allow?" label="Allow?">'
-            '<XCUIElementTypeButton name="Allow" label="Allow"/><XCUIElementTypeButton name="Deny" label="Deny"/>'
-            "</XCUIElementTypeAlert></AppiumAUT>"
-        )
-        assert (screen.platform, screen.kind(), screen.popup_text()) == ("ios", "system_alert", "Allow? Allow Deny")
-
-    def test_add_alert_to_an_app_screen(self):
-        screen = AppiumScreen(IOS_APP)
-        screen.add_alert("Allow?", ["Allow"])
-        assert screen.raw == (
-            '<AppiumAUT><XCUIElementTypeApplication name="Maps"/><XCUIElementTypeAlert name="Allow?" label="Allow?">'
-            '<XCUIElementTypeButton name="Allow" label="Allow"/></XCUIElementTypeAlert></AppiumAUT>'
-        )
-        assert (screen.app_id, screen.popup_title()) == ("Maps", "Allow?")

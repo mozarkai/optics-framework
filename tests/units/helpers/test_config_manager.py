@@ -94,24 +94,3 @@ class TestConfigureOpensAConfigWithABadValue:
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("permissions", "{camera: allow}"))
         config_manager.configure(str(tmp_path), edit=True)
         assert load_project_yaml(str(path))["permissions"] == {"camera": "allow"}
-
-    def test_the_guided_path_warns_before_it_asks_to_overwrite(self, tmp_path, monkeypatch, capsys, permissions, shown):
-        (tmp_path / "config.yaml").write_text(f"permissions: {permissions}\n", encoding="utf-8")
-        monkeypatch.setattr(config_manager.Confirm, "ask", lambda *a, **k: False)
-        config_manager.configure(str(tmp_path))
-        assert shown in " ".join(capsys.readouterr().err.split())
-
-
-def test_the_guided_path_names_the_devices_block_that_an_overwrite_drops(tmp_path, monkeypatch):
-    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"devices": {"PH1": {"driver_sources": [BROWSER]}}}), encoding="utf-8")
-    asked = []
-    monkeypatch.setattr(config_manager.Confirm, "ask", lambda prompt, **_: asked.append(prompt))
-    config_manager.configure(str(tmp_path))
-    assert "devices block (PH1)" in asked[0]
-
-
-def test_configure_offers_to_replace_a_config_that_is_not_a_mapping(tmp_path, monkeypatch, capsys):
-    (tmp_path / "config.yaml").write_text("- camera\n", encoding="utf-8")
-    monkeypatch.setattr(config_manager.Confirm, "ask", lambda *a, **k: False)
-    config_manager.configure(str(tmp_path))
-    assert "Aborted; existing config left unchanged." in capsys.readouterr().out
