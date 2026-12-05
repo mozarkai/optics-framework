@@ -51,8 +51,9 @@ from optics_framework.common.logging_config import (
     TextLogFormatter,
     internal_logger,
     initialize_handlers,
+    is_secret_name,
 )
-from optics_framework.common.models import ElementData, ApiData, TemplateData
+from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
@@ -70,6 +71,7 @@ from optics_framework.common.nl_agent import (
 )
 from optics_framework.api import ActionKeyword
 from optics_framework.api.keywords import build_keywords
+from optics_framework.common.runner.data_reader import read_api_files
 from optics_framework.helper.execute import (
     discover_templates,
     find_files,
@@ -344,12 +346,13 @@ class LiveController:
         self.templates: TemplateData = discover_templates(self.folder_path)
         self.manager = SessionManager()
         # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
+        _, module_files, _, api_files, _, _ = find_files(self.folder_path)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(find_files(self.folder_path)[1]),
+            load_modules(module_files),
             ElementData(),
-            ApiData(),
+            read_api_files(api_files),
             self.templates,
         )
         session = self.manager.get_session(self.session_id)
@@ -1116,14 +1119,14 @@ class LiveController:
         if caps is not None:
             caps["udid"] = udid
             caps["deviceName"] = udid
-        existing_elements, existing_modules = self.session.elements, self.session.modules
+        existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
             None,
             existing_modules,
             existing_elements if existing_elements is not None else ElementData(),
-            ApiData(),
+            existing_apis,
             self.templates,
         )
         session = self.manager.get_session(self.session_id)
@@ -1344,9 +1347,17 @@ class LiveController:
 
     def _elements_to_save(self, present: set[str], only: set[str] | None = None) -> Iterator[tuple[str, str]]:
         """Session element rows not in ``present`` (and in ``only`` when given), with secrets redacted."""
+        masked = self.session.elements.secrets
         for name, values in self.session.elements.elements.items():
             if name.strip().lower() not in present and (only is None or name in only):
-                yield from ((name, REDACTED if name in self._secret_names else value) for value in values)
+                # A secret-looking name counts only for what an API call extracts, so auth_button keeps its locator.
+                secret = name in self._secret_names or (is_secret_name(name) and name in self._extract_names())
+                yield from ((name, REDACTED if secret or str(value) in masked else value) for value in values)
+
+    def _extract_names(self) -> set[str]:
+        """The variable names the project's API files extract."""
+        return {name for collection in self.session.apis.collections.values() for api in collection.apis.values()
+                for name in ((api.expected_result.extract or {}) if api.expected_result else {})}
 
     # -- Teardown -----------------------------------------------------------------
 
