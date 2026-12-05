@@ -286,3 +286,28 @@ class TestDateEvaluate:
         result = flow_control.date_evaluate("${d}", input_date, expression, out_fmt)
         assert result == expected
         assert flow_control.session.elements.get_first("d") == expected
+
+def test_cross_device_keywords_refuse_multi_device_session_outside_pool(tmp_path):
+    from optics_framework.common.config_handler import config_from
+    from optics_framework.common.session_manager import SessionManager
+
+    manager = SessionManager()
+    cfg = config_from({
+        "execution_output_path": str(tmp_path / "out"),
+        "devices": {
+            "PH1": {"driver_sources": [{"playwright": {"enabled": True}}]},
+            "PH2": {"driver_sources": [{"playwright": {"enabled": True}}]},
+        },
+    })
+    sid = manager.create_session(cfg, None, None, ElementData(), None, open_devices=False, devices=("PH1", "PH2"))
+    try:
+        device_session = manager.get_session(sid).devices["PH1"]
+        flow = FlowControl(device_session, {})
+        with pytest.raises(OpticsError) as wait_err:
+            flow.wait_for_devices("go", "1")
+        with pytest.raises(OpticsError) as check_err:
+            flow.check_across_devices("Booked", "Booked: exactly 1", "1")
+        assert (wait_err.value.code, check_err.value.code) == (Code.E0501, Code.E0501)
+    finally:
+        manager.terminate_session(sid)
+
