@@ -687,24 +687,6 @@ class YAMLDataReader(DataReader):
             )
 
 
-def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
-    """
-    Merge two dictionaries, logging warnings for duplicate keys.
-
-    :param dict1: First dictionary.
-    :param dict2: Second dictionary.
-    :param data_type: Type of data (e.g., 'test_cases', 'modules', 'elements') for logging.
-    :return: Merged dictionary.
-    """
-    merged = dict1.copy()
-    for key, value in dict2.items():
-        if key in merged:
-            internal_logger.warning(
-                f"Duplicate {data_type} key '{key}' found. Keeping value from second source.")
-        merged[key] = value
-    return merged
-
-
 def read_popup_rules(file_path: str) -> List[PopupRule]:
     """Rules from a ``popup_rules.json`` file; a file that cannot be read stops the run with E0501."""
     try:

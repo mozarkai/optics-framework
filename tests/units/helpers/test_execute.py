@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from xml.etree import ElementTree
 from unittest.mock import patch
 
 import pytest
@@ -160,6 +161,41 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
         assert "Cannot start: E0501" in shown
         for text in expected:
             assert text in shown
+
+
+class TestATestCaseNameInTwoFiles:
+
+    @pytest.mark.parametrize("second_file, second_text", [
+        ("b_regression.csv", "test_case,test_step\nLogin,Check B\n"),
+        ("b_regression.yaml", "Test Cases:\n  - Login:\n      - Check B\n"),
+    ], ids=["csv and csv", "csv and yaml"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_both_files(self, tmp_path, monkeypatch, capsys, entry, second_file, second_text):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").unlink()
+        (tmp_path / "test_cases" / "a_smoke.csv").write_text("test_case,test_step\nLogin,Check A\n")
+        (tmp_path / "test_cases" / second_file).write_text(second_text)
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0503" in shown
+        assert f"Test case 'Login' is defined in test_cases/a_smoke.csv and test_cases/{second_file}." in shown
+
+    def test_rows_of_one_file_with_the_same_name_still_run(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nLogin,Check A\nLogin,Check B\n")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+        assert [module.get("name") for module in report.find(".//testcase").findall("kw")] == ["Check A", "Check B"]
 
 
 def _config_for(driver: str, **dep_kwargs) -> Config:
