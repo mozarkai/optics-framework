@@ -126,17 +126,27 @@ class Tn3270PopupScreen:
             found.append(name)
         return found
 
+    def chained_page_id(self) -> Optional[str]:
+        """Untruncated screen lines so chained >200-char 3270 prompts advance when screen content changes."""
+        if not self.readable:
+            return None
+        lines = [line.rstrip() for line in self.lines]
+        return "\n".join(lines) if any(lines) else None
+
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
         if self.root is None:
             return None
-        nodes = self._nodes_of(target)
+        nodes = [node for node in self._nodes_of(target) if node.tag != "key"]
         return next((pt for node in nodes if (pt := _parse_bounds_centre(node.get("bounds") or ""))), None)
 
     def _xpath_nodes(self, target: str) -> List[Any]:
         if self.root is None:
             return []
         try:
-            found = self.root.xpath(utils.resolve_locator(target).removeprefix(utils.XPATH_PREFIX))
+            resolved = utils.resolve_locator(target).strip()
+            if resolved.lower().startswith(utils.XPATH_PREFIX):
+                resolved = resolved[len(utils.XPATH_PREFIX) :].lstrip()
+            found = self.root.xpath(resolved)
         except (etree.XPathError, OpticsError):
             return []
         return [n for n in found if isinstance(n, etree._Element)] if isinstance(found, list) else []

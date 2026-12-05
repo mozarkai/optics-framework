@@ -17,7 +17,10 @@ _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
 # Expanded by the driver at connect time, which also masks the referenced values out of its errors.
-_DRIVER_EXPANDED = {"playwright": frozenset({"url", "headers"})}
+_DRIVER_EXPANDED = {
+    "playwright": frozenset({"url", "headers"}),
+    "tn3270": frozenset({"url", "client_key_password"}),
+}
 _BASE_KEY = "$from"
 MAX_YAML_NODES = 1_000_000
 

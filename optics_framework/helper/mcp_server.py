@@ -1037,8 +1037,18 @@ def _session_config(
     )
 
 
-def _default_app(driver: str, app: str, url: str) -> str:
-    return url if driver == "tn3270" and not app and url else app
+def _default_app(driver: str, app: str, url: str, capabilities: dict[str, Any] | None = None) -> str:
+    if driver != "tn3270" or app:
+        return app
+    if url:
+        return url
+    caps = capabilities or {}
+    host = str(caps.get("host") or "").strip()
+    if not host:
+        return ""
+    scheme = "tn3270s" if caps.get("use_tls") else "tn3270"
+    port = caps.get("port")
+    return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
 
 
 def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[str, Any]:
@@ -1207,7 +1217,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
         strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
     ) -> Any:
-        app = _default_app(driver, app, url)
+        app = _default_app(driver, app, url, capabilities)
         capabilities = _session_caps(driver, app, capabilities)
         config = _session_config(
             driver, url, capabilities, elements_sources, text_detection=text_detection,
