@@ -2559,3 +2559,17 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_keycodes_move_focus_forward_and_backward_between_fields(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Press Element,css=#email",
+        "Assert Presence,css=#email:focus,2",
+        "Press Keycode,Tab",
+        "Assert Presence,css=#password:focus,2",
+        "Press Keycode,Shift+Tab",
+        "Assert Presence,css=#email:focus,2",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
