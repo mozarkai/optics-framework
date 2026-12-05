@@ -136,7 +136,8 @@ async function loadProject() {
   fillList("modules", Object.keys(state.project.modules));
   fillList("test-cases", Object.keys(state.project.test_cases));
   fillList("test-devices", reply.devices);
-  $("test-device").value ||= reply.devices.length === 1 ? reply.devices[0] : "";
+  const named = Object.values(state.project.test_cases).flat().some((step) => step.device);
+  $("test-device").value ||= named && reply.devices.length === 1 ? reply.devices[0] : "";
   renderFileChoices();
 }
 
