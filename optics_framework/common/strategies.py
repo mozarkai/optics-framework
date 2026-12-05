@@ -967,6 +967,10 @@ class StrategyManager:
             aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
             result = _run_locate(strategy, element, index, aoi)
             if result is None:
+                # The strategy ran and found nothing (a web source returns None once its element timeout
+                # passes); leave the failed attempt in the log, as a strategy that raises does.
+                execution_tracer.log_attempt(
+                    strategy, element, "fail", duration=time.monotonic() - started, error="not found")
                 return None
             value, annotated_frame = _value_and_frame(result)
             # Strategy can't scope to the AOI itself (accessibility/XPath/web) — enforce
