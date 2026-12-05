@@ -4,6 +4,7 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Any, NamedTuple, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
@@ -26,6 +27,15 @@ def _only_refuses(method: Callable[..., Any]) -> bool:
     if isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
         body = body[1:]
     return len(body) == 1 and ast.unparse(body[0]).startswith(("raise NotImplementedError", "self._unsupported("))
+
+
+class ScreenChange(StrEnum):
+    """A change to how the screen shows the app that leaves the app's own state alone, except ``RELOAD``."""
+
+    SCROLL = "scroll"
+    VIEWPORT = "viewport"
+    COLOR_SCHEME = "color_scheme"
+    RELOAD = "reload"
 
 
 class DriverInterface(ABC):
@@ -327,6 +337,10 @@ class DriverInterface(ABC):
     def point_at(self, point: Optional[tuple[float, float]]) -> None:
         """Show the pointer at ``point``, as fractions of the screen's width and height, without pressing; ``None`` moves it off the screen."""
         self._unsupported("point_at")
+
+    def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
+        """Make ``change`` (``size`` is the viewport's width and height) and return what puts the screen back."""
+        self._unsupported("vary_screen")
 
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")

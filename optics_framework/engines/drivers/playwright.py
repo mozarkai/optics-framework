@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Optional, Any
 from urllib.parse import urlsplit
 from playwright.async_api import (
@@ -18,7 +19,7 @@ from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -869,6 +870,50 @@ class Playwright(DriverInterface):
             timeout=self._navigation_timeout_ms(),
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
+
+    def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        changes = {
+            ScreenChange.SCROLL: self._scroll_one_screen,
+            ScreenChange.VIEWPORT: lambda: self._resize_viewport(size),
+            ScreenChange.COLOR_SCHEME: self._flip_color_scheme,
+            ScreenChange.RELOAD: self._reload,
+        }
+        undo = changes[change]()
+        self.wait_for_page_settled()
+        return undo
+
+    def _scroll_one_screen(self) -> Callable[[], None]:
+        height = self.run(self.page.evaluate("innerHeight"))
+        self.run(self._scroll_by(height))
+        return lambda: self.run(self._scroll_by(-height))
+
+    def _resize_viewport(self, size: Optional[tuple[int, int]]) -> Callable[[], None]:
+        if size is None:
+            raise OpticsError(Code.E0403, message="A viewport change needs a width and a height.")
+        before = self.page.viewport_size
+        if before is None:
+            # A page with no viewport of its own (no_viewport, an attached browser) has no size to restore.
+            raise OpticsError(Code.E0105, message="This page has no viewport size to restore after a resize.")
+        self.run(self.page.set_viewport_size({"width": size[0], "height": size[1]}))
+        return lambda: self.run(self.page.set_viewport_size(before))
+
+    def _flip_color_scheme(self) -> Callable[[], None]:
+        dark = self.run(self.page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
+        self.run(self.page.emulate_media(color_scheme="light" if dark else "dark"))
+        return lambda: self.run(self.page.emulate_media(color_scheme="no-override"))
+
+    def _reload(self) -> Callable[[], None]:
+        self.run(
+            self.page.reload(
+                timeout=self._navigation_timeout_ms(),
+                wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
+            ),
+            timeout_s=self._call_budget_s(self._navigation_timeout_ms() / 1000),
+        )
+        # What the page held before the reload is gone; nothing puts it back.
+        return lambda: None
 
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
