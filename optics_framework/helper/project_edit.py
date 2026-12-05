@@ -256,7 +256,7 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
     devices = config_devices(files)
     for change in changes:
         _refuse_secret_marks(change)
-        _refuse_unknown_device(change, devices, old.test_cases)
+        _refuse_unknown_device(change, devices, current.test_cases)
         _apply_change(change, current, texts, expected, newline, changes)
     changed_names = {name for name, text in texts.items() if files.get(name) != text}
     new = read_project(texts, required=targets | changed_names)
