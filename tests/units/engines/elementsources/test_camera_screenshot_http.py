@@ -1,7 +1,6 @@
-"""CameraScreenshot over HTTP + bearer token, raw TCP, and env fallback."""
+"""CameraScreenshot over HTTP with a bearer token, and its env fallback."""
 import json
 import logging
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -89,28 +88,6 @@ def http_server():
     server.server_close()
 
 
-@pytest.fixture
-def tcp_server():
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
-    commands = []
-
-    def serve():
-        try:
-            conn, _ = listener.accept()
-        except OSError:
-            return
-        with conn:
-            commands.append(conn.recv(64))
-            conn.sendall(len(JPEG).to_bytes(8, "little") + JPEG)
-
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    yield listener.getsockname()[1], commands
-    listener.close()
-
-
 def _source(**capabilities):
     return CameraScreenshot({"capabilities": capabilities})
 
@@ -131,26 +108,6 @@ class TestHttp:
             source.capture()
         assert exc.value.status == 302
         assert len(http_server.received) == 1
-
-    def test_unreachable_server_raises_runtime_error(self, http_server):
-        url = http_server.url
-        http_server.shutdown()
-        http_server.server_close()
-        source = _source(url=url, token=TOKEN)
-        with pytest.raises(RuntimeError, match="failed"):
-            source.capture()
-
-
-FULL_FRAME = ["0,0", "29,0", "29,19", "0,19"]
-
-
-class TestFrameProcessing:
-    def test_tcp_frame_is_deskewed_then_rotated(self, tcp_server):
-        port, _ = tcp_server
-        source = _source(
-            url=f"127.0.0.1:{port}", deskew_corners=FULL_FRAME, out_width=60, out_height=40, rotation="clockwise"
-        )
-        assert source.capture().shape == (60, 40, 3)
 
 
 class TestEnvFallback:

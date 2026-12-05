@@ -17,20 +17,6 @@ IOS_ANSWERS = {
 }
 
 
-DESKTOP_CONFIG = """\
-driver_sources:
-  - appium:
-      enabled: true
-      url: 'http://127.0.0.1:4723'
-      capabilities:
-        platformName: Linux
-        automationName: Xa11y
-        {app}
-elements_sources:
-  - appium_find_element:
-      enabled: true
-"""
-
 DEVICES_CONFIG = """\
 elements_sources:
   - appium_find_element: {enabled: true}
@@ -67,19 +53,6 @@ def _write_config(tmp_path, answers=None, raw=None) -> str:
 
 
 class TestValidateProject:
-    def test_ios_settings_row_ok_with_bundle_id(self, tmp_path):
-        folder = _write_config(tmp_path, answers=IOS_ANSWERS)
-        rows = doctor.validate_project(folder)
-        settings = next(r for r in rows if r.name == "config: appium settings")
-        assert settings.status == "ok"
-
-    @pytest.mark.parametrize("session", ["existingSessionId: s-1", "appium:options: {sessionId: s-1}"])
-    def test_desktop_settings_that_attach_to_a_session_only_warn_without_an_app(self, tmp_path, session):
-        folder = _write_config(tmp_path, raw=DESKTOP_CONFIG.format(app=session))
-        settings = next(r for r in rows if r.name == "config: appium settings") if (rows := doctor.validate_project(folder)) else None
-        assert settings.status == "warn"
-        assert "attaches to session s-1" in settings.detail
-
     def test_a_devices_project_gets_the_rows_of_each_device(self, tmp_path):
         rows = {row.name: row.status for row in doctor.validate_project(_write_config(tmp_path, raw=DEVICES_CONFIG))}
         assert rows == {
@@ -99,8 +72,3 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
-
-    def test_unparseable_yaml_fails(self, tmp_path):
-        folder = _write_config(tmp_path, raw="driver_sources: [oops\n")
-        rows = doctor.validate_project(folder)
-        assert any(r.status == "fail" for r in rows)

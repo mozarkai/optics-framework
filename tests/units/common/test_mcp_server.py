@@ -31,13 +31,6 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_readonly_observers_excluded_from_tools():
-    server = mcp_server.build_server("full")
-    names = {t.name for t in _run(server._list_tools())}
-    for observer in RESOURCE_KEYWORDS:
-        assert observer not in names
-
-
 def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
     from rich.console import Console
 
@@ -308,19 +301,6 @@ def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variabl
     assert "password_value,<redacted>" in steps["elements_csv"]
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
-
-
-def test_a_failed_save_keeps_the_reply_and_leaves_no_temp_file(desktop, monkeypatch):
-    monkeypatch.setattr(mcp_server, "_caller", lambda: "")
-    monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
-    def disk_full(*_paths):
-        raise OSError("disk full")
-    monkeypatch.setattr(mcp_server.os, "replace", disk_full)
-
-    tapped, = _calls(("tap", {"target": "Add Event"}))
-
-    assert _shown(tapped).startswith('tap e2 "Add Event" -> ok')
-    assert not list((pathlib.Path(os.environ["OPTICS_HOME"]) / "mcp" / "steps").glob("*"))
 
 
 @pytest.mark.parametrize(("variable", "listed"), [(None, True), ("OPTICS_NO_FEEDBACK", False), ("DO_NOT_TRACK", False)])

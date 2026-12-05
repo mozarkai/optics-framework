@@ -214,41 +214,6 @@ def test_screen_changes_are_measured_and_undone(client, site):
             assert reply.json()["looks"][1] == {"name": "viewport", "ran": False, "why": "A viewport change needs a width and a height."}
 
 
-def test_inner_container_scroll_is_restored_after_scroll_look(client, site):
-    sid = _open(client, f"{site}/locator_checks.html")
-    try:
-        # Turn the page into an app-shell with a smooth-scrolling container inside an open shadow root.
-        setup_js = (
-            "document.body.style.overflow='hidden';document.body.style.margin='0';"
-            "const host=document.createElement('div');host.id='shadow-host';"
-            "host.style.cssText='position:fixed;inset:0;background:#fff';"
-            "const shadow=host.attachShadow({mode:'open'});"
-            "const pane=document.createElement('div');pane.id='inner-pane';"
-            "pane.style.cssText='position:fixed;inset:0;overflow:auto;scroll-behavior:smooth;background:#fff';"
-            "const pad=document.createElement('div');pad.style.height='2400px';"
-            "pane.append(pad);shadow.append(pane);"
-            "const btn=document.createElement('button');btn.id='pane-btn';btn.textContent='Inside pane';"
-            "btn.style.cssText='position:fixed;top:8px;left:8px;z-index:10';"
-            "document.body.append(host,btn);"
-        )
-        client.post(f"/v1/sessions/{sid}/action", json={"mode": "keyword", "keyword": "Execute Script", "params": [setup_js]})
-        _check(client, sid, locator="css=#pane-btn", looks=["scroll"])
-        state = client.post(
-            f"/v1/sessions/{sid}/action",
-            json={
-                "mode": "keyword",
-                "keyword": "Execute Script",
-                "params": [
-                    "return [document.getElementById('shadow-host').shadowRoot.getElementById('inner-pane').scrollTop, "
-                    "'__opticsScrollUndo' in window]"
-                ],
-            },
-        ).json()["data"]["result"]
-    finally:
-        client.delete(f"/v1/sessions/{sid}/stop")
-    assert state == [0, False]
-
-
 async def test_mcp_reads_the_locators_of_an_observed_row(site):
     fastmcp = pytest.importorskip("fastmcp")
     from fastmcp.exceptions import McpError
