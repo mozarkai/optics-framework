@@ -217,16 +217,22 @@ def is_secret_value(text: str) -> bool:
 
 
 def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
+    """Compatibility wrapper for callers that mask text before logging it."""
+    return redact_text(text, extra)
+
+
+def redact_text(text: str, extra: Collection[str] = ()) -> str:
+    """Return text with known and inline sensitive values removed."""
     forms = {*(_active_secrets.get() or ()), *_process_order, *filter(None, extra)}
     # Some strings already contain JSON-escaped values.
     if "\\" in text:
         forms = {written for value in forms for written in _written_forms(value)}
-    return _mask_structured_secrets(_mask_spans(text, _matching_spans(text, forms)))
+    return _redact_structured_text(_mask_spans(text, _matching_spans(text, forms)))
 
 
-def _mask_structured_secrets(text: str) -> str:
+def _redact_structured_text(text: str) -> str:
     text = _URL_PASSWORD.sub(r"\1****@", text)
-    text = _QUERY_PARAM.sub(_mask_secret_param, text)
+    text = _QUERY_PARAM.sub(_redact_query_param, text)
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}****", text)
 
@@ -245,7 +251,7 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
     if end:
         spans.append((len(text) - end, len(text)))
-    return _mask_structured_secrets(_mask_spans(text, spans))
+    return _redact_structured_text(_mask_spans(text, spans))
 
 
 def _matching_spans(text: str, forms: set[str]) -> list[tuple[int, int]]:
@@ -302,17 +308,22 @@ def escape_control(text: str) -> str:
 
 
 def mask_secret_values(value: Any) -> Any:
-    """``value`` with every string in it, including those nested in dicts and lists, passed through ``mask_secrets``."""
+    """Compatibility wrapper for callers that mask structured values."""
+    return redact_values(value)
+
+
+def redact_values(value: Any) -> Any:
+    """Return a value with its text redacted, including text nested in dicts and lists."""
     if isinstance(value, str):
-        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
+        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else redact_text(value)
     if isinstance(value, dict):
-        return {key: mask_secret_values(item) for key, item in value.items()}
+        return {key: redact_values(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [mask_secret_values(item) for item in value]
+        return [redact_values(item) for item in value]
     return value
 
 
-def _mask_secret_param(param: re.Match[str]) -> str:
+def _redact_query_param(param: re.Match[str]) -> str:
     return f"{param.group(1)}****" if is_secret_name(param.group(2)) else param.group(0)
 
 

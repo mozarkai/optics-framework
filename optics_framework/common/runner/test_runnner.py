@@ -20,8 +20,8 @@ from optics_framework.common.runner.keyword_register import keyword_not_found, s
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX,
-    mask_secret_values,
-    mask_secrets,
+    redact_values,
+    redact_text,
     use_secrets,
     internal_logger,
     execution_logger,
@@ -237,7 +237,7 @@ def heal_extra(heal: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, s
     return {
         "healed": "true",
         "heal_summary": heal["summary"],
-        "heal_steps": json.dumps(mask_secret_values(steps)),
+        "heal_steps": json.dumps(redact_values(steps)),
     }
 
 
@@ -302,7 +302,7 @@ class TestRunner(Runner):
                 resolved_params = [
                     self._safe_resolve_param(param) for param in current_keyword.params
                 ]
-                resolved_name = mask_secrets(
+                resolved_name = redact_text(
                     f"{current_keyword.name} ({', '.join(str(p) for p in resolved_params)})"
                     if resolved_params
                     else current_keyword.name
@@ -708,7 +708,7 @@ class TestRunner(Runner):
         for test_case, step in failed:
             try:
                 record = {"test_case": test_case, "step": step, "elements": get_elements(compact=True)}
-                self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
+                self._failed_steps_elements.append(json.dumps(redact_values(record), indent=2, ensure_ascii=False))
             except Exception as e:
                 internal_logger.warning("Element list for the failed step skipped: %s", e)
 
@@ -795,7 +795,7 @@ class TestRunner(Runner):
             utils.save_screenshot(strategy_manager.capture_screenshot(), label, output_dir, time_stamp)
             if strategy_manager.pagesource_strategies:
                 page_source, _ = strategy_manager.capture_pagesource()
-                utils.save_page_source_file(mask_secrets(page_source), label, output_dir, time_stamp)
+                utils.save_page_source_file(redact_text(page_source), label, output_dir, time_stamp)
         except Exception as e:
             internal_logger.warning("Failure capture for '%s' skipped: %s", test_case, e)
 
@@ -818,7 +818,7 @@ class TestRunner(Runner):
             if output_dir is None:
                 return page_source, timestamp
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
-            save(mask_secrets(page_source), timestamp, output_dir)
+            save(redact_text(page_source), timestamp, output_dir)
             internal_logger.debug("End-of-run page source saved.")
             return page_source, timestamp
         except Exception as e:
@@ -1069,7 +1069,7 @@ class TestRunner(Runner):
         for name in defined_variables(method, keyword_node.params):
             self.elements.store(name, dry_run_placeholder(name))
         if isinstance(keyword_result, KeywordResult):
-            keyword_result.resolved_name = mask_secrets(
+            keyword_result.resolved_name = redact_text(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
             )
         if method is None:
@@ -1256,7 +1256,7 @@ class TestRunner(Runner):
 
 def _fail(reason: str) -> NoReturn:
     """Fail the pytest case with the reason alone: its frames add nothing and would print their arguments unmasked."""
-    pytest.fail(mask_secrets(reason), pytrace=False)
+    pytest.fail(redact_text(reason), pytrace=False)
 
 
 class PytestRunner(Runner):
