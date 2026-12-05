@@ -155,11 +155,16 @@ def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, 
     assert "Text of element: ****" in _logs(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["password1", "login_otp2", "OTPCode", "myAPIToken"])
-def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
+@pytest.mark.parametrize(("name", "masked"), [
+    ("password1", True), ("login_otp2", True), ("OTPCode", True), ("myAPIToken", True),
+    ("password", True), ("Password", True), ("apiKey", True), ("api_token", True),
+    # Words that only contain a secret word must not be over-masked.
+    ("monkey", False), ("hockey", False), ("keyboard", False), ("monitor", False),
+])
+def test_a_stored_value_is_masked_only_under_a_secret_name(run, tmp_path, name, masked):
     run({"M": [("Get Text", "#user", f"store_as={name}")]}, {"TC": ["M"]})
 
-    assert "bob@example.com" not in _logs(tmp_path)
+    assert ("bob@example.com" not in _logs(tmp_path)) is masked
 
 
 def test_an_elements_file_value_is_not_masked_whatever_its_name(run, tmp_path):
