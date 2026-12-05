@@ -676,6 +676,7 @@ class TestRunner(Runner):
             await self._publish_popup_events(keyword_node, module_node)
 
         if should_retry:
+            self._list_failed_steps_elements()  # the screen the step failed on, before the retry changes it
             return await self._execute_keyword(
                 keyword_node, module_node, test_case_result, extra
             )
@@ -829,7 +830,6 @@ class TestRunner(Runner):
 
     def _write_failed_steps_elements(self) -> None:
         """Write the run's failed-step element lists once, as one JSON array."""
-        self._list_failed_steps_elements()  # a failed step whose test case was not captured
         output_dir = self.config.capture_dir
         if not self._failed_steps_elements or output_dir is None:
             return
@@ -1230,6 +1230,7 @@ class TestRunner(Runner):
                 await self._capture_end_of_run_artifacts()
         finally:
             test_context.popup_run.reset(popup_binding)
+            self._list_failed_steps_elements()  # a failed step whose test case was not captured
             self._write_failed_steps_elements()
             for line in self.popup_run.summary_lines():
                 execution_logger.info(line)
