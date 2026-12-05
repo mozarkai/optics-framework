@@ -54,7 +54,8 @@ from optics_framework.common.agent_core import (
 )
 from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
+from optics_framework.common import session_owners
+from optics_framework.common.http_guard import acting_as, allowed_hosts, current_caller, cors_origins, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -356,8 +357,8 @@ def _update_line() -> list[str]:
 
 
 def _caller() -> str:
-    """The HTTP MCP session making this call; empty on stdio, which serves one client."""
-    return get_http_headers(include={"mcp-session-id"}).get("mcp-session-id", "")
+    """Who owns the sessions this call touches: the token's caller name, else the HTTP MCP session; empty on stdio."""
+    return current_caller() or get_http_headers(include={"mcp-session-id"}).get("mcp-session-id", "")
 
 
 def _owned(sid: str) -> _Slot | None:
@@ -554,15 +555,26 @@ async def _end(sid: str, lost: bool = False, why: str = "") -> None:
     slot = _STATES.pop(sid, None)
     if slot is not None:
         _keep_steps(sid, slot, why or ("Its driver session ended." if lost else ""))
-    if not lost:
-        try:
-            await expose_api.delete_session(sid)
-            return
-        except HTTPException as exc:
-            if exc.status_code == 404:
+    try:
+        if not lost:
+            try:
+                # The idle sweep ends another caller's session from this caller's request, so end it as its owner.
+                with acting_as(session_owners.owner_of(sid)):
+                    await expose_api.delete_session(sid)
                 return
-            internal_logger.warning("Ending MCP session %s: %s", sid, exc.detail)
-    await asyncio.to_thread(expose_api.session_manager.terminate_session, sid)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return
+                internal_logger.warning("Ending MCP session %s: %s", sid, exc.detail)
+        await asyncio.to_thread(expose_api.session_manager.terminate_session, sid)
+    except asyncio.CancelledError:
+        # A cancelled call leaves the session open and its slot gone; end it anyway, then let the cancel go on.
+        await asyncio.shield(asyncio.to_thread(expose_api.session_manager.terminate_session, sid))
+        raise
+    finally:
+        # Its place frees only once the session has stopped.
+        if expose_api.session_manager.get_session(sid) is None:
+            session_owners.release(sid)
 
 
 async def _sweep() -> None:
@@ -1084,11 +1096,14 @@ def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[s
 
 async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
     """Create the session, then open ``app`` when one is given; a session that cannot start says where ``setup`` is."""
+    # Before the start: it frees an idle session's place for this start, and a cancel here leaves no session behind.
+    await _sweep()
     try:
         response = await expose_api.create_session(config)
     except HTTPException as exc:
         code, message = error_parts(exc)
         hint = error_hint(exc)
+        message = message.replace(expose_api.STOP_SESSION_WITH, "terminate_session")
         if code == "E0601" and "not found in package" in message:
             message, hint = f"{message}. {_DRIVER_HINT}", "Start the session again with one of these drivers."
         return _failure_reply(Fail(error_kind(code), message, code=code, hint=hint), setup)
@@ -1097,7 +1112,6 @@ async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup:
         return _failure_reply(Fail("unsupported", f"The {driver} driver needs the Python package '{package}'. "
                                    f"Install it with: optics setup --install {package}"))
     sid = response.session_id
-    await _sweep()
     try:
         _STATES[sid] = await _new_slot(sid)
     except BaseException:
@@ -1417,6 +1431,8 @@ def run_mcp_server(
 ) -> None:
     """Build and run the Optics MCP server on stdio or http."""
     _require_fastmcp()
+    if transport != "stdio":
+        session_owners.max_sessions_per_caller()  # a bad limit stops the http server at start, as it stops optics serve
     if transport == "stdio":
         # A stdio client may never read stderr; a full pipe must not block the logger.
         decouple_console_logs()
