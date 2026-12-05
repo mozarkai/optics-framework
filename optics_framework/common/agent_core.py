@@ -818,9 +818,8 @@ class AgentSession:
         loop_limit: int | None = None, protected_elements: Collection[str] | None = None,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
-        self._initial_elements: frozenset[str] = frozenset(
-            elements if protected_elements is None else protected_elements
-        ) if (elements or protected_elements) else frozenset()
+        initial = elements if protected_elements is None else protected_elements
+        self._initial_elements: frozenset[str] = frozenset(initial or ())
         self.loop_limit = loop_limit
         self.refs = RefTable()
         self.steps: list[Step] = []
