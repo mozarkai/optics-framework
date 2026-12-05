@@ -171,7 +171,7 @@ def find(
         if match is not None:
             if warn_if_ambiguous:
                 utils.warn_if_ambiguous(found, count, index)
-            poll_wait.found(element, found)
+            poll_wait.found(element, found, fallbacks)
             return match
         if looks.over():
             return None

@@ -6,7 +6,8 @@ import json
 import pathlib
 from functools import partial
 from contextlib import contextmanager
-from typing import Callable, Iterator, Optional, Any, Tuple, List, Dict
+from contextvars import ContextVar
+from typing import Callable, Iterable, Iterator, Optional, Any, Tuple, List, Dict
 from optics_framework.common.network_capture import check_response_body, prepare_response_assertion
 from optics_framework.common.logging_config import (
     internal_logger,
@@ -477,6 +478,7 @@ class ActionKeyword:
             # temporarily disabled so a heal cannot recurse into itself.
             original_enabled = self.ai_self_heal_enabled
             self.ai_self_heal_enabled = False
+            fallback.forget_waits()  # the action may change the screen the step's earlier waits looked at
             try:
                 method(**bound)
             finally:
@@ -548,11 +550,17 @@ class ActionKeyword:
         lookup_index = int(index)
 
         def attempt() -> Any:
-            with one_capture_per_source(), _one_wait(self._config, element, is_aoi_used):
+            with one_capture_per_source(), _one_wait(self._config, element, is_aoi_used) as wait:
+                return wait.run(look_and_act)
+
+        def look_and_act(wait: _StepWait) -> Any:
+            with wait.lookups():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
-                return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
-                )
+            # Self-heal waits for that retry when a later locator answered (``_StepWait.run``), so it runs once.
+            return self._act_until_success(
+                wait.scoped(results), act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered,
+                value=value, heal=not wait.answered,
+            )
 
         return self._popup_step(func_name, element, attempt)
 
@@ -617,7 +625,10 @@ class ActionKeyword:
             self._popup.begin_step(func_name, element)
         while True:
             if self._popup.active:
-                self._raise_popup_stop(self._popup.before_step())
+                outcome = self._popup.before_step()
+                if outcome.verdict is Verdict.HANDLED:
+                    fallback.forget_waits()
+                self._raise_popup_stop(outcome)
             try:
                 return attempt()
             except OpticsError as e:
@@ -797,11 +808,9 @@ class ActionKeyword:
                 self.driver.press_element(located, 1)
 
         try:
-            # Its own lookup, even when the target is written as the failed step's element.
-            with poll_wait.for_step():
-                for result in self.strategy_manager.locate(target):
-                    if self._act_on(result, act, target, "popup", False)[1] is None:
-                        return True
+            for result in self.strategy_manager.locate(target):
+                if self._act_on(result, act, target, "popup", False)[1] is None:
+                    return True
         except OpticsError as e:
             internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
@@ -832,6 +841,8 @@ class ActionKeyword:
             return False
         outcome = self._popup.on_failure()
         handled = outcome.verdict is Verdict.HANDLED
+        if handled:
+            fallback.forget_waits()
         if handled and retry:
             raise OpticsError(Code.E0409)
         self._raise_popup_stop(outcome)
@@ -1447,28 +1458,33 @@ class ActionKeyword:
         element_at, target_at = int(index), int(target_index)
 
         def attempt() -> None:
-            with one_capture_per_source(), _one_wait(self._config, element):
-                with poll_wait.for_step():  # the target's own lookup, even when it is written as the element
-                    drop, owner = self._located(target, "drag_element_target", target_at)
-                frames = held_frames()
+            with one_capture_per_source(), _one_wait(self._config, element) as wait:
+                wait.run(drag_once)
+
+        def drag_once(wait: _StepWait) -> None:
+            drop, owner = self._located(target, "drag_element_target", target_at)
+            frames = held_frames()
+            with wait.lookups():
                 results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
-                if read_again(frames):
-                    # The element was found on a newer screen than the target, or finding it moved the page: look for
-                    # the target on the screen as it is now, without waiting and without moving it.
-                    with holding_view(), poll_wait.for_step():
-                        drop, owner = self._located(target, "drag_element_target", target_at, wait_s=0)
+            if read_again(frames):
+                # The element was found on a newer screen than the target, or finding it moved the page: look for
+                # the target on the screen as it is now, without waiting and without moving it.
+                with holding_view():
+                    drop, owner = self._located(target, "drag_element_target", target_at, wait_s=0)
 
-                def act(located: Any) -> None:
-                    # A handle, or a point on its screen, is only of use to the driver whose source found it.
-                    if not self._drives(owner):
-                        raise OpticsError(
-                            Code.E0401,
-                            message=f"'{target}' was found by another driver than '{element}', so one drag cannot reach both.",
-                        )
-                    internal_logger.info(f"Dragging '{element}' onto '{target}'")
-                    self.driver.drag(located, drop, event_name=event_name)
+            def act(located: Any) -> None:
+                # A handle, or a point on its screen, is only of use to the driver whose source found it.
+                if not self._drives(owner):
+                    raise OpticsError(
+                        Code.E0401,
+                        message=f"'{target}' was found by another driver than '{element}', so one drag cannot reach both.",
+                    )
+                internal_logger.info(f"Dragging '{element}' onto '{target}'")
+                self.driver.drag(located, drop, event_name=event_name)
 
-                self._act_until_success(results, act, element, "drag_element", (target,), screenshot_np, heal=False)
+            self._act_until_success(
+                wait.scoped(results), act, element, "drag_element", (target,), screenshot_np, heal=False
+            )
 
         self._popup_step("drag_element", element, attempt)
 
@@ -1805,34 +1821,79 @@ class ActionKeyword:
         return result
 
 
-@contextmanager
-def _one_wait(config: Any, element: Any, aoi_used: bool = False) -> Iterator[None]:
-    """Around one try of a locate step: a web lookup for ``element`` also looks for the locators after it in the step's
-    fallback list, so a stale first locator costs one look, not a whole timeout. A later try whose element that wait
-    already waited for looks once; a dismissed popup makes every locator wait again. A lookup for another element
-    inside the try (a popup's tap target, a self-heal action) is a plain lookup. A web source cannot keep its lookup to
-    an AOI (the match is checked after it returns), so a try with one waits for ``element`` alone: a later locator
-    outside the area must not end the wait."""
-    shared = config.fallbacks_while_waiting and isinstance(element, str) and not aoi_used
-    own = _as_sources_see(element) if shared else None
-    later: poll_wait.Fallbacks | None = None
-    once = False
-    if own is not None:
-        once = fallback.waited_for(element)
-        locators = () if once else _later_locators(element)
-        later = poll_wait.Fallbacks(locators) if locators else None
-    dismissed = False
-    try:
-        with poll_wait.for_step(own, later, once=once):
-            yield
-    except OpticsError as e:
-        dismissed = e.code is Code.E0409
-        raise
-    finally:
-        if dismissed:
+_in_try: ContextVar[bool] = ContextVar("fallback_wait_in_try", default=False)
+_DONE = object()
+
+
+class _StepWait:
+    """How one try's web lookups for its element wait: the later locators they also look for, or one look."""
+
+    def __init__(self, element: Any = None, own: str | None = None):
+        self.element, self.own = element, own
+        self.later: poll_wait.Fallbacks | None = None
+        self.once = False
+        self._noted = False
+
+    @property
+    def answered(self) -> bool:
+        """Whether a later locator, not the element, ended the wait."""
+        return self.later is not None and self.later.answered
+
+    @contextmanager
+    def lookups(self) -> Iterator[None]:
+        """Around a lookup of the element. A wait that runs out with none found is noted for the step's later tries."""
+        try:
+            with poll_wait.for_step(self.own, self.later, once=self.once):
+                yield
+        finally:
+            if self.later is not None and self.later.ran_out and not self._noted:
+                self._noted = True
+                fallback.note_waited([self.element, *_later_values(self.element)])
+
+    def scoped(self, results: Iterable[Any]) -> Iterator[Any]:
+        """``results``, a lazy ladder, with each strategy's lookup inside ``lookups`` and every act on a result outside."""
+        items = iter(results)
+        while True:
+            with self.lookups():
+                item = next(items, _DONE)
+            if item is _DONE:
+                return
+            yield item
+            # Back here only when the act on ``item`` failed, which may have changed the screen the waits looked at.
             fallback.forget_waits()
-        elif later is not None and later.ran_out:
-            fallback.note_waited([element, *_later_values(element)])
+
+    def run(self, try_once: Callable[["_StepWait"], Any]) -> Any:
+        """``try_once`` with this wait. When a later locator ended it and every act on what it found failed (a node
+        that cannot take the action, a hidden one), the element never had its own wait: try once more for it alone."""
+        try:
+            return try_once(self)
+        except OpticsError as e:
+            if e.code is not Code.X0201 or not self.answered:
+                raise
+        internal_logger.info(f"The fallback locators of '{self.own}' found nothing to act on; waiting for it alone.")
+        drop_held_frames()
+        return try_once(_StepWait())
+
+
+@contextmanager
+def _one_wait(config: Any, element: Any, aoi_used: bool = False) -> Iterator[_StepWait]:
+    """One try of a locate step. Its lookups of ``element`` (``lookups``, ``scoped``) also look for the locators after
+    it in the step's fallback list, so a stale first locator costs one look, not a whole timeout, and a later try whose
+    element that wait already waited for looks once. Nothing else in the try shares them: acts, popup rules, self-heal
+    and any step they run look as before. A web source cannot keep its lookup to an AOI (the match is checked after it
+    returns), so a try with one waits for ``element`` alone: a later locator outside the area must not end the wait."""
+    wait = _StepWait(element)
+    if not _in_try.get() and config.fallbacks_while_waiting and isinstance(element, str) and not aoi_used:
+        wait.own = _as_sources_see(element)
+    if wait.own is not None:
+        wait.once = fallback.waited_for(element)
+        locators = () if wait.once else _later_locators(element)
+        wait.later = poll_wait.Fallbacks(locators) if locators else None
+    token = _in_try.set(True)
+    try:
+        yield wait
+    finally:
+        _in_try.reset(token)
 
 
 def _as_sources_see(value: str) -> str | None:

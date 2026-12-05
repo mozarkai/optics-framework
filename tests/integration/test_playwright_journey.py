@@ -457,8 +457,7 @@ def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, de
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path, cli, runner):
-    steps = ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"]
-    project = _project(tmp_path, steps, config=CONFIG + "fallbacks_while_waiting: false\n")
+    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,#not-on-the-page"])
 
     assert cli("execute", project, "--runner", runner, "--output", "none").returncode == 1
     report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
@@ -469,26 +468,30 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
         # The pytest runner gives a step no elapsed. Elapsed has 2 decimals and each lookup 3, so allow for rounding.
         if kw.get("elapsed") is not None:
             assert sum(lookups.values()) <= float(kw.get("elapsed")) + 0.005 + 0.0005 * len(lookups)
-    # ${sign_in} names a stale id first; with fallbacks_while_waiting off it waits out element_timeout_ms before
-    # "Sign in" matches.
-    assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
+    # #not-on-the-page never shows, so its lookup waits out element_timeout_ms.
+    assert float(missing.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
 
 
-def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path):
-    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,${gone}"])
+@pytest.mark.parametrize(("setting", "found_s", "missing_s"), [
+    pytest.param("", (0.0, 3.0), (3.0, 6.0), id="default"),
+    pytest.param("fallbacks_while_waiting: false" + chr(10), (3.0, 6.0), (6.0, 12.0), id="off"),
+])
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, setting, found_s, missing_s):
+    project = _project(
+        tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,${gone}"], config=CONFIG + setting
+    )
     with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
-        elements.write("gone,#gone-first,#gone-second\n")
+        elements.write("gone,#gone-first,#gone-second" + chr(10))
 
     assert run_project(project, use_printer=False) is False
     report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
     found, missing = [kw for kw in report.iter("kw") if kw.get("name") == "Press Element"]
-    # element_timeout_ms is 3000. "Sign in" is on the page from the start, so the stale id before it costs no wait;
-    # two locators that never appear share one wait instead of waiting one each.
-    assert found.get("status") == "PASS"
-    assert float(found.get("elapsed")) < 3.0
-    assert missing.get("status") == "FAIL"
-    assert 3.0 <= float(missing.get("elapsed")) < 6.0
+    # element_timeout_ms is 3000. "Sign in" is on the page from the start, so by default the stale id before it costs
+    # no wait, and two locators that never appear share one wait; turned off, each locator waits on its own.
+    assert (found.get("status"), missing.get("status")) == ("PASS", "FAIL")
+    assert found_s[0] <= float(found.get("elapsed")) < found_s[1]
+    assert missing_s[0] <= float(missing.get("elapsed")) < missing_s[1]
 
 
 def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
@@ -503,6 +506,25 @@ def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tm
     report = ElementTree.parse(pathlib.Path(unreached) / "execution_output" / "junit_output.xml")
     press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
     assert (press.get("status"), press.get("code")) == ("FAIL", "E0403")
+
+
+def test_a_later_locator_that_cannot_take_the_press_does_not_end_the_wait(tmp_path):
+    # The disabled button is on the page from the start; #pay shows a second later. The waiting source is the only one,
+    # so no later lookup finds #pay on its own.
+    page = tmp_path / "pay.html"
+    page.write_text(
+        "<button disabled>Pay later</button><script>setTimeout(() => {"
+        " const pay = document.createElement('button'); pay.id = 'pay'; pay.textContent = 'Pay now';"
+        " pay.onclick = () => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Paid'}));"
+        " document.body.append(pay); }, 1000);</script>",
+        encoding="utf-8",
+    )
+    config = CONFIG.replace("  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10), "")
+    project = _project(tmp_path, ["Press Element,${pay}", "Assert Presence,Paid"], config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("pay,css=#pay,Pay later" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
 
 
 def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):

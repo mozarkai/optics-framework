@@ -29,7 +29,7 @@ def find(
     while True:
         found, match = _first_present(webdriver, queries, index, visible)
         if match is not None:
-            poll_wait.found(element, found)
+            poll_wait.found(element, found, fallbacks)
             return match
         if looks.over():
             return None
