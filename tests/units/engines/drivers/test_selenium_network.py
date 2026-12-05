@@ -46,9 +46,16 @@ class _Network:
 class _Contexts:
     def __init__(self):
         self.handlers = {}
+        self.events_before_reply = []
 
     def add_event_handler(self, event, callback):
         self.handlers[event] = callback
+
+    def get_tree(self, max_depth=None):
+        """The browser sends the events it had before its reply."""
+        while self.events_before_reply:
+            self.events_before_reply.pop(0)()
+        return {"contexts": []}
 
 
 @pytest.fixture
@@ -85,6 +92,24 @@ def test_a_completion_handled_before_its_start_is_still_captured(session):
 
     assert (response["status"], response["body"]) == (200, {"n": 1})
     assert driver.network.read == ["r1"]
+
+
+def test_an_action_waits_for_the_events_the_browser_sent_before_it(session):
+    source, driver = session
+    handlers = driver.network.handlers
+    # The last action's request is still on its way to Selenium when the next action begins.
+    on_the_way = [
+        lambda: handlers["before_request_sent"](_sent("r1")),
+        lambda: handlers["response_completed"](_completed("r1")),
+    ]
+    driver.browsing_context.events_before_reply = on_the_way
+    source.action_started()
+    for arrive in on_the_way:  # what no round trip waited for comes after the cut-off
+        arrive()
+
+    with pytest.raises(OpticsError) as caught:
+        source.wait("window", "/api/orders", None, None, 0.3)
+    assert caught.value.code == Code.E0401
 
 
 def test_a_frames_request_counts_for_its_window(session):

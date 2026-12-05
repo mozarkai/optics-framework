@@ -29,7 +29,7 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
-from optics_framework.common.network_capture import NetworkCapture, network_action
+from optics_framework.common.network_capture import network_action
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
 
 # The pause at the end of a drag lets the target take the hover before the drop.
@@ -117,8 +117,9 @@ class SeleniumDriver(DriverInterface):
         self._network_source = BidiNetworkSource()
 
     @property
-    def _network(self) -> NetworkCapture:
-        return self._network_source.capture
+    def _network(self) -> BidiNetworkSource:
+        """What network_action tells an action has started."""
+        return self._network_source
 
     def start_session(
         self,
