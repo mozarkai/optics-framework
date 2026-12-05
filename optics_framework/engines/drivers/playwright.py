@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import pathlib
@@ -26,6 +27,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -155,6 +157,19 @@ class Playwright(DriverInterface):
 
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
 
+    # WebKit rejects "clipboard-write" (the whole context fails), and lets a page write without it.
+    _CLIPBOARD_PERMISSIONS = {"chromium": ["clipboard-read", "clipboard-write"], "webkit": ["clipboard-read"]}
+    _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
+    _CLIPBOARD_CLEAR_URL = "https://clipboard.optics.invalid/"
+    _CLIPBOARD_CLEAR_TIMEOUT_S = 5
+    _CLIPBOARD_JS = """async ([write, text]) => {
+        if (!window.isSecureContext) return {error: "insecure"};
+        try {
+            if (write) { await navigator.clipboard.writeText(text); return {}; }
+            return {text: await navigator.clipboard.readText()};
+        } catch (e) { return {error: `${e.name}: ${e.message}`}; }
+    }"""
+
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
         if not isinstance(exc, PlaywrightError):
@@ -176,6 +191,8 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._clipboard_origins: set[str] = set()
+        self._clipboard_used = False
         self._logs = SessionLog()
 
         internal_logger.info("[Playwright] Driver initialized")
@@ -263,7 +280,7 @@ class Playwright(DriverInterface):
         started_browser = False
         try:
             if self.page is None or self.page.is_closed():
-                await self._cleanup_resources()
+                await self._end_session()
                 started_browser = True
                 await self._start_browser()
 
@@ -310,7 +327,22 @@ class Playwright(DriverInterface):
             self._browser = await self._launch_browser(browser_type)
             await self._open_new_context(unmask_headless=self._headless_chromium())
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
+        await self._allow_page_copies()
         self._follow_pages()
+
+    async def _allow_page_copies(self):
+        """Headless Chromium refuses the copy a page makes on a click; grant write only there.
+
+        A headed, Electron, or ``url`` session shares the machine's clipboard. Granting
+        ``clipboard-write`` at start would let any secure page overwrite it without the
+        click gesture, and would bypass ``refuse_host_clipboard`` (keywords only).
+        """
+        if self._setting("browser", "chromium") != "chromium" or self.uses_host_clipboard():
+            return
+        try:
+            await self._context.grant_permissions(["clipboard-write"])
+        except PlaywrightError as e:
+            internal_logger.warning("[Playwright] The browser kept pages from copying to the clipboard: %s", e)
 
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
@@ -1056,8 +1088,10 @@ class Playwright(DriverInterface):
         raise OpticsError(Code.E0401, message="The element is outside the page's view, so the drag cannot reach it.")
 
     def supports(self, capability: str) -> bool:
-        """A touch profile refuses a long press and a drag, so an agent is not offered them there."""
+        """A touch profile refuses a long press and a drag; browsers without clipboard permissions refuse clipboard."""
         if capability in ("long_press", "drag") and self._has_touch():
+            return False
+        if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
             return False
         return super().supports(capability)
 
@@ -1207,6 +1241,94 @@ class Playwright(DriverInterface):
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
 
+    def uses_host_clipboard(self) -> bool:
+        # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the
+        # computer's. A browser reached by url ignores the headless setting, so it counts as the computer's too.
+        if self._setting("app", None) or self.config.get("url"):
+            return True
+        return not self._setting("headless", False)
+
+    def get_clipboard_text(self) -> str:
+        """The text on the clipboard of the browser, as the page would paste it."""
+        return self.run(self._clipboard_async(write=False))
+
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """Put ``text`` on the clipboard of the browser, for the page to paste."""
+        self.run(self._clipboard_async(write=True, text=text))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _clipboard_async(self, write: bool, text: str = "") -> str:
+        browser = self._setting("browser", "chromium")
+        permissions = self._CLIPBOARD_PERMISSIONS.get(browser)
+        if permissions is None:
+            raise OpticsError(Code.E0105, f"The clipboard is not supported in {browser}; use chromium or webkit.")
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        action = "set" if write else "read"
+        try:
+            await self._grant_clipboard(permissions)
+            reply = await self.page.evaluate(self._CLIPBOARD_JS, [write, text])
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {plain(e)}", cause=e) from e
+        error = reply.get("error")
+        if error == "insecure":
+            raise OpticsError(
+                Code.E0401, f"The clipboard needs a secure page (https or localhost); {self.page.url} is not one."
+            )
+        if error:
+            raise OpticsError(Code.E0401, f"Could not {action} the clipboard: {error}")
+        self._clipboard_used = True
+        return reply.get("text", "")
+
+    async def _grant_clipboard(self, permissions: list[str]) -> None:
+        """Let the page's site use the clipboard; a ``file:`` page has no site, so the grant covers the whole context.
+
+        ``about:`` and ``data:`` pages are not granted (they are not secure contexts); the evaluate step reports insecure.
+        """
+        url = urlsplit(self.page.url)
+        if url.scheme in ("http", "https"):
+            origin = f"{url.scheme}://{url.netloc}"
+            grant = {"origin": origin}
+        elif url.scheme == "file":
+            origin = ""
+            grant = {}
+        else:
+            return
+        if origin in self._clipboard_origins:
+            return
+        await self._context.grant_permissions(permissions, **grant)
+        self._clipboard_origins.add(origin)
+
+    async def _clear_clipboard(self) -> bool:
+        """Empty the clipboard when a clipboard keyword used it, and say whether it is empty.
+
+        A headed browser shares the computer's clipboard, so what a keyword set or read, a secret too, must not outlive
+        the session. Only the keywords trigger this; once one has, it empties whatever is on the clipboard then, a page's
+        later copy included. A session whose only copies are the page's own leaves the clipboard as any browser does."""
+        if not (self._clipboard_used and self._context):
+            return True
+        # The session's page may be insecure or gone; this page is secure, served here and never fetched.
+        page = None
+        try:
+            # Chromium refuses the write without a grant, and only a headless launch has a context-wide one.
+            if "clipboard-write" in self._CLIPBOARD_PERMISSIONS.get(self._setting("browser", "chromium"), ()):
+                await self._context.grant_permissions(["clipboard-write"], origin=self._CLIPBOARD_CLEAR_URL.rstrip("/"))
+            page = await self._context.new_page()
+            await page.route(self._CLIPBOARD_CLEAR_URL, lambda route: route.fulfill(body="", content_type="text/html"))
+            await page.goto(self._CLIPBOARD_CLEAR_URL)
+            error = (await page.evaluate(self._CLIPBOARD_JS, [True, ""])).get("error")
+        except PlaywrightError as e:
+            error = plain(e)
+        finally:
+            if page is not None:
+                with contextlib.suppress(PlaywrightError):
+                    await page.close()
+        if error:
+            internal_logger.warning("[Playwright] Could not empty the clipboard: %s", error)
+        return not error
+
     def is_element_enabled(self, element: Any) -> bool:
         return self.run(self._as_locator(element).is_enabled(), timeout_s=self._call_budget_s(self.element_timeout_s()))
 
@@ -1230,6 +1352,8 @@ class Playwright(DriverInterface):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
         self._downloads = []
+        self._clipboard_origins = set()
+        self._clipboard_used = False
         try:
             if browser is not None:
                 await browser.close()
@@ -1251,10 +1375,26 @@ class Playwright(DriverInterface):
             except Exception as e:
                 internal_logger.warning("[Playwright] Error stopping Playwright: %s", e)
 
+    async def _end_session(self) -> bool:
+        """Empty the clipboard a keyword used, then close the browser; say whether the clipboard is empty."""
+        # Half the call's budget at most, so closing the browser always has time left.
+        budget_s = min(self._CLIPBOARD_CLEAR_TIMEOUT_S, self._action_timeout_s() / 2)
+        cleared = False
+        try:
+            cleared = await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
+        except TimeoutError:
+            internal_logger.warning("[Playwright] Could not empty the clipboard in %gs", budget_s)
+        finally:
+            await self._cleanup_resources()
+        return cleared
+
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
-        await self._cleanup_resources()
-        internal_logger.info("[Playwright] Session terminated successfully")
+        cleared = await self._end_session()
+        if cleared:
+            internal_logger.info("[Playwright] Session terminated successfully")
+        else:
+            internal_logger.warning("[Playwright] Session terminated; the clipboard may still hold what it set or read")
 
     def get_driver_session_id(self):
         return None
