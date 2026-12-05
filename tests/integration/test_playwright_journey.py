@@ -2039,3 +2039,21 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_download_with_the_wrong_name_does_not_satisfy_the_wait(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Press Element,Export",
+        "Wait For Download,invoice,2",
+    ], config=_browser_config(engine), launch_url=(FIXTURE / "tools.html").as_uri())
+
+    assert run_project(project, use_printer=False) is False
+    output = tmp_path / "execution_output"
+    report = ElementTree.parse(output / "junit_output.xml")  # nosec B314
+    failure = report.find(".//kw[@name='Wait For Download'][@status='FAIL']")
+    assert failure is not None
+    assert failure.get("code") == "E0401"
+    assert "No download of 'invoice'" in (failure.get("message") or "")
+    assert "draft.csv" in (failure.get("message") or "")
+    assert list((output / "downloads").glob("*")) == []
