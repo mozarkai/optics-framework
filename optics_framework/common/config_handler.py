@@ -3,6 +3,7 @@ import os
 import re
 from collections.abc import Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -288,9 +289,48 @@ def _quoted_text(value: Any) -> str:
     return value
 
 
+LEASE_PROVIDER = re.compile(r"[a-z][a-z0-9_]*")
+# A pool device leased from an entry is the entry's identifier with this and its number: galaxy-1, galaxy-2.
+LEASED_SEPARATOR = "-"
+
+
+def _validate_http_url(url: str, label: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"{label} must be an http:// or https:// URL, got '{url}'")
+    return url
+
+
+class LeaseConfig(BaseModel):
+    """Lease the devices of an entry from a provider, such as a device cloud, instead of naming one device.
+
+    The entry's own driver settings say which devices and how to reach them (a cloud's device selector, its
+    credentials); ``count`` is how many the pool leases, and ``wait_s`` how long one may wait for a free device."""
+    provider: str
+    count: int = Field(default=1, ge=1, le=100)
+    wait_s: float = Field(default=600.0, ge=0, allow_inf_nan=False)
+    # The provider's REST API, when it is not the provider's own default (a private or regional deployment).
+    api: Optional[str] = None
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("provider")
+    @classmethod
+    def _provider_name(cls, provider: str) -> str:
+        if not LEASE_PROVIDER.fullmatch(provider):
+            raise ValueError(f"'{provider}' is not a provider name; use lower-case letters, digits and '_'")
+        return provider
+
+    @field_validator("api")
+    @classmethod
+    def _api_url(cls, api: Optional[str]) -> Optional[str]:
+        return _validate_http_url(api, "lease.api") if api is not None else None
+
+
 class DeviceEntry(BaseModel):
     """One device of a ``devices`` block: its own stack, laid over the top-level settings, and its values."""
     driver_sources: Sources
+    lease: Optional[LeaseConfig] = None
     elements_sources: Optional[Sources] = Field(
         default=None, validation_alias=AliasChoices("elements_sources", "element_sources"))
     text_detection: Optional[Sources] = None
@@ -305,7 +345,23 @@ class DeviceEntry(BaseModel):
     def _has_an_enabled_driver(self) -> "DeviceEntry":
         if not any(details.enabled for source in self.driver_sources for details in source.values()):
             raise ValueError("needs an enabled driver in its driver_sources")
+        if self.lease is not None:
+            enabled = [name for source in self.driver_sources for name, details in source.items() if details.enabled]
+            driver = self.leased_driver()
+            if enabled != ["appium"] or driver is None or driver.url is None:
+                raise ValueError("leases its devices, so it needs one enabled appium driver with the provider's hub URL")
+            _validate_http_url(driver.url, "appium.url")
         return self
+
+    def leased_driver(self) -> Optional[DependencyConfig]:
+        """The driver a leased device connects with: the provider grants a session on its WebDriver hub."""
+        return next((details for source in self.driver_sources for name, details in source.items()
+                     if name == "appium" and details.enabled and details.url), None)
+
+
+def _comparable(identifier: str) -> str:
+    # Failure files carry the identifier: some file systems ignore case, and a file name drops the '-'.
+    return identifier.casefold().replace("-", "")
 
 
 def _phone_platform(caps: Dict[str, Any]) -> bool:
@@ -387,12 +443,31 @@ class Config(BaseModel):
         for identifier in devices:
             if not DEVICE_IDENTIFIER.fullmatch(identifier):
                 raise ValueError(f"'{identifier}' is not a device identifier; use letters, digits, '-' and '_'")
-            twin = seen.setdefault(identifier.casefold().replace("-", ""), identifier)
+            twin = seen.setdefault(_comparable(identifier), identifier)
             if twin != identifier:
-                # Failure files carry the identifier: some file systems ignore case, and a file name drops the '-'.
                 how = "case" if twin.casefold() == identifier.casefold() else "'-'"
                 raise ValueError(f"'{twin}' and '{identifier}' differ only by {how}")
         return devices
+
+    @model_validator(mode="after")
+    def _leased_names_are_free(self) -> "Config":
+        taken = {_comparable(identifier): identifier for identifier in self.devices}
+        for identifier in self.devices:
+            for device in self.leased_names(identifier):
+                if device == identifier:
+                    continue
+                key = _comparable(device)
+                if key in taken:
+                    raise ValueError(f"devices: {identifier} leases {device}, which conflicts with {taken[key]}")
+                taken[key] = device
+        return self
+
+    def leased_names(self, identifier: str) -> List[str]:
+        """The pool devices of an entry: itself, or ``<entry>-1`` to ``<entry>-<count>`` when it leases several."""
+        lease = self.devices[identifier].lease
+        if lease is None or lease.count == 1:
+            return [identifier]
+        return [f"{identifier}{LEASED_SEPARATOR}{number}" for number in range(1, lease.count + 1)]
 
     @model_validator(mode="after")
     def _no_driver_beside_devices(self) -> "Config":
@@ -468,10 +543,26 @@ class Config(BaseModel):
 
     def for_device(self, identifier: str) -> "Config":
         """The config of one device of the ``devices`` block: its entry laid over the top-level settings."""
-        own = {field: value for field, value in self.devices[identifier] if field != "values" and value is not None}
+        own = {field: value for field, value in self.devices[identifier]
+               if field not in ("values", "lease") and value is not None}
         own.setdefault("elements_sources", self._shared_element_sources(identifier))
         # A session changes its config, so the deep copy leaves no list or mapping shared between two devices.
         return self.model_copy(update={**own, "devices": {}}).model_copy(deep=True)
+
+    def lease_device(self, device: str, entry: str, capabilities: Optional[Dict[str, Any]] = None) -> None:
+        """Add ``device``, leased from the entry ``entry``: that entry with the capabilities its provider granted."""
+        own = self.devices[entry]
+        driver = own.leased_driver()
+        sources = [
+            {
+                name: details.model_copy(update={"capabilities": capabilities})
+                if capabilities is not None and details is driver
+                else details
+                for name, details in source.items()
+            }
+            for source in own.driver_sources
+        ]
+        self.devices = {**self.devices, device: own.model_copy(update={"driver_sources": sources, "lease": None})}
 
     def _shared_element_sources(self, identifier: str) -> Sources:
         """The top-level element sources, without those of a driver that only another device has."""
