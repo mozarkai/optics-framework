@@ -41,6 +41,7 @@ from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64,
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
+from optics_framework.helper import builder
 from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
@@ -128,6 +129,7 @@ DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
 add_http_guards(app)
+app.include_router(builder.router)
 
 
 class AppiumUpdateRequest(BaseModel):
