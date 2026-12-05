@@ -307,6 +307,43 @@ class TestRunLoop:
         with pytest.raises(OpticsError):
             flow_control.run_loop(*args)
 
+    def test_no_iteration_argument_raises_optics_error(self, flow_control):
+        """run_loop with only a target and no count or variables must raise OpticsError E0403.
+
+        Regression for the defect where len(args)==0 fell through to
+        _loop_with_variables, which then called min() on an empty sequence and
+        raised a raw ValueError instead of a user-facing OpticsError.
+        """
+        flow_control.session.modules.modules["target"] = object()
+        with pytest.raises(OpticsError) as exc_info:
+            flow_control.run_loop("target")
+        assert exc_info.value.code == Code.E0403
+
+    @pytest.mark.parametrize(
+        "count, calls_expected",
+        [
+            ("1", 1),
+            ("3", 3),
+        ],
+    )
+    def test_count_loop_runs_exact_iterations(self, flow_control, count, calls_expected):
+        """run_loop with a count executes the target the stated number of times."""
+        calls = []
+        flow_control.session.modules.modules["m"] = object()
+        flow_control.execute_module = lambda name: calls.append(name) or ["ok"]
+        flow_control.run_loop("m", count)
+        assert len(calls) == calls_expected
+
+    def test_variable_loop_runs_once_per_value(self, flow_control):
+        """run_loop with a variable-iterable pair executes the target for each value."""
+        seen = []
+        flow_control.session.modules.modules["step"] = object()
+        flow_control.execute_module = lambda name: seen.append(
+            flow_control.session.elements.get_first("user")
+        ) or ["ok"]
+        flow_control.run_loop("step", "${user}", "alice|bob|charlie")
+        assert seen == ["alice", "bob", "charlie"]
+
 
 def test_condition_requires_at_least_one_pair(flow_control):
     with pytest.raises(OpticsError):
