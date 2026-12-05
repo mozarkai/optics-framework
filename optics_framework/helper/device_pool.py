@@ -9,7 +9,6 @@ import asyncio
 import multiprocessing
 import signal
 import sys
-import threading
 import time
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
@@ -41,6 +40,7 @@ _ENDED = (EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR)
 # The device, not the app: its session could not start (a device that died between test cases), or it ended.
 _DEVICE_GONE = (Code.E0102.value, Code.E0106.value)
 _WRAPPED = (CaseKind.SETUP.value, CaseKind.TEARDOWN.value)
+_MEETING_KEYWORDS = frozenset({"wait_for_devices", "check_across_devices"})
 _STOP_CHECK_S = 0.5
 
 
@@ -50,6 +50,21 @@ class _Project(BaseRunner):
     def __init__(self, args: RunnerArgs, on: list[str]):
         self.on = on
         super().__init__(args)
+
+    def _uses_device_meeting(self) -> bool:
+        modules = self.modules_data.modules
+        pending = [str(step) for steps in self.filtered_test_cases.values() for step in steps]
+        seen: set[str] = set()
+        while pending:
+            name = pending.pop().removeprefix("!").strip()
+            if name in seen or name not in modules:
+                continue
+            seen.add(name)
+            for keyword, params in modules[name]:
+                if "_".join(keyword.split()).lower() in _MEETING_KEYWORDS:
+                    return True
+                pending.extend([keyword, *params])
+        return False
 
     def _exit_wrong_devices(self) -> None:
         if self.runner != "test_runner":
@@ -61,6 +76,11 @@ class _Project(BaseRunner):
             abort_with_panel([
                 f"Steps of the selected test cases name their devices ({', '.join(named)}), so those devices take turns in one run.",
                 "--on runs a suite whose steps name no device, on each device it names.",
+            ], Code.E0503.value)
+        if self.repeat > 1 and self._uses_device_meeting():
+            abort_with_panel([
+                "--repeat splits attempts across devices, so Wait For Devices and Check Across Devices would see only one device.",
+                "Run without --repeat when selected test cases use cross-device meetings.",
             ], Code.E0503.value)
         try:
             selected = select_devices(list(self.config.devices), self.on)
@@ -122,13 +142,13 @@ class _Pool:
         self.results: dict[str, dict[str, Event]] = defaultdict(dict)
         self.opened: set[str] = set()
         self.stopping = 0
+        self._stops_seen = 0
         self.loop = asyncio.new_event_loop()
         run = f"{self.report.suite_name or Path(project.folder_path).name} {datetime.now():%Y-%m-%d %H:%M:%S}"
         try:
             self.broker = Broker(project.config, project.entries, run)
         except OpticsError as error:
             abort_with_panel(error.message.splitlines(), error.code.value)
-        self._idle = threading.Event()
         self.leased: dict[str, str] = {}
         self.aborted_meetings: set[tuple[Optional[str], str]] = set()
 
@@ -147,6 +167,9 @@ class _Pool:
                             self._problem(name, [error.summary], error.code.value)
                         self._start_due()
                         self._serve()
+                    except BaseException:
+                        self._abort_workers()
+                        raise
                     finally:
                         self.leased = self.broker.finish()
                     for name, phone in self.leased.items():
@@ -171,6 +194,26 @@ class _Pool:
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
         return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
 
+    def _abort_workers(self) -> None:
+        """Close every worker's pipes on a pool exception and release every leased session so nothing leaks or hangs."""
+        active = list(self.devices.values())
+        self.broker.cancel()
+        for device in active:
+            for pipe in (device.stops, device.link, device.meeting):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        deadline = time.monotonic() + 15.0
+        for device in active:
+            device.process.join(timeout=max(0.0, deadline - time.monotonic()))
+            if device.process.is_alive():
+                device.process.kill()
+                device.process.join(timeout=1.0)
+            self.broker.ended(device.name)
+        self.devices.clear()
+
     def _serve(self) -> None:
         """Read every device's pipes until the last device ends and no leased device waits to start."""
         while self.devices or self.broker.waiting():
@@ -179,7 +222,7 @@ class _Pool:
             links = [*self.devices, *meetings]
             if not links:
                 # Only leased devices that wait to start: nothing to read until one starts.
-                self._idle.wait(_STOP_CHECK_S)
+                time.sleep(_STOP_CHECK_S)
             for link in wait(links, timeout=_STOP_CHECK_S) if links else ():
                 # A device that ended in this round closed both its pipes; the other may be in the list too.
                 if link in meetings and meetings[link].meeting is link:
@@ -235,9 +278,15 @@ class _Pool:
         self.devices[ours] = _Device(name, process, ours, stop_write, meeting=meet_ours)
 
     def _stop(self, signum: int, _frame: object) -> None:
-        if self.stopping:
+        self._stops_seen += 1
+        if self._stops_seen >= 3:
             for device in self.devices.values():
                 device.process.kill()
+            return
+        if self._stops_seen == 2:
+            # Forward a second stop (e.g. CI SIGTERM after SIGINT) so connecting devices drop their hold while running ones finish teardown.
+            for device in self.devices.values():
+                _send(device, signum)
             return
         self.stopping = signum
         for device in self.devices.values():
@@ -247,7 +296,7 @@ class _Pool:
     def _read(self, device: _Device) -> None:
         try:
             kind, *body = device.link.recv()
-        except EOFError:
+        except (EOFError, OSError):
             kind, body = None, []
             self._ended(device)
         match kind:
@@ -291,23 +340,26 @@ class _Pool:
         if event.entity_type == EntityType.TEST_CASE and event.status in (EventStatus.FAIL, EventStatus.ERROR):
             device.failed_code = event.code or ""
         if event.entity_type == EntityType.TEST_CASE and gone and not device.lost:
-            device.lost = event.message.splitlines()[0]
-            self.stopped[device.name] = (f"lost: {device.lost}", Code.E0106.value)
-            if not self.split:
-                # What the device has not started is not run on any device: an error, with why.
-                self._note(device.name, f"lost: {device.lost}", event.code)
-                self.report.plan_run(device.name, self.plan, start_error=f"{device.name} was lost: {device.lost}",
-                                     start_code=event.code or "")
+            self._mark_lost(device, event)
         self.loop.run_until_complete(self.view.on_event(event))
         if device.case is None:
             self._commit(event)
         else:
             device.held.append(event)
 
+    def _mark_lost(self, device: _Device, event: Event) -> None:
+        device.lost = event.message.splitlines()[0] if event.message else "session lost"
+        self.stopped[device.name] = (f"lost: {device.lost}", Code.E0106.value)
+        if not self.split:
+            # What the device has not started is not run on any device: an error, with why.
+            self._note(device.name, f"lost: {device.lost}", event.code)
+            self.report.plan_run(device.name, self.plan, start_error=f"{device.name} was lost: {device.lost}",
+                                 start_code=event.code or "")
+
     def _meet(self, device: _Device) -> None:
         try:
             number, case, point, value = device.meeting.recv()
-        except EOFError:
+        except (EOFError, OSError):
             device.meeting = None
             return
         self.points.setdefault((case, point), {})[device.name] = (number, value)
@@ -432,7 +484,12 @@ class _Pool:
         device.process.join()
         self.broker.ended(device.name)
         code = device.process.exitcode
-        begun = device.case is not None
+        running_case = device.case
+        running_event = next(
+            (ev for ev in device.held if ev.entity_type == EntityType.TEST_CASE and ev.name == running_case),
+            None,
+        ) if running_case is not None else None
+        begun = running_case is not None
         self._settle(device, ended=code != 0)
         # A case it was handed but never began, as when it ended in its suite setup, is another device's to run.
         if self.split and device.assigned and not begun:
@@ -441,6 +498,18 @@ class _Pool:
         if not self.split and code != 0 and not self.stopping:
             reason = f"its process ended with code {code}"
             self._note(device.name, reason)
+            if running_case is not None and device.name not in self.results.get(running_case, {}):
+                crashed = Event(
+                    entity_type=EntityType.TEST_CASE,
+                    entity_id=running_event.entity_id if running_event is not None else f"{device.name}:{running_case}:ended",
+                    name=running_case,
+                    status=EventStatus.ERROR,
+                    message=f"{device.name}: {reason}",
+                    code=Code.E0701.value,
+                    extra={"device": device.name, "kind": CaseKind.TEST.value},
+                )
+                self.loop.run_until_complete(self.view.on_event(crashed))
+                self._commit(crashed)
             self.report.plan_run(device.name, self.plan, start_error=f"{device.name}: {reason}", start_code=Code.E0701.value)
 
     def _leftovers(self) -> None:
@@ -525,14 +594,17 @@ def _view(output: OutputMode, cases: list[str], devices: list[str]) -> PoolView:
 def _times(report: Path) -> dict[str, float]:
     """Each test case's time in an earlier report that it passed in, the mean when several devices ran it."""
     try:
-        root = ElementTree.parse(report).getroot()  # nosec B314 - the report this command wrote
+        root = ElementTree.parse(report).getroot()  # nosec B314 - an earlier run's report; expat limits entity expansion
     except (OSError, ElementTree.ParseError):
         return {}
     times: dict[str, list[float]] = defaultdict(list)
     for case in root.iter("testcase"):
         # A case that failed may have ended early, so only a pass tells how long a case takes.
         if case.get("kind") == CaseKind.TEST.value and case.get("status") == EventStatus.PASS.value:
-            times[case.get("name", "")].append(float(case.get("time", "0")))
+            try:
+                times[case.get("name", "")].append(float(case.get("time", "0")))
+            except ValueError:
+                continue
     return {name: fmean(seen) for name, seen in times.items()}
 
 

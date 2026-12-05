@@ -205,25 +205,65 @@ class PulledCases:
         return await asyncio.to_thread(self.link.recv)
 
 
-def _meeting(link: Connection, cases: PulledCases) -> Callable[[str, Optional[str], float], dict[str, Optional[str]]]:
-    """Meet the other devices at a point over a pipe of its own, so a keyword's thread never shares the events' pipe.
+class _MeetingChannel:
+    """Drains a worker's meeting pipe on a daemon thread so abandoned meeting answers never block the pool."""
 
-    Each meeting has a number: an answer to one that this device gave up on is dropped, not taken for the next. It
-    names the test case it is in, since the pool may read it before the events that say which case has begun."""
+    def __init__(self, link: Connection) -> None:
+        self.link = link
+        self._ready = threading.Condition()
+        self._waiting: set[int] = set()
+        self._answers: dict[int, Optional[dict[str, Optional[str]]]] = {}
+        self._closed = False
+        threading.Thread(target=self._drain, name="optics meeting reader", daemon=True).start()
+
+    def _drain(self) -> None:
+        try:
+            while True:
+                answered, values = self.link.recv()
+                with self._ready:
+                    if answered in self._waiting:
+                        self._answers[answered] = values
+                        self._ready.notify_all()
+        except (EOFError, OSError):
+            with self._ready:
+                self._closed = True
+                self._ready.notify_all()
+
+    def exchange(self, number: int, payload: tuple, point: str, timeout_s: float) -> dict[str, Optional[str]]:
+        with self._ready:
+            self._waiting.add(number)
+        self.link.send(payload)
+        deadline = time.monotonic() + timeout_s
+        with self._ready:
+            try:
+                while number not in self._answers and not self._closed:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self._ready.wait(timeout=left)
+                if number in self._answers:
+                    return self._unwrap(self._answers.pop(number))
+            finally:
+                self._waiting.discard(number)
+                self._answers.pop(number, None)
+        raise OpticsError(Code.E0401, message=f"The other devices did not reach '{point}' within {timeout_s:g} s.")
+
+    @staticmethod
+    def _unwrap(values: Optional[dict[str, Optional[str]]]) -> dict[str, Optional[str]]:
+        if values is None:
+            raise OpticsError(Code.E0401, message="A cross-device meeting needs all selected leases admitted. "
+                              "Select fewer devices or free provider capacity before the run.")
+        return values
+
+
+def _meeting(link: Connection, cases: PulledCases) -> Callable[[str, Optional[str], float], dict[str, Optional[str]]]:
+    """Meet the other devices at a point over a pipe of its own, so a keyword's thread never shares the events' pipe."""
     numbers = itertools.count()
+    channel = _MeetingChannel(link)
 
     def meet(point: str, value: Optional[str], timeout_s: float) -> dict[str, Optional[str]]:
         number = next(numbers)
-        link.send((number, cases.case, point, value))
-        deadline = time.monotonic() + timeout_s
-        while link.poll(max(0.0, deadline - time.monotonic())):
-            answered, values = link.recv()
-            if answered == number:
-                if values is None:
-                    raise OpticsError(Code.E0401, message="A cross-device meeting needs all selected leases admitted. "
-                                      "Select fewer devices or free provider capacity before the run.")
-                return values
-        raise OpticsError(Code.E0401, message=f"The other devices did not reach '{point}' within {timeout_s:g} s.")
+        return channel.exchange(number, (number, cases.case, point, value), point, timeout_s)
     return meet
 
 
